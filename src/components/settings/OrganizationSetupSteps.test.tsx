@@ -308,7 +308,7 @@ describe("the agent logins step", () => {
     expect(api.cloudAgentLoginConnect).not.toHaveBeenCalled();
     shown.rerender(view());
     const missing = screen.getByTestId("organization-setup-missing-logins");
-    expect(missing.textContent).toContain("No agent login yet for Claude Code, Codex and Cursor in Team");
+    expect(missing.textContent).toContain("No agent login yet for Claude Code, Codex, Antigravity and Cursor in Team");
     fireEvent.click(within(missing).getByRole("button", { name: "Open Team's agent logins" }));
     expect(takeOrganizationRequest()).toBe("org-1");
     expect(takeAgentLoginsRequest("org-1")).toBe(true);
@@ -333,7 +333,7 @@ describe("the agent logins step", () => {
     record = { ...record, step: "done", completedAt: 5, logins: "later", agent: "terminal-only", workspace: { pending: null, id: "ws-1" } };
     stored = [{ provider: "claude", authKind: "api-key", fingerprint: "sha256:ab", version: 1, updatedAt: 1, state: "connected" }];
     render(view());
-    expect((await screen.findByTestId("organization-setup-missing-logins")).textContent).toContain("No agent login yet for Codex and Cursor in Team");
+    expect((await screen.findByTestId("organization-setup-missing-logins")).textContent).toContain("No agent login yet for Codex, Antigravity and Cursor in Team");
     expect(screen.getByTestId("organization-setup-done").textContent).toContain("Cloud setup is complete");
   });
 });

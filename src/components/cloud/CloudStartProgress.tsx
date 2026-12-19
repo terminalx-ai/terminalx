@@ -3,10 +3,11 @@ import { LoadingIcon } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import type { cloudStartPhase, cloudStartSteps } from "@/lib/cloudStartProgress";
 
-export function CloudStartProgress({ name, phase, steps, hasPrompt, cancel, cancelBusy, error }: {
+export function CloudStartProgress({ name, phase, steps, totalDuration, hasPrompt, cancel, cancelBusy, error }: {
   name: string;
   phase: NonNullable<ReturnType<typeof cloudStartPhase>>;
   steps: ReturnType<typeof cloudStartSteps>;
+  totalDuration?: string | null;
   hasPrompt: boolean;
   cancel?: () => void;
   cancelBusy: boolean;
@@ -25,7 +26,18 @@ export function CloudStartProgress({ name, phase, steps, hasPrompt, cancel, canc
                 ? `Resuming ${name}`
                 : `Starting ${name}`}
         </h2>
-        {cancel && !canceling && <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>}
+        <div className="flex shrink-0 items-center gap-2">
+          {totalDuration && !canceling && phase !== "canceled" && (
+            <span
+              data-testid="cloud-start-total-timer"
+              aria-label={`Total elapsed time ${totalDuration}`}
+              className="text-xs text-muted-foreground tabular-nums"
+            >
+              {totalDuration}
+            </span>
+          )}
+          {cancel && !canceling && <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>}
+        </div>
       </div>
       {phase === "canceled" ? (
         <p role="status" className="mt-2 text-xs text-muted-foreground">

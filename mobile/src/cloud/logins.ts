@@ -23,10 +23,11 @@ export interface LoginAgent {
   issuer: string;
 }
 
-/** The four logins the server keeps for an organization, in the order the list shows them. */
+/** The logins the server keeps for an organization, in the order the list shows them. */
 export const LOGIN_AGENTS: readonly LoginAgent[] = [
   { provider: "codex", name: "Codex", group: "agents", how: "ChatGPT sign-in or API key", keyLabel: "Codex API key", keyKind: "api-key", noun: "key", issuer: "OpenAI" },
   { provider: "claude", name: "Claude Code", group: "agents", how: "API key", keyLabel: "Claude Code API key", keyKind: "api-key", noun: "key", issuer: "Anthropic" },
+  { provider: "antigravity", name: "Antigravity", group: "agents", how: "API key", keyLabel: "Antigravity API key", keyKind: "api-key", noun: "key", issuer: "Google" },
   { provider: "cursor", name: "Cursor", group: "agents", how: "API key", keyLabel: "Cursor API key", keyKind: "api-key", noun: "key", issuer: "Cursor" },
   { provider: "github", name: "GitHub", group: "repositories", how: "A token, for private repositories", keyLabel: "GitHub personal access token", keyKind: "personal-access-token", noun: "token", issuer: "GitHub" },
 ];

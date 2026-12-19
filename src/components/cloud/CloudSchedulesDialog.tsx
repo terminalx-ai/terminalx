@@ -69,6 +69,7 @@ import { cn } from "@/lib/cn";
 const SCHEDULE_AGENTS = [
   { id: "claude", name: "Claude Code" },
   { id: "codex", name: "Codex" },
+  { id: "antigravity", name: "Antigravity" },
 ];
 
 /** How long the form rests before its cost is asked for again. Exported for its test, which lets exactly this pass. */

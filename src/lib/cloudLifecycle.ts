@@ -568,11 +568,19 @@ export function resetPurged(): void {
   forgetDeletedCloudWorkspaces();
 }
 
-export function purgeNoticeText(notice: PurgeNotice): string {
+export function purgeNoticeTitle(notice: PurgeNotice): string {
   const what = notice.name ? `“${notice.name}”` : "A cloud workspace";
+  return `${what} was permanently deleted`;
+}
+
+export function purgeNoticeBody(notice: PurgeNotice): string {
   const lost: string[] = [];
   if (notice.unsentCommands) lost.push(`${notice.unsentCommands} agent message${notice.unsentCommands === 1 ? "" : "s"} that never reached it`);
   if (notice.unsavedFiles) lost.push(`unsaved edits in ${notice.unsavedFiles} file${notice.unsavedFiles === 1 ? "" : "s"}`);
   const tail = lost.length ? `, including ${lost.join(" and ")}` : "";
-  return `${what} was permanently deleted. TerminalX removed what ${thisComputer} kept of it${tail}.`;
+  return `TerminalX removed what ${thisComputer} kept of it${tail}.`;
+}
+
+export function purgeNoticeText(notice: PurgeNotice): string {
+  return `${purgeNoticeTitle(notice)}. ${purgeNoticeBody(notice)}`;
 }

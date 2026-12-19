@@ -32,9 +32,9 @@ import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider
 import { workspaceTitle, type CloudCatalog } from "@mobile/cloud/catalog";
 import { MACHINE_GONE_KEPT, MACHINE_GONE_TEXT, MACHINE_GONE_TITLE, machineGone, resumeFailure, resumeRetryable, type ResumeFailure } from "@mobile/cloud/resume";
 import type { CloudRole } from "@mobile/cloud/api";
-import { failureCause, isLaunch, launchRefusal, stopState } from "@mobile/cloud/launch";
+import { deleteState, failureCause, isLaunch, launchRefusal, stopState } from "@mobile/cloud/launch";
 import { MAX_OUTBOX_COMMAND_BYTES, offlineAttachmentSizeGuidance } from "@mobile/cloud/outbox";
-import { accessText, attentionDetail, codeText, connectionLine, leaseLine, outboxLine, presenceLine, roleLabel, rolePhrase, whoCanStart } from "@mobile/cloud/words";
+import { accessText, attentionDetail, CLOUD_CONNECT_SILENT_RETRIES, codeText, connectionLine, leaseLine, outboxLine, presenceLine, roleLabel, rolePhrase, whoCanStart } from "@mobile/cloud/words";
 import { PROVEN_BY_LIVE_CHECK, START_WORDS } from "@mobile/cloud/start-tab";
 import { CLOUD_MAX_IMAGES, type CloudWorkspaceSession } from "@mobile/cloud/workspace";
 import { setConversationState, useConversationState } from "@mobile/state/conversation-state";
@@ -177,22 +177,26 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   const listing = useCatalogSnapshot(catalog);
   // The runtime's word on the role, else the list's while nothing is running.
   const roleNow: CloudRole | null = snapshot.role ?? listed?.you?.role ?? null;
-  const line = connectionLine(snapshot.connection, listedState, snapshot.problem, starting, { role: roleNow, checking: snapshot.checkingAccess });
-  // The link stopped trying by itself, or was refused: it tries again only when asked.
-  const canReconnect = snapshot.connection.state === "stopped" && listedState === "ready";
   const title = listed ? workspaceTitle(listing, listed) : "Workspace";
   const sharing = listedState !== null && !unshared;
   // Stop, Start, Settings, Archive and Delete, for whoever the server lets do them (25.06, PRO-632), behind one more button beside Sharing.
   const orgEntry = listing.organizations.find((entry) => entry.organization.orgId === orgId) ?? null;
   const orgName = orgEntry?.organization.name ?? "Organization";
   const item = orgEntry?.workspaces.find((held) => held.workspace.id === workspaceId) ?? null;
+  const deleting = deleteState(listed, item?.latestOperation) === "deleting";
+  const line = connectionLine(snapshot.connection, listedState, snapshot.problem, starting, { role: roleNow, checking: snapshot.checkingAccess }, item?.latestOperation);
+  // The link stopped trying by itself, or was refused: it tries again only when asked.
+  const canReconnect = !deleting && snapshot.connection.state === "stopped" && listedState === "ready";
   const [settingsOpen, setSettingsOpen] = useState(false);
   const actions = unshared ? [] : workspaceActions({ catalog, item, openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } }), openSettings: () => setSettingsOpen(true) });
   // Beside two buttons the line has less room: the role is then said in one word.
   const role = unshared ? null : sharing && actions.length ? roleLabel(roleNow) : rolePhrase(roleNow);
   const subtitle = [line.short, role].filter(Boolean).join(" · ");
-  const stop = stopState(listed, item?.latestOperation);
-  const stopped = listedState === "suspended";
+  const stop = deleting ? null : stopState(listed, item?.latestOperation);
+  const stopped = !deleting && listedState === "suspended";
+  const connectingQuietly = snapshot.connection.state === "opening"
+    || snapshot.connection.state === "connecting"
+    || (snapshot.connection.state === "reconnecting" && snapshot.connection.attempt <= CLOUD_CONNECT_SILENT_RETRIES);
   const scope = `${orgId}/${workspaceId}`;
 
   // New conversation and Add agent tab (25.10), for a manager the runtime lets start agents from a phone.
@@ -362,7 +366,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
       {canReconnect ? <Pressable accessibilityRole="button" accessibilityLabel="Reconnect" hitSlop={6} onPress={() => { session.reconnect(); void catalog.refresh(); }} style={[styles.reconnect, { backgroundColor: palette.raised }]}><Text style={[styles.reconnectText, { color: palette.ink }]}>Reconnect</Text></Pressable> : null}
     </View> : null}
     {presence && !unshared ? <Text accessibilityLabel={presence} style={[styles.presence, { color: palette.muted }]}>{presence}</Text> : null}
-    {snapshot.error ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}
+    {snapshot.error && !connectingQuietly && !deleting ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}
     {/* The person's bots that live here ask here (PRO-482): answered without the Mac. */}
     {!unshared ? <CloudBotQuestions client={session.client} live={live} /> : null}
     {snapshot.tabs.length > 1 && !unshared ? <View accessibilityRole="tablist" style={styles.tabs}><ScrollView ref={strip} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsContent}>{snapshot.tabs.map((entry, index) => <Pressable key={entry.tabId} accessibilityRole="tab" accessibilityState={{ selected: entry.tabId === tabId }} hitSlop={{ top: 4, bottom: 4 }} onPress={() => setChosen(entry.tabId)} style={[styles.tab, { backgroundColor: entry.tabId === tabId ? palette.selected : palette.raised }]}><Text numberOfLines={1} style={[styles.tabText, { color: palette.ink }]}>{entry.title ?? `Agent ${index + 1}`}</Text></Pressable>)}</ScrollView></View> : null}
@@ -378,16 +382,17 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
           onWouldWake={() => openWakeGate("Open live terminal", "Start workspace & open terminal", { openTerminal: true })}
         />
       )
-      : tab ? <Conversation key={tab.tabId} catalog={catalog} session={session} scope={scope} orgId={orgId} workspaceId={workspaceId} tabId={tab.tabId} live={live} listedState={listedState} stop={stop}
+      : tab ? <Conversation key={tab.tabId} catalog={catalog} session={session} scope={scope} orgId={orgId} workspaceId={workspaceId} tabId={tab.tabId} live={live} listedState={deleting ? "deleting" : listedState} stop={stop}
         goneHelp={goneHelp} promptNotSent={promptNotSent === tab.tabId}
         onRequestWake={(actionLabel, confirmLabel) => openWakeGate(actionLabel, confirmLabel)} />
       : <View style={styles.flex}>
-        <View style={[styles.flex, styles.centred]}>{live || (manager && (stopped || waking) && !starting) ? <EmptyStart manager={manager} offer={live ? offer : "yes"} disabled={!!sheet || waking}
+        <View style={[styles.flex, styles.centred]}>{deleting ? <EmptyState title="Deleting…" detail="Removing this workspace and its machine." busy />
+          : live || (manager && (stopped || waking) && !starting) ? <EmptyStart manager={manager} offer={live ? offer : "yes"} disabled={!!sheet || waking}
             onStart={() => openSheet("conversation")} onStop={PROVEN_BY_LIVE_CHECK.stopAndStartReplacesRuntime && stopAction ? stopAction.run : undefined} />
           : stopped || starting || listedState === "attention-required" ? <EmptyState icon={(color) => <MessageSquareDashed size={34} color={color} strokeWidth={1.6} />} title="No conversation yet" detail={listedState === "attention-required" ? "Nothing has been saved in this workspace yet." : "Nothing was said in this workspace before it stopped."} />
           : listedState === "archived" ? <EmptyState title="No conversation yet" detail="Nothing was saved in this workspace before it was archived." />
           : <EmptyState title="Connecting…" detail="The conversation shows once this phone reaches the workspace." busy />}</View>
-        {startBarShown(listedState, starting, live, stop) ? <StartBar catalog={catalog} orgId={orgId} workspaceId={workspaceId} role={roleNow} creatorId={listed?.createdBy ?? null} starting={starting} /> : null}
+        {!deleting && startBarShown(listedState, starting, live, stop) ? <StartBar catalog={catalog} orgId={orgId} workspaceId={workspaceId} role={roleNow} creatorId={listed?.createdBy ?? null} starting={starting} /> : null}
       </View>}
     {sheet ? <StartAgentSheet kind={sheet.kind} session={session} snapshot={snapshot} sessionId={tab?.sessionId ?? null} from={tab && !tab.gone ? tab.settings : null} text={sheetText} onText={setSheetText}
       waking={waking && !live} wakeFailure={live ? null : wakeFailure} onRetryWake={wake} onStarted={started} onClose={() => setSheet(null)} /> : null}

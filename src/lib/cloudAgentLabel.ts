@@ -1,4 +1,4 @@
-const AGENT_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", opencode: "OpenCode" };
+const AGENT_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor", opencode: "OpenCode" };
 
 /**
  * An agent's name wherever a cloud session shows one (the new-tab menu, a

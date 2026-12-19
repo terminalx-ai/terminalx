@@ -1,6 +1,7 @@
 import { normalizeManualStatus, type ManualStatus } from "@terminalx/portable/manualStatus";
 import { sessionStatus, type SessionStatusInput, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import type { CloudWorkspace, CloudWorkspaceItem } from "../cloud/api";
+import { deleteState } from "../cloud/launch";
 import { workspaceTitle, type CatalogSnapshot } from "../cloud/catalog";
 import type { SessionSummary } from "../data/host-api";
 import { chatRows, QUICK_CHATS, rowStatus, type ChatRow, type RowMark, type RowStatus } from "../data/session-list";
@@ -279,6 +280,16 @@ export function classifyCloudWorkspaceLane(item: CloudWorkspaceItem): {
 } {
   const ws: CloudWorkspace = item.workspace;
   const state = (ws.state || "stopped").toLowerCase();
+  if (deleteState(ws, item.latestOperation) === "deleting") {
+    return {
+      lane: "working",
+      urgency: 1,
+      statusLabel: "Deleting…",
+      mark: "working",
+      needsYou: false,
+      isStopped: false,
+    };
+  }
   const stopped = isCloudWorkspaceStopped(state);
   const activity = ws.runtimeActivity;
   const freshActivity = activity && !activity.stale ? activity : null;

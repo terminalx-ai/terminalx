@@ -1,5 +1,6 @@
 import { openSupportReport } from "@/components/SupportReportDialog";
 import { openSendFeedback } from "@/lib/localDiagnostics";
+import { CloudPurgeNotices } from "./CloudPurgeNotices";
 import { WorkspaceReassignedNotices } from "./WorkspaceReassignedNotices";
 import { MentionNotices } from "./MentionNotices";
 import { SettingsLeaveBoundaryContext, useSettingsLeaveBoundary } from "@/components/settings/settingsLeaveGuard";
@@ -539,6 +540,7 @@ export function AppShell() {
         <ProjectAddedNotice />
         <InviteNotices />
         <WorktreeCopyNotices />
+        <CloudPurgeNotices />
         <WorkspaceReassignedNotices />
         <MentionNotices />
         <CleanupIndicator onOpenStorage={openStorageSettings} />

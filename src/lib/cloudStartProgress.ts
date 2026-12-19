@@ -1,7 +1,7 @@
 import type { AccountStatus, CloudWorkspaceListItem, CloudWorkspaceStartProgress } from "@/lib/api";
+import { computeStageTimers, formatHms, taskPhaseStarts } from "@terminalx/portable/launchTimer";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
 import { PHASES, phaseOf } from "@/lib/cloudCreate";
-import { formatDuration } from "@/lib/time";
 
 export const CLOUD_START_PROGRESS = "cloud.workspaces.start-progress.v1";
 
@@ -41,7 +41,41 @@ export function cloudStartPhase(item: CloudWorkspaceListItem) {
   return PHASES.slice(0, -1).find((step) => step.id === phase)?.id ?? null;
 }
 
-export function cloudStartSteps(item: CloudWorkspaceListItem, phase: NonNullable<ReturnType<typeof cloudStartPhase>>, provider: string, progress?: CloudWorkspaceStartProgress) {
+export function cloudStartTotalDuration(
+  item: CloudWorkspaceListItem,
+  phase: NonNullable<ReturnType<typeof cloudStartPhase>>,
+  progress: CloudWorkspaceStartProgress | undefined,
+  now: number,
+  fallbackStartedAt?: number | null,
+): string | null {
+  if (phase === "canceled") return null;
+  const { workspace } = item;
+  const timings = item.latestOperation?.action || item.latestOperation?.transportAction ? null : workspace.launch?.timings;
+  let earliestProgressStart: number | null = null;
+  if (progress?.steps.length) {
+    for (const step of progress.steps) {
+      if (typeof step.startedAt === "number" && Number.isFinite(step.startedAt)) {
+        if (earliestProgressStart === null || step.startedAt < earliestProgressStart) earliestProgressStart = step.startedAt;
+      }
+    }
+  }
+  const startedAt =
+    earliestProgressStart
+    ?? (typeof timings?.requestedAt === "number" ? timings.requestedAt : null)
+    ?? (typeof item.latestOperation?.createdAt === "number" ? item.latestOperation.createdAt : null)
+    ?? (typeof fallbackStartedAt === "number" ? fallbackStartedAt : null);
+  if (startedAt === null) return null;
+  return formatHms(Math.max(0, now - startedAt));
+}
+
+export function cloudStartSteps(
+  item: CloudWorkspaceListItem,
+  phase: NonNullable<ReturnType<typeof cloudStartPhase>>,
+  provider: string,
+  progress?: CloudWorkspaceStartProgress,
+  now?: number,
+  observed?: Readonly<Record<number, number>>,
+) {
   const { workspace } = item;
   const launch = workspace.launch;
   const timings = item.latestOperation?.action || item.latestOperation?.transportAction ? null : launch?.timings;
@@ -65,39 +99,77 @@ export function cloudStartSteps(item: CloudWorkspaceListItem, phase: NonNullable
       ["relay-connection", steps[2].label, steps[2].detail],
       ["repository-clone", steps[3].label, steps[3].detail],
     ] as const;
+    const agentStart = timings?.startingAgentAt ?? observed?.[4] ?? null;
+    const agentDuration = current === 4 && typeof now === "number" && typeof agentStart === "number"
+      ? formatHms(Math.max(0, now - agentStart))
+      : null;
     return [
       ...checklist.flatMap(([key, label, detail]) => {
         const step = recorded.get(key);
         if (key === "repository-clone" && workspace.repositories?.length === 0 && step?.startedAt == null) return [];
-        const elapsed = step?.durationMs;
-        const duration = step?.finishedAt != null && elapsed != null && Number.isSafeInteger(elapsed) && elapsed >= 0
-          ? formatDuration(elapsed) : null;
         const done = step?.finishedAt != null;
+        const elapsed = step?.durationMs;
+        let duration: string | null = null;
+        if (done && elapsed != null && Number.isSafeInteger(elapsed) && elapsed >= 0) {
+          duration = formatHms(elapsed);
+        } else if (done && typeof step?.startedAt === "number" && typeof step?.finishedAt === "number" && step.finishedAt >= step.startedAt) {
+          duration = formatHms(step.finishedAt - step.startedAt);
+        } else if (!done && typeof step?.startedAt === "number" && typeof now === "number") {
+          duration = formatHms(Math.max(0, now - step.startedAt));
+        }
         return [{ label, detail, duration, state: done ? "done" : step?.startedAt != null ? "current" : "waiting" }];
       }),
-      ...(launch ? [{ label: steps[4].label, detail: agentDetail, duration: null, state: current === 4 ? "current" : "waiting" }] : []),
+      ...(launch ? [{ label: steps[4].label, detail: agentDetail, duration: agentDuration, state: current === 4 ? "current" : "waiting" }] : []),
     ];
   }
   if (phase === "resuming") {
     const stage = item.latestOperation?.stage;
     const wakeDone = stage === "connecting-relay" || stage === "ready";
     const relayDone = stage === "ready";
+    const resumeCurrent = relayDone ? 2 : wakeDone ? 1 : 0;
+    const resumeTimers = typeof now === "number"
+      ? computeStageTimers({
+        stageStarts: [
+          item.latestOperation?.createdAt ?? observed?.[0] ?? null,
+          observed?.[1] ?? null,
+          observed?.[2] ?? null,
+        ],
+        current: resumeCurrent,
+        status: "running",
+        now,
+      })
+      : null;
     return [
-      { label: "Wake the cloud machine", detail: provider, duration: null, state: wakeDone ? "done" : "current" },
+      { label: "Wake the cloud machine", detail: provider, duration: resumeTimers?.stages[0] != null ? formatHms(resumeTimers.stages[0]) : null, state: wakeDone ? "done" : "current" },
       {
         label: "Connect the runtime through Relay",
         detail: workspace.runtime?.protocol ? `Runtime protocol ${workspace.runtime.protocol}` : null,
-        duration: null,
+        duration: resumeTimers?.stages[1] != null ? formatHms(resumeTimers.stages[1]) : null,
         state: relayDone ? "done" : wakeDone ? "current" : "waiting",
       },
-      { label: "Restore workspace session", detail: null, duration: null, state: relayDone ? "current" : "waiting" },
+      { label: "Restore workspace session", detail: null, duration: resumeTimers?.stages[2] != null ? formatHms(resumeTimers.stages[2]) : null, state: relayDone ? "current" : "waiting" },
     ];
   }
+  const stageTimers = typeof now === "number"
+    ? computeStageTimers({
+      stageStarts: taskPhaseStarts(timings, item.latestOperation, observed).slice(0, 5),
+      current: Math.max(0, current),
+      status: "running",
+      now,
+      includeTerminalDuration: true,
+    })
+    : null;
   return steps.flatMap(({ label, detail, at }, index) => {
     // An explicit empty repo list plus no sync report lets us omit that row.
     if (index === 3 && workspace.repositories?.length === 0 && at == null && current !== index) return [];
     if (index === 4 && !launch) return [];
-    return [{ label, detail, duration: null, state: index < current ? "done" : index === current ? "current" : "waiting" }];
+    const ms = stageTimers?.stages[index] ?? null;
+    return [{
+      label,
+      detail,
+      duration: ms !== null ? formatHms(ms) : null,
+      state: index < current ? "done" : index === current ? "current" : "waiting",
+    }];
   });
 }
 

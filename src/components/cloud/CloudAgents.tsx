@@ -20,6 +20,7 @@ import { PipelineLaunchControls } from "@/components/session/PipelineLaunchContr
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
 import { useSessionStore } from "@/lib/sessions";
 import { machineAgentSignInReason, useRuntimeModels } from "@/lib/cloudModels";
+import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { launchDefaults, useSessionAgent } from "@/lib/useSessionAgent";
 import {
   createCloudAgentTab,
@@ -514,7 +515,15 @@ function NewAgentForm({
   onCreate: (params: { agent: string; model?: string; effort?: string | null; mode?: string; projectId?: string; pipelineOptions?: { autoMerge: boolean; resolveConflicts: boolean } }) => Promise<void>;
   onCancel: () => void;
 }) {
-  const { harnesses } = useSessionStore();
+  const { harnesses: localHarnesses } = useSessionStore();
+  // Read installed agents from the connected VM/machine runtime so only installed agents appear.
+  const runtime = useRuntimeModels(client);
+  const harnesses = useMemo(
+    () => (machine
+      ? (runtime?.agents ? localHarnesses.filter((h) => runtime.agents!.some((a) => a.id === h.id)).map((h) => ({ ...h, available: true })) : localHarnesses)
+      : cloudInstalledHarnesses(localHarnesses, runtime?.agents)),
+    [localHarnesses, machine, runtime?.agents],
+  );
   const [launch, setLaunch] = useState(launchDefaults);
   // The workspace's own models once it answers; until then the cloud's aliases.
   const selection = useSessionAgent(harnesses, false, client, { value: launch, onChange: setLaunch });
@@ -526,7 +535,6 @@ function NewAgentForm({
   const chosen = projects ? (projects.find((entry) => entry.projectId === project) ?? (projects.length === 1 ? projects[0] : null)) : null;
   const missingProject = !!projects && !chosen;
   // The machine's own word on the chosen agent's sign-in; a cloud workspace has none to give here.
-  const runtime = useRuntimeModels(machine ? client : null);
   const signInReason = machine ? machineAgentSignInReason(runtime?.agents, harness?.id, machine.name) : null;
   return (
     <form

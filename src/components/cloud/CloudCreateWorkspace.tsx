@@ -1,6 +1,7 @@
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Circle, GitBranch, Plus, RotateCcw, X } from "@/icons";
+import { computeStageTimers, formatHms, taskPhaseStarts } from "@terminalx/portable/launchTimer";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
@@ -51,6 +52,7 @@ import { IdleSuspendSelect } from "@/components/cloud/IdleSuspendSelect";
 import { idleSuspendChoices, initialIdleSuspend } from "@/lib/idleSuspend";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
 import { useSessionStore } from "@/lib/sessions";
+import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { launchDefaults, useSessionAgent } from "@/lib/useSessionAgent";
 import { usePromptTextProps } from "@/lib/autocorrect";
 
@@ -98,9 +100,10 @@ export function CloudCreateWorkspace({
     prompt: "",
     accessMode: "private",
   });
-  const { harnesses } = useSessionStore();
+  const { harnesses: localHarnesses } = useSessionStore();
+  const harnesses = useMemo(() => cloudInstalledHarnesses(localHarnesses, null), [localHarnesses]);
   const [launch, setLaunch] = useState(launchDefaults);
-  // No workspace runs yet to ask: the cloud's aliases, never a version pinned on this computer.
+  // No workspace runs yet to ask: the cloud's installed agents and aliases, never a version pinned on this computer.
   const agent = useSessionAgent(harnesses, false, null, { value: launch, onChange: setLaunch });
   const pipelineLaunch = usePipelineLaunch(null, pipelineSettings(null), "This session starts on the base checkout. Start a worktree session from the cloud project to automate conflicts.", "Cloud workspaces require a person to merge.");
   const agentId = agent.harness?.id ?? "";
@@ -485,6 +488,16 @@ export function CreationProgress({
   const orgId = snapshot.workspace.orgId;
   const latest = useRef(onUpdate);
   latest.current = onUpdate;
+  const observedRef = useRef<{ operationId: string; startedAt: number; stages: Record<number, number>; finishedAt: number | null }>({
+    operationId,
+    startedAt: Date.now(),
+    stages: { 0: Date.now() },
+    finishedAt: null,
+  });
+  if (observedRef.current.operationId !== operationId) {
+    const start = Date.now();
+    observedRef.current = { operationId, startedAt: start, stages: { 0: start }, finishedAt: null };
+  }
 
   useEffect(() => {
     if (settled(phase)) return;
@@ -519,6 +532,23 @@ export function CreationProgress({
 
   const reached = PHASES.findIndex((item) => item.id === phase);
   const failedAt = phase === "failed" || phase === "canceled" ? lastReached(snapshot) : -1;
+  const currentStage = reached >= 0 ? reached : failedAt >= 0 ? failedAt : 0;
+  if (observedRef.current.stages[currentStage] === undefined) {
+    observedRef.current.stages[currentStage] = Date.now();
+  }
+  if (settled(phase) && observedRef.current.finishedAt === null) {
+    observedRef.current.finishedAt = Date.now();
+  }
+  const timerStatus: "running" | "failed" | "finished" = phase === "running" ? "finished" : phase === "failed" || phase === "canceled" ? "failed" : "running";
+  const stageTimers = computeStageTimers({
+    stageStarts: taskPhaseStarts(snapshot.workspace.launch?.timings, snapshot.operation, observedRef.current.stages),
+    current: currentStage,
+    status: timerStatus,
+    now,
+    startedAt: snapshot.workspace.launch?.timings?.requestedAt ?? snapshot.operation.createdAt ?? observedRef.current.startedAt,
+    finishedAt: snapshot.workspace.launch?.timings?.runningAt ?? snapshot.workspace.launch?.timings?.failedAt ?? snapshot.operation.updatedAt ?? observedRef.current.finishedAt,
+  });
+  const totalTimer = stageTimers.totalMs !== null ? formatHms(stageTimers.totalMs) : null;
   const latency = launchLatencyText(snapshot);
   const launch = snapshot.workspace.launch;
   const retryable = phase === "failed" && snapshot.workspace.state === "attention-required";
@@ -529,11 +559,22 @@ export function CreationProgress({
 
   return (
     <div className="flex flex-col gap-3" data-testid="cloud-create-progress" data-phase={phase}>
-      <div className="flex items-center gap-2 text-sm">
-        <span className="font-medium">{snapshot.workspace.name}</span>
-        {launch && (
-          <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted-foreground" title="This workspace's own branch">
-            <GitBranch className="size-3" /> {launch.workBranch}
+      <div className="flex items-center justify-between gap-2 text-sm">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-medium">{snapshot.workspace.name}</span>
+          {launch && (
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-muted-foreground" title="This workspace's own branch">
+              <GitBranch className="size-3" /> {launch.workBranch}
+            </span>
+          )}
+        </div>
+        {totalTimer && (
+          <span
+            data-testid="cloud-create-total-timer"
+            aria-label={`Total elapsed time ${totalTimer}`}
+            className="shrink-0 text-xs text-muted-foreground tabular-nums"
+          >
+            {totalTimer}
           </span>
         )}
       </div>
@@ -542,6 +583,8 @@ export function CreationProgress({
           const done = reached > index || (failedAt >= 0 && failedAt > index);
           const current = reached === index && phase !== "running";
           const stopped = failedAt === index;
+          const stageMs = stageTimers.stages[index];
+          const stageDuration = stageMs !== null ? formatHms(stageMs) : null;
           return (
             <li key={item.id} className="flex items-center gap-2" data-state={done ? "done" : current ? "current" : stopped ? "stopped" : "waiting"}>
               {done || (phase === "running" && item.id === "running") ? (
@@ -553,7 +596,12 @@ export function CreationProgress({
               ) : (
                 <Circle className="size-3.5 text-muted-foreground/50" />
               )}
-              <span className={done || current || phase === "running" ? "" : "text-muted-foreground"}>{item.label}</span>
+              <span className={done || current || phase === "running" ? "min-w-0 flex-1" : "min-w-0 flex-1 text-muted-foreground"}>{item.label}</span>
+              {stageDuration && (
+                <span data-testid={`cloud-create-stage-duration-${item.id}`} className="shrink-0 text-muted-foreground tabular-nums">
+                  {stageDuration}
+                </span>
+              )}
             </li>
           );
         })}

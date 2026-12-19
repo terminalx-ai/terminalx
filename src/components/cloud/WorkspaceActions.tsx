@@ -313,6 +313,7 @@ export function WorkspaceLifecycleDialog({ request, onClose }: { request: Lifecy
           // Deleted: nothing is left to connect to, and a session still open on it says so.
           noteCloudWorkspaceDeleted(request.item.workspace.orgId, request.item.workspace.id);
           closeCloudConnection({ orgId: request.item.workspace.orgId, workspaceId: request.item.workspace.id });
+          if (snapshot?.workspace) applyCloudSnapshot(snapshot, done.requestedAt);
         } else if (snapshot?.workspace) {
           // Stopping or archiving: the row and the header say so at once. An open
           // session keeps its connection, which follows the machine down and, when

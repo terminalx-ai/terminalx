@@ -1383,10 +1383,10 @@ describe("the session header's location and connection chips", () => {
       expect(screen.queryByTestId("composer")).toBeNull();
       const launch = item.workspace.launch!;
       const transitions = [
-        ["booting", "Start the machine", "bootingAt", 4000, "3s"],
-        ["authenticating-runtime", "Connect the runtime", "authenticatingAt", 9000, "5s"],
-        ["syncing-repository", "Sync the repositories", "syncingAt", 11000, "2s"],
-        ["starting-agent", "Start the agent and send your first message", "startingAgentAt", 17000, "6s"],
+        ["booting", "Start the machine", "bootingAt", 4000, "00:00:03"],
+        ["authenticating-runtime", "Connect the runtime", "authenticatingAt", 9000, "00:00:05"],
+        ["syncing-repository", "Sync the repositories", "syncingAt", 11000, "00:00:02"],
+        ["starting-agent", "Start the agent and send your first message", "startingAgentAt", 17000, "00:00:06"],
       ] as const;
       const timings = { ...launch.timings };
       for (const [index, [phase, label, timing, at, duration]] of transitions.entries()) {
@@ -1396,8 +1396,9 @@ describe("the session header's location and connection chips", () => {
         expect(card.querySelector('[aria-current="step"]')?.textContent).toContain(label);
         const completed = card.querySelectorAll<HTMLElement>('[data-state="done"]');
         expect(completed).toHaveLength(index + 1);
-        expect(within(completed[index]).queryByText(duration, { exact: true })).toBeNull();
+        expect(within(completed[index]).getByText(duration, { exact: true })).toBeTruthy();
       }
+      expect(within(card).getByTestId("cloud-start-total-timer").textContent).toMatch(/^\d{2,}:\d{2}:\d{2}$/);
       await act(async () => runtime.connect("participate"));
       expect(screen.getByTestId("cloud-start-panel")).toBeTruthy();
       expect(screen.queryByTestId("composer")).toBeNull();
@@ -1428,7 +1429,7 @@ describe("the session header's location and connection chips", () => {
       });
       render(wrap(<CloudHarness />));
       const card = screen.getByTestId("cloud-start-progress");
-      expect(await within(card).findByText("3s", { exact: true })).toBeTruthy();
+      expect(await within(card).findByText("00:00:03", { exact: true })).toBeTruthy();
       expect(card.querySelector('[aria-current="step"]')?.textContent).toContain("Install the workspace runtime");
       const dock = screen.getByTestId("cloud-start-log");
       expect(within(dock).getByText("Workspace credentials ready", { exact: false })).toBeTruthy();

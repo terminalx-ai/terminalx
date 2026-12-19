@@ -31,12 +31,14 @@ const ORDER: readonly SetupStep[] = ["create", "select", "compute", "logins", "r
 const AGENTS = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
+  { id: "antigravity", label: "Antigravity" },
 ];
 
 /** Every agent an organization keeps a login for (PRO-107), in the order its page lists them. */
 const LOGIN_AGENTS: readonly { id: AgentLoginProvider; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
+  { id: "antigravity", label: "Antigravity" },
   { id: "cursor", label: "Cursor" },
 ];
 

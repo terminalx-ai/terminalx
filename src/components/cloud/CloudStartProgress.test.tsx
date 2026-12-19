@@ -96,9 +96,9 @@ describe("CloudStartProgress & cloudStartProgress", () => {
       events: [],
     } as unknown as CloudWorkspaceStartProgress;
 
-    const steps = cloudStartSteps(item, "booting", "Boat", progress);
-    expect(steps[0]).toMatchObject({ label: "Check workspace requirements", state: "done", duration: null });
-    expect(steps[1]).toMatchObject({ label: "Allocate the cloud machine", state: "current" });
+    const steps = cloudStartSteps(item, "booting", "Boat", progress, 7500);
+    expect(steps[0]).toMatchObject({ label: "Check workspace requirements", state: "done", duration: "00:00:00" });
+    expect(steps[1]).toMatchObject({ label: "Allocate the cloud machine", state: "current", duration: "00:00:06" });
   });
 });
 

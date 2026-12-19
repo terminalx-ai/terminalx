@@ -38,6 +38,7 @@ const AGENTS: { id: AgentLoginProvider; name: string; local: string | null; sign
   { id: "claude", name: "Claude Code", local: "Claude Code", signIn: "Claude", launch: "claude" },
   // Codex: its own device-code login, run here in a throwaway home; lending this Mac's sign-in is the second choice.
   { id: "codex", name: "Codex", local: "Codex", signIn: "ChatGPT", launch: "codex" },
+  { id: "antigravity", name: "Antigravity", local: null, launch: "antigravity" },
   // `launch` is the agent as a workspace starts it, which is how the create check names it.
   { id: "cursor", name: "Cursor", local: null, launch: "cursor-agent" },
 ];

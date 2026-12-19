@@ -1,8 +1,12 @@
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { leaseLive, type Participant, type TabLease } from "@terminalx/portable/workspaceCollab";
 import type { CloudRole } from "./api";
+import { deleteState, operationActive } from "./launch";
 import type { CloudLinkProblem } from "./link";
 import type { OutboxEntry } from "./outbox";
+
+/** Reconnect attempts that stay quietly as "Connecting…" before surfacing a warning banner. */
+export const CLOUD_CONNECT_SILENT_RETRIES = 2;
 
 /** What the phone says about cloud workspaces: states, roles and refusals in words. */
 
@@ -13,7 +17,7 @@ export function stateLabel(state: string): string {
   if (state === "suspending") return "Stopping";
   if (state === "archived") return "Archived";
   if (state === "attention-required") return "Needs attention";
-  if (state === "deleting") return "Being deleted";
+  if (state === "deleting") return "Deleting…";
   // A state this app does not know is not shown as its raw name.
   return "Unavailable";
 }
@@ -68,14 +72,21 @@ export function attentionDetail(code: string | null | undefined): string {
  * it is doing in words, and its mark (working bars, a dot that needs you,
  * else the state's colour).
  */
-export function listStatus(workspace: { state: string; runtimeActivity?: { activeTurns?: number; pendingApprovals?: number } | null }): { words: string; mark: "needs" | "working" | "attention" | "running" | "changing" | "idle" } {
+export function listStatus(
+  workspace: { state: string; runtimeActivity?: { activeTurns?: number; pendingApprovals?: number } | null },
+  latestOperation?: { action?: string | null; state: string } | null,
+): { words: string; mark: "needs" | "working" | "attention" | "running" | "changing" | "idle" } {
+  if (deleteState(workspace, latestOperation) === "deleting") return { words: "Deleting…", mark: "changing" };
+  if (latestOperation?.action === "suspend" && operationActive(latestOperation) && workspace.state !== "suspended") return { words: "Stopping", mark: "changing" };
+  if (latestOperation?.action === "resume" && operationActive(latestOperation) && workspace.state !== "ready") return { words: "Starting", mark: "changing" };
+  if (latestOperation?.action === "archive" && operationActive(latestOperation) && workspace.state !== "archived") return { words: "Archiving…", mark: "changing" };
   const waiting = workspace.runtimeActivity?.pendingApprovals ?? 0;
   const running = workspace.state === "ready";
   if (workspace.state === "attention-required") return { words: "Needs attention", mark: "attention" };
   if (running && waiting > 0) return { words: waiting === 1 ? "Needs your answer" : `${waiting} waiting for an answer`, mark: "needs" };
   if (running && (workspace.runtimeActivity?.activeTurns ?? 0) > 0) return { words: "Working", mark: "working" };
   const words = stateLabel(workspace.state);
-  return { words, mark: running ? "running" : words === "Starting" || words === "Stopping" ? "changing" : "idle" };
+  return { words, mark: running ? "running" : words === "Starting" || words === "Stopping" || words === "Deleting…" ? "changing" : "idle" };
 }
 
 const CODES: Record<string, string> = {
@@ -139,7 +150,17 @@ export function codeText(code: string | null | undefined): string | null {
  * never given) or before the runtime knows (#475), nothing of it is shown, and
  * the banner says so instead of "Live".
  */
-export function connectionLine(connection: WorkspaceConnectionState, listedState: string | null, problem: CloudLinkProblem, starting = false, access: { role: CloudRole | null; checking: boolean } = { role: null, checking: false }): { tone: "live" | "idle" | "warn"; text: string; short: string } {
+export function connectionLine(
+  connection: WorkspaceConnectionState,
+  listedState: string | null,
+  problem: CloudLinkProblem,
+  starting = false,
+  access: { role: CloudRole | null; checking: boolean } = { role: null, checking: false },
+  latestOperation?: { action?: string | null; state: string } | null,
+): { tone: "live" | "idle" | "warn"; text: string; short: string } {
+  if (listedState === "deleting" || (latestOperation?.action === "delete" && operationActive(latestOperation))) {
+    return { tone: "idle", text: "Deleting…", short: "Deleting…" };
+  }
   if (listedState === "attention-required") return { tone: "warn", text: "This workspace needs attention.", short: "Needs attention" };
   if (connection.state === "connected") {
     if (access.checking) return { tone: "idle", text: "Checking your access…", short: "Checking access…" };
@@ -155,6 +176,7 @@ export function connectionLine(connection: WorkspaceConnectionState, listedState
   if (listedState === null) return { tone: "warn", text: "This workspace is no longer available to you.", short: "Unavailable" };
   if (connection.state === "waitingForRuntime") return { tone: "idle", text: "Starting…", short: "Starting…" };
   if (connection.state === "reconnecting") {
+    if (connection.attempt <= CLOUD_CONNECT_SILENT_RETRIES) return { tone: "idle", text: "Connecting…", short: "Connecting…" };
     const offline = problem?.kind === "api" && problem.unreachable;
     return { tone: "warn", text: offline ? "Offline. Reconnecting…" : "Reconnecting…", short: offline ? "Offline" : "Reconnecting…" };
   }

@@ -198,6 +198,8 @@ const CLAUDE_AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
 const CLAUDE_OAUTH_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const CODEX_API_KEY_ENV: &str = "CODEX_API_KEY";
 const CURSOR_API_KEY_ENV: &str = "CURSOR_API_KEY";
+const ANTIGRAVITY_API_KEY_ENV: &str = "GEMINI_API_KEY";
+const GOOGLE_API_KEY_ENV: &str = "GOOGLE_API_KEY";
 const CLAUDE_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 const CLAUDE_GATEWAY_DISCOVERY_ENV: &str = "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY";
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
@@ -221,6 +223,7 @@ pub enum Provider {
     Claude,
     Codex,
     Cursor,
+    Antigravity,
 }
 
 impl Provider {
@@ -229,6 +232,7 @@ impl Provider {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Cursor => "cursor",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -237,6 +241,7 @@ impl Provider {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "cursor" => Some(Self::Cursor),
+            "antigravity" => Some(Self::Antigravity),
             _ => None,
         }
     }
@@ -247,6 +252,7 @@ impl Provider {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
             Self::Cursor => "Cursor",
+            Self::Antigravity => "Antigravity",
         }
     }
 
@@ -257,6 +263,7 @@ impl Provider {
             Self::Claude => &[CLAUDE_API_KEY_ENV, CLAUDE_AUTH_TOKEN_ENV, CLAUDE_OAUTH_ENV, "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"],
             Self::Codex => &[CODEX_API_KEY_ENV, "OPENAI_API_KEY"],
             Self::Cursor => &[CURSOR_API_KEY_ENV],
+            Self::Antigravity => &[ANTIGRAVITY_API_KEY_ENV, GOOGLE_API_KEY_ENV],
         }
     }
 }
@@ -766,6 +773,7 @@ enum Material {
     CodexApiKey(Zeroizing<String>),
     CodexChatgpt { access_token: Zeroizing<String>, id_token: Zeroizing<String>, account_id: Option<String>, expires_at: Option<u64> },
     CursorApiKey(Zeroizing<String>),
+    AntigravityApiKey(Zeroizing<String>),
     /// Claude Code through the organization's Amazon Bedrock (PRO-200).
     ClaudeBedrock(Bedrock),
     Route(Route),
@@ -875,7 +883,7 @@ impl Route {
 impl Material {
     fn mode(&self) -> &'static str {
         match self {
-            Self::ClaudeApiKey(_) | Self::CodexApiKey(_) | Self::CursorApiKey(_) => "api-key",
+            Self::ClaudeApiKey(_) | Self::CodexApiKey(_) | Self::CursorApiKey(_) | Self::AntigravityApiKey(_) => "api-key",
             Self::ClaudeOauth { .. } => "oauth-access-token",
             Self::ClaudeBedrock(_) => "bedrock",
             Self::CodexChatgpt { .. } => "chatgpt-tokens",
@@ -997,6 +1005,7 @@ fn parse_plaintext(bytes: &[u8]) -> Result<Option<(Material, u64, String)>> {
             expires_at: plain.expires_at,
         },
         (Some(Provider::Cursor), "api-key") => Material::CursorApiKey(take(&mut plain.api_key, "apiKey")?),
+        (Some(Provider::Antigravity), "api-key") => Material::AntigravityApiKey(take(&mut plain.api_key, "apiKey")?),
         (Some(Provider::Claude), "bedrock") => {
             if plain.region.as_deref().is_some_and(china_region) {
                 bail!("Amazon Bedrock in the AWS China regions is not supported: choose a region outside China in Settings → Organizations → Agent logins");
@@ -1676,7 +1685,7 @@ impl GrantStore {
         };
         match provider {
             Some(provider) => refused(&provider),
-            None => [Provider::Claude, Provider::Codex, Provider::Cursor].iter().any(refused),
+            None => [Provider::Claude, Provider::Codex, Provider::Cursor, Provider::Antigravity].iter().any(refused),
         }
     }
 
@@ -1802,7 +1811,7 @@ impl GrantStore {
     /// configuration aside. A sync that changes it is worth telling the
     /// tabs about.
     fn sign_in_answers(&self, now: Instant) -> Vec<Option<SignInRequired>> {
-        [Provider::Claude, Provider::Codex, Provider::Cursor].into_iter().map(|provider| self.sign_in_required(provider, &[], now)).collect()
+        [Provider::Claude, Provider::Codex, Provider::Cursor, Provider::Antigravity].into_iter().map(|provider| self.sign_in_required(provider, &[], now)).collect()
     }
 
     /// Whether the session under `launch` started with a cloud credential.
@@ -2059,6 +2068,7 @@ fn route_env(provider: Provider, route: &Route) -> Vec<(String, Option<String>)>
         Provider::Claude => [CLAUDE_API_KEY_ENV, CLAUDE_AUTH_TOKEN_ENV, CLAUDE_OAUTH_ENV].into_iter().chain(CLAUDE_PROVIDER_SWITCHES).map(unset).collect(),
         Provider::Codex => [CODEX_API_KEY_ENV, OPENAI_API_KEY_ENV, CODEX_ROUTE_KEY_ENV].into_iter().map(unset).collect(),
         Provider::Cursor => vec![unset(CURSOR_API_KEY_ENV)],
+        Provider::Antigravity => vec![unset(ANTIGRAVITY_API_KEY_ENV), unset(GOOGLE_API_KEY_ENV)],
     };
     let mut put = |name: &str, value: &str| {
         env.retain(|(set_name, _)| set_name != name);
@@ -2106,6 +2116,7 @@ fn env_for(provider: Provider, grant: &ActiveGrant) -> Vec<(String, Option<Strin
         Material::CodexApiKey(_) | Material::CodexChatgpt { .. } if grant.codex_file.is_some() => vec![unset(CODEX_API_KEY_ENV)],
         Material::CodexChatgpt { .. } => Vec::new(),
         Material::CursorApiKey(key) => vec![set(CURSOR_API_KEY_ENV, key)],
+        Material::AntigravityApiKey(key) => vec![set(ANTIGRAVITY_API_KEY_ENV, key), unset(GOOGLE_API_KEY_ENV)],
         Material::CodexApiKey(_) => Vec::new(),
         Material::ClaudeBedrock(bedrock) => bedrock_env(bedrock),
         Material::Route(route) => route_env(provider, route),
@@ -2831,6 +2842,7 @@ fn signed_in_by_hand(provider: Provider, home: Option<&Path>) -> Option<bool> {
         Provider::Claude => Some(home.is_some_and(|home| home.join(".claude").join(".credentials.json").is_file())),
         Provider::Codex => Some(false),
         Provider::Cursor => None,
+        Provider::Antigravity => None,
     }
 }
 
@@ -2929,6 +2941,7 @@ fn provider_of_harness(harness: &str) -> Option<Provider> {
         "claude" => Some(Provider::Claude),
         "codex" => Some(Provider::Codex),
         "cursor" | "cursor-agent" => Some(Provider::Cursor),
+        "antigravity" | "agy" => Some(Provider::Antigravity),
         _ => None,
     }
 }

@@ -1,7 +1,7 @@
 import { Alert } from "react-native";
 import { CloudApiError, type CloudProvider, type CloudWorkspaceItem } from "@mobile/cloud/api";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
-import { launchRefusal, mayManage, stopQuestion, stopState } from "@mobile/cloud/launch";
+import { deleteState, launchRefusal, mayManage, stopQuestion, stopState } from "@mobile/cloud/launch";
 import { resumeFailure } from "@mobile/cloud/resume";
 import type { RowAction } from "./row-actions";
 
@@ -31,12 +31,13 @@ export function workspaceActions({ catalog, item, openDelete, openSettings, star
   const { workspace } = item;
   const { orgId, id } = workspace;
   const stopping = stopState(workspace, item.latestOperation);
+  const deleting = deleteState(workspace, item.latestOperation) === "deleting";
   const actions: RowAction[] = [];
-  if (start?.newConversation) actions.push({ name: "new-conversation", label: "New conversation", run: start.newConversation });
-  if (start?.addTab) actions.push({ name: "add-tab", label: "Add agent tab", run: start.addTab });
+  if (start?.newConversation && !deleting) actions.push({ name: "new-conversation", label: "New conversation", run: start.newConversation });
+  if (start?.addTab && !deleting) actions.push({ name: "add-tab", label: "Add agent tab", run: start.addTab });
 
   const canSettings = catalog.api?.updatesWorkspaceSettings?.() === true || catalog.api?.listsWorkspaceSnapshots?.() === true;
-  if (openSettings && canSettings && workspace.state !== "deleting") {
+  if (openSettings && canSettings && !deleting) {
     actions.push({ name: "settings", label: "Workspace settings", run: openSettings });
   }
 
@@ -59,13 +60,15 @@ export function workspaceActions({ catalog, item, openDelete, openSettings, star
     { text: "Start", onPress: () => void catalog.start(orgId, id).catch((error: unknown) => Alert.alert("The workspace did not start", resumeFailure(error).text, [{ text: "OK" }])) },
   ]);
 
-  if (stopping === "failed") actions.push({ name: "stop", label: "Retry stop", run: stop });
-  else if (workspace.state === "ready" && !stopping) actions.push({ name: "stop", label: "Stop workspace", run: () => void askStop() });
-  else if (workspace.state === "suspended") actions.push({ name: "start", label: "Start workspace", run: askStart });
+  if (!deleting) {
+    if (stopping === "failed") actions.push({ name: "stop", label: "Retry stop", run: stop });
+    else if (workspace.state === "ready" && !stopping) actions.push({ name: "stop", label: "Stop workspace", run: () => void askStop() });
+    else if (workspace.state === "suspended") actions.push({ name: "start", label: "Start workspace", run: askStart });
+  }
 
   // PRO-632: Archive / Unarchive lifecycle action gated on server capability flag.
   const canArchive = catalog.api?.archivesWorkspaces?.() === true;
-  if (canArchive && workspace.state !== "deleting") {
+  if (canArchive && !deleting) {
     if (workspace.state === "archived") {
       const unarchive = () =>
         void catalog.api
@@ -95,6 +98,6 @@ export function workspaceActions({ catalog, item, openDelete, openSettings, star
     }
   }
 
-  if (workspace.state !== "deleting") actions.push({ name: "delete", label: "Delete workspace…", destructive: true, run: openDelete });
+  if (!deleting) actions.push({ name: "delete", label: "Delete workspace…", destructive: true, run: openDelete });
   return actions;
 }

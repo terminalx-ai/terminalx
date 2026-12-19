@@ -98,14 +98,14 @@ describe("the start sheet (25.10)", () => {
     expect(started).toHaveBeenCalledWith({ tabId: "t3", promptNotSent: false, text: "" });
   });
 
-  it("lists agents not signed in or not installed, dimmed and not pickable, and the four modes without bypass and with the owner's line", async () => {
+  it("lists installed agents not signed in as dimmed, omits uninstalled agents, and shows the four modes without bypass", async () => {
     const w = workspace();
     await page.show(<Held kind="conversation" session={w.session} snapshot={snap()} onStarted={vi.fn()} onClose={vi.fn()} />);
     await page.press(page.byId("pick-agent"));
     expect(page.byText(START_WORDS.agentsSubtitle)).not.toBeNull();
     expect(page.byId("choice-gemini")!.getAttribute("aria-disabled")).toBe("true");
     expect(page.styleOf(page.byId("choice-gemini")).opacity).toBe(0.5);
-    expect(page.byId("choice-opencode")!.getAttribute("aria-label")).toBe("OpenCode, Not installed in this workspace");
+    expect(page.byId("choice-opencode")).toBeNull();
     await page.press(page.byId("choice-sheet-backdrop"));
     await page.press(page.byId("pick-permission-mode"));
     expect(["plan", "manual", "auto", "acceptEdits"].map((id) => !!page.byId(`choice-${id}`))).toEqual([true, true, true, true]);
