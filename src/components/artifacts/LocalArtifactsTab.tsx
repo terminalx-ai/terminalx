@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileCode2, FileText, Image as ImageIcon, Search, Upload, X } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { ExcalidrawPreview } from "@/components/preview/ExcalidrawPreview";
 import { cn } from "@/lib/cn";
 import { openArtifactTab } from "@/lib/editors";
 import {
@@ -78,6 +79,17 @@ function ArtifactThumbnail({
       <div className="flex h-28 w-full flex-col items-center justify-center gap-1 border-b border-hairline bg-well text-muted-foreground">
         <FileText className="size-6 text-destructive/80" />
         <span className="font-mono text-2xs uppercase">PDF</span>
+      </div>
+    );
+  }
+
+  if (artifact.kind === "excalidraw" && content?.text != null) {
+    return (
+      <div
+        className="h-28 w-full overflow-hidden border-b border-hairline bg-well"
+        data-testid={`artifact-preview-excalidraw-${artifact.slug}`}
+      >
+        <ExcalidrawPreview content={content.text} title={artifact.title} thumbnail />
       </div>
     );
   }

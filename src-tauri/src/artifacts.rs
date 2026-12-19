@@ -41,6 +41,7 @@ pub enum ArtifactKind {
     Pdf,
     Markdown,
     Text,
+    Excalidraw,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -157,6 +158,11 @@ pub fn classify_filename(name: &str) -> Option<(ArtifactKind, &'static str, &'st
         "pdf" => Some((ArtifactKind::Pdf, "application/pdf", "pdf")),
         "md" | "markdown" => Some((ArtifactKind::Markdown, "text/markdown", "md")),
         "txt" | "text" => Some((ArtifactKind::Text, "text/plain", "txt")),
+        "excalidraw" => Some((
+            ArtifactKind::Excalidraw,
+            "application/vnd.excalidraw+json",
+            "excalidraw",
+        )),
         _ => None,
     }
 }
@@ -207,7 +213,7 @@ pub fn publish_bytes_in(
         .filter(|n| !n.is_empty())
         .ok_or_else(|| anyhow!("Artifact filename is required."))?;
     let (kind, content_type, ext) = classify_filename(clean_name).ok_or_else(|| {
-        anyhow!("Unsupported artifact type. Publish HTML, images (PNG/JPG/GIF/WebP/SVG), PDF, Markdown, or text.")
+        anyhow!("Unsupported artifact type. Publish HTML, images (PNG/JPG/GIF/WebP/SVG), PDF, Markdown, Excalidraw, or text.")
     })?;
 
     let derived_title = title
@@ -382,7 +388,7 @@ pub fn read_content_in(
     let bytes = fs::read(&ver.path).with_context(|| format!("read artifact {}", ver.path))?;
     let is_text = matches!(
         artifact.kind,
-        ArtifactKind::Html | ArtifactKind::Markdown | ArtifactKind::Text
+        ArtifactKind::Html | ArtifactKind::Markdown | ArtifactKind::Text | ArtifactKind::Excalidraw
     ) || ver.content_type == "image/svg+xml";
     let (text, data_base64) = if is_text {
         (Some(String::from_utf8_lossy(&bytes).into_owned()), None)
@@ -952,5 +958,53 @@ mod tests {
 
         crate::session_ops::remove_session_entries(std::slice::from_ref(&session)).unwrap();
         assert!(!art_dir.exists(), "artifacts directory must be cleaned up when session is removed");
+    }
+
+    #[test]
+    fn classifies_publishes_and_reads_excalidraw_artifacts_as_text() {
+        assert_eq!(
+            classify_filename("architecture.excalidraw"),
+            Some((
+                ArtifactKind::Excalidraw,
+                "application/vnd.excalidraw+json",
+                "excalidraw",
+            ))
+        );
+        assert_eq!(
+            classify_filename("FLOW.EXCALIDRAW"),
+            Some((
+                ArtifactKind::Excalidraw,
+                "application/vnd.excalidraw+json",
+                "excalidraw",
+            ))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let payload = br#"{"type":"excalidraw","version":2,"elements":[]}"#;
+        let rec = publish_bytes_in(
+            home,
+            "sess-excalidraw",
+            "diagram.excalidraw",
+            payload,
+            Some("System Diagram"),
+            None,
+            Some("tab-1"),
+            Some("Claude Code"),
+            Some("docs/diagram.excalidraw"),
+        )
+        .unwrap();
+        assert_eq!(rec.kind, ArtifactKind::Excalidraw);
+        assert_eq!(rec.content_type, "application/vnd.excalidraw+json");
+        assert_eq!(rec.versions[0].filename, "system-diagram.v1.excalidraw");
+
+        let content = read_content_in(home, "sess-excalidraw", &rec.slug, None).unwrap();
+        assert_eq!(content.kind, ArtifactKind::Excalidraw);
+        assert_eq!(content.content_type, "application/vnd.excalidraw+json");
+        assert!(content.data_base64.is_none());
+        assert_eq!(
+            content.text.as_deref(),
+            Some(r#"{"type":"excalidraw","version":2,"elements":[]}"#)
+        );
     }
 }

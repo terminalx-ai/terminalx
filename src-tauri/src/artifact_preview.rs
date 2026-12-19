@@ -355,6 +355,7 @@ pub fn allowed_mime_type(relative_path: &str) -> Option<&'static str> {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
         "json" => Some("application/json; charset=utf-8"),
+        "excalidraw" => Some("application/vnd.excalidraw+json; charset=utf-8"),
         _ => None,
     }
 }
@@ -722,6 +723,11 @@ mod tests {
         fs::write(dir.path().join("photo.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         fs::write(dir.path().join("pic.jpeg"), b"\xFF\xD8\xFF").unwrap();
         fs::write(dir.path().join("data.json"), r#"{"ok":true}"#).unwrap();
+        fs::write(
+            dir.path().join("diagram.excalidraw"),
+            r#"{"type":"excalidraw","version":2,"elements":[]}"#,
+        )
+        .unwrap();
 
         let registry = ArtifactPreviewRegistry::new();
         let reg = registry
@@ -754,6 +760,10 @@ mod tests {
             ("photo.png", "image/png"),
             ("pic.jpeg", "image/jpeg"),
             ("data.json", "application/json; charset=utf-8"),
+            (
+                "diagram.excalidraw",
+                "application/vnd.excalidraw+json; charset=utf-8",
+            ),
         ];
         for (file, expected_mime) in cases {
             let r = registry.handle_uri(&format!("artifact://demo-preview/{file}"));

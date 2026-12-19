@@ -345,13 +345,16 @@ impl EnvironmentProviderDriver for SshEnvironmentDriver {
     }
 }
 
-/// Build a registry pre-populated with the built-in SSH environment driver.
+/// Build a registry pre-populated with the built-in SSH and `exe.dev` environment drivers.
 pub fn default_driver_registry() -> EnvironmentDriverRegistry {
     let mut registry = EnvironmentDriverRegistry::new();
     registry.register(Arc::new(SshEnvironmentDriver::new(
         "ssh-default",
         super::deploy::DEFAULT_REMOTE_SERVE_PORT,
     )));
+    registry.register(Arc::new(
+        super::exe_dev_driver::ExeDevEnvironmentDriver::default(),
+    ));
     registry
 }
 
@@ -362,8 +365,9 @@ mod tests {
     #[tokio::test]
     async fn ssh_driver_lifecycle_and_registry_dispatch() {
         let registry = default_driver_registry();
-        assert_eq!(registry.list_ids(), vec!["ssh-default"]);
+        assert_eq!(registry.list_ids(), vec!["exe-dev", "ssh-default"]);
         assert_eq!(registry.by_kind(EnvironmentProviderKind::Ssh).len(), 1);
+        assert_eq!(registry.by_kind(EnvironmentProviderKind::CloudVm).len(), 1);
         assert!(registry.by_kind(EnvironmentProviderKind::Docker).is_empty());
 
         let driver = registry.get("ssh-default").unwrap();

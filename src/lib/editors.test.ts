@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { confirmInApp as ask } from "@/lib/confirm";
 import { getTerminalState, selectSessionTab } from "@/lib/terminal";
-import { conflictTabName, openConflict, setConflictCount, pruneReviewTabs, closeAllEditors, closeEditor, editorLinkContext, fileKind, flushReviewTabsPersistence, getEditors, openDiff, openPr, openReviewStack, setDiffMode, serializeReviewTabs, restoreReviewTabs, openAttachment, openFile, openPanelFile, openPanelImage, setEditorDirty, setPaneCollapsed, setViewMode, toggleViewMode, isFileTab, isPanelEditor, isTabEditor } from "./editors";
+import { conflictTabName, openConflict, setConflictCount, pruneReviewTabs, closeAllEditors, closeEditor, editorLinkContext, fileKind, flushReviewTabsPersistence, getEditors, isExcalidraw, openDiff, openPr, openReviewStack, setDiffMode, serializeReviewTabs, restoreReviewTabs, openAttachment, openFile, openPanelFile, openPanelImage, setEditorDirty, setPaneCollapsed, setViewMode, toggleViewMode, isFileTab, isPanelEditor, isTabEditor } from "./editors";
 // Unsaved changes are asked about in the app's own dialog (PRO-400), not a system alert.
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn() }));
 
@@ -56,6 +56,28 @@ describe("file opening boundary", () => {
     await closeEditor(svg);
     expect(getEditors().editors.find((e) => e.id === svg)?.dirty).toBe(true);
     expect(ask).toHaveBeenCalledOnce();
+  });
+
+  it("opens .excalidraw files in preview mode by default and toggles between preview and source", () => {
+    expect(isExcalidraw("diagrams/arch.excalidraw")).toBe(true);
+    expect(isExcalidraw("diagrams/ARCH.EXCALIDRAW")).toBe(true);
+    expect(isExcalidraw("diagrams/arch.json")).toBe(false);
+
+    const id = openFile("session", "/workspace", "diagrams/arch.excalidraw");
+    expect(getEditors().editors.find((e) => e.id === id)).toMatchObject({
+      kind: "text",
+      rel: "diagrams/arch.excalidraw",
+      viewMode: "preview",
+    });
+
+    toggleViewMode(id);
+    expect(getEditors().editors.find((e) => e.id === id)?.viewMode).toBe("source");
+    toggleViewMode(id);
+    expect(getEditors().editors.find((e) => e.id === id)?.viewMode).toBe("preview");
+
+    // Opening with a jump forces source mode
+    openFile("session", "/workspace", "diagrams/arch.excalidraw", { line: 4 });
+    expect(getEditors().editors.find((e) => e.id === id)?.viewMode).toBe("source");
   });
 
   it("stores the originating workspace separately from an outside file root", () => {

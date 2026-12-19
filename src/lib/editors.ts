@@ -328,6 +328,14 @@ export function isMarkdown(rel: string): boolean {
   return ext === "md" || ext === "mdx" || ext === "markdown";
 }
 
+export function isExcalidraw(rel: string): boolean {
+  return extOf(rel) === "excalidraw";
+}
+
+function hasPreviewMode(rel: string): boolean {
+  return isMarkdown(rel) || isExcalidraw(rel);
+}
+
 let nonce = 0;
 /**
  * Open (or focus) a file in the Right Sidebar (`RightPanel`) so files never
@@ -368,7 +376,7 @@ export function openPanelFile(sessionId: string, root: string, rel: string, at?:
     dirty: false,
     kind,
     placement: "panel",
-    viewMode: jump ? "source" : isMarkdown(rel) ? "preview" : "source",
+    viewMode: jump ? "source" : hasPreviewMode(rel) ? "preview" : "source",
     jump,
   };
   set({ editors: [...state.editors, entry] });
@@ -403,7 +411,7 @@ export function openSplitFile(sessionId: string, root: string, rel: string, at?:
     name: fileName(rel),
     dirty: false,
     kind,
-    viewMode: jump ? "source" : isMarkdown(rel) ? "preview" : "source",
+    viewMode: jump ? "source" : hasPreviewMode(rel) ? "preview" : "source",
     jump,
   };
   set({
@@ -504,7 +512,7 @@ export function openAttachment(sessionId: string, file: { path: string; name: st
     dirty: false,
     kind: "attachment",
     media: fileKind(rel),
-    viewMode: isMarkdown(rel) ? "preview" : "source",
+    viewMode: hasPreviewMode(rel) ? "preview" : "source",
     attachment: { path: file.path, ...(sentAt ? { sentAt } : {}) },
   };
   return openReview(entry);
@@ -754,10 +762,10 @@ export function setViewMode(id: string, viewMode: ViewMode) {
   set({ editors: state.editors.map((x) => (x.id === id && (x.kind === "text" || (x.kind === "attachment" && x.media === "text")) ? { ...x, viewMode } : x)) });
 }
 
-/** Flip preview and source for a markdown editor; other files stay as source. */
+/** Flip preview and source for a markdown or excalidraw editor; other files stay as source. */
 export function toggleViewMode(id: string) {
   const e = state.editors.find((x) => x.id === id);
-  if (!e || (e.kind !== "text" && !(e.kind === "attachment" && e.media === "text")) || !isMarkdown(e.rel)) return;
+  if (!e || (e.kind !== "text" && !(e.kind === "attachment" && e.media === "text")) || !hasPreviewMode(e.rel)) return;
   setViewMode(id, e.viewMode === "preview" ? "source" : "preview");
 }
 
