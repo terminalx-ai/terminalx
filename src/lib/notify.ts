@@ -32,7 +32,7 @@ import {
 } from "@/lib/attentionPolicy";
 import { playCoalescedTone, type CoalescedChimeOptions } from "@/lib/notificationAudio";
 import { flashNotificationTarget } from "@/lib/paneFlash";
-import { selectSessionTab, setActiveTerminal } from "@/lib/terminal";
+import { getTerminalState, selectSessionTab, setActiveTerminal, setSelectedAgent } from "@/lib/terminal";
 
 /**
  * Attention, graded by where the reader is. An agent asking for a decision or
@@ -548,6 +548,58 @@ export function noteAccountSwitch(notice: AccountSwitchNotice) {
   expireNotice(id);
 }
 
+/** What the runtime emits when automatic cross-agent failover moves a session to another agent. */
+export interface AgentFailoverNotice {
+  sessionId: string;
+  fromTabId: string;
+  toTabId?: string | null;
+  fromHarness: string;
+  toHarness?: string | null;
+  toModel?: string | null;
+  outcome: "switched" | "noneAvailable" | "failed";
+  text: string;
+  notify: boolean;
+}
+
+/**
+ * Seamlessly move an open session's active tab to the newly created failover tab
+ * when the reader was viewing the exhausted tab, and notify when out of view.
+ */
+export function noteAgentFailover(notice: AgentFailoverNotice) {
+  if (notice.outcome === "switched" && notice.toTabId) {
+    const current = getTerminalState().selected[notice.sessionId];
+    if (!current || (current.kind === "agent" && current.id === notice.fromTabId)) {
+      setSelectedAgent(notice.sessionId, notice.toTabId);
+    }
+  }
+  if (!notice.notify || (notice.outcome !== "switched" && notice.outcome !== "noneAvailable")) return;
+  const session = getSessions().sessions.find((candidate) => candidate.id === notice.sessionId);
+  if (!session || session.parent) return;
+  const targetTabId = notice.toTabId ?? notice.fromTabId;
+  if (isTabMuted(session, targetTabId, getSessions().chatsPath)) return;
+  const onScreen = looking() && getSessions().selectedSessionId === session.id;
+  if (onScreen) return;
+  const title = notice.outcome === "switched"
+    ? `${session.title?.trim() || "A session"} switched agents`
+    : `${session.title?.trim() || "A session"} hit its usage limit`;
+  const body = notice.text;
+  if (!looking()) {
+    if (!sendsBanner()) return;
+    raised = { sessionId: session.id, tabId: targetTabId };
+    void dispatchDesktopBanner({
+      title,
+      body,
+      target: { sessionId: session.id, tabId: targetTabId },
+    });
+    return;
+  }
+  const kind: NoticeKind = notice.outcome === "switched" ? "done" : "waiting";
+  const id = `agent-failover:${session.id}:${targetTabId}:${Date.now()}`;
+  notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === targetTabId)), { id, sessionId: session.id, tabId: targetTabId, kind, title, body, at: Date.now() }];
+  emit();
+  expireNotice(id);
+}
+
 /**
  * A bot's duty reported something to its owner (PRO-471). The app sends this only when the owner is to be told:
  * not for "nothing new", not in quiet hours unless urgent, and not when the report went to the bot's lead. A failed run
@@ -818,6 +870,7 @@ export function startNotifications() {
   // Each window hears each switch and decides for itself, as for a status change.
   void bootDesktopNotifications().catch(() => {});
   void Promise.resolve().then(() => listen<AccountSwitchNotice>("account_switch", ({ payload }) => noteAccountSwitch(payload))).catch(() => {});
+  void Promise.resolve().then(() => listen<AgentFailoverNotice>("agent_failover", ({ payload }) => noteAgentFailover(payload))).catch(() => {});
   void Promise.resolve().then(() => listen<DutyReportEvent>("bot_duty_report", ({ payload }) => noteDutyReport(payload))).catch(() => {});
   // Cloud and machine sessions and the badge are the main window's: the floating window shows none of them.
   if (appWindow() !== "main") return;

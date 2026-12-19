@@ -885,6 +885,111 @@ pub struct AgentSettings {
     /// Cursor's does, each run from its own program. Offered while
     /// Settings → Experimental → Custom ACP agents is on.
     pub custom: Vec<CustomAgent>,
+    /// Automatic cross-agent failover when an agent hits its usage limit:
+    /// hands off the session's conversation context to the next available
+    /// agent in the same session and resumes from the last checkpoint.
+    pub failover: AgentFailoverSettings,
+}
+
+/// One target in the automatic cross-agent failover chain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentFailoverTarget {
+    /// Target harness id (`claude`, `codex`, `antigravity`, `opencode`, `gemini`, `acp:...`, ...).
+    pub harness: String,
+    /// Optional model id override; empty uses the agent's default model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// Optional reasoning effort override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// Automatic cross-agent failover settings (`settings.json#agents.failover`).
+/// Off by default; runs inside the runtime so tabs fail over even with the
+/// desktop window closed or unfocused.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentFailoverSettings {
+    /// Switch to the next available agent automatically on quota / usage limit.
+    pub enabled: bool,
+    /// Ordered priority list of fallback agents to fail over onto.
+    pub chain: Vec<AgentFailoverTarget>,
+    /// Context handed off to the next agent: `"full"` (default) or `"focused"`.
+    #[serde(deserialize_with = "failover_context_mode")]
+    pub context_mode: String,
+    /// Notify when a session fails over automatically or runs out of fallback agents.
+    pub notify: bool,
+    /// Maximum automatic agent switches per session within the rolling cooldown window.
+    #[serde(deserialize_with = "failover_max_hops")]
+    pub max_hops: u32,
+}
+
+pub const FAILOVER_CONTEXT_MODES: [&str; 2] = ["full", "focused"];
+pub const DEFAULT_FAILOVER_CONTEXT_MODE: &str = "full";
+pub const MIN_FAILOVER_MAX_HOPS: u32 = 1;
+pub const MAX_FAILOVER_MAX_HOPS: u32 = 10;
+pub const DEFAULT_FAILOVER_MAX_HOPS: u32 = 4;
+
+fn failover_context_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = raw.as_str().map(str::trim).unwrap_or(DEFAULT_FAILOVER_CONTEXT_MODE);
+    Ok(if FAILOVER_CONTEXT_MODES.contains(&value) { value } else { DEFAULT_FAILOVER_CONTEXT_MODE }.to_string())
+}
+
+fn failover_max_hops<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u32, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok());
+    Ok(raw
+        .filter(|v| (MIN_FAILOVER_MAX_HOPS..=MAX_FAILOVER_MAX_HOPS).contains(v))
+        .unwrap_or(DEFAULT_FAILOVER_MAX_HOPS))
+}
+
+impl Default for AgentFailoverSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            chain: Vec::new(),
+            context_mode: DEFAULT_FAILOVER_CONTEXT_MODE.to_string(),
+            notify: true,
+            max_hops: DEFAULT_FAILOVER_MAX_HOPS,
+        }
+    }
+}
+
+impl AgentFailoverSettings {
+    /// Normalize and validate failover settings submitted by Settings UI or RPC.
+    pub fn normalized(mut self) -> anyhow::Result<Self> {
+        let mode = self.context_mode.trim().to_ascii_lowercase();
+        anyhow::ensure!(
+            FAILOVER_CONTEXT_MODES.contains(&mode.as_str()),
+            "Context mode must be \"full\" or \"focused\"."
+        );
+        self.context_mode = mode;
+        anyhow::ensure!(
+            (MIN_FAILOVER_MAX_HOPS..=MAX_FAILOVER_MAX_HOPS).contains(&self.max_hops),
+            "Maximum switches per session must be between {MIN_FAILOVER_MAX_HOPS} and {MAX_FAILOVER_MAX_HOPS}."
+        );
+        let mut seen = std::collections::HashSet::new();
+        let mut cleaned = Vec::with_capacity(self.chain.len());
+        for mut target in self.chain {
+            target.harness = target.harness.trim().to_string();
+            target.model = target.model.trim().to_string();
+            target.effort = target.effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+            if target.harness.is_empty() {
+                continue;
+            }
+            // Deduplicate by (harness, model) so a user can optionally list
+            // distinct models or simply distinct harnesses cleanly.
+            let key = (target.harness.to_ascii_lowercase(), target.model.to_ascii_lowercase());
+            if seen.insert(key) {
+                cleaned.push(target);
+            }
+        }
+        self.chain = cleaned;
+        Ok(self)
+    }
 }
 
 /// An agent the person added: the program that speaks ACP and what it is
@@ -955,6 +1060,7 @@ impl Default for AgentSettings {
             codex_personality: DEFAULT_CODEX_PERSONALITY.to_string(),
             executables: Default::default(),
             custom: Vec::new(),
+            failover: AgentFailoverSettings::default(),
         }
     }
 }

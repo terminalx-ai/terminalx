@@ -108,6 +108,12 @@ struct TabFacts {
 }
 
 impl SessionManager {
+    /// Whether same-agent automatic account switching is active for `harness` in
+    /// `project`, so cross-agent failover should let it try another account first.
+    pub(super) fn same_agent_account_switch_can_handle(&self, harness: &str, project: Option<&str>) -> bool {
+        Switching::of(harness).is_some_and(|switching| switching.setting.switches_in(project))
+    }
+
     /// The memory automatic switching keeps between decisions.
     fn switch_memory(&self) -> MutexGuard<'_, auto_switch::Memory> {
         self.account_switch.lock().unwrap_or_else(|error| error.into_inner())
@@ -503,9 +509,15 @@ impl SessionManager {
             Decision::Switch { to, reason } => self.switch_tab_now(session_id, tab_id, &switching, &facts, &to, &reason, limit_hit, retry, last_switch_at),
             Decision::Stay(Stay::NoneAvailable { full, earliest_reset, lacking_model }) if limit_hit => {
                 self.none_available(session_id, tab_id, &switching, &facts, full, earliest_reset, lacking_model);
+                self.agent_failover_after_accounts_exhausted(session_id, tab_id);
                 Ok(())
             }
-            Decision::Stay(_) => Ok(()),
+            Decision::Stay(_) => {
+                if limit_hit {
+                    self.agent_failover_after_accounts_exhausted(session_id, tab_id);
+                }
+                Ok(())
+            }
         }
     }
 

@@ -9,7 +9,8 @@ import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
+import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -1544,6 +1545,7 @@ function ProjectGroup({
   const [expanded, toggle] = useFold(`project:${canon(group.path)}`, true);
   const open = expanded || filtered;
   const [pipelineOpen, setPipelineOpen] = useState(false);
+  const [sharedMemoryOpen, setSharedMemoryOpen] = useState(false);
   const menu = useRowMenu();
   const prefs = usePrefs();
   const reduced = useReducedMotion();
@@ -1739,6 +1741,9 @@ function ProjectGroup({
               <DropdownMenuItem onSelect={() => requestProjectSettings(group.path, "general")}>
                 <Settings /> Project settings
               </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setSharedMemoryOpen(true)}>
+                <BookOpen /> Shared memory
+              </DropdownMenuItem>
               {group.project.kind !== "folder" && (
                 <DropdownMenuItem onSelect={() => requestProjectSettings(group.path, "scripts")}>
                   <SquareTerminal /> Scripts and actions
@@ -1804,6 +1809,14 @@ function ProjectGroup({
         </DropdownMenuContent>
         {/* Mounted only while open: a row per project would otherwise each hold a dialog. */}
         {pipelineOpen && group.project && <IssuePipelineSettingsDialog project={group.project} open onOpenChange={setPipelineOpen} />}
+        {sharedMemoryOpen && (
+          <ProjectSharedMemoryDialog
+            open={sharedMemoryOpen}
+            onOpenChange={setSharedMemoryOpen}
+            projectPath={group.path}
+            projectName={group.name}
+          />
+        )}
       </DropdownMenu>
       {/* The branches slide open and closed: a grid row that grows from nothing to its content's height, which a height alone cannot animate. */}
       <div

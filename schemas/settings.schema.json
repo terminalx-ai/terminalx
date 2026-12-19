@@ -70,6 +70,55 @@
           "description": "Leave empty to use the one on your PATH. TerminalX checks it with --version.",
           "type": "object"
         },
+        "failover": {
+          "additionalProperties": false,
+          "description": "When an agent reaches its usage limit (and no other account for that agent has room), automatically hand off the conversation to the next available agent in the same session and resume from the last checkpoint.",
+          "properties": {
+            "chain": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "effort": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "harness": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "harness"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "contextMode": {
+              "enum": [
+                "full",
+                "focused"
+              ],
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxHops": {
+              "maximum": 10,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "notify": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "idleStopMinutes": {
           "description": "An agent sitting at its prompt still holds its memory, its MCP servers and its language server. Once it has had nothing to do for this long it is stopped; its conversation stays, and your next message starts it again where it left off. An agent at work, waiting for your answer, or waiting on something it started (a background command, monitor or agent, a wakeup or scheduled job, a process it left running) keeps running, and so does one you started yourself in a terminal. An agent in an archived session, or one whose workspace was removed, is stopped after 10 idle minutes.",
           "enum": [

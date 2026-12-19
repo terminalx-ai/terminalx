@@ -349,6 +349,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "localStorage", location: "raccoon.prefs#followUps" },
   }),
   defineSetting({
+    id: "agents.failover", section: "agents", title: "Automatic agent failover on quota limit",
+    description: "When an agent reaches its usage limit (and no other account for that agent has room), automatically hand off the conversation to the next available agent in the same session and resume from the last checkpoint.",
+    searchTerms: ["agents", "failover", "fallback", "quota", "usage limit", "auto switch", "handoff", "checkpoint"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#agents.failover" },
+  }),
+  defineSetting({
     id: "agents.idleStop", section: "agents", title: "Stop idle agents after",
     description: "An agent sitting at its prompt still holds its memory, its MCP servers and its language server. Once it has had nothing to do for this long it is stopped; its conversation stays, and your next message starts it again where it left off. An agent at work, waiting for your answer, or waiting on something it started (a background command, monitor or agent, a wakeup or scheduled job, a process it left running) keeps running, and so does one you started yourself in a terminal. An agent in an archived session, or one whose workspace was removed, is stopped after 10 idle minutes.",
     searchTerms: ["agents", "stop", "idle", "after"], scope: "user",

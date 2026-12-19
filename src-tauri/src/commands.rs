@@ -8176,6 +8176,96 @@ pub async fn set_agent_idle_stop_minutes(window: tauri::WebviewWindow, minutes: 
     .map_err(err)?
 }
 
+/// Update automatic cross-agent quota failover settings (`settings.json#agents.failover`).
+#[tauri::command]
+pub async fn set_agent_failover(
+    window: tauri::WebviewWindow,
+    failover: crate::store::settings::AgentFailoverSettings,
+) -> CmdResult<crate::store::settings::AgentSettings> {
+    require_main_window(&window)?;
+    let normalized = failover.normalized().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = store::settings::load();
+        settings.agents.failover = normalized;
+        store::settings::save(&settings).map_err(err)?;
+        Ok(settings.agents)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Automatic cross-agent failover switches from the last 30 days, newest first.
+#[tauri::command]
+pub async fn agent_failover_log() -> CmdResult<Vec<crate::session::agent_failover::FailoverLogEntry>> {
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::session::agent_failover::read_log(chrono::Utc::now().timestamp_millis()).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Read project-wide shared memory entries (shared across all agents and sessions).
+#[tauri::command]
+pub async fn project_memory_list(
+    project_path: String,
+    topic: Option<String>,
+    query: Option<String>,
+) -> CmdResult<crate::project_memory::ProjectMemoryView> {
+    tauri::async_runtime::spawn_blocking(move || {
+        match query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(q) => crate::project_memory::search(&project_path, q, topic.as_deref(), None).map_err(err),
+            None => crate::project_memory::list(&project_path, topic.as_deref(), None, false, None).map_err(err),
+        }
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Create or update a project shared memory entry and notify open windows.
+#[tauri::command]
+pub async fn project_memory_upsert(
+    app: AppHandle,
+    project_path: String,
+    mut entry: crate::project_memory::UpsertMemoryInput,
+) -> CmdResult<crate::project_memory::MemoryEntry> {
+    if entry.author_agent.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        entry.author_agent = Some("user".to_string());
+    }
+    let path_for_event = project_path.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        crate::project_memory::upsert(&project_path, entry).map_err(err)
+    })
+    .await
+    .map_err(err)??;
+    let _ = app.emit(
+        crate::project_memory::EVENT_UPDATED,
+        serde_json::json!({ "projectPath": path_for_event }),
+    );
+    Ok(saved)
+}
+
+/// Delete a project shared memory entry by id and notify open windows.
+#[tauri::command]
+pub async fn project_memory_delete(
+    app: AppHandle,
+    project_path: String,
+    id: String,
+) -> CmdResult<bool> {
+    let path_for_event = project_path.clone();
+    let deleted = tauri::async_runtime::spawn_blocking(move || {
+        crate::project_memory::delete(&project_path, &id).map_err(err)
+    })
+    .await
+    .map_err(err)??;
+    if deleted {
+        let _ = app.emit(
+            crate::project_memory::EVENT_UPDATED,
+            serde_json::json!({ "projectPath": path_for_event }),
+        );
+    }
+    Ok(deleted)
+}
+
 /// Settings → Experimental. Read when a tab is made, so a change applies to
 /// the next new session and leaves existing ones as they are.
 #[tauri::command]

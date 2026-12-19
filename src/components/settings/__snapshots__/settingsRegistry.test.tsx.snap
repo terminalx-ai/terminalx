@@ -36,6 +36,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "account.sharing",
   "agents.skills",
   "agents.followUps",
+  "agents.failover",
   "agents.idleStop",
   "agents.archiveIdle",
   "agents.readOnlyCommands",

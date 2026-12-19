@@ -73,6 +73,8 @@ static COLLABORATION_PTY_CAPACITY: Mutex<Option<std::sync::mpsc::Sender<()>>> = 
 pub mod follow;
 #[path = "session_account_switch.rs"]
 pub(crate) mod account_switch;
+#[path = "session_agent_failover.rs"]
+pub(crate) mod agent_failover;
 #[path = "session_row_status.rs"]
 pub(crate) mod row_status;
 #[path = "session_held.rs"]
@@ -1796,6 +1798,8 @@ pub struct SessionManager {
     first_starts: Arc<FirstStarts>,
     /// What automatic account switching remembers between decisions (#981).
     account_switch: Arc<Mutex<crate::agent_accounts::auto_switch::Memory>>,
+    /// What automatic cross-agent quota failover remembers between decisions.
+    agent_failover: Arc<Mutex<agent_failover::Memory>>,
     /// Tabs whose log last told of a question in the CLI's own screen
     /// (PRO-460), by `key_of`: kept apart from the CLI, so a stop, an exit or
     /// a restart that drops the CLI still takes the card down.
@@ -3703,6 +3707,7 @@ impl SessionManager {
             screen_prompts: Arc::default(),
             screen_prompt_scans: Arc::default(),
             account_switch: Arc::default(),
+            agent_failover: Arc::default(),
             pane_sessions: Arc::default(),
             wait_signal: Arc::default(),
             checkpoint_worker: Arc::new(crate::checkpoint_worker::CheckpointWorker::new()),
@@ -13739,6 +13744,7 @@ impl SessionManager {
                 }
             }
             self.account_switch_observe(rt, &payload);
+            self.agent_failover_observe(rt, &payload);
         }
         match &payload {
             Payload::TurnStarted { provider_session_id: Some(pid), .. } => {
@@ -13833,6 +13839,8 @@ impl SessionManager {
         if main && is_boundary {
             // Whether it moves to another account before its next prompt (#981).
             self.account_switch_after_turn(rt);
+            // Or fails over to another agent if quota is exhausted.
+            self.agent_failover_after_turn(rt);
         }
         if sign_in_refused {
             // A reply drawn after the refusal may have taken the recovery back.

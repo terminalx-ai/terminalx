@@ -31,7 +31,7 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
 ];
 
 /// Canonical names of the built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 29] = [
+pub const TOOL_NAMES: [&str; 33] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -61,6 +61,10 @@ pub const TOOL_NAMES: [&str; 29] = [
     "simulator_interact",
     "simulator_app",
     "update_steps",
+    "memory_read",
+    "memory_search",
+    "memory_write",
+    "memory_delete",
 ];
 
 /// The tools that only read what `terminalx` lists: each is one control
@@ -1020,6 +1024,65 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "memory_read",
+            "description": "Read shared project memory entries persisted across all agents (Claude, Codex, local models) and sessions working on this project. Pinned entries come first, followed by most recently updated.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "topic": { "type": "string", "description": "Optional topic filter (e.g. architecture, decisions, conventions, gotchas, tasks)." },
+                    "tag": { "type": "string", "description": "Optional tag filter." },
+                    "pinned_only": { "type": "boolean", "description": "When true, return only pinned memory entries." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum number of entries to return." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "memory_search",
+            "description": "Search shared project memory across all topics, titles, tags, and content for this project.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "minLength": 1, "description": "Search terms to match against shared memory entries." },
+                    "topic": { "type": "string", "description": "Optional topic filter." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum number of results to return." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "memory_write",
+            "description": "Save or update a shared project memory note so other agents (Claude, Codex, local models) and future sessions on this project can recall decisions, conventions, architecture facts, or checkpoints. Passing an existing id or matching (topic, title) updates the entry in place.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title", "content"],
+                "properties": {
+                    "id": { "type": "string", "description": "Optional existing memory id to update." },
+                    "topic": { "type": "string", "description": "Category/topic slug (default: general). Examples: architecture, decisions, conventions, gotchas, tasks." },
+                    "title": { "type": "string", "minLength": 1, "description": "Short summary title for this memory." },
+                    "content": { "type": "string", "minLength": 1, "description": "Markdown body containing the durable fact, decision, or checkpoint." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional tags for quick filtering." },
+                    "pinned": { "type": "boolean", "description": "Pin important entries so they always appear first and in handoff summaries." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "memory_delete",
+            "description": "Delete an outdated or superseded shared project memory entry by id.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "minLength": 1, "description": "ID of the memory entry to remove." }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -1402,6 +1465,10 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"topic": "architecture"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
         ]
         .join("\n")
             + "\n";
