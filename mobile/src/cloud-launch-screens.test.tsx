@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Alert } from "react-native";
 import NewWorkspaceScreen from "../app/cloud/new";
 import DeleteWorkspaceScreen from "../app/cloud/delete";
-import { QUOTE_EXPIRED, SPEND_NOTICE } from "./cloud/launch";
+import { QUOTE_EXPIRED, SPEND_NOTICE, spendConfirmation } from "./cloud/launch";
 import { account } from "./cloud/testing/account";
-import { operation, refuse, terminalxCloud, workspace, boat } from "./cloud/testing/server";
+import { operation, refuse, terminalxCloud, terminalxManaged, workspace, boat } from "./cloud/testing/server";
 import { LAUNCH_POLL_MS, LaunchProgress, OPEN_AFTER_MS } from "./ui/LaunchProgress";
 import { priceText } from "./ui/PriceLines";
 import { appearance, stage } from "./ui/testing/kit";
@@ -113,13 +113,28 @@ describe("the launch form", () => {
     await pass();
   };
 
-  it("offers the providers that bill directly and never TerminalX Cloud", async () => {
-    await form({}, (service) => { service.state.providers = [terminalxCloud, ...service.state.providers]; });
+  it("offers TerminalX-managed compute alongside connected BYO providers, in the server's order", async () => {
+    await form({}, (service) => { service.state.providers = [terminalxManaged, terminalxCloud, ...service.state.providers]; });
     await page.press(page.byId("pick-provider"));
     const choices = [...page.byId("choice-sheet")!.querySelectorAll("[data-testid^='choice-']")].map((row) => row.getAttribute("data-testid"));
-    expect(choices).toEqual(["choice-box", "choice-agent37"]);
-    expect(page.byId("choice-sheet")!.textContent).not.toContain("TerminalX Cloud");
-    expect(page.byLabel("Boat, Per second, billed by Boat")!.getAttribute("aria-selected")).toBe("true");
+    expect(choices).toEqual(["choice-terminalx_managed", "choice-terminalx-cloud", "choice-box", "choice-agent37"]);
+    expect(page.byId("choice-sheet")!.textContent).toContain("TerminalX compute");
+    expect(page.byLabel("TerminalX compute, Included in your TerminalX plan Hour Pool")!.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("launches a TerminalX-managed compute workspace with its plan confirmation copy", async () => {
+    const service = await form({}, (made) => { made.state.providers = [terminalxManaged]; });
+    expect(service.sent("GET", "/cloud-workspaces/setup?provider=terminalx_managed")).toHaveLength(1);
+    await toReview("Managed dev");
+    expect(text("review-facts")).toContain("ProviderTerminalX compute");
+    expect(text("price-holds")).toContain("Included in your TerminalX plan Hour Pool. Prices shown are estimates.");
+    await page.press(page.byId("launch"));
+    const expected = spendConfirmation(terminalxManaged as never);
+    expect(alert.mock.calls[0].slice(0, 2)).toEqual([expected.title, expected.message]);
+    await answer("Launch");
+    const sent = service.sent("POST", "/cloud-workspaces");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toMatchObject({ name: "Managed dev", confirmProviderSpend: true });
   });
 
   it("fills the form with what the server's setup answer offers: its default size with its rate, its region, its idle time", async () => {
@@ -177,7 +192,7 @@ describe("the launch form", () => {
   });
 
   it("says there is nothing to launch on, and where to connect it", async () => {
-    await form({}, (service) => { service.state.providers = [terminalxCloud, { ...boat, availability: "not-connected" }]; });
+    await form({}, (service) => { service.state.providers = [{ ...boat, availability: "not-connected" }]; });
     expect(page.byId("launch-not-connected")!.textContent).toContain("Connect compute first");
     expect(page.byId("launch-not-connected")!.textContent).toContain("Acme has no provider to launch on yet.");
     expect(page.byId("workspace-name")).toBeNull();

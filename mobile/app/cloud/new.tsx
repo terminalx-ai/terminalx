@@ -10,7 +10,7 @@ import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { EMPTY_FIRST_TASK, FIRST_TASK_PLACEHOLDER, FIRST_TASK_TOO_LONG, NO_AGENT_TICKED, keptTaskKey, launchOf, taskAgent, taskAgents, taskEffort, taskEffortChoices, taskFacts, taskModel, taskModelChoices, taskModels, taskTooLong, taskWritten, type FirstTaskDraft } from "@mobile/cloud/first-task";
 import { EMPTY_FIRST_TASK_CHECKED_LIVE } from "@mobile/cloud/live-checks";
-import { ACCESS_NOTICE, LaunchAttempt, QUOTE_EXPIRED, SPEND_NOTICE, agentLogins, credentialName, firstRunSetup, idleChoiceLabel, idleChoices, idleValue, launchOrganization, launchProviders, launchRefusal, loginDetail, preflightProblems, pricingNote, problemsTitle, providerLabel, quotedSize, repositoriesRow, repositoryLine, repositoryOf, sizeDetail, sizeNamesMachine, sizeValue, unanswered, type LaunchRefusal, type LaunchRepository, type PreflightProblems } from "@mobile/cloud/launch";
+import { ACCESS_NOTICE, LaunchAttempt, QUOTE_EXPIRED, agentLogins, credentialName, firstRunSetup, idleChoiceLabel, idleChoices, idleValue, launchOrganization, launchProviders, launchRefusal, loginDetail, preflightProblems, pricingNote, problemsTitle, providerLabel, quotedSize, repositoriesRow, repositoryLine, repositoryOf, sizeDetail, sizeNamesMachine, sizeValue, spendConfirmation, unanswered, type LaunchRefusal, type LaunchRepository, type PreflightProblems } from "@mobile/cloud/launch";
 import { stepHref } from "@mobile/cloud/setup-routes";
 import { useOrganizationSetups } from "@mobile/cloud/useSetup";
 import { useApp } from "@mobile/state/AppProvider";
@@ -399,10 +399,13 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
     }
   };
 
-  const confirmSpend = () => Alert.alert("Launch and start spending?", SPEND_NOTICE, [
-    { text: "Cancel", style: "cancel" },
-    { text: "Launch", onPress: () => void launch() },
-  ]);
+  const confirmSpend = () => {
+    const confirmation = spendConfirmation(priced?.provider ?? provider);
+    Alert.alert(confirmation.title, confirmation.message, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Launch", onPress: () => void launch() },
+    ]);
+  };
 
   // `subtitle`: a page about every workspace of the organization says so in place of its name (25.11's Choose repositories).
   const page = (title: string, onBack: () => void, body: ReactNode, foot: ReactNode, subtitle?: string, options?: { scroll?: boolean }) => <KeyboardAvoidingView style={styles.page} behavior={keyboardAvoidingBehavior()}>

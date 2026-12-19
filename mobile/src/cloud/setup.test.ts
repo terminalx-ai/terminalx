@@ -61,11 +61,19 @@ describe("the setup steps", () => {
     expect(ready.canLaunch).toBe(true);
   });
 
-  it("does not count compute that TerminalX holds the key for as the organization's own", () => {
-    const view = setupView(owner, true, setup(ok([provider("TerminalX Cloud", { source: "platform" }), offered("Boat")]), ok([login("codex")])));
-    expect(states(view)).toEqual(["done", "next", "done", "waiting"]);
-    expect(view.canLaunch).toBe(false);
-    expect(connectedCompute([provider("TerminalX Cloud", { source: "platform" })])).toEqual({ connected: [], attention: [] });
+  it("treats available platform compute as ready to launch without counting it as org-connected", () => {
+    const view = setupView(owner, true, setup(ok([provider("TerminalX compute", { source: "platform", state: null }), offered("Boat")]), ok([login("codex")])));
+    expect(states(view)).toEqual(["done", "done", "done", "next"]);
+    expect(view.steps[1]!.detail).toBe("TerminalX compute · ready");
+    expect(view.action).toEqual({ step: "launch", label: "Launch a workspace" });
+    expect(view.canLaunch).toBe(true);
+    expect(connectedCompute([provider("TerminalX compute", { source: "platform", state: null })])).toEqual({ connected: [], ready: ["TerminalX compute"], attention: [] });
+
+    // A platform provider that is disabled for creation does not unlock launching.
+    const paused = setupView(owner, true, setup(ok([provider("TerminalX compute", { source: "platform", availability: "disabled-for-create", state: null }), offered("Boat")]), ok([login("codex")])));
+    expect(states(paused)).toEqual(["done", "next", "done", "waiting"]);
+    expect(paused.canLaunch).toBe(false);
+    expect(connectedCompute([provider("TerminalX compute", { source: "platform", availability: "disabled-for-create", state: null })])).toEqual({ connected: [], ready: [], attention: [] });
   });
 
   it("turns the compute step red when the provider rejected the stored key, and sends the button to it", () => {

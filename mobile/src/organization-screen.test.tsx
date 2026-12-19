@@ -208,6 +208,14 @@ it("says when nothing is connected", async () => {
   expect(row("Agent logins")!.getAttribute("aria-label")).toBe("Agent logins, Not connected");
 });
 
+it("shows platform-managed compute as ready when no BYO key is connected", async () => {
+  mocks.catalog.api.providers.mockResolvedValue([
+    provider("TerminalX compute", { connection: undefined, descriptor: { label: "TerminalX compute", credentialSource: "platform" } }),
+  ]);
+  await show(<OrganizationScreen />);
+  expect(row("Compute")!.getAttribute("aria-label")).toBe("Compute, TerminalX compute · ready");
+});
+
 it("says a key needs attention and that a list could not be read, never a guess", async () => {
   mocks.catalog.api.providers.mockResolvedValue([provider("Boat", { availability: "attention-required", connection: { state: "attention-required", connectedAt: 1 } })]);
   mocks.catalog.api.credentials.mockRejectedValue(new Error("offline"));

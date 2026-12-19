@@ -12,20 +12,17 @@ import { CloudApiError, type CloudApi, type CloudCredential, type CloudFirstRunS
 // ── What can be launched on ──
 
 /**
- * The providers a workspace can be launched on from here: connected, open to
- * new workspaces, and billed by the provider itself. One that TerminalX bills
- * (TerminalX Cloud) is left out: the spend confirmation says the provider
- * bills directly, which would be wrong for it, and its own sentence is not
- * written yet.
+ * The providers a workspace can be launched on from here: available and open
+ * to new workspaces, whether billed directly by a BYO provider or managed
+ * under the user's TerminalX plan (`terminalx_managed`, `terminalx-cloud`).
  *
- * `blocked` says why there is none: nothing is connected, or new workspaces
- * are switched off for every provider that is.
+ * `blocked` says why there is none: nothing is available to launch on, or new
+ * workspaces are switched off for every offered provider.
  */
 export function launchProviders(providers: readonly CloudProvider[]): { choices: CloudProvider[]; blocked: "not-connected" | "paused" | null } {
-  const billed = providers.filter((provider) => provider.descriptor.billedByProvider);
-  const choices = billed.filter((provider) => provider.availability === "available");
+  const choices = providers.filter((provider) => provider.availability === "available");
   if (choices.length) return { choices, blocked: null };
-  const paused = billed.some((provider) => provider.availability === "disabled-for-create") && !billed.some((provider) => provider.availability === "not-connected" || provider.availability === "attention-required");
+  const paused = providers.some((provider) => provider.availability === "disabled-for-create") && !providers.some((provider) => provider.availability === "not-connected" || provider.availability === "attention-required");
   return { choices, blocked: paused ? "paused" : "not-connected" };
 }
 
@@ -91,8 +88,20 @@ export function pricingNote(provider: Pick<CloudProvider, "descriptor">, pricing
   return billing ? `${billing}. ${prices}` : prices;
 }
 
-/** The console's spend notice, unchanged: said before anything is created. */
+/** The console's spend notice, unchanged: said before a BYO-provider machine is created. */
 export const SPEND_NOTICE = "Your cloud provider bills this machine directly, not TerminalX.";
+/** Fallback confirmation line for TerminalX-managed compute when no provider billing line is supplied. */
+export const PLATFORM_SPEND_NOTICE = "TerminalX manages this workspace under your TerminalX account, not a separate cloud provider.";
+
+/** Confirmation title and message shown right before launching a workspace. */
+export function spendConfirmation(provider: Pick<CloudProvider, "descriptor">): { title: string; message: string } {
+  if (provider.descriptor.billedByProvider) return { title: "Launch and start spending?", message: SPEND_NOTICE };
+  const billing = provider.descriptor.billing.trim().replace(/[.\s]+$/, "");
+  return {
+    title: "Launch this workspace?",
+    message: billing ? `${billing}. TerminalX manages this workspace under your TerminalX account.` : PLATFORM_SPEND_NOTICE,
+  };
+}
 /** The console's line on who can use a workspace launched for the organization, in the phone's words. */
 export const ACCESS_NOTICE = "Every member of this organization can use this workspace and steer its sessions.";
 
@@ -287,6 +296,8 @@ const REFUSED: Record<string, string> = {
   cloud_workspace_credential_required: "Connect at least one AI agent.",
   cloud_workspace_agent_credential_required: "Connect at least one AI agent.",
   cloud_workspace_quota_exceeded: "This organization has reached its limit on cloud workspaces, stopped ones included. Delete one, then try again.",
+  COMPUTE_QUOTA_EXCEEDED: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
+  compute_suspended: "TerminalX compute is suspended for this organization.",
   cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud workspaces as its limit allows.",
   cloud_workspace_member_concurrency_exceeded: "You already have as many cloud workspaces running as your organization allows one person. Stop one of yours first.",
   cloud_workspace_create_budget_exceeded: "You have created as many cloud workspaces as your organization allows one person for now. Try again later.",
@@ -322,7 +333,7 @@ export function launchRefusal(error: unknown, provider: string | null = null): L
   const text = REFUSED[error.code] ?? (kind === "signed-out" ? REFUSED.account_signed_out! : DID_NOT_WORK);
   return {
     text,
-    fix: kind === "quote-expired" ? "new-price" : kind === "provider-not-connected" || kind === "provider-key-invalid" ? "compute" : null,
+    fix: kind === "quote-expired" ? "new-price" : kind === "provider-not-connected" || kind === "provider-key-invalid" || error.code === "COMPUTE_QUOTA_EXCEEDED" ? "compute" : null,
     closed: kind === "provisioning-paused" || kind === "provider-not-offered" || error.code === "cloud_workspace_runtime_not_ready",
   };
 }

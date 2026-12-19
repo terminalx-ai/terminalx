@@ -115,12 +115,18 @@ export default function OrganizationScreen() {
 const NOT_CONNECTED = "Not connected";
 const UNREAD = "Could not be read.";
 
-/** "Boat · connected", from the organization's provider list; nothing until it was read. */
+/** "Boat · connected" or "TerminalX compute · ready", from the organization's provider list; nothing until it was read. */
 export function computeDetail(setup: OrganizationSetup | undefined): string | null {
   if (!setup?.read) return null;
   if (!setup.providers.value) return UNREAD;
-  const { connected, attention } = connectedCompute(setup.providers.value);
-  return connected.length ? `${connected.join(", ")} · connected` : attention.length ? `${attention.join(", ")} · needs attention` : NOT_CONNECTED;
+  const { connected, ready, attention } = connectedCompute(setup.providers.value);
+  return connected.length
+    ? `${connected.join(", ")} · connected`
+    : ready.length
+      ? `${ready.join(", ")} · ready`
+      : attention.length
+        ? `${attention.join(", ")} · needs attention`
+        : NOT_CONNECTED;
 }
 
 /** "northwind-labs · 3 repositories", from the organization's GitHub App status (or stored token fallback). */

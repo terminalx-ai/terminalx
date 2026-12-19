@@ -220,14 +220,14 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/compute", params: { orgId: "org-p" } });
   });
 
-  it("does not take compute TerminalX holds the key for as connected compute", async () => {
+  it("treats available platform compute as ready and unlocks launching a workspace", async () => {
     choose("org-p");
-    account([entry(personal)], { providers: { "org-p": [provider("TerminalX Cloud", { source: "platform" }), offered("Boat")] }, logins: { "org-p": [login("codex")] } });
+    account([entry(personal)], { providers: { "org-p": [provider("TerminalX compute", { source: "platform", state: null }), offered("Boat")] }, logins: { "org-p": [login("codex")] } });
     await show(<CloudScreen />);
-    expect(said("compute")).toContain("next");
-    expect(text()).not.toContain("TerminalX Cloud");
-    expect(said("launch")).toContain("not started");
-    expect(button("Continue: connect compute")).not.toBeNull();
+    expect(said("compute")).toContain("done");
+    expect(said("compute")).toContain("TerminalX compute · ready");
+    expect(said("launch")).toContain("next");
+    expect(button("Launch a workspace")).not.toBeNull();
   });
 
   it("folds the organization being set up to one row once others have workspaces", async () => {

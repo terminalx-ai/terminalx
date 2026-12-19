@@ -220,6 +220,8 @@ const REFUSALS: Readonly<Record<string, CloudRefusal>> = {
   cloud_workspace_runtime_not_ready: "provider-unavailable",
   terminalx_pro_required: "plan-required",
   cloud_workspace_quota_exceeded: "limit-reached",
+  COMPUTE_QUOTA_EXCEEDED: "limit-reached",
+  compute_suspended: "policy-denied",
   cloud_workspace_concurrency_exceeded: "limit-reached",
   cloud_workspace_member_concurrency_exceeded: "limit-reached",
   cloud_workspace_create_budget_exceeded: "limit-reached",

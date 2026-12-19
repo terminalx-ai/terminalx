@@ -48,12 +48,27 @@ export const agent37Descriptor = {
   credentialSource: "organization", credentialFields: [{ name: "credential", kind: "secret", label: "Agent37 API key", helpUrl: "https://www.agent37.com/dashboard/cloud/api-keys" }], capabilities,
   offering: { locations: "required", sources: "none", machineClasses: "catalog", pricingSource: "estimate", suspendedBilling: "unknown" }, allowedIdleSuspendMinutes: IDLE, allowedRetentionDays: RETENTION,
 };
+// TerminalX Managed Compute: platform-managed pool included in the user's TerminalX plan Hour Pool.
+export const terminalxManagedDescriptor = {
+  ...agent37Descriptor,
+  id: "terminalx_managed",
+  label: "TerminalX compute",
+  icon: "cloud",
+  order: 4,
+  description: "Managed · No cloud account needed. Launch cloud workspaces immediately on TerminalX-managed compute.",
+  billing: "Included in your TerminalX plan Hour Pool",
+  billedByProvider: false,
+  credentialSource: "platform",
+  credentialFields: [],
+  allowedIdleSuspendMinutes: [5, 10, 15, 30, 60],
+};
 // TerminalX Cloud: a platform provider, billed by TerminalX, nothing to connect.
 export const terminalxCloudDescriptor = { ...boatDescriptor, id: "terminalx-cloud", label: "TerminalX Cloud", icon: "cloud", order: 5, description: "Machines on TerminalX Cloud.", billing: "Billed by TerminalX", billedByProvider: false, credentialSource: "platform", credentialFields: [] };
 
 const connection = { state: "connected", connectedAt: 1_795_000_000_000, lastValidatedAt: 1_795_000_100_000, credentialFingerprint: "sha256:9f2c" };
 export const boat = { id: "box", displayName: "Boat", availability: "available", canManage: true, connection, descriptor: boatDescriptor };
 export const agent37 = { id: "agent37", displayName: "Agent37", availability: "available", canManage: true, connection, descriptor: agent37Descriptor };
+export const terminalxManaged = { id: "terminalx_managed", displayName: "TerminalX compute", availability: "available", canManage: true, descriptor: terminalxManagedDescriptor };
 export const terminalxCloud = { id: "terminalx-cloud", displayName: "TerminalX Cloud", availability: "available", canManage: true, descriptor: terminalxCloudDescriptor };
 
 export const boatSelection = { sourceId: "default", locationId: "auto-eu", machineClassId: "small", idleSuspendMinutes: 15, retentionDays: 30, networkPolicy: "relay-only" };
@@ -75,6 +90,18 @@ export const agent37Setup = {
   locations: [{ id: "us", label: "United States", placement: "selected" }, { id: "fr", label: "France", placement: "selected" }, { id: "in", label: "India", placement: "selected" }],
   machineClasses: [{ id: "2x4", label: "2 vCPU · 4 GB RAM", vcpu: 2, memoryMiB: 4096, diskGiB: 40 }, { id: "4x8", label: "4 vCPU · 8 GB RAM", vcpu: 4, memoryMiB: 8192, diskGiB: 80 }],
   defaults: agent37Selection, allowedIdleSuspendMinutes: IDLE, allowedRetentionDays: RETENTION, maxIdleSuspendMinutes: 60,
+};
+export const terminalxManagedSetup = {
+  ...agent37Setup,
+  provider: "terminalx_managed",
+  credentialFingerprint: "platform:terminalx_managed",
+  defaults: { ...agent37Selection, idleSuspendMinutes: 15 },
+  allowedIdleSuspendMinutes: [5, 10, 15, 30, 60],
+};
+export const terminalxCloudSetup = {
+  ...boatSetup,
+  provider: "terminalx-cloud",
+  credentialFingerprint: "platform:terminalx-cloud",
 };
 
 /** `quoteProvider` for the Boat default, holding until `expiresAt`. */
