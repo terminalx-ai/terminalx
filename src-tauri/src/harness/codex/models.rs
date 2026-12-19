@@ -13,18 +13,47 @@
 //! understand — falls back to a built-in list. An answer that names no models
 //! is passed on as empty, so the picker can explain it, and is not cached.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use anyhow::Result;
 use serde_json::{json, Value};
 
 use crate::models::Model;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuthStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheKey {
+    home: Option<PathBuf>,
+    auth_stamp: Option<AuthStamp>,
+}
+
+#[derive(Clone)]
+struct CachedModels {
+    key: CacheKey,
+    models: Vec<Model>,
+}
+
+enum FetchOutcome {
+    Live(Vec<Model>),
+    Empty,
+    Failed,
+}
+
 /// The process-lifetime cache. One lives in `AppState` and is shared with the
 /// session manager, so a tab starting and the picker opening agree on the list.
+/// Keyed by `(codex_home, auth.json stamp)` so cloud grants arriving or rotating
+/// on disk invalidate stale results.
 #[derive(Default)]
 pub struct Cache {
-    models: Mutex<Option<Vec<Model>>>,
+    models: Mutex<Option<CachedModels>>,
 }
 
 impl Cache {
@@ -33,41 +62,78 @@ impl Cache {
     /// list, with the reason logged. An answer that names no models is passed
     /// on as empty (the picker says so) and is not kept: the next read asks again.
     pub fn get(&self, refresh: bool) -> Vec<Model> {
-        self.get_with(refresh, fetch)
+        let home = default_codex_home();
+        self.get_for(home.as_deref(), refresh)
     }
 
+    /// The models available under a specific `CODEX_HOME` (or the default
+    /// `~/.codex` when `None`).
+    pub fn get_for(&self, codex_home: Option<&Path>, refresh: bool) -> Vec<Model> {
+        self.get_with_home(codex_home, refresh, fetch_for)
+    }
+
+    fn get_with_home(&self, codex_home: Option<&Path>, refresh: bool, ask: impl FnOnce(Option<&Path>) -> Result<Vec<Model>>) -> Vec<Model> {
+        match self.fetch_outcome(codex_home, refresh, ask) {
+            FetchOutcome::Live(models) => models,
+            FetchOutcome::Empty => Vec::new(),
+            FetchOutcome::Failed => fallback(),
+        }
+    }
+
+    #[cfg(test)]
     fn get_with(&self, refresh: bool, ask: impl FnOnce() -> Result<Vec<Model>>) -> Vec<Model> {
+        self.get_with_home(None, refresh, |_| ask())
+    }
+
+    fn fetch_outcome(&self, codex_home: Option<&Path>, refresh: bool, ask: impl FnOnce(Option<&Path>) -> Result<Vec<Model>>) -> FetchOutcome {
+        let key = cache_key(codex_home);
         if !refresh {
             let cached = self.models.lock().unwrap().clone();
-            if let Some(models) = cached {
-                return models;
+            if let Some(entry) = cached.filter(|entry| entry.key == key) {
+                return FetchOutcome::Live(entry.models);
             }
         }
         // The lock is not held across the fetch: it spawns a child and waits.
-        let models = match ask() {
+        let models = match ask(codex_home) {
             Ok(models) if !models.is_empty() => models,
-            Ok(models) => {
+            Ok(_) => {
                 log::warn!("codex model/list named no usable models; not caching the empty answer");
                 *self.models.lock().unwrap() = None;
-                return models;
+                return FetchOutcome::Empty;
             }
             Err(e) => {
                 log::warn!("could not read the Codex model list ({e:#}); using the built-in list");
-                return fallback();
+                return FetchOutcome::Failed;
             }
         };
-        *self.models.lock().unwrap() = Some(models.clone());
-        models
+        *self.models.lock().unwrap() = Some(CachedModels { key, models: models.clone() });
+        FetchOutcome::Live(models)
     }
 
     /// The model to run instead of `wanted`, when `wanted` is not one this
     /// account has. `None` means `wanted` is fine (or empty, which lets Codex
-    /// pick for itself).
+    /// pick for itself, or the live catalog could not be queried).
     pub fn substitute_for(&self, wanted: &str) -> Option<Model> {
+        let home = default_codex_home();
+        self.substitute_for_home(home.as_deref(), wanted)
+    }
+
+    /// Like [`Self::substitute_for`], querying `codex_home` so cloud grants and
+    /// additional accounts check their own live `model/list`.
+    pub fn substitute_for_home(&self, codex_home: Option<&Path>, wanted: &str) -> Option<Model> {
+        self.substitute_for_with(codex_home, wanted, fetch_for)
+    }
+
+    fn substitute_for_with(&self, codex_home: Option<&Path>, wanted: &str, ask: impl FnOnce(Option<&Path>) -> Result<Vec<Model>>) -> Option<Model> {
         if wanted.is_empty() {
             return None;
         }
-        let models = self.get(false);
+        // Only substitute against a live (or cached live) `model/list` answer:
+        // a failed query falls back to a static list that can lag newer models
+        // and must never downgrade a valid selection.
+        let FetchOutcome::Live(models) = self.fetch_outcome(codex_home, false, ask) else {
+            return None;
+        };
         if models.iter().any(|m| m.id == wanted) {
             return None;
         }
@@ -75,11 +141,33 @@ impl Cache {
     }
 }
 
-/// Ask a throwaway `codex app-server` for the list. The managed home is not
-/// named: the list depends on the account, and the account is the one
-/// `auth.json` names wherever Codex is run from.
-fn fetch() -> Result<Vec<Model>> {
-    Ok(parse(&super::appserver::ask(super::appserver::Where::default(), "model/list", json!({}))?))
+fn default_codex_home() -> Option<PathBuf> {
+    crate::cloud_grants::codex_home_dir()
+}
+
+fn cache_key(codex_home: Option<&Path>) -> CacheKey {
+    let auth_path = codex_home
+        .map(|dir| dir.join("auth.json"))
+        .or_else(|| dirs::home_dir().map(|home| home.join(".codex").join("auth.json")));
+    let auth_stamp = auth_path.and_then(|path| fs::metadata(path).ok()).map(|meta| AuthStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    });
+    CacheKey {
+        home: codex_home.map(Path::to_path_buf),
+        auth_stamp,
+    }
+}
+
+/// Ask a throwaway `codex app-server` for the list using `codex_home` when
+/// provided (a cloud grant's tmpfs dir or an added account's home), else the
+/// default `~/.codex`.
+fn fetch_for(codex_home: Option<&Path>) -> Result<Vec<Model>> {
+    let where_ = super::appserver::Where {
+        codex_home,
+        cwd: None,
+    };
+    Ok(parse(&super::appserver::ask(where_, "model/list", json!({}))?))
 }
 
 /// A `model/list` result onto our own model shape. Hidden entries are the
@@ -280,11 +368,82 @@ mod tests {
 
     #[test]
     fn a_known_id_needs_no_substitute() {
-        let cache = Cache { models: Mutex::new(Some(fallback())) };
-        assert!(cache.substitute_for("gpt-5.6-sol").is_none());
-        assert!(cache.substitute_for("").is_none());
-        let sub = cache.substitute_for("gpt-5.6").expect("a stale id is substituted");
+        let cache = Cache {
+            models: Mutex::new(Some(CachedModels {
+                key: cache_key(None),
+                models: fallback(),
+            })),
+        };
+        assert!(cache.substitute_for_with(None, "gpt-5.6-sol", |_| panic!("cached")).is_none());
+        assert!(cache.substitute_for_with(None, "", |_| panic!("empty")).is_none());
+        let sub = cache.substitute_for_with(None, "gpt-5.6", |_| panic!("cached")).expect("a stale id is substituted");
         assert_eq!(sub.id, "gpt-5.6-sol");
+    }
+
+    #[test]
+    fn failed_fetch_never_substitutes_newer_models() {
+        let cache = Cache::default();
+        assert!(cache.substitute_for_with(None, "gpt-6.3-astra", |_| Err(anyhow::anyhow!("no codex"))).is_none());
+        assert!(cache.substitute_for_with(None, "gpt-6.3-astra", |_| Ok(Vec::new())).is_none());
+    }
+
+    #[test]
+    fn cache_invalidates_when_codex_home_or_auth_changes() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        fs::write(dir_a.path().join("auth.json"), r#"{"tokens":{"access_token":"a"}}"#).unwrap();
+        fs::write(dir_b.path().join("auth.json"), r#"{"tokens":{"access_token":"b"}}"#).unwrap();
+
+        let cache = Cache::default();
+        let mut calls = 0usize;
+        let sol_only = vec![fallback().remove(0)];
+        let astra = vec![Model { id: "gpt-6.3-astra".into(), label: "GPT-6.3 Astra".into(), ..fallback().remove(0) }];
+
+        // First query under dir_a caches sol_only.
+        let got = cache.get_with_home(Some(dir_a.path()), false, |home| {
+            calls += 1;
+            assert_eq!(home, Some(dir_a.path()));
+            Ok(sol_only.clone())
+        });
+        assert_eq!(got[0].id, "gpt-5.6-sol");
+        assert_eq!(calls, 1);
+
+        // Same dir_a & unchanged auth.json hits cache.
+        let got_cached = cache.get_with_home(Some(dir_a.path()), false, |_| panic!("should use cache"));
+        assert_eq!(got_cached[0].id, "gpt-5.6-sol");
+
+        // Switching to dir_b invalidates and fetches fresh models.
+        let got_b = cache.get_with_home(Some(dir_b.path()), false, |home| {
+            calls += 1;
+            assert_eq!(home, Some(dir_b.path()));
+            Ok(astra.clone())
+        });
+        assert_eq!(got_b[0].id, "gpt-6.3-astra");
+        assert_eq!(calls, 2);
+
+        // Rewriting dir_b's auth.json (different length) invalidates the cache.
+        fs::write(dir_b.path().join("auth.json"), r#"{"tokens":{"access_token":"b-rotated-token"}}"#).unwrap();
+        let got_rotated = cache.get_with_home(Some(dir_b.path()), false, |_| {
+            calls += 1;
+            Ok(sol_only.clone())
+        });
+        assert_eq!(got_rotated[0].id, "gpt-5.6-sol");
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn substitute_for_home_replaces_inaccessible_model_using_live_list() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("auth.json"), r#"{"tokens":{"access_token":"cloud"}}"#).unwrap();
+        let cache = Cache::default();
+        let sub = cache
+            .substitute_for_with(Some(dir.path()), "gpt-6.3-astra", |home| {
+                assert_eq!(home, Some(dir.path()));
+                Ok(captured())
+            })
+            .expect("gpt-6.3-astra is absent from captured live list");
+        assert_eq!(sub.id, "gpt-5.6-sol");
+        assert!(cache.substitute_for_with(Some(dir.path()), "gpt-5.6-sol", |_| panic!("cached")).is_none());
     }
 
     #[test]

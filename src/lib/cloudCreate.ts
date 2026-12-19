@@ -482,6 +482,8 @@ const MESSAGES: Record<string, string> = {
   github_repository_not_granted: "The GitHub App has not been granted that repository.",
   github_app_not_configured: "GitHub is not set up for this organization.",
   cloud_workspace_quote_expired: "The price quote expired. Try again.",
+  cloud_workspace_unavailable: "The cloud service is temporarily unavailable. Try again in a moment.",
+  cloud_provider_unavailable: "The compute provider is temporarily unavailable. Try again in a moment.",
   cloud_workspace_rate_limited: "Too many requests. Wait a minute and try again.",
   idempotency_key_reused: "This create was already sent with different settings.",
   cloud_workspace_create_outcome_unknown: "The server may have created the workspace. Retry to find out; it will not create a second one.",
