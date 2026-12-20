@@ -16,8 +16,3 @@ export const useTabBarInset = () => useContext(TabBarInset);
 /** Whether a page is one of the tabs, which draw their own large title and top bar rather than a stack header. */
 export const InTabs = createContext(false);
 export const useInTabs = () => useContext(InTabs);
-/**
- * Whether New session is in the tab bar. Android's bottom bar holds five items at most, and with Bots there
- * would be six: there a new session is started from the + on the Sessions page instead.
- */
-export function newSessionInBar(os: string = Platform.OS) { return os !== "android"; }

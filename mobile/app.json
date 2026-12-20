@@ -2,7 +2,7 @@
   "expo": {
     "name": "TerminalX",
     "slug": "terminalx-mobile",
-    "version": "0.1.10",
+    "version": "0.1.11",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "scheme": "terminalx",
@@ -10,9 +10,9 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.terminalx.next.mobile",
-      "buildNumber": "14",
+      "buildNumber": "15",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": true,
+        "ITSAppUsesNonExemptEncryption": false,
         "NSLocalNetworkUsageDescription": "TerminalX connects directly to a computer you choose to pair.",
         "NSCameraUsageDescription": "Allow TerminalX to scan pairing QR codes on your computer and take photos to attach to chats.",
         "UIBackgroundModes": [
@@ -42,7 +42,7 @@
     },
     "android": {
       "package": "com.terminalx.next.mobile",
-      "versionCode": 14,
+      "versionCode": 15,
       "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

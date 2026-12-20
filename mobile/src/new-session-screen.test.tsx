@@ -202,9 +202,13 @@ describe("starting a session from the phone", () => {
     expect(slateGlyph?.getAttribute("data-color")).toBe("#8a8a92");
   });
 
-  it("no longer puts New session on the sessions screen: it is the tab bar's", async () => {
+  it("shows a + New session button on the sessions screen that opens the new session screen", async () => {
     await render(<SessionsScreen />);
-    expect(button("New session")).toBeUndefined();
+    const newSessionButton = button("New session");
+    expect(newSessionButton).toBeDefined();
+    expect(newSessionButton?.querySelector("[data-lucide='Plus']")).not.toBeNull();
+    await act(async () => { newSessionButton!.click(); });
+    expect(mocks.push).toHaveBeenCalledWith("/session/new");
   });
 });
 

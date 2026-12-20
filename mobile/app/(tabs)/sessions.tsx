@@ -59,7 +59,7 @@ import { RenameSessionSheet } from "@mobile/ui/lifecycle/RenameSessionSheet";
 import { SessionLifecycleSheet } from "@mobile/ui/lifecycle/SessionLifecycleSheet";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import type { RowAction } from "@mobile/ui/row-actions";
-import { newSessionInBar, useTabBarInset } from "@mobile/ui/tab-bar-inset";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLargeText, withTextSizePage } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
@@ -830,8 +830,7 @@ function SessionsScreen() {
           {automationsShortcut}
           {transferShortcut}
           <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={20} color={palette.ink} strokeWidth={1.6} /> : <Search size={20} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
-          {/* Where the tab bar has no New session (Android): start one from here. */}
-          {newSessionInBar() ? null : <GlassIconButton label="New session" size={40} icon={<Plus size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} />}
+          <GlassIconButton testID="new-session" label="New session" size={40} icon={<Plus size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} />
           {!isUnified && host ? <GlassIconButton label="Machine options" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => menu.open(host)} /> : null}
         </View>
         {bulkEnabled ? <SessionBulkActions selection={selection} count={selectableRows.length} hostName={hostName} />
