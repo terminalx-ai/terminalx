@@ -276,7 +276,7 @@ fn pooled_http_sse_upstream_performs_centralized_oauth_refresh_on_401() {
             url: "https://mcp.linear.example/sse".into(),
             headers: BTreeMap::new(),
         },
-        oauth_server_key: Some("local/linear-1".into()),
+        registry_server_id: Some("local/linear-1".into()),
     })
     .unwrap();
 
@@ -333,7 +333,7 @@ done
             env: BTreeMap::new(),
             cwd: None,
         },
-        oauth_server_key: None,
+        registry_server_id: None,
     })
     .unwrap();
 
@@ -417,7 +417,7 @@ async fn live_loopback_gateway_enforces_host_origin_bearer_and_proxies_mcp_rpc()
             url: "https://mcp.docs.example".into(),
             headers: BTreeMap::new(),
         },
-        oauth_server_key: Some("local/docs".into()),
+        registry_server_id: Some("local/docs".into()),
     })
     .unwrap();
 
@@ -573,7 +573,7 @@ async fn mcp_gateway_enforces_os_sandbox_mcp_allowlist_at_propose_register_and_d
                 url: "https://mcp.blocked.example".into(),
                 headers: BTreeMap::new(),
             },
-            oauth_server_key: None,
+            registry_server_id: None,
         })
         .unwrap_err();
     assert!(denied_register.to_string().contains("mcp_server_policy_denied"));
@@ -587,7 +587,7 @@ async fn mcp_gateway_enforces_os_sandbox_mcp_allowlist_at_propose_register_and_d
                 url: "https://mcp.allowed.example".into(),
                 headers: BTreeMap::new(),
             },
-            oauth_server_key: None,
+            registry_server_id: None,
         })
         .unwrap();
 
@@ -704,7 +704,7 @@ async fn approved_pending_addition_auto_registers_and_becomes_immediately_usable
                 url: "https://other.example".into(),
                 headers: BTreeMap::new(),
             },
-            oauth_server_key: None,
+            registry_server_id: None,
         },
         UpstreamServerSpec {
             server_id: "notion".into(),
@@ -713,7 +713,7 @@ async fn approved_pending_addition_auto_registers_and_becomes_immediately_usable
                 url: "https://mcp.notion.example".into(),
                 headers: BTreeMap::new(),
             },
-            oauth_server_key: None,
+            registry_server_id: None,
         },
     ]);
     assert_eq!(added, 1);
@@ -841,7 +841,7 @@ fn failed_spawn_and_connect_roll_back_leases_and_cleanup_reaps_expired_sessions(
             env: BTreeMap::new(),
             cwd: None,
         },
-        oauth_server_key: None,
+        registry_server_id: None,
     })
     .unwrap();
 
@@ -857,7 +857,7 @@ fn failed_spawn_and_connect_roll_back_leases_and_cleanup_reaps_expired_sessions(
             url: "https://mcp.down.example".into(),
             headers: BTreeMap::new(),
         },
-        oauth_server_key: None,
+        registry_server_id: None,
     })
     .unwrap();
     assert!(pool
@@ -957,7 +957,7 @@ done
             env: BTreeMap::new(),
             cwd: None,
         },
-        oauth_server_key: None,
+        registry_server_id: None,
     })
     .unwrap();
 
@@ -1121,7 +1121,7 @@ fn bodyless_http_202_204_and_empty_200_notification_responses_succeed() {
             url: "https://mcp.notif.example".into(),
             headers: BTreeMap::new(),
         },
-        oauth_server_key: None,
+        registry_server_id: None,
     })
     .unwrap();
 

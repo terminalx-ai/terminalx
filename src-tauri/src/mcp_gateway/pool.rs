@@ -172,29 +172,34 @@ pub struct UpstreamServerSpec {
     pub server_id: String,
     pub name: String,
     pub transport: UpstreamTransport,
-    /// Optional `mcp_servers` registry key (e.g. `"local/abc123"`) enabling
-    /// centralized OAuth PKCE token injection and automatic refresh on expiry/401.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth_server_key: Option<String>,
+    /// Optional `mcp_servers` registry entry identifier (e.g. `"local/abc123"`)
+    /// enabling centralized OAuth PKCE token injection and automatic refresh on
+    /// expiry/401.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "oauthServerKey"
+    )]
+    pub registry_server_id: Option<String>,
 }
 
 /// Centralized OAuth PKCE bearer-token provider hook.
 pub trait OAuthTokenProvider: Send + Sync {
-    fn resolve_token(&self, server_key: &str, force_refresh: bool) -> Result<Option<String>>;
+    fn resolve_token(&self, registry_id: &str, force_refresh: bool) -> Result<Option<String>>;
 }
 
 /// Production OAuth provider delegating directly to `crate::mcp_servers`.
 pub struct McpServersOAuthProvider;
 
 impl OAuthTokenProvider for McpServersOAuthProvider {
-    fn resolve_token(&self, server_key: &str, force_refresh: bool) -> Result<Option<String>> {
+    fn resolve_token(&self, registry_id: &str, force_refresh: bool) -> Result<Option<String>> {
         #[cfg(feature = "desktop")]
         {
-            crate::mcp_servers::resolve_gateway_bearer_token(server_key, force_refresh)
+            crate::mcp_servers::resolve_gateway_bearer_token(registry_id, force_refresh)
         }
         #[cfg(not(feature = "desktop"))]
         {
-            let _ = (server_key, force_refresh);
+            let _ = (registry_id, force_refresh);
             Ok(None)
         }
     }
@@ -973,7 +978,7 @@ impl UpstreamMcpPool {
                     session_id,
                     url,
                     headers,
-                    spec.oauth_server_key.as_deref(),
+                    spec.registry_server_id.as_deref(),
                     payload,
                     &http_in_flight,
                     &next_http_wire_id,
@@ -993,7 +998,7 @@ impl UpstreamMcpPool {
         session_id: &str,
         url: &str,
         static_headers: &BTreeMap<String, String>,
-        oauth_server_key: Option<&str>,
+        registry_server_id: Option<&str>,
         mut payload: Value,
         http_in_flight: &InFlightIdMap,
         next_http_wire_id: &AtomicU64,
@@ -1063,8 +1068,8 @@ impl UpstreamMcpPool {
             hdrs
         };
 
-        let initial_token = match oauth_server_key {
-            Some(key) => self.oauth_provider.resolve_token(key, false)?,
+        let initial_token = match registry_server_id {
+            Some(id) => self.oauth_provider.resolve_token(id, false)?,
             None => None,
         };
         let mut resp = self
@@ -1073,12 +1078,12 @@ impl UpstreamMcpPool {
 
         // Centralized single-flight 401 refresh retry for OAuth-backed upstreams.
         if resp.status == 401 {
-            if let Some(key) = oauth_server_key {
+            if let Some(id) = registry_server_id {
                 self.inner
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .oauth_refresh_retries += 1;
-                if let Some(refreshed) = self.oauth_provider.resolve_token(key, true)? {
+                if let Some(refreshed) = self.oauth_provider.resolve_token(id, true)? {
                     resp = self
                         .http_client
                         .post_json(url, &build_headers(Some(refreshed)), &body)?;

@@ -53,8 +53,12 @@ pub struct PendingAdditionProposal {
     pub env: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth_server_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "oauthServerKey"
+    )]
+    pub registry_server_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_scopes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -335,8 +339,8 @@ fn validate_and_build_upstream_spec(
             server_id,
             name: spec_name,
             transport: validated_transport,
-            oauth_server_key: explicit
-                .oauth_server_key
+            registry_server_id: explicit
+                .registry_server_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -390,8 +394,8 @@ fn validate_and_build_upstream_spec(
         server_id,
         name,
         transport,
-        oauth_server_key: proposal
-            .oauth_server_key
+        registry_server_id: proposal
+            .registry_server_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, State as AxumState};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, State as AxumState};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -174,6 +174,7 @@ impl LoopbackMcpGateway {
             .route("/status", get(handle_status))
             .route("/mcp/{server_id}", post(handle_mcp_rpc))
             .route("/mcp/{server_id}/lease", delete(handle_release_lease))
+            .layer(DefaultBodyLimit::max(MAX_GATEWAY_BODY_BYTES))
             .with_state(router_state);
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -291,7 +292,7 @@ impl LoopbackMcpGateway {
                     }
                 }
             };
-            let oauth_server_key = if matches!(
+            let registry_server_id = if matches!(
                 row.auth,
                 crate::mcp_servers::Auth::Oauth | crate::mcp_servers::Auth::Bearer
             ) {
@@ -303,7 +304,7 @@ impl LoopbackMcpGateway {
                 server_id: row.name.clone(),
                 name: row.name,
                 transport,
-                oauth_server_key,
+                registry_server_id,
             });
         }
         self.register_configured_upstreams(specs)
@@ -550,6 +551,79 @@ async fn handle_status(
     json_response(StatusCode::OK, &val)
 }
 
+const MAX_JSON_NESTING_DEPTH: usize = 64;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GatewayJsonRpcEnvelope {
+    #[serde(default)]
+    jsonrpc: Option<String>,
+    #[serde(default)]
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Option<Value>,
+}
+
+impl GatewayJsonRpcEnvelope {
+    fn parse_validated(raw: &[u8]) -> std::result::Result<Value, String> {
+        let text = std::str::from_utf8(raw).map_err(|e| format!("invalid UTF-8: {e}"))?;
+        validate_json_nesting_depth(text, MAX_JSON_NESTING_DEPTH)?;
+        let mut de = serde_json::Deserializer::from_str(text);
+        let envelope =
+            <Self as serde::Deserialize>::deserialize(&mut de).map_err(|e| e.to_string())?;
+        de.end().map_err(|e| e.to_string())?;
+        if envelope.method.trim().is_empty() {
+            return Err("JSON-RPC method must not be empty".to_string());
+        }
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "jsonrpc".to_string(),
+            Value::String(envelope.jsonrpc.unwrap_or_else(|| "2.0".to_string())),
+        );
+        if let Some(id) = envelope.id {
+            obj.insert("id".to_string(), id);
+        }
+        obj.insert("method".to_string(), Value::String(envelope.method));
+        if let Some(params) = envelope.params {
+            obj.insert("params".to_string(), params);
+        }
+        Ok(Value::Object(obj))
+    }
+}
+
+fn validate_json_nesting_depth(text: &str, max_depth: usize) -> std::result::Result<(), String> {
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in text.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > max_depth {
+                    return Err(format!("JSON nesting depth exceeds limit ({max_depth})"));
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 async fn handle_mcp_rpc(
     AxumState(state): AxumState<HttpRouterState>,
     AxumPath(server_id): AxumPath<String>,
@@ -571,7 +645,7 @@ async fn handle_mcp_rpc(
             }),
         );
     }
-    let payload: Value = match serde_json::from_slice(&body) {
+    let payload: Value = match GatewayJsonRpcEnvelope::parse_validated(&body) {
         Ok(v) => v,
         Err(err) => {
             return json_response(
