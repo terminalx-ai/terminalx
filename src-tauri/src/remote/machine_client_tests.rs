@@ -39,6 +39,7 @@ fn target(endpoints: &[&str], route: MachineRoute, last: Option<RouteUsed>, rela
         label: "Test MacBook".into(),
         platform: "macos".into(),
         relay: relay.map(credential),
+        ssh: None,
     }
 }
 
@@ -53,15 +54,18 @@ fn used(endpoint: &str) -> RouteUsed {
 // ------------------------------------------------------------------ (1) route order
 
 #[test]
-fn tailscale_is_100_64_slash_10_or_ts_net_and_anything_else_is_lan() {
+fn tailscale_is_100_64_slash_10_or_ts_net_and_federation_classifies_all_six_route_kinds() {
+    assert_eq!(classify("ws://127.0.0.1:6768/machine/1"), RouteKind::Local);
     assert_eq!(classify(LAN), RouteKind::Lan);
     assert_eq!(classify(BONJOUR), RouteKind::Lan);
     assert_eq!(classify(TAILSCALE_IP), RouteKind::Tailscale);
     assert_eq!(classify(TAILSCALE_NAME), RouteKind::Tailscale);
     assert_eq!(classify("ws://100.64.0.1:6768/machine/1"), RouteKind::Tailscale);
     assert_eq!(classify("ws://100.127.255.255:6768/machine/1"), RouteKind::Tailscale);
-    assert_eq!(classify("ws://100.128.0.1:6768/machine/1"), RouteKind::Lan, "outside 100.64.0.0/10");
-    assert_eq!(classify("ws://100.63.255.255:6768/machine/1"), RouteKind::Lan);
+    assert_eq!(classify("ws://100.128.0.1:6768/machine/1"), RouteKind::Direct, "outside 100.64.0.0/10");
+    assert_eq!(classify("ws://100.63.255.255:6768/machine/1"), RouteKind::Direct);
+    assert_eq!(classify("ssh://ubuntu@gpu-1:22/6768"), RouteKind::SshTunnel);
+    assert_eq!(classify("relay://terminalx-relay"), RouteKind::Relay);
 }
 
 #[test]
@@ -123,9 +127,9 @@ fn a_wake_is_the_wall_clock_running_more_than_three_seconds_ahead() {
 
 #[test]
 fn states_serialise_as_the_ui_reads_them() {
-    let direct = MachineConnectionState::Direct { route: used(LAN), since: 5, rtt_ms: Some(12), local_network_denied: false };
+    let direct = MachineConnectionState::Direct { route: used(LAN), since: 5, rtt_ms: Some(12), local_network_denied: false, failover: None };
     assert_eq!(serde_json::to_value(&direct).unwrap(), json!({ "state": "direct", "route": { "kind": "lan", "endpoint": LAN }, "since": 5, "rttMs": 12 }));
-    let relay = MachineConnectionState::Relay { route: Route::Relay.used(), since: 5, rtt_ms: None, local_network_denied: true };
+    let relay = MachineConnectionState::Relay { route: Route::Relay.used(), since: 5, rtt_ms: None, local_network_denied: true, failover: None };
     assert_eq!(serde_json::to_value(&relay).unwrap(), json!({ "state": "relay", "route": { "kind": "relay", "endpoint": null }, "since": 5, "rttMs": null, "localNetworkDenied": true }));
     let reconnecting = MachineConnectionState::Reconnecting { lost_at: 9, attempt: 2, retry_in_ms: 500, trying: vec![RouteKind::Lan, RouteKind::Relay], local_network_denied: false };
     assert_eq!(serde_json::to_value(&reconnecting).unwrap(), json!({ "state": "reconnecting", "lostAt": 9, "attempt": 2, "retryInMs": 500, "trying": ["lan", "relay"] }));
@@ -176,6 +180,7 @@ struct Script {
 fn key(route: &Route) -> String {
     match route {
         Route::Direct { endpoint, .. } => endpoint.clone(),
+        Route::SshTunnel(ssh) => ssh.endpoint_uri(),
         Route::Relay => "relay".into(),
     }
 }
@@ -866,5 +871,227 @@ async fn a_handover_that_ends_otherwise_leaves_a_plain_reconnect() {
     script.close(link);
     let said = watch.until("reconnecting", |said| machine_state(said, |state| matches!(state, MachineConnectionState::Reconnecting { .. }))).await;
     assert!(said.iter().all(|said| !matches!(said, Said::Machine(MachineConnectionState::Updating { .. }))), "no longer updating: {said:#?}");
+    supervisor.stop();
+}
+
+// ------------------------------------------------------------------ (6) multi-route failover & recovery
+
+#[test]
+fn ssh_route_candidates_rank_via_federation_and_skip_stale_loopback_endpoints() {
+    let ssh = SshRouteConfig {
+        target: "ubuntu@37.27.224.90".into(),
+        ssh_port: Some(2222),
+        identity_file: None,
+        config_path: None,
+        remote_port: 6768,
+    };
+    let mut t = target(
+        &[
+            "ws://127.0.0.1:54321/machine/1", // stale loopback tunnel endpoint
+            TAILSCALE_IP,
+            LAN,
+            "ws://203.0.113.10:6768/machine/1",
+        ],
+        MachineRoute::RelayAndNearby,
+        None,
+        Some("user-1"),
+    );
+    t.ssh = Some(ssh.clone());
+
+    let planned = plan_routes(&t, Some("user-1"));
+    assert_eq!(
+        planned,
+        vec![
+            direct("ws://203.0.113.10:6768/machine/1"),
+            direct(LAN),
+            direct(TAILSCALE_IP),
+            Route::SshTunnel(ssh),
+            Route::Relay,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn primary_failure_fails_over_through_secondary_ssh_tunnel_and_tertiary_relay() {
+    let ssh = SshRouteConfig {
+        target: "ubuntu@gpu-vm".into(),
+        ssh_port: Some(22),
+        identity_file: None,
+        config_path: None,
+        remote_port: 6768,
+    };
+    let ssh_uri = ssh.endpoint_uri();
+
+    // Primary LAN and secondary Tailscale are down; SSH tunnel and Relay are healthy.
+    let script = Script::new(
+        Duration::from_millis(1),
+        &[(ssh_uri.as_str(), Answer::Connect), ("relay", Answer::Connect)],
+    );
+    let mut t = target(&[LAN, TAILSCALE_IP], MachineRoute::RelayAndNearby, None, Some("user-1"));
+    t.ssh = Some(ssh.clone());
+    let env = Env::new(t, Some("user-1"));
+    let (supervisor, mut watch) = start(env, script.clone());
+
+    // Fails over past LAN and Tailscale to SSH tunnel and surfaces failover status.
+    let connected_ssh = watch
+        .until("connected over ssh tunnel", |said| {
+            machine_state(said, |state| {
+                matches!(
+                    state,
+                    MachineConnectionState::Direct {
+                        route: RouteUsed { kind: RouteKind::SshTunnel, .. },
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+    assert_eq!(script.dialed(), vec![direct(LAN), direct(TAILSCALE_IP), Route::SshTunnel(ssh.clone())]);
+    let ssh_state = connected_ssh
+        .iter()
+        .rev()
+        .find_map(|s| match s {
+            Said::Machine(state) => Some(state.clone()),
+            _ => None,
+        })
+        .unwrap();
+    match ssh_state {
+        MachineConnectionState::Direct { failover: Some(status), .. } => {
+            assert!(status.failed_over);
+            assert_eq!(status.active_kind, FederationRouteKind::SshTunnel);
+            assert_eq!(status.preferred_kind, Some(FederationRouteKind::Lan));
+            assert_eq!(status.from_kind, Some(FederationRouteKind::Lan));
+            assert_eq!(status.backed_off_routes, 2);
+        }
+        other => panic!("expected Direct ssh-tunnel state with failover status, got {other:?}"),
+    }
+
+    // Active SSH tunnel drops: because LAN, Tailscale, and SSH are now in backoff,
+    // supervisor immediately fails over to tertiary Relay without re-dialing backed-off routes.
+    script.answer(&ssh_uri, Answer::Fail(DialFailure::unreachable("ssh reset")));
+    script.close(script.link_of(&Route::SshTunnel(ssh.clone())));
+    let connected_relay = watch
+        .until("failed over to relay", |said| {
+            machine_state(said, |state| matches!(state, MachineConnectionState::Relay { .. }))
+        })
+        .await;
+    assert_eq!(script.dialed()[3], Route::Relay, "backed-off LAN/Tailscale/SSH skipped in favor of healthy Relay");
+    let relay_state = connected_relay
+        .iter()
+        .rev()
+        .find_map(|s| match s {
+            Said::Machine(state) => Some(state.clone()),
+            _ => None,
+        })
+        .unwrap();
+    match relay_state {
+        MachineConnectionState::Relay { failover: Some(status), .. } => {
+            assert!(status.failed_over);
+            assert_eq!(status.active_kind, FederationRouteKind::Relay);
+            assert_eq!(status.backed_off_routes, 3);
+            assert!(status.failover_count >= 2);
+        }
+        other => panic!("expected Relay state with failover status, got {other:?}"),
+    }
+
+    supervisor.stop();
+}
+
+#[tokio::test]
+async fn active_primary_flap_fails_over_enforces_cooldown_then_promotes_back_seamlessly() {
+    let script = Script::new(
+        Duration::from_millis(1),
+        &[(LAN, Answer::Connect), (TAILSCALE_IP, Answer::Connect), ("relay", Answer::Connect)],
+    );
+    let env = Env::new(
+        target(&[LAN, TAILSCALE_IP], MachineRoute::RelayAndNearby, None, Some("user-1")),
+        Some("user-1"),
+    );
+
+    let (events, client) = mpsc::unbounded_channel();
+    let (states, machine) = mpsc::unbounded_channel();
+    let on_state: OnState = Arc::new(move |view: &MachineConnectionView| {
+        let _ = states.send(view.state.clone());
+    });
+    let fast_failover = FailoverConfig {
+        base_backoff_ms: 60,
+        max_backoff_ms: 500,
+        flap_window_ms: 2_000,
+        stable_hold_ms: 150,
+        promotion_cooldown_ms: 120,
+        max_promotion_cooldown_ms: 1_000,
+        min_promotion_interval_ms: 50,
+    };
+    let supervisor = MachineSupervisor::start_with_failover(MACHINE, env, script.clone(), events, on_state, fast_failover);
+    let mut watch = Watch { client, machine };
+
+    // 1. Primary LAN connects cleanly with no failover banner.
+    let initial = watch
+        .until("initial LAN connect", |said| {
+            machine_state(said, |state| {
+                matches!(state, MachineConnectionState::Direct { route: RouteUsed { kind: RouteKind::Lan, .. }, failover: None, .. })
+            })
+        })
+        .await;
+    let lan_link = initial.iter().rev().find_map(link_of).unwrap();
+
+    // 2. Primary LAN drops shortly after connecting (within flap_window_ms) -> fails over immediately to Tailscale.
+    script.answer(LAN, Answer::Fail(DialFailure::unreachable("lan lost")));
+    script.close(lan_link);
+    let failed_over = watch
+        .until("failed over to tailscale", |said| {
+            machine_state(said, |state| {
+                matches!(
+                    state,
+                    MachineConnectionState::Direct {
+                        route: RouteUsed { kind: RouteKind::Tailscale, .. },
+                        failover: Some(RouteFailoverStatus { failed_over: true, .. }),
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+    let ts_link = failed_over.iter().rev().find_map(link_of).unwrap();
+    assert_eq!(script.dialed()[..2], [direct(LAN), direct(TAILSCALE_IP)], "failed over straight to Tailscale without re-dialing dead LAN");
+
+    // 3. LAN recovers immediately, but flap cooldown (120ms * 2^1 = 240ms) blocks immediate promotion on nudge.
+    script.answer(LAN, Answer::Connect);
+    let dials_before_cooldown_nudge = script.dialed().len();
+    supervisor.nudge();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(
+        script.dialed().len(),
+        dials_before_cooldown_nudge,
+        "flapping LAN must not be promoted while still inside flap cooldown"
+    );
+
+    // 4. After flap cooldown elapses, nudge probes LAN and promotes back seamlessly without dropping user state.
+    tokio::time::sleep(Duration::from_millis(260)).await;
+    supervisor.nudge();
+    let promoted = watch
+        .until("promoted back to LAN", |said| {
+            machine_state(said, |state| {
+                matches!(
+                    state,
+                    MachineConnectionState::Direct {
+                        route: RouteUsed { kind: RouteKind::Lan, .. },
+                        failover: None,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+    let promoted_link = promoted.iter().rev().find_map(link_of).unwrap();
+    assert_ne!(promoted_link, ts_link, "seamless promotion switches to a fresh link");
+    assert!(
+        promoted.iter().all(|said| !matches!(
+            said,
+            Said::Web(ClientState::Reconnecting { .. } | ClientState::Stopped)
+                | Said::Machine(MachineConnectionState::Reconnecting { .. } | MachineConnectionState::Offline { .. })
+        )),
+        "promotion back to LAN must not emit Reconnecting/Offline states: {promoted:#?}"
+    );
     supervisor.stop();
 }

@@ -199,35 +199,17 @@ impl MachineEnv for StoreEnv {
             // Signed out: kept for when the same account signs in again.
             _ => None,
         };
-        let mut direct_endpoints = record.direct_endpoints;
-        if let Some(ssh) = &record.ssh {
-            let tunnel_req = crate::ssh_fleet::tunnel::StartSshTunnelRequest {
-                target: ssh.target.clone(),
-                ssh_port: ssh.ssh_port,
-                identity_file: ssh.identity_file.clone(),
-                config_path: ssh.config_path.clone(),
-                remote_port: ssh.remote_port,
-                local_port: None,
-            };
-            match crate::ssh_fleet::tunnel::start_ssh_tunnel(&tunnel_req) {
-                Ok(tunnel) => {
-                    direct_endpoints.retain(|ep| ep != &tunnel.endpoint);
-                    direct_endpoints.insert(0, tunnel.endpoint);
-                }
-                Err(error) => {
-                    let redacted = crate::ssh_fleet::deploy::redact_ssh_output(&error);
-                    log::warn!(
-                        "machines: SSH tunnel for {} ({}) unavailable; falling back to remaining routes/relay: {redacted}",
-                        record.machine_id,
-                        ssh.target
-                    );
-                }
-            }
-        }
+        let ssh = record.ssh.map(|ssh| crate::remote::machine_client::SshRouteConfig {
+            target: ssh.target,
+            ssh_port: ssh.ssh_port,
+            identity_file: ssh.identity_file,
+            config_path: ssh.config_path,
+            remote_port: ssh.remote_port,
+        });
         Ok(Target {
             machine_id: record.machine_id,
             public_key_b64: record.public_key_b64,
-            direct_endpoints,
+            direct_endpoints: record.direct_endpoints,
             route: record.route,
             last_route: record.last_route,
             last_seen_at: record.last_seen_at,
@@ -236,6 +218,7 @@ impl MachineEnv for StoreEnv {
             label: super::this_computer_label(),
             platform: std::env::consts::OS.to_string(),
             relay,
+            ssh,
         })
     }
 

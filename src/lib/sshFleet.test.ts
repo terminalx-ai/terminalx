@@ -1,6 +1,7 @@
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  buildMachineRouteCandidates,
   deployRemoteServe,
   discoverSshHosts,
   formatRouteKind,
@@ -17,6 +18,7 @@ import {
   type RankedMachineRoute,
   type ThreadHandoffPayload,
 } from "./sshFleet";
+import type { PairedMachine } from "@/types/machines";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -245,5 +247,44 @@ describe("sshFleet client wrappers", () => {
     await waitFor(() => expect(result.current.hosts).toHaveLength(1));
     expect(result.current.hosts[0].alias).toBe("dev-box");
     expect(result.current.error).toBeNull();
+  });
+
+  it("buildMachineRouteCandidates constructs ranked failover candidates across LAN, Tailscale, SSH tunnel, and Relay", () => {
+    const machine: PairedMachine = {
+      machineId: "m-multi",
+      name: "GPU Box",
+      os: { family: "linux", version: "24.04" },
+      version: "0.2.74",
+      publicKeyB64: "AAAA",
+      directEndpoints: [
+        "ws://127.0.0.1:54321/machine/1", // stale loopback tunnel endpoint skipped when ssh transport exists
+        "ws://192.168.1.25:6768/machine/1",
+        "ws://gpu.tail123.ts.net:6768/machine/1",
+      ],
+      route: "relayAndNearby",
+      pairedAt: 1,
+      lastSeenAt: 2,
+      ssh: { target: "ubuntu@37.27.224.90", sshPort: 2222, remotePort: 6768 },
+      relay: {
+        directorUrl: "https://relay.terminalx.ai",
+        cellUrl: "https://cell-1.relay.terminalx.ai",
+        assignmentEpoch: 1,
+        relayHostId: "m-multi",
+        relayDeviceId: "dev-1",
+        userId: "user-1",
+      },
+    };
+
+    const withRelay = buildMachineRouteCandidates(machine, { signedInUserId: "user-1" });
+    expect(withRelay.map((c) => ({ id: c.routeId, kind: c.kind }))).toEqual([
+      { id: "ws://192.168.1.25:6768/machine/1", kind: "lan" },
+      { id: "ws://gpu.tail123.ts.net:6768/machine/1", kind: "tailscale" },
+      { id: "ssh://ubuntu@37.27.224.90:2222/6768", kind: "ssh-tunnel" },
+      { id: "relay", kind: "relay" },
+    ]);
+
+    // Signed out or different user excludes relay while preserving direct + SSH routes.
+    const withoutRelay = buildMachineRouteCandidates(machine, { signedInUserId: "other-user" });
+    expect(withoutRelay.map((c) => c.kind)).toEqual(["lan", "tailscale", "ssh-tunnel"]);
   });
 });

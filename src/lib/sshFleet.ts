@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { invoke, type SshTunnelStatus } from "@/lib/api";
-import type { MachineRoute, PairedMachine } from "@/types/machines";
+import type { MachineRoute, MachineRouteKind, PairedMachine } from "@/types/machines";
 
 export interface DiscoveredSshHost {
   alias: string;
@@ -77,13 +77,7 @@ export interface DeployRemoteServeResult {
   message: string;
 }
 
-export type RouteKind =
-  | "local"
-  | "direct"
-  | "lan"
-  | "tailscale"
-  | "ssh-tunnel"
-  | "relay";
+export type RouteKind = MachineRouteKind;
 
 export interface MachineRouteCandidate {
   routeId: string;
@@ -433,6 +427,93 @@ export function pickBestHealthyRoute(
   ranked: readonly RankedMachineRoute[],
 ): RankedMachineRoute | null {
   return ranked.find((route) => route.healthy) ?? null;
+}
+
+function classifyEndpointForCandidates(endpoint: string): RouteKind {
+  const trimmed = endpoint.trim();
+  if (trimmed.startsWith("ssh://")) return "ssh-tunnel";
+  if (trimmed.startsWith("relay://") || trimmed.includes(".relay.")) return "relay";
+  let host = trimmed;
+  try {
+    host = new URL(trimmed).hostname;
+  } catch {
+    host = trimmed.split(":")[0] ?? trimmed;
+  }
+  const lower = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (lower === "localhost" || lower.endsWith(".localhost") || lower === "127.0.0.1" || lower === "::1") {
+    return "local";
+  }
+  if (lower.endsWith(".ts.net")) return "tailscale";
+  if (lower.endsWith(".local") || lower.endsWith(".local.")) return "lan";
+  const parts = lower.split(".");
+  if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p))) {
+    const [a, b] = parts.map(Number);
+    if (a === 127) return "local";
+    if (a === 100 && b >= 64 && b <= 127) return "tailscale";
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)) {
+      return "lan";
+    }
+    return "direct";
+  }
+  return "direct";
+}
+
+/**
+ * Build candidate routes for a paired machine matching `remote::machine_client::build_route_candidates`
+ * so frontend diagnostics and `rankMachineRoutes` share the exact same candidate structure.
+ */
+export function buildMachineRouteCandidates(
+  machine: PairedMachine,
+  options?: { signedInUserId?: string | null },
+): MachineRouteCandidate[] {
+  const seen = new Set<string>();
+  const candidates: MachineRouteCandidate[] = [];
+
+  for (const endpoint of machine.directEndpoints) {
+    const kind = classifyEndpointForCandidates(endpoint);
+    if (machine.ssh != null && kind === "local") continue;
+    if (seen.has(endpoint)) continue;
+    seen.add(endpoint);
+    candidates.push({
+      routeId: endpoint,
+      kind,
+      endpoint,
+      learned: false,
+      allowsCleartextToken: true,
+    });
+  }
+
+  if (machine.ssh != null) {
+    const sshPort = machine.ssh.sshPort ?? 22;
+    const uri = `ssh://${machine.ssh.target.trim()}:${sshPort}/${machine.ssh.remotePort}`;
+    if (!seen.has(uri)) {
+      seen.add(uri);
+      candidates.push({
+        routeId: uri,
+        kind: "ssh-tunnel",
+        endpoint: uri,
+        learned: false,
+        allowsCleartextToken: true,
+      });
+    }
+  }
+
+  const relayAllowed =
+    machine.route === "relayAndNearby" &&
+    machine.relay != null &&
+    (options?.signedInUserId === undefined || options.signedInUserId === machine.relay.userId);
+  if (relayAllowed && !seen.has("relay")) {
+    seen.add("relay");
+    candidates.push({
+      routeId: "relay",
+      kind: "relay",
+      endpoint: "relay://terminalx-relay",
+      learned: false,
+      allowsCleartextToken: true,
+    });
+  }
+
+  return candidates;
 }
 
 /** React hook to discover and refresh SSH hosts from `~/.ssh/config`. */

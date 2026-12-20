@@ -483,13 +483,19 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
 }
 
 function machineRouteLabel(machine: PairedMachine, connState: MachineConnectionState | undefined): string {
-  if (machine.ssh) return "SSH tunnel";
   if (connState?.state === "direct") {
-    return connState.route.kind === "tailscale" ? "Tailscale" : "Direct";
+    if (connState.route.kind === "ssh-tunnel") return "SSH tunnel";
+    if (connState.route.kind === "tailscale") return "Tailscale";
+    if (machine.ssh && (!connState.route.endpoint || connState.route.endpoint.includes("127.0.0.1"))) {
+      return "SSH tunnel";
+    }
+    return "Direct";
   }
   if (connState?.state === "relay") return "Relay";
+  if (machine.ssh) return "SSH tunnel";
+  if (machine.lastRoute?.kind === "ssh-tunnel") return "SSH tunnel";
   if (machine.lastRoute?.kind === "tailscale") return "Tailscale";
-  if (machine.lastRoute?.kind === "lan") return "Direct";
+  if (machine.lastRoute?.kind === "lan" || machine.lastRoute?.kind === "direct" || machine.lastRoute?.kind === "local") return "Direct";
   if (machine.lastRoute?.kind === "relay") return "Relay";
   return "Paired machine";
 }

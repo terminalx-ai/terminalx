@@ -1,7 +1,7 @@
 import { Monitor, Server } from "@/icons";
 import { cn } from "@/lib/cn";
 import { platformFamily, profileFor } from "@/lib/platform";
-import type { MachineOs } from "@/types/machines";
+import type { MachineOs, MachineRouteKind } from "@/types/machines";
 
 export const sectionLabel = "text-xs font-medium uppercase tracking-[.08em] text-faint";
 export const soft = "text-xs leading-[19px] text-muted-foreground";
@@ -82,8 +82,21 @@ export function keyLabel(id: string | null | undefined): string | null {
 }
 
 /** How a connection reaches the other computer, as the cards say it (21.02). */
-export function routeLabel(kind: "lan" | "tailscale" | "relay"): string {
-  return kind === "relay" ? "through Relay" : kind === "tailscale" ? "Direct over Tailscale" : "Direct on this network";
+export function routeLabel(kind: MachineRouteKind): string {
+  switch (kind) {
+    case "local":
+      return "Local";
+    case "direct":
+      return "Direct";
+    case "lan":
+      return "Direct on this network";
+    case "tailscale":
+      return "Direct over Tailscale";
+    case "ssh-tunnel":
+      return "SSH tunnel";
+    case "relay":
+      return "through Relay";
+  }
 }
 
 /** "today at 18:40", "yesterday at 18:40" or "Nov 3 at 18:40": the date in the reader's locale, the time on the 24-hour clock. */

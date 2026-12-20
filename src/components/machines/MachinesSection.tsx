@@ -15,7 +15,7 @@ import { selectCloudWorkspace, useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
 import { machineSectionKey } from "@/types/target";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
-import { MachineIcon, MachineStateMark, lastSeenSentence, machineStateHint, machineStateLabel, useTick } from "./connectionStatus";
+import { MachineIcon, MachineStateMark, isSshTunnelRoute, lastSeenSentence, machineStateHint, machineStateLabel, useTick } from "./connectionStatus";
 import { AddMachineDialog } from "./AddMachineDialog";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { MachineProjectGroup, shownMachineSessions } from "./MachineSidebarRows";
@@ -82,9 +82,9 @@ function MachineSection({ machine, state, client, attachError, selected, archive
   const formattedError = attachError ? formatMachineAttachError(attachError, machine) : null;
   const hint = formattedError
     ? formattedError.message
-    : state.state === "direct" && machine.ssh != null
+    : state.state === "direct" && machine.ssh != null && isSshTunnelRoute(state.route, machine)
       ? `Connected over SSH tunnel (${machine.ssh.target})`
-      : machineStateHint(state, machine.name, now);
+      : machineStateHint(state, machine.name, now, machine);
   const sectionKey = machineSectionKey(machine.machineId);
   const [open, toggle] = useFold(sectionKey, true);
   const [pairAgainOpen, setPairAgainOpen] = useState(false);
