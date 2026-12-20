@@ -984,7 +984,7 @@ fn take_over(adopted: &mut crate::local_runtime::handover::Adopted, sink: &Arc<B
         })
         .map(|srv| srv.server_id)
         .collect();
-    let adoptable_structured: std::collections::HashSet<String> = structured_agents
+    let mut adoptable_structured: std::collections::HashSet<String> = structured_agents
         .iter()
         .filter(|env| {
             crate::structured_chat::handover::is_envelope_adoptable(env, &adoptable_codex_servers)
@@ -997,6 +997,17 @@ fn take_over(adopted: &mut crate::local_runtime::handover::Adopted, sink: &Arc<B
             }
         })
         .collect();
+    // Tabs whose opaque structured metadata cannot be decoded (e.g. an unknown
+    // future provider or task-call variant) degrade cleanly to `drain_only`.
+    let mut force_drain_sessions: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for tab in &tabs {
+        if tab.structured.is_some() && tab.decode_structured().is_none() {
+            let key = crate::structured_chat::tab_key(&tab.session_id, &tab.tab_id);
+            adoptable_structured.remove(&key);
+            force_drain_sessions.insert(key);
+        }
+    }
     let mut waits = Vec::new();
     for tab in tabs {
         let name = format!("{}/{}", tab.session_id, tab.tab_id);
@@ -1005,10 +1016,12 @@ fn take_over(adopted: &mut crate::local_runtime::handover::Adopted, sink: &Arc<B
             Err(error) => log::error!("take over the agent tab {name}: {error:#}; it starts afresh when next opened"),
         }
     }
+    let mut adopted_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
     if !structured_codex_servers.is_empty() || !structured_agents.is_empty() {
-        match manager.adopt_structured_handover(
+        match manager.adopt_structured_handover_with_forced_drains(
             structured_codex_servers,
             structured_agents,
+            &force_drain_sessions,
             |fd| adopted.take(fd),
         ) {
             Ok(report) => {
@@ -1023,9 +1036,19 @@ fn take_over(adopted: &mut crate::local_runtime::handover::Adopted, sink: &Arc<B
                         report.drained_servers.len()
                     );
                 }
+                adopted_sessions = report.adopted_sessions;
             }
             Err(error) => log::error!("take over structured agents: {error:#}"),
         }
+    }
+    // Reconcile all restored structured tabs against the set of sessions
+    // actually adopted so any per-envelope adoption failure never leaves a
+    // ghost open turn or orphaned permission card.
+    let reconciled = manager.reconcile_adopted_structured_tabs(&adopted_sessions);
+    if reconciled > 0 {
+        log::warn!(
+            "structured handover reconciled {reconciled} unadopted structured tab(s) back to idle"
+        );
     }
     let sockets = crate::hooks::Adopted {
         own: adopted.take(own)?,

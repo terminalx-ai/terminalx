@@ -172,7 +172,7 @@ impl AcpStdioDriver {
 
     pub fn spawn_with_command<F, E>(
         config: &StructuredSessionConfig,
-        mut cmd: Command,
+        cmd: Command,
         on_event: F,
         on_exit: E,
     ) -> anyhow::Result<Self>
@@ -180,6 +180,12 @@ impl AcpStdioDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let (mut cmd, sandbox_guard) =
+            crate::structured_chat::provider::wrap_command_with_os_sandbox(
+                &config.cwd,
+                cmd,
+                config.provider.as_str(),
+            )?;
         let protocol = Arc::new(Mutex::new(AcpProtocol::new(config)));
         let alive = Arc::new(AtomicBool::new(true));
         let on_event = Arc::new(on_event);
@@ -191,8 +197,9 @@ impl AcpStdioDriver {
         let on_event_reader = Arc::clone(&on_event);
         let stdin_reader = Arc::clone(&stdin_slot);
 
-        let child = StdioChild::spawn(
+        let child = StdioChild::spawn_paused_with_guard(
             &mut cmd,
+            sandbox_guard,
             move |line| {
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
                     return;
@@ -224,6 +231,7 @@ impl AcpStdioDriver {
         )?;
 
         *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+        child.resume_io();
 
         let init = protocol
             .lock()
@@ -253,6 +261,26 @@ impl AcpStdioDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let driver = Self::adopt_paused(config, pipes, snapshot, on_event, on_exit)?;
+        driver.child.resume_io();
+        Ok(driver)
+    }
+
+    /// Re-attach to a live ACP stdio child behind a closed I/O gate. Call
+    /// [`StructuredProvider::resume_adopted`] once the session and pending
+    /// requests are registered.
+    #[cfg(unix)]
+    pub fn adopt_paused<F, E>(
+        config: &StructuredSessionConfig,
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: AcpProtocolSnapshot,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
         let protocol = Arc::new(Mutex::new(AcpProtocol::from_snapshot(config, snapshot)));
         let alive = Arc::new(AtomicBool::new(true));
         let on_event = Arc::new(on_event);
@@ -264,7 +292,7 @@ impl AcpStdioDriver {
         let on_event_reader = Arc::clone(&on_event);
         let stdin_reader = Arc::clone(&stdin_slot);
 
-        let child = StdioChild::adopt(
+        let child = StdioChild::adopt_paused(
             pipes,
             move |line| {
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {

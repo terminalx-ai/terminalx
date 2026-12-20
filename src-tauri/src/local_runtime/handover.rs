@@ -553,32 +553,63 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
     // No Local VM work is live but what the reader agreed to cut, and none
     // starts until the exec or until the handover is off.
     let _vm = crate::local_vm::supervisor::prepare_handover(settle, agreed).map_err(|error| Unsettled(format!("{error:#}")))?;
+    struct BridgeThawGuard<'a>(&'a crate::hooks::Bridge);
+    impl Drop for BridgeThawGuard<'_> {
+        fn drop(&mut self) {
+            self.0.thaw();
+        }
+    }
+    struct TerminalsThawGuard<'a>(&'a crate::pty::Terminals);
+    impl Drop for TerminalsThawGuard<'_> {
+        fn drop(&mut self) {
+            self.0.thaw();
+        }
+    }
+    struct StructuredThawGuard<'a>(&'a crate::structured_chat::StructuredChatEngine);
+    impl Drop for StructuredThawGuard<'_> {
+        fn drop(&mut self) {
+            self.0.thaw_after_handover();
+        }
+    }
+
     // No frame is answered from here on, once those under way are: what
     // they wait for (a pipeline step, the admission lock) is not held yet.
     runtime.bridge.freeze(settle).map_err(|error| Unsettled(format!("{error:#}")))?;
-    let thawed = || runtime.bridge.thaw();
+    let _bridge_thaw = BridgeThawGuard(&runtime.bridge);
     // No pipeline step starts, and none is running.
-    let Some(steps) = crate::issue_pipeline::engine::pause_steps(settle) else {
-        thawed();
+    let Some(_steps) = crate::issue_pipeline::engine::pause_steps(settle) else {
         return Err(Unsettled("An issue pipeline step is under way".into()).into());
     };
     // No turn, start or send is admitted. Whatever holds admission is not
     // waited on for longer than the rest: every hook is held meanwhile.
-    let Some(admission) = crate::issue_pipeline::admission::lock_by(std::time::Instant::now() + settle) else {
-        drop(steps);
-        thawed();
+    let Some(_admission) = crate::issue_pipeline::admission::lock_by(std::time::Instant::now() + settle) else {
         return Err(Unsettled("A prompt or an agent's start is being admitted".into()).into());
     };
     let terminals = match runtime.terminals.freeze(settle) {
         Ok(terminals) => terminals,
         Err(error) => {
-            drop((admission, steps));
-            thawed();
             #[cfg(target_os = "linux")]
             if error.is::<crate::pty::SupervisedTerminals>() { return Err(error); }
             return Err(Unsettled(format!("{error:#}")).into());
         }
     };
+    let _terminals_thaw = TerminalsThawGuard(&runtime.terminals);
+    // Quiesce new structured launches and freeze/drain all live structured
+    // readers BEFORE acquiring tab mutexes in `hold_tabs`: reader callbacks
+    // acquire tab mutexes, so draining readers while holding tab locks would
+    // deadlock. `_structured_thaw` guarantees thaw on every abort/error path.
+    let structured = match runtime.manager.structured_chat().freeze_for_handover(settle) {
+        Ok(structured) => structured,
+        Err(error) => {
+            if let Some(unadoptable) = error
+                .downcast_ref::<crate::structured_chat::handover::UnadoptableStructuredSessions>()
+            {
+                return Err(Unkept(unadoptable.0).into());
+            }
+            return Err(Unsettled(format!("{error:#}")).into());
+        }
+    };
+    let _structured_thaw = StructuredThawGuard(runtime.manager.structured_chat());
     let path = runtime.home.join("run").join(format!("handover-{}.json", std::process::id()));
     let outcome = runtime.manager.hold_tabs(settle, |held| -> Result<()> {
         // Started since what had to be stopped was named: asked about first.
@@ -588,11 +619,6 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         // Only now, with every tab held, can no waiting hook be answered; one
         // answered before is answered here.
         let hooks = runtime.bridge.take(|request_id| held.awaited.contains(request_id)).map_err(|error| Unsettled(format!("{error:#}")))?;
-        let structured = runtime
-            .manager
-            .structured_chat()
-            .freeze_for_handover(settle)
-            .map_err(|error| Unsettled(format!("{error:#}")))?;
         // A terminal closed since the freeze goes over as stopping (#467).
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut terminals = terminals;
@@ -650,10 +676,6 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         let _ = std::fs::remove_file(&path);
         Err(error.context(format!("start {}", binary.path.display())))
     });
-    runtime.manager.structured_chat().thaw_after_handover();
-    runtime.terminals.thaw();
-    drop((admission, steps));
-    thawed();
     outcome?
 }
 

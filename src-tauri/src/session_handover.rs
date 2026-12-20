@@ -105,12 +105,35 @@ pub(crate) struct TabRecord {
     #[serde(default)]
     pub cli: Option<CliRecord>,
     /// Live structured stdio tab state carried across Unix `exec()` handover.
+    /// Stored as an opaque JSON value and decoded per-tab so an unrecognized
+    /// future provider or task-call variant degrades that tab cleanly to
+    /// `drain_only` instead of failing deserialization of the entire handover
+    /// record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured: Option<StructuredTabRecord>,
+    pub structured: Option<serde_json::Value>,
     /// The tab's open and last warning (#815), so the next runtime goes on
     /// with the same incident rather than starting a second one for it.
     #[serde(default)]
     pub incidents: Option<crate::recovery_log::Handed>,
+}
+
+impl TabRecord {
+    /// Decode per-tab structured handover metadata independently of the outer
+    /// handover record. Returns `None` if absent or if it contains an unknown
+    /// future provider/task-call schema variant (triggering clean `drain_only`
+    /// fallback for that tab).
+    pub(crate) fn decode_structured(&self) -> Option<StructuredTabRecord> {
+        let raw = self.structured.as_ref()?;
+        match serde_json::from_value::<StructuredTabRecord>(raw.clone()) {
+            Ok(decoded) => Some(decoded),
+            Err(err) => {
+                log::warn!(
+                    "handover_tab_structured_metadata_unrecognized (degrading tab to drain_only): {err}"
+                );
+                None
+            }
+        }
+    }
 }
 
 /// Per-tab metadata for an adoptable `Engine::StructuredStdio` tab.
@@ -127,6 +150,10 @@ pub(crate) struct StructuredTabRecord {
     pub active_subagents: HashSet<String>,
     #[serde(default)]
     pub task_calls: HashMap<String, StructuredTaskCall>,
+    /// Accumulated assistant response text streamed during an open mid-turn
+    /// handover (critical for delta-only providers such as Pi).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accumulated_assistant_text: String,
 }
 
 /// A permission or question card waiting on someone.
@@ -425,10 +452,11 @@ impl SessionManager {
                 {
                     let alive = self.structured_chat.is_alive(&rt.session_id, &rt.tab_id);
                     // Security invariant: never hand over structured sessions that hold
-                    // injected credential redaction snapshots or active credential handles.
-                    if self
+                    // injected credential redaction snapshots, active credential handles,
+                    // or explicit credential-bearing configuration.
+                    if !self
                         .structured_chat
-                        .session_has_redaction_guard(&rt.session_id, &rt.tab_id)
+                        .is_session_handover_eligible(&rt.session_id, &rt.tab_id)
                     {
                         if rt.structured_work().is_some() || alive {
                             rt.structured_work().unwrap_or(WorkKind::Processes)
@@ -642,14 +670,16 @@ impl SessionManager {
         if let Engine::StructuredStdio(state) = &rt.engine {
             #[cfg(unix)]
             if self.structured_chat.is_alive(&rt.session_id, &rt.tab_id) {
-                record.structured = Some(StructuredTabRecord {
+                record.structured = Some(serde_json::to_value(StructuredTabRecord {
                     session_key: state.session_key.clone(),
                     provider: state.provider.clone(),
                     provider_session_id: state.provider_session_id.clone(),
                     bg_tasks: rt.structured_bg_tasks.clone(),
                     active_subagents: rt.structured_active_subagents.clone(),
                     task_calls: rt.structured_task_calls.clone(),
-                });
+                    accumulated_assistant_text: self
+                        .take_structured_accumulated_text(&rt.session_id, &rt.tab_id),
+                })?);
                 return Ok(Some(record));
             }
             #[cfg(not(unix))]
@@ -739,6 +769,7 @@ impl SessionManager {
         record: TabRecord,
         adoptable_structured: &HashSet<String>,
     ) -> Result<Vec<Wait>> {
+        let structured_decoded = record.decode_structured();
         let rt_arc = self.runtime(&record.session_id, &record.tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
         rt.collaboration_prompts.clear();
@@ -774,7 +805,7 @@ impl SessionManager {
         rt.reported_mode_to_judge = record.reported_mode_to_judge;
         rt.message_times = record.message_times;
         rt.left_at = record.left_at;
-        if let Some(structured) = record.structured {
+        if let Some(structured) = structured_decoded {
             if adoptable_structured.contains(&structured.session_key) {
                 rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
                     session_key: structured.session_key,
@@ -784,6 +815,11 @@ impl SessionManager {
                 rt.structured_bg_tasks = structured.bg_tasks;
                 rt.structured_active_subagents = structured.active_subagents;
                 rt.structured_task_calls = structured.task_calls;
+                self.restore_structured_accumulated_text(
+                    &record.session_id,
+                    &record.tab_id,
+                    structured.accumulated_assistant_text,
+                );
                 return Ok(Vec::new());
             }
         }
@@ -791,32 +827,7 @@ impl SessionManager {
             // A CLI started by hand hands over with `cli: None` and `left_at: Some(...)`;
             // its terminal stays live and is followed again on the next poll.
             if rt.left_at.is_none() {
-                // No live agent process was handed over: never leave the tab wedged
-                // as open/in-progress with `Engine::None`, or future prompts will
-                // queue behind a nonexistent turn and `Send now` will fail.
-                self.clear_pending_asks(&mut rt, "Lapsed");
-                let already_withdrawn: HashSet<u64> = store::read_lines::<AgentEvent>(&rt.log_path)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|ev| ev.subagent.is_none())
-                    .filter_map(|ev| match ev.payload {
-                        Payload::PromptWithdrawn { prompt_seq, .. } => Some(prompt_seq),
-                        _ => None,
-                    })
-                    .collect();
-                for pending in std::mem::take(&mut rt.queued) {
-                    self.with_provider_state(&rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
-                    rt.stdio_followups.authorities.remove(&pending.seq);
-                    // Avoid emitting a duplicate `PromptWithdrawn` if `runtime_loading`
-                    // already withdrew this seq when loading the log.
-                    if !already_withdrawn.contains(&pending.seq) {
-                        self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
-                    }
-                }
-                self.abort_open_turn_directly(&mut rt);
-                if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && rt.recovery.is_none() {
-                    self.set_status(&mut rt, TabStatus::Idle);
-                }
+                self.settle_unadopted_tab_locked(&mut rt);
             }
             return Ok(Vec::new());
         };
@@ -888,10 +899,84 @@ impl SessionManager {
         Ok(decisions.into_iter().map(|(ask, gate)| Wait { tab: rt_arc.clone(), ask, gate }).collect())
     }
 
+    /// Cleanly settle a tab that has no live adopted agent process (lapsed
+    /// pending asks, withdrawn queued prompts, aborted open turn, cleared
+    /// structured state, `Engine::None`, and idle status) so failed or
+    /// `drain_only` adoptions never leave ghost open turns or permission cards.
+    fn settle_unadopted_tab_locked(&self, rt: &mut TabRuntime) {
+        self.clear_pending_asks(rt, "Lapsed");
+        let already_withdrawn: HashSet<u64> = store::read_lines::<AgentEvent>(&rt.log_path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|ev| ev.subagent.is_none())
+            .filter_map(|ev| match ev.payload {
+                Payload::PromptWithdrawn { prompt_seq, .. } => Some(prompt_seq),
+                _ => None,
+            })
+            .collect();
+        for pending in std::mem::take(&mut rt.queued) {
+            self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
+            rt.stdio_followups.authorities.remove(&pending.seq);
+            // Avoid emitting a duplicate `PromptWithdrawn` if `runtime_loading`
+            // already withdrew this seq when loading the log.
+            if !already_withdrawn.contains(&pending.seq) {
+                self.publish(
+                    rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: pending.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+            }
+        }
+        self.abort_open_turn_directly(rt);
+        rt.engine = Engine::None;
+        rt.structured_bg_tasks.clear();
+        rt.structured_active_subagents.clear();
+        rt.structured_task_calls.clear();
+        self.clear_structured_accumulated_text(&rt.session_id, &rt.tab_id);
+        if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && rt.recovery.is_none() {
+            self.set_status(rt, TabStatus::Idle);
+        }
+    }
+
+    /// Reconcile every tab restored as `Engine::StructuredStdio` against the
+    /// set of session keys actually adopted by [`Self::adopt_structured_handover`].
+    /// Any tab whose live structured driver failed to adopt is settled with
+    /// lapsed-turn cleanup so zero ghost sessions or orphaned permission cards
+    /// remain.
+    pub(crate) fn reconcile_adopted_structured_tabs(
+        &self,
+        adopted_sessions: &HashSet<String>,
+    ) -> usize {
+        let runtimes: Vec<Arc<Mutex<TabRuntime>>> = self
+            .tabs
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        let mut reconciled = 0usize;
+        for rt_arc in runtimes {
+            let mut rt = rt_arc.lock().unwrap();
+            let missing_driver = match &rt.engine {
+                Engine::StructuredStdio(state) => !adopted_sessions.contains(&state.session_key),
+                _ => false,
+            };
+            if missing_driver {
+                self.settle_unadopted_tab_locked(&mut rt);
+                reconciled += 1;
+            }
+        }
+        reconciled
+    }
+
     /// Re-attach handed-over live structured agents and pooled Codex servers
     /// into [`Self::structured_chat`], wiring each adopted session directly to
     /// its already-adopted tab runtime callback.
     #[cfg(unix)]
+    #[allow(dead_code)]
     pub(crate) fn adopt_structured_handover<T>(
         &self,
         servers: Vec<crate::structured_chat::handover::StructuredCodexServerEnvelope>,
@@ -901,11 +986,39 @@ impl SessionManager {
     where
         T: FnMut(std::os::fd::RawFd) -> Result<std::os::fd::OwnedFd>,
     {
+        self.adopt_structured_handover_with_forced_drains(
+            servers,
+            sessions,
+            &HashSet::new(),
+            take_fd,
+        )
+    }
+
+    /// Variant of [`Self::adopt_structured_handover`] that also degrades any
+    /// session keys in `force_drain_sessions` (e.g. tabs with unrecognized
+    /// outer structured metadata) directly into `drain_only` mode.
+    #[cfg(unix)]
+    pub(crate) fn adopt_structured_handover_with_forced_drains<T>(
+        &self,
+        servers: Vec<crate::structured_chat::handover::StructuredCodexServerEnvelope>,
+        sessions: Vec<crate::structured_chat::handover::StructuredAgentEnvelope>,
+        force_drain_sessions: &HashSet<String>,
+        take_fd: T,
+    ) -> Result<crate::structured_chat::handover::StructuredAdoptionReport>
+    where
+        T: FnMut(std::os::fd::RawFd) -> Result<std::os::fd::OwnedFd>,
+    {
         self.structured_chat
-            .adopt_from_handover(servers, sessions, take_fd, |session_id, tab_id| {
-                let rt_arc = self.runtime(session_id, tab_id).ok()?;
-                Some(self.structured_event_callback(&rt_arc, session_id, tab_id))
-            })
+            .adopt_from_handover_with_forced_drains(
+                servers,
+                sessions,
+                force_drain_sessions,
+                take_fd,
+                |session_id, tab_id| {
+                    let rt_arc = self.runtime(session_id, tab_id).ok()?;
+                    Some(self.structured_event_callback(&rt_arc, session_id, tab_id))
+                },
+            )
     }
 
     /// Wait on, here, for the decision a handed-over hook was waiting for,
@@ -1117,14 +1230,18 @@ mod structured_handover_tests {
             message_times: HashMap::new(),
             left_at: None,
             cli: None,
-            structured: Some(StructuredTabRecord {
-                session_key: format!("s-struct:{tab_id}"),
-                provider: ProviderKind::Claude,
-                provider_session_id: Some("cl-live".into()),
-                bg_tasks: HashMap::new(),
-                active_subagents: ["sub-1".to_string()].into_iter().collect(),
-                task_calls: HashMap::new(),
-            }),
+            structured: Some(
+                serde_json::to_value(StructuredTabRecord {
+                    session_key: format!("s-struct:{tab_id}"),
+                    provider: ProviderKind::Claude,
+                    provider_session_id: Some("cl-live".into()),
+                    bg_tasks: HashMap::new(),
+                    active_subagents: ["sub-1".to_string()].into_iter().collect(),
+                    task_calls: HashMap::new(),
+                    accumulated_assistant_text: String::new(),
+                })
+                .unwrap(),
+            ),
             incidents: None,
         };
 
@@ -1152,5 +1269,490 @@ mod structured_handover_tests {
             assert_eq!(rt.status, TabStatus::Idle);
             assert!(matches!(rt.engine, Engine::None));
         }
+    }
+
+    #[test]
+    fn pi_mid_turn_handover_preserves_accumulated_assistant_text() {
+        use std::collections::BTreeMap;
+        use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+        use std::os::unix::fs::PermissionsExt;
+        use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
+        use crate::structured_chat::TabStructuredState;
+
+        let (old_manager, _home) = test_manager();
+        let dir = store::root().unwrap().join("work");
+        let gate = dir.join("pi_release_turn");
+        let script = dir.join("fake-pi-handover");
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+printf '%s\n' '{{"type":"agent_start","sessionId":"pi-live-1"}}'
+printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"Part 1: hello "}}}}'
+while [ ! -f "{gate}" ]; do sleep 0.02; done
+printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"Part 2: world!"}}}}'
+printf '%s\n' '{{"type":"agent_end","usage":{{"input":10,"output":20}}}}'
+sleep 5
+"#,
+                gate = gate.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let rt_old = old_manager.runtime("s-struct", "t-adopt").unwrap();
+        {
+            let mut rt = rt_old.lock().unwrap();
+            rt.turn_open = true;
+            rt.status = TabStatus::InProgress;
+            rt.engine = Engine::StructuredStdio(TabStructuredState {
+                session_key: "s-struct:t-adopt".into(),
+                provider: ProviderKind::Pi,
+                provider_session_id: None,
+            });
+        }
+        let cb = old_manager.structured_event_callback(&rt_old, "s-struct", "t-adopt");
+        let cfg = StructuredSessionConfig {
+            session_id: "s-struct".into(),
+            tab_id: "t-adopt".into(),
+            provider: ProviderKind::Pi,
+            cwd: dir.clone(),
+            binary: Some(script),
+            model: None,
+            effort: None,
+            permission_mode: Some("default".into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+        old_manager
+            .structured_chat
+            .start_session(cfg, Some(cb))
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while old_manager.take_structured_accumulated_text("s-struct", "t-adopt")
+            != "Part 1: hello "
+        {
+            assert!(Instant::now() < deadline, "timed out waiting for pre-handover Pi delta");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Freeze structured engine BEFORE locking tabs (deadlock-free ordering).
+        let frozen = old_manager
+            .structured_chat
+            .freeze_for_handover(Duration::from_secs(5))
+            .unwrap();
+        let tab_rec = {
+            let rt = rt_old.lock().unwrap();
+            old_manager.tab_record(&rt).unwrap().expect("tab record")
+        };
+        let decoded_meta = tab_rec.decode_structured().expect("decoded structured metadata");
+        assert_eq!(decoded_meta.accumulated_assistant_text, "Part 1: hello ");
+
+        let mut owned_fds: HashMap<RawFd, OwnedFd> = HashMap::new();
+        let (srv_envs, agent_envs) = frozen
+            .into_envelopes(|fd| {
+                let raw = fd.as_raw_fd();
+                owned_fds.insert(raw, fd);
+                raw
+            })
+            .unwrap();
+
+        // Adopt into a fresh SessionManager (simulating post-exec runtime).
+        let new_manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(256)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()),
+            Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let adoptable: HashSet<String> = ["s-struct:t-adopt".to_string()].into_iter().collect();
+        new_manager
+            .adopt_tab_with_structured(tab_rec, &adoptable)
+            .unwrap();
+        let rt_new = new_manager.runtime("s-struct", "t-adopt").unwrap();
+        assert_eq!(
+            new_manager.take_structured_accumulated_text("s-struct", "t-adopt"),
+            "Part 1: hello ",
+            "accumulated Pi assistant text must be restored before releasing adopted readers"
+        );
+
+        let report = new_manager
+            .adopt_structured_handover(srv_envs, agent_envs, |fd| {
+                owned_fds
+                    .remove(&fd)
+                    .ok_or_else(|| anyhow::anyhow!("missing fd {fd}"))
+            })
+            .unwrap();
+        assert!(report.adopted_sessions.contains("s-struct:t-adopt"));
+
+        // Release the second half of the Pi turn and verify full text lands in TurnCompleted.
+        std::fs::write(&gate, b"go").unwrap();
+        let log_path = rt_new.lock().unwrap().log_path.clone();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let final_text = loop {
+            let found = store::read_lines::<AgentEvent>(&log_path)
+                .unwrap_or_default()
+                .into_iter()
+                .find_map(|ev| match ev.payload {
+                    Payload::TurnCompleted { final_text, .. } => final_text,
+                    _ => None,
+                });
+            if let Some(text) = found {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for Pi TurnCompleted");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            final_text, "Part 1: hello Part 2: world!",
+            "mid-turn Pi handover must preserve both pre-handover and post-handover assistant text"
+        );
+
+        new_manager.structured_chat.shutdown_all();
+        std::mem::forget(old_manager);
+    }
+
+    #[test]
+    fn reconcile_adopted_structured_tabs_cleans_up_ghost_turns_and_asks() {
+        use crate::structured_chat::provider::ProviderKind;
+
+        let (manager, _home) = test_manager();
+        let record = TabRecord {
+            session_id: "s-struct".into(),
+            tab_id: "t-adopt".into(),
+            harness: "claude".into(),
+            seq: 20,
+            status: TabStatus::Waiting,
+            pending: vec![AskRecord {
+                request_id: "req-ghost-1".into(),
+                tool_use_id: "tu-ghost-1".into(),
+                tool_name: "Bash".into(),
+                input: json!({ "command": "echo hi" }),
+                suggestions: Vec::new(),
+                session_command: None,
+            }],
+            queued: Vec::new(),
+            held_queue: Default::default(),
+            turn_open: true,
+            turn_generation: 2,
+            turn_opener: None,
+            turn_by_command: false,
+            signed_out_in_turn: false,
+            pending_api_error: None,
+            provider_diagnostics: Vec::new(),
+            compact_completed: false,
+            compact_boundary_at: None,
+            turn_started_ms: Some(250),
+            turn_usage: Default::default(),
+            last_activity_ms: 50,
+            recovery: None,
+            stalled_ms: None,
+            reported_mode_to_judge: None,
+            message_times: HashMap::new(),
+            left_at: None,
+            cli: None,
+            structured: Some(
+                serde_json::to_value(StructuredTabRecord {
+                    session_key: "s-struct:t-adopt".into(),
+                    provider: ProviderKind::Claude,
+                    provider_session_id: Some("cl-ghost".into()),
+                    bg_tasks: HashMap::new(),
+                    active_subagents: ["sub-ghost".to_string()].into_iter().collect(),
+                    task_calls: HashMap::new(),
+                    accumulated_assistant_text: "partial".into(),
+                })
+                .unwrap(),
+            ),
+            incidents: None,
+        };
+
+        let adoptable: HashSet<String> = ["s-struct:t-adopt".to_string()].into_iter().collect();
+        manager
+            .adopt_tab_with_structured(record, &adoptable)
+            .unwrap();
+        // Simulate adoption failure: driver did not land in `report.adopted_sessions`.
+        let reconciled = manager.reconcile_adopted_structured_tabs(&HashSet::new());
+        assert_eq!(reconciled, 1);
+
+        let rt = manager.runtime("s-struct", "t-adopt").unwrap();
+        let rt = rt.lock().unwrap();
+        assert!(!rt.turn_open, "failed adoption must not leave ghost open turn");
+        assert!(rt.pending.is_empty(), "failed adoption must clear orphaned permission asks");
+        assert_eq!(rt.status, TabStatus::Idle);
+        assert!(matches!(rt.engine, Engine::None));
+        assert!(rt.structured_active_subagents.is_empty());
+        assert!(manager
+            .take_structured_accumulated_text("s-struct", "t-adopt")
+            .is_empty());
+    }
+
+    #[test]
+    fn unknown_future_structured_tab_metadata_decodes_record_and_degrades_to_drain_only() {
+        let (manager, _home) = test_manager();
+        // Simulate a handover record written by a newer runtime with an unknown
+        // future provider and an unknown future task-call variant.
+        let future_tab_json = json!({
+            "sessionId": "s-struct",
+            "tabId": "t-adopt",
+            "harness": "future-agent",
+            "seq": 42,
+            "status": "in_progress",
+            "turnOpen": true,
+            "turnGeneration": 5,
+            "structured": {
+                "sessionKey": "s-struct:t-adopt",
+                "provider": "future_quantum_provider_v9",
+                "taskCalls": {
+                    "call-1": { "futureUnknownTaskCallKind": { "foo": 123 } }
+                }
+            }
+        });
+
+        let tab_record: TabRecord = serde_json::from_value(future_tab_json)
+            .expect("outer TabRecord deserialization must succeed despite unknown structured metadata");
+        assert!(
+            tab_record.structured.is_some(),
+            "opaque structured metadata JSON should be preserved on TabRecord"
+        );
+        assert!(
+            tab_record.decode_structured().is_none(),
+            "unknown future structured metadata must degrade cleanly via decode_structured() -> None"
+        );
+
+        let adoptable: HashSet<String> = ["s-struct:t-adopt".to_string()].into_iter().collect();
+        manager
+            .adopt_tab_with_structured(tab_record, &adoptable)
+            .unwrap();
+        let rt = manager.runtime("s-struct", "t-adopt").unwrap();
+        let rt = rt.lock().unwrap();
+        assert!(!rt.turn_open, "degraded tab must not stay wedged open");
+        assert_eq!(rt.status, TabStatus::Idle);
+        assert!(matches!(rt.engine, Engine::None));
+    }
+
+    #[test]
+    fn prewarm_claude_config_matches_real_session_launch_key_and_is_claimed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (manager, _home) = test_manager();
+        let dir = store::root().unwrap().join("work");
+        let fake_claude = dir.join("fake-claude-prewarm");
+        std::fs::write(
+            &fake_claude,
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$req_id"
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"cl-prewarm-1"}'
+      ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _override = crate::harness::claude::pty::claude_program_for_tests(fake_claude);
+
+        let entry = index::get("s-struct").unwrap();
+        let tab = entry.tab("t-adopt").unwrap().clone();
+        let rt_arc = manager.runtime("s-struct", "t-adopt").unwrap();
+
+        let prewarm_cfg = manager.prepare_claude_prewarm_config(
+            dir.to_str().unwrap(),
+            (!tab.model.is_empty()).then(|| tab.model.clone()),
+            Some(tab.permission_mode.clone()),
+            tab.effort.clone(),
+            None,
+        );
+        let (_, _, launch_cfg, _) = manager.prepare_structured_stdio_launch(&rt_arc, &entry, &tab);
+
+        assert_eq!(prewarm_cfg.binary, launch_cfg.binary);
+        assert_eq!(prewarm_cfg.permission_mode, launch_cfg.permission_mode);
+        assert_eq!(prewarm_cfg.account_key, launch_cfg.account_key);
+        assert_eq!(
+            crate::structured_chat::claude_prewarm_key_for_config(&prewarm_cfg),
+            crate::structured_chat::claude_prewarm_key_for_config(&launch_cfg),
+            "composer prewarm key must match real SessionManager Claude launch key"
+        );
+
+        let (outcome, stats_before) = manager
+            .prewarm_claude_standby(
+                dir.to_str().unwrap(),
+                (!tab.model.is_empty()).then(|| tab.model.clone()),
+                Some(tab.permission_mode.clone()),
+                tab.effort.clone(),
+                None,
+            )
+            .expect("prewarm standby claude");
+        assert_eq!(
+            outcome,
+            crate::structured_chat::claude_prewarm::PrewarmOutcome::Spawned
+        );
+        assert_eq!(stats_before.active_standby, 1);
+
+        // Real launch through SessionManager's owning StructuredChatEngine claims the standby!
+        manager
+            .structured_chat
+            .start_session(launch_cfg, None)
+            .expect("start claude session claiming standby");
+        let stats_after = manager.structured_chat.claude_prewarm_stats();
+        assert_eq!(stats_after.claims, 1, "real launch must claim pre-warmed standby process");
+        assert_eq!(stats_after.active_standby, 0);
+
+        manager.structured_chat.shutdown_all();
+    }
+
+    #[test]
+    fn handover_freeze_before_hold_tabs_avoids_reader_tab_lock_deadlock() {
+        use std::collections::BTreeMap;
+        use std::os::unix::fs::PermissionsExt;
+        use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
+        use crate::structured_chat::TabStructuredState;
+
+        let (manager, _home) = test_manager();
+        let dir = store::root().unwrap().join("work");
+        // Continuously emit deltas so the stdout reader thread is actively
+        // calling `handle_structured_stdio_event` (which locks `TabRuntime`).
+        let script = dir.join("fake-claude-chatty");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"cl-chatty"}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"message_start"}}'
+i=0
+while [ $i -lt 500 ]; do
+  printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}}}'
+  i=$((i + 1))
+  sleep 0.005
+done
+sleep 5
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let rt_arc = manager.runtime("s-struct", "t-adopt").unwrap();
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            rt.turn_open = true;
+            rt.status = TabStatus::InProgress;
+            rt.engine = Engine::StructuredStdio(TabStructuredState {
+                session_key: "s-struct:t-adopt".into(),
+                provider: ProviderKind::Claude,
+                provider_session_id: None,
+            });
+        }
+        let cb = manager.structured_event_callback(&rt_arc, "s-struct", "t-adopt");
+        let cfg = StructuredSessionConfig {
+            session_id: "s-struct".into(),
+            tab_id: "t-adopt".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir,
+            binary: Some(script),
+            model: None,
+            effort: None,
+            permission_mode: Some("default".into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+        manager.structured_chat.start_session(cfg, Some(cb)).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while manager
+            .take_structured_accumulated_text("s-struct", "t-adopt")
+            .len()
+            < 3
+        {
+            assert!(Instant::now() < deadline, "waiting for chatty reader deltas");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Freeze structured engine BEFORE holding tab locks (exact ordering used in `hand_over`).
+        let frozen = manager
+            .structured_chat
+            .freeze_for_handover(Duration::from_secs(3))
+            .expect("freeze before hold_tabs must complete cleanly without deadlock");
+        assert_eq!(frozen.sessions.len(), 1);
+
+        // New launches must be quiesced while frozen.
+        let quiesced_err = manager
+            .structured_chat
+            .start_session(
+                StructuredSessionConfig {
+                    session_id: "s-struct".into(),
+                    tab_id: "t-guard".into(),
+                    provider: ProviderKind::Claude,
+                    cwd: store::root().unwrap().join("work"),
+                    binary: None,
+                    model: None,
+                    effort: None,
+                    permission_mode: None,
+                    provider_session_id: None,
+                    account_key: "local".into(),
+                    env: BTreeMap::new(),
+                    extra_args: Vec::new(),
+                    ollama: None,
+                    custom_route: None,
+                    auth_method: None,
+                    api_key: None,
+                    gcp_project: None,
+                    gcp_location: None,
+                    system_prompt_append: None,
+                    mcp_servers: Vec::new(),
+                },
+                None,
+            )
+            .expect_err("new launches must be quiesced while handover freeze is held");
+        assert!(quiesced_err.to_string().contains("frozen for handover"));
+
+        // Now `hold_tabs` acquires all tab locks while readers are already paused.
+        let tab_count = manager
+            .hold_tabs(Duration::from_secs(3), |held| held.tabs.len())
+            .expect("hold_tabs after freeze must succeed without deadlock");
+        assert!(tab_count >= 1);
+
+        drop(frozen);
+        manager.structured_chat.thaw_after_handover();
+
+        // After thaw, deltas resume flowing into the tab.
+        let before_len = manager
+            .take_structured_accumulated_text("s-struct", "t-adopt")
+            .len();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while manager
+            .take_structured_accumulated_text("s-struct", "t-adopt")
+            .len()
+            == before_len
+        {
+            assert!(Instant::now() < deadline, "reader must resume flowing after thaw");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        manager.structured_chat.shutdown_all();
     }
 }

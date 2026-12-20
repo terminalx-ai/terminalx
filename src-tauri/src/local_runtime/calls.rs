@@ -276,6 +276,26 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "resetCodexUsage" => return Ok(serde_json::to_value(manager.reset_codex_usage()?)?),
         "activity" => return Ok(serde_json::to_value(crate::store::activity::summary()?)?),
         "flushCheckpoints" => { manager.flush_checkpoints(); return Ok(Value::Null); }
+        "prewarmClaudeStandby" => {
+            let cwd = string(&params, "cwd")?;
+            let model = params["model"].as_str().map(str::to_owned);
+            let permission_mode = params["permissionMode"].as_str().map(str::to_owned);
+            let effort = params["effort"].as_str().map(str::to_owned);
+            let account_key = params["accountKey"].as_str().map(str::to_owned);
+            let (outcome, stats) =
+                manager.prewarm_claude_standby(cwd, model, permission_mode, effort, account_key)?;
+            return Ok(json!({ "outcome": outcome, "stats": stats }));
+        }
+        "cancelClaudePrewarm" => {
+            let cwd = params["cwd"].as_str();
+            let model = params["model"].as_str().map(str::to_owned);
+            let permission_mode = params["permissionMode"].as_str().map(str::to_owned);
+            let effort = params["effort"].as_str().map(str::to_owned);
+            let account_key = params["accountKey"].as_str().map(str::to_owned);
+            let cancelled =
+                manager.cancel_claude_prewarm(cwd, model, permission_mode, effort, account_key);
+            return Ok(json!(cancelled));
+        }
         _ => {}
     }
     let session = string(&params, "sessionId")?;

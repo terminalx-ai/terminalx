@@ -466,6 +466,170 @@ fn default_account_key() -> String {
     "local".to_string()
 }
 
+/// Returns `true` if an environment variable name looks like it may carry an
+/// API key, bearer token, secret, or credential that must never be serialized
+/// to disk in handover state (excluding TerminalX's own internal non-provider
+/// control/hook tokens, which are never persisted in `HandoverSessionConfig`).
+pub fn is_secret_like_env_key(key: &str) -> bool {
+    if key == crate::hooks::TOKEN_ENV || key == crate::hooks::CONTROL_TOKEN_ENV {
+        return false;
+    }
+    let upper = key.trim().to_ascii_uppercase();
+    if upper.is_empty() {
+        return false;
+    }
+    upper.contains("API_KEY")
+        || upper.contains("APIKEY")
+        || upper.contains("SECRET")
+        || upper.contains("PASSWORD")
+        || upper.contains("PASSWD")
+        || upper.contains("PRIVATE_KEY")
+        || upper.contains("CREDENTIAL")
+        || upper.contains("BEARER")
+        || upper.contains("AUTHORIZATION")
+        || upper.contains("AUTH_TOKEN")
+        || upper.contains("ACCESS_TOKEN")
+        || upper.contains("REFRESH_TOKEN")
+        || upper.contains("OAUTH_TOKEN")
+        || upper.contains("SESSION_TOKEN")
+        || upper.ends_with("_TOKEN")
+        || upper.ends_with("_KEY")
+        || upper == "TOKEN"
+}
+
+fn json_value_has_secret_like_fields(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if lower == "headers" {
+                    if let Some(headers) = v.as_object() {
+                        for (hk, hv) in headers {
+                            let hlower = hk.to_ascii_lowercase();
+                            let non_empty = hv
+                                .as_str()
+                                .map(|s| !s.trim().is_empty())
+                                .unwrap_or(!hv.is_null());
+                            if non_empty
+                                && (hlower == "authorization"
+                                    || hlower.contains("api-key")
+                                    || hlower.contains("apikey")
+                                    || hlower.contains("token")
+                                    || hlower.contains("secret")
+                                    || hlower.contains("auth"))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                } else if lower == "env" {
+                    if let Some(env_map) = v.as_object() {
+                        for (ek, ev) in env_map {
+                            let non_empty = ev
+                                .as_str()
+                                .map(|s| !s.trim().is_empty())
+                                .unwrap_or(!ev.is_null());
+                            if non_empty && is_secret_like_env_key(ek) {
+                                return true;
+                            }
+                        }
+                    } else if let Some(env_arr) = v.as_array() {
+                        for item in env_arr {
+                            if let Some(name) = item.get("name").and_then(Value::as_str) {
+                                let non_empty = item
+                                    .get("value")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| !s.trim().is_empty());
+                                if non_empty && is_secret_like_env_key(name) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                } else if is_secret_like_env_key(k) {
+                    let non_empty = v
+                        .as_str()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
+                    if non_empty {
+                        return true;
+                    }
+                } else if json_value_has_secret_like_fields(v) {
+                    return true;
+                }
+            }
+            false
+        }
+        Value::Array(items) => items.iter().any(json_value_has_secret_like_fields),
+        _ => false,
+    }
+}
+
+/// Returns `true` when `config` carries explicit credential-bearing fields
+/// (API keys, secret-like environment variables, custom route keys, or MCP
+/// server auth headers/secrets) that cannot safely be persisted or
+/// reconstructed across Unix `exec()` handover without writing secrets to disk.
+pub fn has_explicit_credential_config(config: &StructuredSessionConfig) -> bool {
+    if config
+        .api_key
+        .as_deref()
+        .is_some_and(|k| !k.trim().is_empty())
+    {
+        return true;
+    }
+    if config
+        .custom_route
+        .as_ref()
+        .is_some_and(|r| r.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()))
+    {
+        return true;
+    }
+    if config.ollama.as_ref().is_some_and(|o| {
+        o.api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty() && !k.trim().eq_ignore_ascii_case("ollama"))
+    }) {
+        return true;
+    }
+    if config
+        .env
+        .iter()
+        .any(|(k, v)| !v.trim().is_empty() && is_secret_like_env_key(k))
+    {
+        return true;
+    }
+    if config
+        .mcp_servers
+        .iter()
+        .any(json_value_has_secret_like_fields)
+    {
+        return true;
+    }
+    false
+}
+
+/// Returns `true` when `config` is safe to hand over across Unix `exec()`
+/// without persisting or losing explicit credentials.
+pub fn is_handover_eligible(config: &StructuredSessionConfig) -> bool {
+    !has_explicit_credential_config(config)
+}
+
+/// Wrap a structured provider [`Command`] with the active OS sandbox security
+/// profile for `cwd`, returning the wrapped command and its RAII
+/// [`crate::os_sandbox::SandboxGuard`] (which MUST be retained for the child's
+/// lifetime so temporary Seatbelt `.sb` files and Linux seccomp pipes stay valid).
+pub fn wrap_command_with_os_sandbox(
+    cwd: &Path,
+    command: Command,
+    label: &str,
+) -> anyhow::Result<(Command, Option<crate::os_sandbox::SandboxGuard>)> {
+    let profile = crate::os_sandbox::resolve_active_profile_for_workspace(cwd);
+    let ctx = crate::os_sandbox::SandboxLaunchContext::new(cwd.to_path_buf());
+    let wrapped = crate::os_sandbox::wrap_std_command(command, &profile, &ctx)
+        .map_err(|err| anyhow::anyhow!("OS sandbox blocked {label} session launch: {err}"))?;
+    Ok(wrapped.into_parts())
+}
+
 /// Lifecycle state of an active or finished tool invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -793,6 +957,13 @@ pub trait StructuredProvider: Send + Sync {
     #[cfg(unix)]
     fn thaw_after_handover(&self) {}
 
+    /// Release the initial pause gate on a newly adopted provider driver once
+    /// listeners, sessions, and pending request tables have been installed.
+    #[cfg(unix)]
+    fn resume_adopted(&self) {
+        self.thaw_after_handover();
+    }
+
     /// The provider acknowledged a prompt for this tab and still owes a result.
     /// An open connection or a locally queued prompt alone cannot confirm this.
     fn has_confirmed_turn(&self) -> bool {
@@ -994,6 +1165,16 @@ impl Drop for StdioOpGuard<'_> {
 
 #[cfg(unix)]
 impl StdioHold {
+    fn new_frozen() -> Self {
+        Self {
+            state: Mutex::new(StdioHoldState {
+                frozen: true,
+                active_ops: 0,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
     fn try_enter(&self) -> Option<StdioOpGuard<'_>> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if guard.frozen {
@@ -1261,8 +1442,9 @@ fn adopted_pid_alive(pid: u32) -> bool {
             )
         };
         if rc == 0 {
-            // `si_pid == 0` indicates the child has not transitioned to exited yet.
-            return info.si_pid == 0;
+            // SAFETY: waitid initialized the siginfo union's child fields.
+            // `si_pid() == 0` indicates the child has not transitioned to exited yet.
+            return unsafe { info.si_pid() } == 0;
         }
         if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
             continue;
@@ -1405,6 +1587,59 @@ impl ChildOwner {
     }
 }
 
+/// Scoped RAII guard ensuring a newly spawned or adopted child process is
+/// cleanly killed and reaped if stdio setup (nonblocking fcntl or reader/writer
+/// thread creation) fails mid-initialization. Disarmed only after all required
+/// threads have spawned successfully.
+struct InitCleanupGuard {
+    pid: u32,
+    child: Arc<Mutex<ChildOwner>>,
+    #[cfg(unix)]
+    hold: Arc<StdioHold>,
+    armed: bool,
+}
+
+impl InitCleanupGuard {
+    #[cfg(unix)]
+    fn new(pid: u32, child: Arc<Mutex<ChildOwner>>, hold: Arc<StdioHold>) -> Self {
+        Self {
+            pid,
+            child,
+            hold,
+            armed: true,
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn new(pid: u32, child: Arc<Mutex<ChildOwner>>) -> Self {
+        Self {
+            pid,
+            child,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for InitCleanupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        #[cfg(unix)]
+        self.hold.thaw();
+        reap_child_process(
+            &self.child,
+            self.pid,
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+        );
+    }
+}
+
 /// Managed stdio child process with non-blocking NDJSON stdout line channel,
 /// bounded stderr tail, and timeout-protected stdin writer.
 pub struct StdioChild {
@@ -1416,6 +1651,9 @@ pub struct StdioChild {
     /// its exit is then not the agent failing, whatever code the operating
     /// system gives the ended process (Windows always gives 1).
     retired: Arc<AtomicBool>,
+    /// Retained OS sandbox RAII resources (Seatbelt `.sb` profile / Linux
+    /// seccomp pipe) kept alive for the full lifetime of this child handle.
+    _sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
     #[cfg(unix)]
     hold: Arc<StdioHold>,
     #[cfg(unix)]
@@ -1435,6 +1673,52 @@ impl StdioChild {
     /// to `on_line`, calling `on_exit` when stdout reaches EOF.
     pub fn spawn<F, E>(
         command: &mut Command,
+        on_line: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: FnMut(String) + Send + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        Self::spawn_with_guard(command, None, on_line, on_exit)
+    }
+
+    /// Spawn `command` with piped stdio while retaining `sandbox_guard` inside
+    /// the returned [`StdioChild`] for the child's lifetime.
+    pub fn spawn_with_guard<F, E>(
+        command: &mut Command,
+        sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
+        on_line: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: FnMut(String) + Send + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        Self::spawn_inner(command, sandbox_guard, false, on_line, on_exit)
+    }
+
+    /// Variant of [`Self::spawn_with_guard`] that starts reader/writer I/O
+    /// behind a closed gate on Unix until [`Self::resume_io`] is called, so
+    /// callers can populate `stdin_slot` or listener tables before any stdout
+    /// frame is dispatched.
+    pub fn spawn_paused_with_guard<F, E>(
+        command: &mut Command,
+        sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
+        on_line: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: FnMut(String) + Send + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        Self::spawn_inner(command, sandbox_guard, true, on_line, on_exit)
+    }
+
+    fn spawn_inner<F, E>(
+        command: &mut Command,
+        sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
+        start_paused: bool,
         on_line: F,
         on_exit: E,
     ) -> anyhow::Result<Self>
@@ -1468,18 +1752,15 @@ impl StdioChild {
         let mut child = spawn_command_resilient(command)
             .with_context(|| format!("spawn {}", command.get_program().to_string_lossy()))?;
         let pid = child.id();
-        let raw_stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("failed to capture provider stdin"))?;
-        let raw_stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("failed to capture provider stdout"))?;
-        let raw_stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("failed to capture provider stderr"))?;
+        let (raw_stdin, raw_stdout, raw_stderr) =
+            match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+                (Some(i), Some(o), Some(e)) => (i, o, e),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    anyhow::bail!("failed to capture provider stdio handles");
+                }
+            };
 
         #[cfg(unix)]
         {
@@ -1491,18 +1772,22 @@ impl StdioChild {
                 std::fs::File::from(OwnedFd::from(raw_stderr)),
                 Vec::new(),
                 Vec::new(),
+                sandbox_guard,
+                start_paused,
                 on_line,
                 on_exit,
             )
         }
         #[cfg(not(unix))]
         {
+            let _ = start_paused;
             Self::start_non_unix(
                 pid,
                 child,
                 raw_stdin,
                 raw_stdout,
                 raw_stderr,
+                sandbox_guard,
                 on_line,
                 on_exit,
             )
@@ -1533,9 +1818,51 @@ impl StdioChild {
             std::fs::File::from(pipes.stderr),
             pipes.pending_stdout,
             pipes.stderr_tail,
+            None,
+            false,
             on_line,
             on_exit,
         )
+    }
+
+    /// Re-attach to a live structured child behind a closed I/O gate so the
+    /// caller can finish installing `stdin_slot`, listeners, sessions, and
+    /// pending request tables before calling [`Self::resume_io`].
+    #[cfg(unix)]
+    pub fn adopt_paused<F, E>(
+        pipes: AdoptedStdioPipes,
+        on_line: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: FnMut(String) + Send + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        Self::start_unix(
+            pipes.pid,
+            ChildOwner::Adopted {
+                pid: pipes.pid,
+                reaped: false,
+                exit_code: None,
+            },
+            std::fs::File::from(pipes.stdin),
+            std::fs::File::from(pipes.stdout),
+            std::fs::File::from(pipes.stderr),
+            pipes.pending_stdout,
+            pipes.stderr_tail,
+            None,
+            true,
+            on_line,
+            on_exit,
+        )
+    }
+
+    /// Open the initial pause gate installed by [`Self::adopt_paused`] or
+    /// [`Self::spawn_paused_with_guard`] so buffered frames and live pipe I/O
+    /// begin flowing.
+    pub fn resume_io(&self) {
+        #[cfg(unix)]
+        self.hold.thaw();
     }
 
     #[cfg(unix)]
@@ -1548,6 +1875,8 @@ impl StdioChild {
         stderr_handle: std::fs::File,
         initial_pending_stdout: Vec<u8>,
         initial_stderr_tail: Vec<u8>,
+        sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
+        start_paused: bool,
         mut on_line: F,
         on_exit: E,
     ) -> anyhow::Result<Self>
@@ -1555,6 +1884,14 @@ impl StdioChild {
         F: FnMut(String) + Send + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let hold = Arc::new(if start_paused {
+            StdioHold::new_frozen()
+        } else {
+            StdioHold::default()
+        });
+        let child_arc = Arc::new(Mutex::new(owner));
+        let mut cleanup_guard = InitCleanupGuard::new(pid, Arc::clone(&child_arc), Arc::clone(&hold));
+
         let _ = set_nonblocking(stdin_handle.as_raw_fd(), false);
         set_nonblocking(stdout_handle.as_raw_fd(), true)
             .context("set structured stdout nonblocking")?;
@@ -1564,14 +1901,12 @@ impl StdioChild {
         let stdout_raw_fd = stdout_handle.as_raw_fd();
         let stderr_raw_fd = stderr_handle.as_raw_fd();
 
-        let hold = Arc::new(StdioHold::default());
         let stdin_file = Arc::new(Mutex::new(Some(stdin_handle)));
         let stdout_file = Arc::new(Mutex::new(Some(stdout_handle)));
         let stderr_file = Arc::new(Mutex::new(Some(stderr_handle)));
         let pending_stdout = Arc::new(Mutex::new(initial_pending_stdout));
         let stderr_tail = Arc::new(Mutex::new(initial_stderr_tail));
         let stdout_eof = Arc::new(AtomicBool::new(false));
-        let child_arc = Arc::new(Mutex::new(owner));
         let retired = Arc::new(AtomicBool::new(false));
 
         let (write_tx, write_rx) = mpsc::channel::<WriteRequest>();
@@ -1805,12 +2140,15 @@ impl StdioChild {
                 })?;
         }
 
+        cleanup_guard.disarm();
+
         Ok(Self {
             pid,
             stdin: TimeoutStdin::new(write_tx, STDIN_WRITE_TIMEOUT),
             stderr_tail,
             child: child_arc,
             retired,
+            _sandbox_guard: sandbox_guard,
             hold,
             stdin_file,
             stdout_file,
@@ -1820,13 +2158,77 @@ impl StdioChild {
         })
     }
 
+    #[cfg(all(test, unix))]
+    fn start_unix_with_simulated_thread_spawn_error(
+        pid: u32,
+        owner: ChildOwner,
+        stdin_handle: std::fs::File,
+        stdout_handle: std::fs::File,
+        stderr_handle: std::fs::File,
+        simulate_failure: bool,
+    ) -> anyhow::Result<Self> {
+        let hold = Arc::new(StdioHold::default());
+        let child_arc = Arc::new(Mutex::new(owner));
+        let mut cleanup_guard =
+            InitCleanupGuard::new(pid, Arc::clone(&child_arc), Arc::clone(&hold));
+
+        let _ = set_nonblocking(stdin_handle.as_raw_fd(), false);
+        set_nonblocking(stdout_handle.as_raw_fd(), true)
+            .context("set structured stdout nonblocking")?;
+        set_nonblocking(stderr_handle.as_raw_fd(), true)
+            .context("set structured stderr nonblocking")?;
+
+        let stdin_file = Arc::new(Mutex::new(Some(stdin_handle)));
+        let _stdout_file = Arc::new(Mutex::new(Some(stdout_handle)));
+        let _stderr_file = Arc::new(Mutex::new(Some(stderr_handle)));
+        let (_write_tx, write_rx) = mpsc::channel::<WriteRequest>();
+        {
+            let hold_stdin = Arc::clone(&hold);
+            let stdin_slot = Arc::clone(&stdin_file);
+            thread::Builder::new()
+                .name(format!("tx-structured-stdin-test-{pid}"))
+                .spawn(move || {
+                    while let Ok((bytes, reply)) = write_rx.recv() {
+                        let op = loop {
+                            if let Some(op) = hold_stdin.try_enter() {
+                                break op;
+                            }
+                            hold_stdin.wait_thawed();
+                        };
+                        let res = {
+                            let mut guard = stdin_slot.lock().unwrap_or_else(|e| e.into_inner());
+                            match guard.as_mut() {
+                                Some(file) => file.write_all(&bytes).and_then(|_| file.flush()),
+                                None => Err(std::io::Error::new(
+                                    std::io::ErrorKind::BrokenPipe,
+                                    "Provider stdin closed",
+                                )),
+                            }
+                        };
+                        drop(op);
+                        let _ = reply.send(res);
+                    }
+                    let _ = stdin_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                })?;
+        }
+
+        // Simulate stdout/stderr thread spawn failure before `cleanup_guard.disarm()`.
+        if simulate_failure {
+            anyhow::bail!("simulated thread spawn failure");
+        }
+        cleanup_guard.disarm();
+        anyhow::bail!("unexpected non-failing test call")
+    }
+
     #[cfg(not(unix))]
+    #[allow(clippy::too_many_arguments)]
     fn start_non_unix<F, E>(
         pid: u32,
         child: Child,
         mut raw_stdin: std::process::ChildStdin,
         raw_stdout: std::process::ChildStdout,
         raw_stderr: std::process::ChildStderr,
+        sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
         mut on_line: F,
         on_exit: E,
     ) -> anyhow::Result<Self>
@@ -1834,6 +2236,8 @@ impl StdioChild {
         F: FnMut(String) + Send + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let child_arc = Arc::new(Mutex::new(ChildOwner::Spawned(child)));
+        let mut cleanup_guard = InitCleanupGuard::new(pid, Arc::clone(&child_arc));
         let (write_tx, write_rx) = mpsc::channel::<WriteRequest>();
         thread::Builder::new()
             .name(format!("tx-structured-stdin-{pid}"))
@@ -1868,7 +2272,6 @@ impl StdioChild {
                 }
             })?;
 
-        let child_arc = Arc::new(Mutex::new(ChildOwner::Spawned(child)));
         let child_for_reader = Arc::clone(&child_arc);
         let tail_for_exit = Arc::clone(&stderr_tail);
         let retired = Arc::new(AtomicBool::new(false));
@@ -1910,12 +2313,15 @@ impl StdioChild {
                 on_exit(exit_code, stderr_text);
             })?;
 
+        cleanup_guard.disarm();
+
         Ok(Self {
             pid,
             stdin: TimeoutStdin::new(write_tx, STDIN_WRITE_TIMEOUT),
             stderr_tail,
             child: child_arc,
             retired,
+            _sandbox_guard: sandbox_guard,
         })
     }
 
@@ -2227,5 +2633,50 @@ mod retire_tests {
     fn a_child_that_fails_by_itself_keeps_its_exit_code() {
         let (_child, exited) = spawn(fails_with_one());
         assert_eq!(exited.recv_timeout(Duration::from_secs(15)).expect("the child exits"), Some(1));
+    }
+
+    /// Finding #10: if stdio initialization fails after spawning the child
+    /// (e.g. nonblocking setup or reader thread spawn fails), the scoped RAII
+    /// cleanup guard must kill and reap the child process immediately so no
+    /// unreaped child or zombie is left behind.
+    #[cfg(unix)]
+    #[test]
+    fn partial_stdio_init_failure_kills_and_reaps_child_via_raii_guard() {
+        use std::os::fd::OwnedFd;
+
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("spawn sleep child");
+        let pid = child.id();
+        let stdin_file = std::fs::File::from(OwnedFd::from(child.stdin.take().unwrap()));
+        let stdout_file = std::fs::File::from(OwnedFd::from(child.stdout.take().unwrap()));
+        let stderr_file = std::fs::File::from(OwnedFd::from(child.stderr.take().unwrap()));
+
+        let result = StdioChild::start_unix_with_simulated_thread_spawn_error(
+            pid,
+            ChildOwner::Spawned(child),
+            stdin_file,
+            stdout_file,
+            stderr_file,
+            true,
+        );
+        assert!(result.is_err(), "simulated thread spawn failure must return Err");
+
+        // Verify the child was both killed AND reaped (ESRCH on kill(pid, 0)
+        // and ECHILD on waitpid).
+        let kill_rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        assert_eq!(
+            kill_rc, -1,
+            "child pid {pid} must not remain alive or zombie after init failure"
+        );
+        let mut status: libc::c_int = 0;
+        let wait_rc = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
+        assert_eq!(
+            wait_rc, -1,
+            "child pid {pid} must already be reaped by InitCleanupGuard"
+        );
     }
 }

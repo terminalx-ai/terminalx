@@ -63,6 +63,19 @@ pub fn tab_key(session_id: &str, tab_id: &str) -> String {
     format!("{session_id}:{tab_id}")
 }
 
+/// Compute the [`ClaudePrewarmKey`] for a Claude launch configuration,
+/// excluding per-tab ephemeral identity/control-token environment variables
+/// (`RACCOON_SESSION_ID`, `RACCOON_TAB_ID`, hook/control tokens) that do not
+/// exist while typing in an empty new-chat composer draft.
+pub fn claude_prewarm_key_for_config(config: &StructuredSessionConfig) -> ClaudePrewarmKey {
+    let mut normalized = config.clone();
+    normalized.env.remove("RACCOON_SESSION_ID");
+    normalized.env.remove("RACCOON_TAB_ID");
+    normalized.env.remove(crate::hooks::TOKEN_ENV);
+    normalized.env.remove(crate::hooks::CONTROL_TOKEN_ENV);
+    ClaudePrewarmKey::from_config(&normalized)
+}
+
 /// Whether a new Chat tab should run on the structured stdio engine by default.
 ///
 /// Default is `true` for all supported Chat providers whenever
@@ -134,6 +147,9 @@ pub struct StructuredChatEngine {
     starting: Mutex<HashMap<String, StartGate>>,
     #[cfg(unix)]
     draining: Mutex<Vec<crate::structured_chat::provider::DrainOnlyHandle>>,
+    /// Set while handover preparation has quiesced new launches and frozen
+    /// live readers so no new session can spawn until thaw or `exec()`.
+    handover_frozen: AtomicBool,
     shutting_down: AtomicBool,
     prewarm_started: AtomicBool,
 }
@@ -166,6 +182,7 @@ impl StructuredChatEngine {
             starting: Mutex::new(HashMap::new()),
             #[cfg(unix)]
             draining: Mutex::new(Vec::new()),
+            handover_frozen: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             prewarm_started: AtomicBool::new(false),
         }
@@ -190,13 +207,14 @@ impl StructuredChatEngine {
         &self,
         config: &StructuredSessionConfig,
     ) -> anyhow::Result<PrewarmOutcome> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::Acquire) || self.handover_frozen.load(Ordering::SeqCst)
+        {
             return Ok(PrewarmOutcome::SkippedShutdown);
         }
         if config.provider != ProviderKind::Claude || config.provider_session_id.is_some() {
             anyhow::bail!("standby pre-warm is only supported for new Claude sessions");
         }
-        let key = ClaudePrewarmKey::from_config(config);
+        let key = claude_prewarm_key_for_config(config);
         let outcome = self.claude_prewarm.prewarm_with(key, || {
             ClaudeStandbyProcess::spawn(config, DEFAULT_CLAUDE_PREWARM_INIT_TIMEOUT)
         })?;
@@ -233,7 +251,8 @@ impl StructuredChatEngine {
     /// `config` so the next Codex tab claims an already-booted, initialized
     /// process in sub-millisecond time.
     pub fn prewarm_codex_server(&self, config: &StructuredSessionConfig) -> anyhow::Result<bool> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::Acquire) || self.handover_frozen.load(Ordering::SeqCst)
+        {
             return Ok(false);
         }
         let key = crate::structured_chat::codex_pool::CodexPoolKey::from_config(config);
@@ -334,6 +353,9 @@ impl StructuredChatEngine {
     ) -> anyhow::Result<StructuredSessionInfo> {
         if self.shutting_down.load(Ordering::Acquire) {
             anyhow::bail!("structured chat engine is shutting down");
+        }
+        if self.handover_frozen.load(Ordering::SeqCst) {
+            anyhow::bail!("structured chat engine is frozen for handover");
         }
         if !secret_handle_ids.is_empty() {
             // Fail closed on invalid/expired/consumed/wrong-scope explicit handles
@@ -438,6 +460,12 @@ impl StructuredChatEngine {
             key: key.clone(),
             gate,
         };
+
+        // Dekker-ordered re-check after entering `starting` so `freeze_for_handover`
+        // can never miss a concurrent launch and a launch can never slip past a freeze.
+        if self.handover_frozen.load(Ordering::SeqCst) {
+            anyhow::bail!("structured chat engine is frozen for handover");
+        }
 
         // Re-check after acquiring the single-flight gate.
         if secret_handle_ids.is_empty() {
@@ -574,7 +602,7 @@ impl StructuredChatEngine {
         match &config.provider {
             ProviderKind::Claude => {
                 if !has_injected_secrets && config.provider_session_id.is_none() {
-                    let prewarm_key = ClaudePrewarmKey::from_config(config);
+                    let prewarm_key = claude_prewarm_key_for_config(config);
                     if let Some(standby) = self.claude_prewarm.claim(&prewarm_key) {
                         let shared_dispatch = Arc::new(dispatch_event);
                         let shared_exit = Arc::new(Mutex::new(Some(on_exit)));
@@ -1356,6 +1384,26 @@ impl StructuredChatEngine {
         )
     }
 
+    /// Returns whether this structured session is eligible for Unix `exec()`
+    /// handover. Sessions carrying an in-memory credential redaction snapshot,
+    /// active scoped credential handles, or explicit credential-bearing
+    /// configuration (`api_key`, secret-like env vars, custom route keys, or
+    /// MCP server auth headers/secrets) are ineligible so secrets are never
+    /// written to handover JSON on disk.
+    pub fn is_session_handover_eligible(&self, session_id: &str, tab_id: &str) -> bool {
+        if self.session_has_redaction_guard(session_id, tab_id) {
+            return false;
+        }
+        let key = tab_key(session_id, tab_id);
+        let cfg = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .map(|entry| entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        cfg.is_none_or(|c| crate::structured_chat::provider::is_handover_eligible(&c))
+    }
+
     /// Return all live child PIDs currently owned by structured sessions,
     /// pooled Codex servers, and active `drain_only` compatibility drains.
     pub fn live_pids(&self) -> Vec<u32> {
@@ -1412,127 +1460,143 @@ impl StructuredChatEngine {
     }
 
     /// Freeze all live structured agents and pooled Codex servers for Unix
-    /// `exec()` handover. Refuses if any live session holds a credential
-    /// redaction snapshot or active scoped credential handle.
+    /// `exec()` handover. Quiesces new launches before draining readers so
+    /// callers can run this BEFORE acquiring tab mutexes (preventing freeze /
+    /// tab-lock deadlocks). Refuses with [`handover::UnadoptableStructuredSessions`]
+    /// if any live session holds a credential redaction snapshot, active scoped
+    /// credential handle, or explicit credential-bearing configuration.
     #[cfg(unix)]
     pub fn freeze_for_handover(
         &self,
         within: Duration,
     ) -> anyhow::Result<handover::FrozenStructuredRuntime> {
-        if !self
-            .starting
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-        {
-            anyhow::bail!("A structured agent is starting");
-        }
-        if self.active_drain_count() > 0 {
-            anyhow::bail!("A compatibility-drained structured agent is still finishing");
-        }
+        self.handover_frozen.store(true, Ordering::SeqCst);
 
-        let entries: Vec<(String, Arc<StructuredSessionEntry>)> = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(k, v)| (k.clone(), Arc::clone(v)))
-            .collect();
-
-        // Security invariant: refuse to freeze any live session carrying a
-        // redaction snapshot or active credential scope.
-        for (_, entry) in &entries {
-            let alive = entry
-                .driver
+        let result = (|| -> anyhow::Result<handover::FrozenStructuredRuntime> {
+            if !self
+                .starting
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .is_some_and(|d| d.is_alive());
-            if !alive {
-                continue;
-            }
-            let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if entry.has_redaction_snapshot.load(Ordering::Acquire)
-                || self.secret_handles.has_active_redaction_scope(
-                    &cfg.session_id,
-                    Some(&cfg.tab_id),
-                    current_unix_ms(),
-                )
+                .is_empty()
             {
-                anyhow::bail!(
-                    "A credential-scoped structured agent ({}/{}) cannot be handed over to a replacement runtime.",
-                    cfg.session_id,
-                    cfg.tab_id
-                );
+                anyhow::bail!("A structured agent is starting");
             }
-        }
-
-        let pool_entries = self.codex_pool.snapshot_entries();
-        let mut frozen = handover::FrozenStructuredRuntime::default();
-        let mut frozen_servers: Vec<Arc<SharedCodexServer>> = Vec::new();
-        let mut frozen_drivers: Vec<Arc<dyn StructuredProvider>> = Vec::new();
-
-        let outcome = (|| -> anyhow::Result<()> {
-            for (pool_key, server_id, server, _) in &pool_entries {
-                if !server.is_alive() {
-                    continue;
-                }
-                let (pipes, snapshot) = server.freeze_for_handover(pool_key.clone(), within)?;
-                frozen_servers.push(Arc::clone(server));
-                frozen.codex_servers.push(handover::FrozenCodexServer {
-                    server_id: *server_id,
-                    pipes,
-                    snapshot,
-                });
+            if self.active_drain_count() > 0 {
+                anyhow::bail!("A compatibility-drained structured agent is still finishing");
             }
 
-            for (session_key, entry) in &entries {
-                let Some(driver) = entry
+            let entries: Vec<(String, Arc<StructuredSessionEntry>)> = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect();
+
+            // Security invariant: refuse to freeze any live session carrying a
+            // redaction snapshot, active credential scope, or explicit
+            // credential-bearing configuration that cannot safely be persisted
+            // without writing secrets to disk.
+            let mut ineligible_count = 0usize;
+            for (_, entry) in &entries {
+                let alive = entry
                     .driver
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                else {
-                    continue;
-                };
-                if !driver.is_alive() {
+                    .as_ref()
+                    .is_some_and(|d| d.is_alive());
+                if !alive {
                     continue;
                 }
-                let frozen_driver = driver.freeze_for_handover(within)?;
-                frozen_drivers.push(Arc::clone(&driver));
                 let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let spool = entry.spool.export_handover();
-                let pending_requests = self.requests.pending_for_session(session_key);
-                let active_turn = driver.has_confirmed_turn();
-                frozen.sessions.push(handover::FrozenStructuredSession {
-                    session_id: cfg.session_id.clone(),
-                    tab_id: cfg.tab_id.clone(),
-                    session_key: session_key.clone(),
-                    provider: cfg.provider.as_str().to_string(),
-                    config: cfg,
-                    spool,
-                    pending_requests,
-                    active_turn,
-                    driver: frozen_driver,
-                });
+                if entry.has_redaction_snapshot.load(Ordering::Acquire)
+                    || self.secret_handles.has_active_redaction_scope(
+                        &cfg.session_id,
+                        Some(&cfg.tab_id),
+                        current_unix_ms(),
+                    )
+                    || !crate::structured_chat::provider::is_handover_eligible(&cfg)
+                {
+                    ineligible_count += 1;
+                }
             }
-            Ok(())
+            if ineligible_count > 0 {
+                return Err(handover::UnadoptableStructuredSessions(ineligible_count).into());
+            }
+
+            let pool_entries = self.codex_pool.snapshot_entries();
+            let mut frozen = handover::FrozenStructuredRuntime::default();
+            let mut frozen_servers: Vec<Arc<SharedCodexServer>> = Vec::new();
+            let mut frozen_drivers: Vec<Arc<dyn StructuredProvider>> = Vec::new();
+
+            let outcome = (|| -> anyhow::Result<()> {
+                for (pool_key, server_id, server, _) in &pool_entries {
+                    if !server.is_alive() {
+                        continue;
+                    }
+                    let (pipes, snapshot) = server.freeze_for_handover(pool_key.clone(), within)?;
+                    frozen_servers.push(Arc::clone(server));
+                    frozen.codex_servers.push(handover::FrozenCodexServer {
+                        server_id: *server_id,
+                        pipes,
+                        snapshot,
+                    });
+                }
+
+                for (session_key, entry) in &entries {
+                    let Some(driver) = entry
+                        .driver
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    else {
+                        continue;
+                    };
+                    if !driver.is_alive() {
+                        continue;
+                    }
+                    let frozen_driver = driver.freeze_for_handover(within)?;
+                    frozen_drivers.push(Arc::clone(&driver));
+                    let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let handover_cfg = handover::HandoverSessionConfig::from_session_config(&cfg);
+                    let spool = entry.spool.export_handover();
+                    let pending_requests = self.requests.pending_for_session(session_key);
+                    let active_turn = driver.has_confirmed_turn();
+                    frozen.sessions.push(handover::FrozenStructuredSession {
+                        session_id: cfg.session_id.clone(),
+                        tab_id: cfg.tab_id.clone(),
+                        session_key: session_key.clone(),
+                        provider: cfg.provider.as_str().to_string(),
+                        config: handover_cfg,
+                        spool,
+                        pending_requests,
+                        active_turn,
+                        driver: frozen_driver,
+                    });
+                }
+                Ok(())
+            })();
+
+            if let Err(err) = outcome {
+                for driver in frozen_drivers {
+                    driver.thaw_after_handover();
+                }
+                for server in frozen_servers {
+                    server.thaw_after_handover();
+                }
+                return Err(err);
+            }
+            Ok(frozen)
         })();
 
-        if let Err(err) = outcome {
-            for driver in frozen_drivers {
-                driver.thaw_after_handover();
-            }
-            for server in frozen_servers {
-                server.thaw_after_handover();
-            }
-            return Err(err);
+        if result.is_err() {
+            self.handover_frozen.store(false, Ordering::SeqCst);
         }
-        Ok(frozen)
+        result
     }
 
-    /// Resume pipe I/O on all live structured drivers and pooled servers when a
-    /// handover is aborted or `exec()` fails.
+    /// Resume pipe I/O on all live structured drivers and pooled servers and
+    /// unquiesce launches when a handover is aborted or `exec()` fails.
     #[cfg(unix)]
     pub fn thaw_after_handover(&self) {
         let entries: Vec<Arc<StructuredSessionEntry>> = self
@@ -1555,6 +1619,7 @@ impl StructuredChatEngine {
         for (_, _, server, _) in self.codex_pool.snapshot_entries() {
             server.thaw_after_handover();
         }
+        self.handover_frozen.store(false, Ordering::SeqCst);
     }
 
     /// Re-attach handed-over structured agents and pooled Codex servers after
@@ -1565,6 +1630,35 @@ impl StructuredChatEngine {
         &self,
         servers: Vec<handover::StructuredCodexServerEnvelope>,
         sessions: Vec<handover::StructuredAgentEnvelope>,
+        take_fd: T,
+        make_callback: F,
+    ) -> anyhow::Result<handover::StructuredAdoptionReport>
+    where
+        T: FnMut(std::os::fd::RawFd) -> anyhow::Result<std::os::fd::OwnedFd>,
+        F: FnMut(&str, &str) -> Option<EventCallback>,
+    {
+        self.adopt_from_handover_with_forced_drains(
+            servers,
+            sessions,
+            &std::collections::HashSet::new(),
+            take_fd,
+            make_callback,
+        )
+    }
+
+    /// Variant of [`Self::adopt_from_handover`] that also forces any session
+    /// keys in `force_drain_sessions` (e.g. tabs whose outer structured tab
+    /// metadata contained an unrecognized future variant) into `drain_only`
+    /// mode. Handles adoption errors per envelope so one failed envelope never
+    /// aborts adoption of remaining servers or sessions, and holds all adopted
+    /// readers behind a closed pause gate until every server, listener,
+    /// session, and pending request table is installed.
+    #[cfg(unix)]
+    pub fn adopt_from_handover_with_forced_drains<T, F>(
+        &self,
+        servers: Vec<handover::StructuredCodexServerEnvelope>,
+        sessions: Vec<handover::StructuredAgentEnvelope>,
+        force_drain_sessions: &std::collections::HashSet<String>,
         mut take_fd: T,
         mut make_callback: F,
     ) -> anyhow::Result<handover::StructuredAdoptionReport>
@@ -1584,12 +1678,37 @@ impl StructuredChatEngine {
         let mut report = handover::StructuredAdoptionReport::default();
         let mut adopted_servers: HashMap<u64, crate::structured_chat::codex_pool::CodexPoolKey> =
             HashMap::new();
+        let mut servers_to_resume: Vec<Arc<SharedCodexServer>> = Vec::new();
+        let mut drivers_to_resume: Vec<Arc<dyn StructuredProvider>> = Vec::new();
+
+        let take_pipe_triple = |take_fd: &mut T,
+                                pipes: &handover::StructuredPipeFds|
+         -> anyhow::Result<(
+            std::os::fd::OwnedFd,
+            std::os::fd::OwnedFd,
+            std::os::fd::OwnedFd,
+        )> {
+            // Take all three descriptors independently so none remain stranded
+            // in the caller's map if an earlier FD lookup fails.
+            let stdin = take_fd(pipes.stdin_fd);
+            let stdout = take_fd(pipes.stdout_fd);
+            let stderr = take_fd(pipes.stderr_fd);
+            Ok((stdin?, stdout?, stderr?))
+        };
 
         for srv_env in servers {
-            let stdin = take_fd(srv_env.pipes.stdin_fd)?;
-            let stdout = take_fd(srv_env.pipes.stdout_fd)?;
-            let stderr = take_fd(srv_env.pipes.stderr_fd)?;
             let pid = srv_env.pipes.pid;
+            let (stdin, stdout, stderr) = match take_pipe_triple(&mut take_fd, &srv_env.pipes) {
+                Ok(fds) => fds,
+                Err(err) => {
+                    log::error!(
+                        "handover_adopt_codex_server_fd_failed server_id={} pid={}: {err:#}",
+                        srv_env.server_id,
+                        pid
+                    );
+                    continue;
+                }
+            };
             match decode_codex_server_envelope(&srv_env) {
                 DecodedCodexServer::V1(payload) => {
                     let pool_key = payload.server.pool_key.clone();
@@ -1601,20 +1720,22 @@ impl StructuredChatEngine {
                         pending_stdout: payload.pending_stdout,
                         stderr_tail: payload.stderr_tail,
                     };
-                    match SharedCodexServer::adopt(pipes, payload.server) {
+                    match SharedCodexServer::adopt_paused(pipes, payload.server) {
                         Ok(server) => {
+                            let server = Arc::new(server);
                             self.codex_pool.insert_adopted(
                                 pool_key.clone(),
                                 srv_env.server_id,
-                                Arc::new(server),
+                                Arc::clone(&server),
                                 0,
                                 Instant::now(),
                             );
                             adopted_servers.insert(srv_env.server_id, pool_key);
+                            servers_to_resume.push(server);
                         }
                         Err(err) => {
                             log::error!(
-                                "adopt pooled Codex server {} (pid {}): {err:#}",
+                                "handover_adopt_codex_server_failed server_id={} pid={}: {err:#}",
                                 srv_env.server_id,
                                 pid
                             );
@@ -1623,24 +1744,34 @@ impl StructuredChatEngine {
                 }
                 DecodedCodexServer::DrainOnly { reason } => {
                     log::warn!(
-                        "pooled Codex server {} (pid {}) entering drain_only mode: {reason}",
+                        "handover_codex_server_drain_only server_id={} pid={}: {reason}",
                         srv_env.server_id,
                         pid
                     );
-                    let handle = spawn_drain_only(pid, stdin, stdout, stderr, |outcome| {
+                    match spawn_drain_only(pid, stdin, stdout, stderr, |outcome| {
                         log::info!(
-                            "drain_only completed for pooled Codex server pid {} (exit={:?}, stdout={}B, stderr={}B)",
+                            "handover_drain_only_completed kind=codex_server pid={} exit={:?} stdout_bytes={} stderr_bytes={}",
                             outcome.pid,
                             outcome.exit_code,
                             outcome.stdout_bytes,
                             outcome.stderr_bytes
                         );
-                    })?;
-                    self.draining
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(handle.clone());
-                    report.drained_servers.push(handle);
+                    }) {
+                        Ok(handle) => {
+                            self.draining
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(handle.clone());
+                            report.drained_servers.push(handle);
+                        }
+                        Err(err) => {
+                            log::error!(
+                                "handover_codex_server_drain_spawn_failed server_id={} pid={}: {err:#}",
+                                srv_env.server_id,
+                                pid
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1651,12 +1782,61 @@ impl StructuredChatEngine {
             } else {
                 tab_key(&sess_env.session_id, &sess_env.tab_id)
             };
-            match decode_agent_envelope(&sess_env) {
+            let decoded = if force_drain_sessions.contains(&fallback_key) {
+                DecodedStructuredAgent::DrainOnly {
+                    reason: "outer tab structured metadata was unrecognized".to_string(),
+                }
+            } else {
+                decode_agent_envelope(&sess_env)
+            };
+            match decoded {
                 DecodedStructuredAgent::V1(payload) => {
                     let payload = *payload;
-                    let session_id = payload.config.session_id.clone();
-                    let tab_id = payload.config.tab_id.clone();
+                    let session_cfg = payload.config.into_session_config();
+                    let session_id = session_cfg.session_id.clone();
+                    let tab_id = session_cfg.tab_id.clone();
                     let key = tab_key(&session_id, &tab_id);
+                    if force_drain_sessions.contains(&key) {
+                        log::warn!(
+                            "handover_agent_drain_only provider={} reason=tab_metadata_unrecognized",
+                            session_cfg.provider.as_str()
+                        );
+                        if let Some(raw_pipes) = sess_env.pipes {
+                            let pid = raw_pipes.pid;
+                            match take_pipe_triple(&mut take_fd, &raw_pipes) {
+                                Ok((stdin, stdout, stderr)) => {
+                                    match spawn_drain_only(pid, stdin, stdout, stderr, |outcome| {
+                                        log::info!(
+                                            "handover_drain_only_completed kind=agent pid={} exit={:?} stdout_bytes={} stderr_bytes={}",
+                                            outcome.pid,
+                                            outcome.exit_code,
+                                            outcome.stdout_bytes,
+                                            outcome.stderr_bytes
+                                        );
+                                    }) {
+                                        Ok(handle) => {
+                                            self.draining
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .push(handle.clone());
+                                            report.drained_sessions.insert(key, handle);
+                                        }
+                                        Err(err) => {
+                                            log::error!(
+                                                "handover_agent_drain_spawn_failed pid={pid}: {err:#}"
+                                            );
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    log::error!(
+                                        "handover_agent_drain_fd_failed pid={pid}: {err:#}"
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let callback = make_callback(&session_id, &tab_id);
                     let spool = Arc::new(ProviderRelaySpool::from_handover(
                         payload.spool,
@@ -1664,7 +1844,7 @@ impl StructuredChatEngine {
                         DEFAULT_SPOOL_MAX_BYTES,
                     ));
                     let entry = Arc::new(StructuredSessionEntry {
-                        config: Mutex::new(payload.config.clone()),
+                        config: Mutex::new(session_cfg.clone()),
                         driver: Mutex::new(None),
                         spool,
                         callback: Mutex::new(callback),
@@ -1675,65 +1855,99 @@ impl StructuredChatEngine {
                     let (dispatch_event, on_exit) =
                         self.build_event_handlers(&key, &entry, Arc::new(Vec::new()));
 
-                    let adopted_driver: anyhow::Result<Option<Arc<dyn StructuredProvider>>> =
+                    let provider_name = session_cfg.provider.as_str().to_string();
+                    let envelope_pid = sess_env.pipes.as_ref().map(|p| p.pid);
+                    let adopted_driver: anyhow::Result<Option<(Arc<dyn StructuredProvider>, bool)>> =
                         match payload.driver {
                             StructuredDriverPayloadV1::Claude { parser } => {
                                 if let Some(raw_pipes) = sess_env.pipes {
-                                    let pipes = AdoptedStdioPipes {
-                                        pid: raw_pipes.pid,
-                                        stdin: take_fd(raw_pipes.stdin_fd)?,
-                                        stdout: take_fd(raw_pipes.stdout_fd)?,
-                                        stderr: take_fd(raw_pipes.stderr_fd)?,
-                                        pending_stdout: payload.pending_stdout,
-                                        stderr_tail: payload.stderr_tail,
-                                    };
-                                    ClaudeStdioDriver::adopt(
-                                        pipes,
-                                        *parser,
-                                        dispatch_event,
-                                        on_exit,
-                                    )
-                                    .map(|d| Some(Arc::new(d) as Arc<dyn StructuredProvider>))
+                                    match take_pipe_triple(&mut take_fd, &raw_pipes) {
+                                        Ok((stdin, stdout, stderr)) => {
+                                            let pipes = AdoptedStdioPipes {
+                                                pid: raw_pipes.pid,
+                                                stdin,
+                                                stdout,
+                                                stderr,
+                                                pending_stdout: payload.pending_stdout,
+                                                stderr_tail: payload.stderr_tail,
+                                            };
+                                            ClaudeStdioDriver::adopt_paused(
+                                                pipes,
+                                                *parser,
+                                                dispatch_event,
+                                                on_exit,
+                                            )
+                                            .map(|d| {
+                                                Some((Arc::new(d) as Arc<dyn StructuredProvider>, true))
+                                            })
+                                        }
+                                        Err(err) => Err(err),
+                                    }
                                 } else {
-                                    anyhow::bail!("missing pipe FDs for Claude structured session {key}");
+                                    Err(anyhow::anyhow!(
+                                        "missing pipe FDs for Claude structured session"
+                                    ))
                                 }
                             }
                             StructuredDriverPayloadV1::Pi { protocol } => {
                                 if let Some(raw_pipes) = sess_env.pipes {
-                                    let pipes = AdoptedStdioPipes {
-                                        pid: raw_pipes.pid,
-                                        stdin: take_fd(raw_pipes.stdin_fd)?,
-                                        stdout: take_fd(raw_pipes.stdout_fd)?,
-                                        stderr: take_fd(raw_pipes.stderr_fd)?,
-                                        pending_stdout: payload.pending_stdout,
-                                        stderr_tail: payload.stderr_tail,
-                                    };
-                                    PiRpcDriver::adopt(pipes, protocol, dispatch_event, on_exit)
-                                        .map(|d| Some(Arc::new(d) as Arc<dyn StructuredProvider>))
+                                    match take_pipe_triple(&mut take_fd, &raw_pipes) {
+                                        Ok((stdin, stdout, stderr)) => {
+                                            let pipes = AdoptedStdioPipes {
+                                                pid: raw_pipes.pid,
+                                                stdin,
+                                                stdout,
+                                                stderr,
+                                                pending_stdout: payload.pending_stdout,
+                                                stderr_tail: payload.stderr_tail,
+                                            };
+                                            PiRpcDriver::adopt_paused(
+                                                pipes,
+                                                protocol,
+                                                dispatch_event,
+                                                on_exit,
+                                            )
+                                            .map(|d| {
+                                                Some((Arc::new(d) as Arc<dyn StructuredProvider>, true))
+                                            })
+                                        }
+                                        Err(err) => Err(err),
+                                    }
                                 } else {
-                                    anyhow::bail!("missing pipe FDs for Pi structured session {key}");
+                                    Err(anyhow::anyhow!(
+                                        "missing pipe FDs for Pi structured session"
+                                    ))
                                 }
                             }
                             StructuredDriverPayloadV1::Acp { protocol } => {
                                 if let Some(raw_pipes) = sess_env.pipes {
-                                    let pipes = AdoptedStdioPipes {
-                                        pid: raw_pipes.pid,
-                                        stdin: take_fd(raw_pipes.stdin_fd)?,
-                                        stdout: take_fd(raw_pipes.stdout_fd)?,
-                                        stderr: take_fd(raw_pipes.stderr_fd)?,
-                                        pending_stdout: payload.pending_stdout,
-                                        stderr_tail: payload.stderr_tail,
-                                    };
-                                    AcpStdioDriver::adopt(
-                                        &payload.config,
-                                        pipes,
-                                        *protocol,
-                                        dispatch_event,
-                                        on_exit,
-                                    )
-                                    .map(|d| Some(Arc::new(d) as Arc<dyn StructuredProvider>))
+                                    match take_pipe_triple(&mut take_fd, &raw_pipes) {
+                                        Ok((stdin, stdout, stderr)) => {
+                                            let pipes = AdoptedStdioPipes {
+                                                pid: raw_pipes.pid,
+                                                stdin,
+                                                stdout,
+                                                stderr,
+                                                pending_stdout: payload.pending_stdout,
+                                                stderr_tail: payload.stderr_tail,
+                                            };
+                                            AcpStdioDriver::adopt_paused(
+                                                &session_cfg,
+                                                pipes,
+                                                *protocol,
+                                                dispatch_event,
+                                                on_exit,
+                                            )
+                                            .map(|d| {
+                                                Some((Arc::new(d) as Arc<dyn StructuredProvider>, true))
+                                            })
+                                        }
+                                        Err(err) => Err(err),
+                                    }
                                 } else {
-                                    anyhow::bail!("missing pipe FDs for ACP structured session {key}");
+                                    Err(anyhow::anyhow!(
+                                        "missing pipe FDs for ACP structured session"
+                                    ))
                                 }
                             }
                             StructuredDriverPayloadV1::PooledCodex {
@@ -1756,66 +1970,104 @@ impl StructuredChatEngine {
                                             *protocol,
                                             dispatch_event,
                                         );
-                                        Ok(Some(Arc::new(driver) as Arc<dyn StructuredProvider>))
+                                        Ok(Some((
+                                            Arc::new(driver) as Arc<dyn StructuredProvider>,
+                                            false,
+                                        )))
                                     } else {
                                         Ok(None)
                                     }
                                 } else {
-                                    // Parent pooled server entered drain_only mode.
+                                    // Parent pooled server entered drain_only mode or failed adoption.
                                     Ok(None)
                                 }
                             }
                         };
 
                     match adopted_driver {
-                        Ok(Some(driver)) => {
+                        Ok(Some((driver, standalone_paused))) => {
                             for req in payload.pending_requests {
                                 self.requests.register(req);
                             }
-                            *entry.driver.lock().unwrap_or_else(|e| e.into_inner()) = Some(driver);
+                            *entry.driver.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(Arc::clone(&driver));
                             self.sessions
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .insert(key.clone(), entry);
+                            if standalone_paused {
+                                drivers_to_resume.push(driver);
+                            }
                             report.adopted_sessions.insert(key);
                         }
                         Ok(None) => {
                             log::warn!(
-                                "structured session {key} could not attach to its pooled Codex server (draining cleanly)"
+                                "handover_adopt_codex_session_detached provider={provider_name}"
                             );
                         }
                         Err(err) => {
-                            log::error!("adopt structured session {key}: {err:#}");
+                            log::error!(
+                                "handover_adopt_session_failed provider={provider_name} pid={envelope_pid:?}: {err:#}"
+                            );
                         }
                     }
                 }
                 DecodedStructuredAgent::DrainOnly { reason } => {
+                    let provider_label = if sess_env.provider.is_empty() {
+                        "unknown"
+                    } else {
+                        sess_env.provider.as_str()
+                    };
+                    let envelope_pid = sess_env.pipes.as_ref().map(|p| p.pid);
                     log::warn!(
-                        "structured agent {fallback_key} entering drain_only mode: {reason}"
+                        "handover_agent_drain_only provider={provider_label} pid={envelope_pid:?}: {reason}"
                     );
                     if let Some(raw_pipes) = sess_env.pipes {
-                        let stdin = take_fd(raw_pipes.stdin_fd)?;
-                        let stdout = take_fd(raw_pipes.stdout_fd)?;
-                        let stderr = take_fd(raw_pipes.stderr_fd)?;
                         let pid = raw_pipes.pid;
-                        let key_for_log = fallback_key.clone();
-                        let handle = spawn_drain_only(pid, stdin, stdout, stderr, move |outcome| {
-                            log::info!(
-                                "drain_only completed for structured agent {key_for_log} (pid {}, exit={:?}, stdout={}B, stderr={}B)",
-                                outcome.pid,
-                                outcome.exit_code,
-                                outcome.stdout_bytes,
-                                outcome.stderr_bytes
-                            );
-                        })?;
-                        self.draining
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(handle.clone());
-                        report.drained_sessions.insert(fallback_key, handle);
+                        match take_pipe_triple(&mut take_fd, &raw_pipes) {
+                            Ok((stdin, stdout, stderr)) => {
+                                match spawn_drain_only(pid, stdin, stdout, stderr, |outcome| {
+                                    log::info!(
+                                        "handover_drain_only_completed kind=agent pid={} exit={:?} stdout_bytes={} stderr_bytes={}",
+                                        outcome.pid,
+                                        outcome.exit_code,
+                                        outcome.stdout_bytes,
+                                        outcome.stderr_bytes
+                                    );
+                                }) {
+                                    Ok(handle) => {
+                                        self.draining
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push(handle.clone());
+                                        report.drained_sessions.insert(fallback_key, handle);
+                                    }
+                                    Err(err) => {
+                                        log::error!(
+                                            "handover_agent_drain_spawn_failed provider={provider_label} pid={pid}: {err:#}"
+                                        );
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                log::error!(
+                                    "handover_agent_drain_fd_failed provider={provider_label} pid={pid}: {err:#}"
+                                );
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        // Release all adopted reader gates ONLY after every server, listener,
+        // session entry, and pending request table has been installed so zero
+        // buffered deltas, approvals, completions, or init frames are dropped.
+        for driver in drivers_to_resume {
+            driver.resume_adopted();
+        }
+        for server in servers_to_resume {
+            server.resume_adopted();
         }
 
         Ok(report)

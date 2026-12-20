@@ -1047,23 +1047,12 @@ impl ClaudeStdioDriver {
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
         let cmd = build_claude_command(config);
-        let sandbox_profile =
-            crate::os_sandbox::resolve_active_profile_for_workspace(&config.cwd);
-        let sandbox_ctx =
-            crate::os_sandbox::SandboxLaunchContext::new(config.cwd.clone());
-        let (cmd, sandbox_guard) =
-            crate::os_sandbox::wrap_std_command(cmd, &sandbox_profile, &sandbox_ctx)
-                .map_err(|err| anyhow::anyhow!("OS sandbox blocked Claude session launch: {err}"))?
-                .into_parts();
-        Self::spawn_with_command(config, cmd, on_event, move |code, stderr| {
-            drop(sandbox_guard);
-            on_exit(code, stderr);
-        })
+        Self::spawn_with_command(config, cmd, on_event, on_exit)
     }
 
     pub fn spawn_with_command<F, E>(
         config: &StructuredSessionConfig,
-        mut cmd: Command,
+        cmd: Command,
         on_event: F,
         on_exit: E,
     ) -> anyhow::Result<Self>
@@ -1071,6 +1060,12 @@ impl ClaudeStdioDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let (mut cmd, sandbox_guard) =
+            crate::structured_chat::provider::wrap_command_with_os_sandbox(
+                &config.cwd,
+                cmd,
+                "Claude",
+            )?;
         let session_key = format!("{}:{}", config.session_id, config.tab_id);
         let parser = Arc::new(Mutex::new(ClaudeStreamParser::with_permission_mode(
             session_key,
@@ -1090,8 +1085,9 @@ impl ClaudeStdioDriver {
             Arc::new(Mutex::new(None));
         let stdin_slot_reader = Arc::clone(&stdin_slot);
 
-        let child = StdioChild::spawn(
+        let child = StdioChild::spawn_paused_with_guard(
             &mut cmd,
+            sandbox_guard,
             move |line| {
                 let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
                 let parsed = {
@@ -1133,6 +1129,7 @@ impl ClaudeStdioDriver {
         )?;
 
         *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+        child.resume_io();
 
         Ok(Self {
             child,
@@ -1255,6 +1252,25 @@ impl ClaudeStdioDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let driver = Self::adopt_paused(pipes, snapshot, on_event, on_exit)?;
+        driver.child.resume_io();
+        Ok(driver)
+    }
+
+    /// Re-attach to a live Claude `stream-json` child behind a closed reader
+    /// gate. Call [`StructuredProvider::resume_adopted`] once the session and
+    /// pending requests have been registered.
+    #[cfg(unix)]
+    pub fn adopt_paused<F, E>(
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: ClaudeParserSnapshot,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
         let parser = Arc::new(Mutex::new(ClaudeStreamParser::from_snapshot(snapshot)));
         let alive = Arc::new(AtomicBool::new(true));
         let on_event = Arc::new(on_event);
@@ -1268,7 +1284,7 @@ impl ClaudeStdioDriver {
             Arc::new(Mutex::new(None));
         let stdin_slot_reader = Arc::clone(&stdin_slot);
 
-        let child = StdioChild::adopt(
+        let child = StdioChild::adopt_paused(
             pipes,
             move |line| {
                 let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;

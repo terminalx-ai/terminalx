@@ -15,9 +15,11 @@
 //! its inherited stdio pipes to EOF and reaping it safely.
 
 #[cfg(unix)]
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(unix)]
 use std::os::fd::{OwnedFd, RawFd};
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,11 +33,133 @@ use crate::structured_chat::codex_pool::{CodexPoolKey, CodexProtocolSnapshot, Co
 #[cfg(unix)]
 use crate::structured_chat::pi_rpc::PiProtocolSnapshot;
 #[cfg(unix)]
-use crate::structured_chat::provider::{DrainOnlyHandle, FrozenStdioPipes, StructuredSessionConfig};
+use crate::structured_chat::provider::{
+    DrainOnlyHandle, FrozenStdioPipes, ProviderKind, StructuredSessionConfig,
+};
 #[cfg(unix)]
 use crate::structured_chat::relay_spool::SpoolHandoverSnapshot;
 #[cfg(unix)]
 use crate::structured_chat::runtime_request::RuntimeRequest;
+
+pub use crate::structured_chat::provider::{
+    has_explicit_credential_config, is_handover_eligible, is_secret_like_env_key,
+};
+
+/// Typed error returned by [`crate::structured_chat::StructuredChatEngine::freeze_for_handover`]
+/// when one or more live structured sessions carry credentials or redaction
+/// snapshots and therefore cannot be handed over across `exec()`.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnadoptableStructuredSessions(pub usize);
+
+#[cfg(unix)]
+impl std::fmt::Display for UnadoptableStructuredSessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} credential-scoped structured agent(s) cannot be handed over to a replacement runtime.",
+            self.0
+        )
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for UnadoptableStructuredSessions {}
+
+/// Allowlisted, secret-free subset of [`StructuredSessionConfig`] persisted in
+/// handover JSON on disk across Unix `exec()`.
+///
+/// Explicitly excludes `env`, `api_key`, `custom_route`, `ollama`, and
+/// `mcp_servers` so no API keys, auth headers, control tokens, or environment
+/// secrets are ever serialized to disk.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoverSessionConfig {
+    pub session_id: String,
+    pub tab_id: String,
+    pub provider: ProviderKind,
+    pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_session_id: Option<String>,
+    #[serde(default = "default_handover_account_key")]
+    pub account_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gcp_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gcp_location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt_append: Option<String>,
+}
+
+#[cfg(unix)]
+fn default_handover_account_key() -> String {
+    "local".to_string()
+}
+
+#[cfg(unix)]
+impl HandoverSessionConfig {
+    /// Extract strictly allowlisted, non-secret metadata from a live
+    /// [`StructuredSessionConfig`].
+    pub fn from_session_config(cfg: &StructuredSessionConfig) -> Self {
+        Self {
+            session_id: cfg.session_id.clone(),
+            tab_id: cfg.tab_id.clone(),
+            provider: cfg.provider.clone(),
+            cwd: cfg.cwd.clone(),
+            binary: cfg.binary.clone(),
+            model: cfg.model.clone(),
+            effort: cfg.effort.clone(),
+            permission_mode: cfg.permission_mode.clone(),
+            provider_session_id: cfg.provider_session_id.clone(),
+            account_key: cfg.account_key.clone(),
+            extra_args: cfg.extra_args.clone(),
+            auth_method: cfg.auth_method.clone(),
+            gcp_project: cfg.gcp_project.clone(),
+            gcp_location: cfg.gcp_location.clone(),
+            system_prompt_append: cfg.system_prompt_append.clone(),
+        }
+    }
+
+    /// Reconstruct a secret-free [`StructuredSessionConfig`] for an already-live
+    /// adopted child process after Unix `exec()`.
+    pub fn into_session_config(self) -> StructuredSessionConfig {
+        StructuredSessionConfig {
+            session_id: self.session_id,
+            tab_id: self.tab_id,
+            provider: self.provider,
+            cwd: self.cwd,
+            binary: self.binary,
+            model: self.model,
+            effort: self.effort,
+            permission_mode: self.permission_mode,
+            provider_session_id: self.provider_session_id,
+            account_key: self.account_key,
+            env: BTreeMap::new(),
+            extra_args: self.extra_args,
+            ollama: None,
+            custom_route: None,
+            auth_method: self.auth_method,
+            api_key: None,
+            gcp_project: self.gcp_project,
+            gcp_location: self.gcp_location,
+            system_prompt_append: self.system_prompt_append,
+            mcp_servers: Vec::new(),
+        }
+    }
+}
 
 /// Current structured-agent handover envelope schema version written by this build.
 pub const STRUCTURED_RECORD_VERSION: u32 = 1;
@@ -129,7 +253,7 @@ pub struct StructuredAgentEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StructuredAgentPayloadV1 {
-    pub config: StructuredSessionConfig,
+    pub config: HandoverSessionConfig,
     pub spool: SpoolHandoverSnapshot,
     #[serde(default)]
     pub pending_requests: Vec<RuntimeRequest>,
@@ -277,7 +401,7 @@ pub struct FrozenStructuredSession {
     pub tab_id: String,
     pub session_key: String,
     pub provider: String,
-    pub config: StructuredSessionConfig,
+    pub config: HandoverSessionConfig,
     pub spool: SpoolHandoverSnapshot,
     pub pending_requests: Vec<RuntimeRequest>,
     pub active_turn: bool,
@@ -904,5 +1028,323 @@ sleep 30"#,
         );
 
         engine.shutdown_all();
+    }
+
+    #[test]
+    fn handover_never_serializes_secrets_and_refuses_credential_bearing_configs() {
+        use crate::structured_chat::provider::{CustomRouteConfig, OllamaOverrideConfig};
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_exec_script(
+            &dir,
+            "plain-agent",
+            r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"cl-cred-check"}'
+sleep 30"#,
+        );
+
+        // Plain config with only non-credential + internal TerminalX wiring env vars is eligible.
+        let mut plain_cfg = base_config(
+            "sess-plain",
+            "tab-plain",
+            ProviderKind::Claude,
+            dir.path().to_path_buf(),
+            script.clone(),
+        );
+        plain_cfg.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        plain_cfg
+            .env
+            .insert("RACCOON_SESSION_ID".into(), "sess-plain".into());
+        plain_cfg
+            .env
+            .insert(crate::hooks::TOKEN_ENV.into(), "internal-hook-tok-xyz".into());
+        plain_cfg.env.insert(
+            crate::hooks::CONTROL_TOKEN_ENV.into(),
+            "internal-ctrl-tok-xyz".into(),
+        );
+        assert!(is_handover_eligible(&plain_cfg));
+
+        // Even for a plain config, `HandoverSessionConfig` NEVER serializes `env`
+        // (including internal hook/control tokens), `api_key`, `custom_route`,
+        // `ollama`, or `mcp_servers`.
+        let mut rich_cfg = plain_cfg.clone();
+        rich_cfg.api_key = Some("sk-direct-api-secret".into());
+        rich_cfg
+            .env
+            .insert("OPENAI_API_KEY".into(), "sk-env-openai-secret".into());
+        rich_cfg.custom_route = Some(CustomRouteConfig {
+            provider_id: Some("openrouter".into()),
+            base_url: Some("https://openrouter.ai/api/v1".into()),
+            api_key: Some("sk-route-secret".into()),
+            model: Some("openai/gpt-5".into()),
+        });
+        rich_cfg.ollama = Some(OllamaOverrideConfig {
+            host: "http://127.0.0.1:11434".into(),
+            api_key: Some("sk-ollama-secret".into()),
+            model: None,
+        });
+        rich_cfg.mcp_servers = vec![json!({
+            "name": "corp-gw",
+            "headers": { "Authorization": "Bearer mcp-bearer-secret" }
+        })];
+
+        let handover_cfg = HandoverSessionConfig::from_session_config(&rich_cfg);
+        let serialized = serde_json::to_string(&handover_cfg).unwrap();
+        for forbidden in [
+            "sk-direct-api-secret",
+            "sk-env-openai-secret",
+            "sk-route-secret",
+            "sk-ollama-secret",
+            "mcp-bearer-secret",
+            "internal-hook-tok-xyz",
+            "internal-ctrl-tok-xyz",
+            "\"env\"",
+            "\"apiKey\"",
+            "\"customRoute\"",
+            "\"ollama\"",
+            "\"mcpServers\"",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "handover JSON must never contain {forbidden}: {serialized}"
+            );
+        }
+
+        // Each credential-bearing configuration individually makes the session ineligible.
+        let mut with_api_key = plain_cfg.clone();
+        with_api_key.api_key = Some("sk-key".into());
+        assert!(!is_handover_eligible(&with_api_key));
+
+        let mut with_secret_env = plain_cfg.clone();
+        with_secret_env
+            .env
+            .insert("ANTHROPIC_AUTH_TOKEN".into(), "tok-123".into());
+        assert!(!is_handover_eligible(&with_secret_env));
+
+        let mut with_route_key = plain_cfg.clone();
+        with_route_key.custom_route = Some(CustomRouteConfig {
+            api_key: Some("sk-route".into()),
+            ..Default::default()
+        });
+        assert!(!is_handover_eligible(&with_route_key));
+
+        let mut with_mcp_auth = plain_cfg.clone();
+        with_mcp_auth.mcp_servers = vec![json!({
+            "name": "gw",
+            "headers": { "Authorization": "Bearer secret" }
+        })];
+        assert!(!is_handover_eligible(&with_mcp_auth));
+
+        // Live StructuredChatEngine refuses freeze_for_handover for secret-env session
+        // and leaves the engine unquiesced after refusal.
+        let engine = StructuredChatEngine::new();
+        engine.start_session(with_secret_env, None).unwrap();
+        assert!(!engine.is_session_handover_eligible("sess-plain", "tab-plain"));
+        let err = engine
+            .freeze_for_handover(Duration::from_secs(2))
+            .err()
+            .expect("explicit credential env session must be refused");
+        assert!(err
+            .downcast_ref::<UnadoptableStructuredSessions>()
+            .is_some_and(|e| e.0 == 1));
+        engine.shutdown_all();
+    }
+
+    #[test]
+    fn adopted_codex_reader_gate_holds_buffered_frames_until_listeners_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_exec_script(
+            &dir,
+            "fake-codex-gate",
+            r#"while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"id":1,"result":{"serverInfo":{"name":"fake-codex-gate"}}}'
+      ;;
+    *'"method":"thread/start"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"id":%s,"result":{"thread":{"id":"th-gate-1"},"model":"codex-test"}}\n' "$req_id"
+      ;;
+    *'"method":"turn/start"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"id":%s,"result":{"turn":{"id":"turn-gate-1"}}}\n' "$req_id"
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"th-gate-1","turn":{"id":"turn-gate-1"}}}'
+      sleep 0.15
+      printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"th-gate-1","itemId":"m1","delta":"buffered-delta-1 "}}'
+      printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"th-gate-1","itemId":"m1","delta":"buffered-delta-2"}}'
+      printf '%s\n' '{"method":"turn/completed","params":{"threadId":"th-gate-1","turn":{"id":"turn-gate-1","status":"completed"}}}'
+      sleep 5
+      ;;
+  esac
+done"#,
+        );
+
+        let old_engine = StructuredChatEngine::new();
+        let cfg = base_config(
+            "sess-gate",
+            "tab-gate",
+            ProviderKind::Codex,
+            dir.path().to_path_buf(),
+            script,
+        );
+        old_engine.start_session(cfg, None).unwrap();
+        wait_for("codex thread opened", || {
+            old_engine
+                .replay_events("sess-gate", "tab-gate", 0, None)
+                .events
+                .iter()
+                .any(|e| matches!(&e.event, StructuredEvent::TurnStarted { provider_session_id: Some(id), .. } if id == "th-gate-1"))
+        });
+
+        old_engine
+            .send_prompt("sess-gate", "tab-gate", "trigger mid-turn buffered deltas")
+            .unwrap();
+        wait_for("turn started before freeze", || {
+            old_engine
+                .replay_events("sess-gate", "tab-gate", 0, None)
+                .events
+                .iter()
+                .any(|e| matches!(&e.event, StructuredEvent::TurnStarted { turn_id: Some(id), .. } if id == "turn-gate-1"))
+        });
+
+        // Freeze immediately while the child sleeps 150ms before emitting buffered deltas.
+        let frozen = old_engine
+            .freeze_for_handover(Duration::from_secs(5))
+            .expect("freeze codex server");
+        let mut owned_fds: HashMap<RawFd, OwnedFd> = HashMap::new();
+        let (srv_envs, agent_envs) = frozen
+            .into_envelopes(|fd| {
+                let raw = fd.as_raw_fd();
+                owned_fds.insert(raw, fd);
+                raw
+            })
+            .unwrap();
+
+        // Wait so the child writes ALL deltas + turn/completed into the kernel
+        // pipe buffer BEFORE adopt_from_handover even begins!
+        std::thread::sleep(Duration::from_millis(260));
+
+        let new_engine = StructuredChatEngine::new();
+        let report = new_engine
+            .adopt_from_handover(
+                srv_envs,
+                agent_envs,
+                |fd| {
+                    owned_fds
+                        .remove(&fd)
+                        .ok_or_else(|| anyhow::anyhow!("missing fd {fd}"))
+                },
+                |_sid, _tid| None,
+            )
+            .unwrap();
+        assert!(report.adopted_sessions.contains("sess-gate:tab-gate"));
+
+        wait_for("all buffered codex deltas and turn completion after gate opens", || {
+            new_engine
+                .replay_events("sess-gate", "tab-gate", 0, None)
+                .events
+                .iter()
+                .any(|e| matches!(&e.event, StructuredEvent::TurnCompleted { .. }))
+        });
+
+        let deltas: Vec<String> = new_engine
+            .replay_events("sess-gate", "tab-gate", 0, None)
+            .events
+            .into_iter()
+            .filter_map(|e| match e.event {
+                StructuredEvent::TokenDelta { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            deltas,
+            vec!["buffered-delta-1 ", "buffered-delta-2"],
+            "paused adopt gate must deliver every buffered Codex protocol frame without loss"
+        );
+
+        new_engine.shutdown_all();
+        std::mem::forget(old_engine);
+    }
+
+    #[test]
+    fn failed_envelope_adoption_does_not_abort_remaining_envelopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_exec_script(
+            &dir,
+            "fake-claude-ok",
+            r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"cl-ok"}'
+sleep 30"#,
+        );
+
+        let old_engine = StructuredChatEngine::new();
+        let cfg = base_config(
+            "sess-ok",
+            "tab-ok",
+            ProviderKind::Claude,
+            dir.path().to_path_buf(),
+            script,
+        );
+        old_engine.start_session(cfg, None).unwrap();
+        wait_for("init event", || {
+            !old_engine
+                .replay_events("sess-ok", "tab-ok", 0, None)
+                .events
+                .is_empty()
+        });
+
+        let frozen = old_engine.freeze_for_handover(Duration::from_secs(5)).unwrap();
+        let mut owned_fds: HashMap<RawFd, OwnedFd> = HashMap::new();
+        let (srv_envs, mut agent_envs) = frozen
+            .into_envelopes(|fd| {
+                let raw = fd.as_raw_fd();
+                owned_fds.insert(raw, fd);
+                raw
+            })
+            .unwrap();
+        assert_eq!(agent_envs.len(), 1);
+
+        // Prepend a broken envelope whose FDs do not exist in `owned_fds`.
+        let mut broken = agent_envs[0].clone();
+        broken.session_id = "sess-broken".into();
+        broken.tab_id = "tab-broken".into();
+        broken.session_key = "sess-broken:tab-broken".into();
+        broken.pipes = Some(StructuredPipeFds {
+            pid: 999_998,
+            stdin_fd: 88_001,
+            stdout_fd: 88_002,
+            stderr_fd: 88_003,
+        });
+        if let Some(cfg_obj) = broken.payload.get_mut("config").and_then(Value::as_object_mut) {
+            cfg_obj.insert("sessionId".into(), json!("sess-broken"));
+            cfg_obj.insert("tabId".into(), json!("tab-broken"));
+        }
+        let mut combined = vec![broken];
+        combined.append(&mut agent_envs);
+
+        let new_engine = StructuredChatEngine::new();
+        let report = new_engine
+            .adopt_from_handover(
+                srv_envs,
+                combined,
+                |fd| {
+                    owned_fds
+                        .remove(&fd)
+                        .ok_or_else(|| anyhow::anyhow!("missing fd {fd}"))
+                },
+                |_sid, _tid| None,
+            )
+            .expect("per-envelope failure must not abort adopt_from_handover");
+
+        assert!(
+            !report.adopted_sessions.contains("sess-broken:tab-broken"),
+            "broken envelope must not appear in adopted_sessions"
+        );
+        assert!(
+            report.adopted_sessions.contains("sess-ok:tab-ok"),
+            "subsequent valid envelope must still be adopted"
+        );
+        assert!(new_engine.is_alive("sess-ok", "tab-ok"));
+
+        new_engine.shutdown_all();
+        std::mem::forget(old_engine);
     }
 }

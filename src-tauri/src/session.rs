@@ -1765,6 +1765,11 @@ pub struct SessionManager {
     control: crate::hooks::ControlEndpoint,
     /// Unified pure-Rust structured chat engine (PRO-606).
     structured_chat: Arc<crate::structured_chat::StructuredChatEngine>,
+    /// Transferable per-tab accumulated assistant response text buffers for
+    /// open `StructuredStdio` turns (keyed by `key_of(session_id, tab_id)`),
+    /// persisted in handover snapshots and restored before releasing adopted
+    /// readers so delta-only providers (e.g. Pi) never lose pre-handover text.
+    structured_streamed_text: Arc<Mutex<HashMap<String, Arc<Mutex<String>>>>>,
     /// Shared zeroizing 1Password secret handle store bound to child-process
     /// execution and output scrubbing across structured chat, PTY, and Host.
     secret_handles: Arc<crate::enterprise_secrets::ApprovedSecretHandleStore>,
@@ -2513,6 +2518,18 @@ impl SessionManager {
             .map_err(|err| anyhow!("{err}"))
     }
 
+    fn resolve_claude_binary() -> Option<PathBuf> {
+        #[cfg(test)]
+        let pinned = crate::harness::claude::pty::test_program_override();
+        #[cfg(not(test))]
+        let pinned = None;
+        pinned.or_else(|| {
+            crate::binpath::resolve(
+                crate::structured_chat::provider::ProviderKind::Claude.default_binary(),
+            )
+        })
+    }
+
     /// Build environment variables and provider-specific extra CLI arguments for a
     /// `StructuredStdio` tab launch, attaching tab identity/control tokens and the
     /// built-in TerminalX MCP server (`raccoon mcp`) when enabled.
@@ -2521,6 +2538,24 @@ impl SessionManager {
         provider: &crate::structured_chat::provider::ProviderKind,
         session_id: &str,
         tab_id: &str,
+        cwd: &str,
+        permission_mode: &str,
+    ) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
+        let launch_key = format!("{session_id}/{tab_id}");
+        self.build_structured_stdio_env_and_args_inner(
+            provider,
+            Some((session_id, tab_id)),
+            &launch_key,
+            cwd,
+            permission_mode,
+        )
+    }
+
+    fn build_structured_stdio_env_and_args_inner(
+        &self,
+        provider: &crate::structured_chat::provider::ProviderKind,
+        tab_identity: Option<(&str, &str)>,
+        launch_key: &str,
         cwd: &str,
         permission_mode: &str,
     ) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
@@ -2535,19 +2570,21 @@ impl SessionManager {
                 }
             };
 
-        let launch_id = crate::hooks::mint_token();
-        let scoped_token =
-            self.mint_tab_control_token(session_id, tab_id, &launch_id, Some(permission_mode));
         let socket_path = self.control.socket.to_string_lossy().into_owned();
-        env.insert("RACCOON_SESSION_ID".to_string(), session_id.to_string());
-        env.insert("RACCOON_TAB_ID".to_string(), tab_id.to_string());
         env.insert(
             crate::hooks::CONTROL_SOCKET_ENV.to_string(),
             socket_path.clone(),
         );
-        env.insert(crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token);
         env.insert(crate::hooks::SOCKET_ENV.to_string(), socket_path);
-        env.insert(crate::hooks::TOKEN_ENV.to_string(), launch_id);
+        if let Some((session_id, tab_id)) = tab_identity {
+            let launch_id = crate::hooks::mint_token();
+            let scoped_token =
+                self.mint_tab_control_token(session_id, tab_id, &launch_id, Some(permission_mode));
+            env.insert("RACCOON_SESSION_ID".to_string(), session_id.to_string());
+            env.insert("RACCOON_TAB_ID".to_string(), tab_id.to_string());
+            env.insert(crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token);
+            env.insert(crate::hooks::TOKEN_ENV.to_string(), launch_id);
+        }
         if let Ok(root) = crate::store::root() {
             env.insert(
                 "TERMINALX_HOME".to_string(),
@@ -2563,8 +2600,7 @@ impl SessionManager {
             }
         }
 
-        let launch_key = format!("{session_id}/{tab_id}");
-        let cloud_cfg = crate::cloud_config::launch_config(provider.as_str(), &launch_key);
+        let cloud_cfg = crate::cloud_config::launch_config(provider.as_str(), launch_key);
         for (k, v) in cloud_cfg.env {
             env.insert(k, v);
         }
@@ -2633,6 +2669,236 @@ impl SessionManager {
         (env, extra_args)
     }
 
+    /// Build a [`crate::structured_chat::provider::StructuredSessionConfig`] for
+    /// standby Claude pre-warming using the exact same binary resolution,
+    /// permission-mode normalization, workspace env, MCP config, launch grant,
+    /// and account identity as [`Self::prepare_structured_stdio_launch`] so the
+    /// resulting [`crate::structured_chat::claude_prewarm::ClaudePrewarmKey`]
+    /// matches normal Claude tab launches.
+    pub fn prepare_claude_prewarm_config(
+        &self,
+        cwd: &str,
+        model: Option<String>,
+        permission_mode: Option<String>,
+        effort: Option<String>,
+        account_key: Option<String>,
+    ) -> crate::structured_chat::provider::StructuredSessionConfig {
+        use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
+
+        let provider = ProviderKind::Claude;
+        let resolved_binary = Self::resolve_claude_binary();
+        if let Err(err) = crate::harness::claude::trust::prepare(cwd) {
+            log::warn!("prepare the Claude Code config for {}: {err:#}", cwd);
+        }
+        let permission_mode = index::permission_mode_or_default(permission_mode.as_deref());
+        let (mut env, mut extra_args) = self.build_structured_stdio_env_and_args_inner(
+            &provider,
+            None,
+            "prewarm/standby",
+            cwd,
+            &permission_mode,
+        );
+        let matched_session = index::load().ok().and_then(|sessions| {
+            sessions.into_iter().find(|entry| {
+                entry.cwd == cwd || entry.tabs.iter().any(|t| t.effective_cwd(&entry.cwd) == cwd)
+            })
+        });
+        let project_key_owned = matched_session
+            .as_ref()
+            .and_then(crate::session_ops::project_key)
+            .map(str::to_owned);
+        let project_key = project_key_owned.as_deref();
+        let asked_owned = account_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("local"))
+            .map(str::to_owned);
+        let asked = asked_owned.as_deref();
+        let grant = crate::agent_keys::launch_grant_on(
+            provider.as_str(),
+            Path::new(cwd),
+            crate::agent_keys::Choice {
+                account: asked,
+                project: project_key,
+            },
+        )
+        .unwrap_or_default();
+        for (name, value) in &grant.env {
+            match value {
+                Some(v) => {
+                    env.insert(name.clone(), v.clone());
+                }
+                None => {
+                    env.remove(name);
+                }
+            }
+        }
+        if !env.contains_key("PATH") {
+            env.insert("PATH".to_string(), crate::binpath::login_path());
+        }
+        let loaded_settings = store::settings::load_arc();
+        let resolved_account_key = grant
+            .account
+            .clone()
+            .or_else(|| {
+                (grant.codex_auth.is_some() || !grant.env.is_empty()).then(|| "cloud".to_string())
+            })
+            .or_else(|| asked_owned.clone())
+            .unwrap_or_else(|| "local".to_string());
+        if !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+            let gw_account = grant.account.as_deref().or(asked);
+            match crate::mcp_gateway::prepare_claude_for_launch(
+                &loaded_settings.mcp_gateway,
+                project_key,
+                gw_account,
+            ) {
+                Ok(Some(inj)) => {
+                    extra_args.extend(inj.extra_args);
+                    for (k, v) in inj.env {
+                        env.insert(k, v);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    log::warn!("prepare MCP Gateway for Claude standby pre-warm: {err:#}");
+                }
+            }
+        }
+        let route_model = grant.route.as_ref().and_then(|route| route.model.clone());
+        let effective_model = route_model.or_else(|| {
+            model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned)
+        });
+        let normalized_effort = effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_owned);
+
+        StructuredSessionConfig {
+            session_id: "prewarm".to_string(),
+            tab_id: "standby".to_string(),
+            provider,
+            cwd: PathBuf::from(cwd),
+            binary: resolved_binary,
+            model: effective_model,
+            effort: normalized_effort,
+            permission_mode: Some(permission_mode),
+            provider_session_id: None,
+            account_key: resolved_account_key,
+            env,
+            extra_args,
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        }
+    }
+
+    /// Pre-warm a standby Claude process inside this [`SessionManager`]'s
+    /// owning [`crate::structured_chat::StructuredChatEngine`].
+    pub fn prewarm_claude_standby(
+        &self,
+        cwd: &str,
+        model: Option<String>,
+        permission_mode: Option<String>,
+        effort: Option<String>,
+        account_key: Option<String>,
+    ) -> anyhow::Result<(
+        crate::structured_chat::claude_prewarm::PrewarmOutcome,
+        crate::structured_chat::claude_prewarm::ClaudePrewarmStats,
+    )> {
+        let cfg =
+            self.prepare_claude_prewarm_config(cwd, model, permission_mode, effort, account_key);
+        let outcome = self.structured_chat.prewarm_claude_standby(&cfg)?;
+        Ok((outcome, self.structured_chat.claude_prewarm_stats()))
+    }
+
+    /// Cancel a specific standby Claude process (when `cwd` is provided) or all
+    /// parked standby processes inside this [`SessionManager`]'s owning engine.
+    pub fn cancel_claude_prewarm(
+        &self,
+        cwd: Option<&str>,
+        model: Option<String>,
+        permission_mode: Option<String>,
+        effort: Option<String>,
+        account_key: Option<String>,
+    ) -> usize {
+        let key = cwd
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| {
+                let cfg = self.prepare_claude_prewarm_config(
+                    c,
+                    model,
+                    permission_mode,
+                    effort,
+                    account_key,
+                );
+                crate::structured_chat::claude_prewarm_key_for_config(&cfg)
+            });
+        self.structured_chat.cancel_claude_prewarm(key.as_ref())
+    }
+
+    /// Transferable per-tab accumulated assistant text buffer for `StructuredStdio`
+    /// turns (owned by [`SessionManager`] rather than an ephemeral callback closure
+    /// so it survives Unix `exec()` handover).
+    pub(crate) fn structured_text_buffer(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Arc<Mutex<String>> {
+        let key = key_of(session_id, tab_id);
+        let mut map = self
+            .structured_streamed_text
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(String::new()))),
+        )
+    }
+
+    pub(crate) fn take_structured_accumulated_text(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> String {
+        let buf = self.structured_text_buffer(session_id, tab_id);
+        let guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    }
+
+    pub(crate) fn restore_structured_accumulated_text(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        text: String,
+    ) {
+        let buf = self.structured_text_buffer(session_id, tab_id);
+        *buf.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    }
+
+    pub(crate) fn clear_structured_accumulated_text(&self, session_id: &str, tab_id: &str) {
+        let key = key_of(session_id, tab_id);
+        if let Some(buf) = self
+            .structured_streamed_text
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            buf.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+
     /// Build the event callback and [`StructuredSessionConfig`] for a
     pub(crate) fn structured_event_callback(
         &self,
@@ -2644,7 +2910,7 @@ impl SessionManager {
         let rt_cb = Arc::clone(rt_arc);
         let sid_cb = session_id.to_string();
         let tid_cb = tab_id.to_string();
-        let streamed_text = Arc::new(Mutex::new(String::new()));
+        let streamed_text = self.structured_text_buffer(session_id, tab_id);
         Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
             mgr.handle_structured_stdio_event(
                 &rt_cb,
@@ -2672,13 +2938,7 @@ impl SessionManager {
         let on_event = self.structured_event_callback(rt_arc, &session_id, &tab_id);
 
         let resolved_binary = match &provider {
-            ProviderKind::Claude => {
-                #[cfg(test)]
-                let pinned = crate::harness::claude::pty::test_program_override();
-                #[cfg(not(test))]
-                let pinned = None;
-                pinned.or_else(|| crate::binpath::resolve(provider.default_binary()))
-            }
+            ProviderKind::Claude => Self::resolve_claude_binary(),
             ProviderKind::Codex | ProviderKind::Pi => {
                 crate::binpath::resolve(provider.default_binary())
             }
@@ -3342,6 +3602,7 @@ impl SessionManager {
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
                     rt.structured_task_calls.clear();
+                    self.clear_structured_accumulated_text(session_id, tab_id);
                     // Independent children can keep working after the parent responds.
                     if !matches!(turn_done_parts, Some((TurnStatus::Ok, ..))) {
                         rt.structured_active_subagents.clear();
@@ -3438,6 +3699,7 @@ impl SessionManager {
         }
         rt.structured_bg_tasks.clear();
         rt.structured_task_calls.clear();
+        self.clear_structured_accumulated_text(&rt.session_id, &rt.tab_id);
         if !rt.last_background_tasks.is_empty() {
             rt.last_background_tasks.clear();
             self.row_prs.clear_background(&rt.key());
@@ -3830,6 +4092,7 @@ impl SessionManager {
             status,
             control,
             structured_chat,
+            structured_streamed_text: Arc::new(Mutex::new(HashMap::new())),
             secret_handles,
             tabs: Arc::new(Mutex::new(HashMap::new())),
             tab_inits: Arc::default(),
@@ -10970,6 +11233,7 @@ impl SessionManager {
         rt.background = None;
         rt.structured_bg_tasks.clear();
         rt.structured_task_calls.clear();
+        self.clear_structured_accumulated_text(&rt.session_id, &rt.tab_id);
         if !rt.last_background_tasks.is_empty() {
             rt.last_background_tasks.clear();
             self.row_prs.clear_background(&rt.key());

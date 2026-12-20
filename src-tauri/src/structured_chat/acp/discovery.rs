@@ -137,14 +137,21 @@ pub fn run_acp_discovery_probe(
     let stdin_slot: std::sync::Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
         std::sync::Arc::new(Mutex::new(None));
 
-    let mut cmd = build_acp_command(config);
+    let cmd = build_acp_command(config);
+    let (mut cmd, sandbox_guard) =
+        crate::structured_chat::provider::wrap_command_with_os_sandbox(
+            &config.cwd,
+            cmd,
+            config.provider.as_str(),
+        )?;
     let proto_reader = std::sync::Arc::clone(&protocol);
     let stdin_reader = std::sync::Arc::clone(&stdin_slot);
     let tx_reader = std::sync::Arc::clone(&done_tx);
     let tx_exit = std::sync::Arc::clone(&done_tx);
 
-    let child = StdioChild::spawn(
+    let child = StdioChild::spawn_paused_with_guard(
         &mut cmd,
+        sandbox_guard,
         move |line| {
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 return;
@@ -207,6 +214,7 @@ pub fn run_acp_discovery_probe(
     )?;
 
     *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+    child.resume_io();
     let init = protocol
         .lock()
         .unwrap_or_else(|e| e.into_inner())
