@@ -166,13 +166,26 @@ impl AcpStdioDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let cmd = build_acp_command(config);
+        Self::spawn_with_command(config, cmd, on_event, on_exit)
+    }
+
+    pub fn spawn_with_command<F, E>(
+        config: &StructuredSessionConfig,
+        mut cmd: Command,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
         let protocol = Arc::new(Mutex::new(AcpProtocol::new(config)));
         let alive = Arc::new(AtomicBool::new(true));
         let on_event = Arc::new(on_event);
         let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
             Arc::new(Mutex::new(None));
 
-        let mut cmd = build_acp_command(config);
         let proto_reader = Arc::clone(&protocol);
         let alive_exit = Arc::clone(&alive);
         let on_event_reader = Arc::clone(&on_event);

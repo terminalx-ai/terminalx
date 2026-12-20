@@ -2,12 +2,10 @@
  * Live Chat Approval Wrapper for `SecretRequestCard` (PRO-619).
  *
  * Bridges a pending `secret_request` ask in `Chat` / `RecoveryBanner` to
- * `parse_op_secret_ref` & `evaluate_dpop_scope_narrowing` before answering
- * the underlying permission request. Never exposes raw secret values.
- *
- * Preview: nothing passes an approved secret to an agent's command yet, so the
- * card says so, and the value 1Password returned is discarded at once rather
- * than kept unused in memory.
+ * `parse_op_secret_ref`, `evaluate_dpop_scope_narrowing`, and
+ * `resolve_approved_secret_env`, then hands only the opaque `handleId` (never
+ * the raw secret) to the backend permission response so the authorized child
+ * process receives the zeroized env var with automatic output scrubbing.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PendingAsk } from "@/lib/transcript";
@@ -31,7 +29,7 @@ export interface SecretRequestApprovalProps {
   blockedReason?: string | null;
   aside?: ReactNode;
   meta?: string | null;
-  onAnswer: (optionId: string) => void | Promise<void>;
+  onAnswer: (optionId: string, secretHandleId?: string) => void | Promise<void>;
 }
 
 export function SecretRequestApproval({
@@ -72,7 +70,7 @@ export function SecretRequestApproval({
     setValidationError(null);
     setResolving(true);
     void validateSecretApproval(requestData, scopes)
-      .then((result) => {
+      .then(async (result) => {
         if (!mountedRef.current) {
           if (result.ok) {
             void invokeRevokeSecretHandle(result.resolvedHandle.handleId).catch(() => {});
@@ -89,13 +87,34 @@ export function SecretRequestApproval({
           setAttemptKey((n) => n + 1);
           return;
         }
-        // Nothing consumes the handle yet: discard the value now.
-        void invokeRevokeSecretHandle(result.resolvedHandle.handleId).catch(() => {});
-        latestHandleIdRef.current = null;
-        setResolvedHandle(result.resolvedHandle);
-        setCardState("approved");
-        answeredRef.current = true;
-        void onAnswer(resolveSecretRequestOptionId(ask, "approve"));
+        const handleId = result.resolvedHandle.handleId;
+        latestHandleIdRef.current = handleId;
+        try {
+          await onAnswer(resolveSecretRequestOptionId(ask, "approve"), handleId);
+          // Ownership of `handleId` has transferred to the backend session/runtime.
+          latestHandleIdRef.current = null;
+          answeredRef.current = true;
+          if (mountedRef.current) {
+            setResolvedHandle(result.resolvedHandle);
+            setCardState("approved");
+          }
+        } catch (error) {
+          // Permission delivery failed: immediately revoke the orphaned handle.
+          latestHandleIdRef.current = null;
+          void invokeRevokeSecretHandle(handleId).catch(() => {});
+          if (mountedRef.current) {
+            setValidationError(
+              typeof error === "string"
+                ? error
+                : error instanceof Error
+                  ? error.message
+                  : "Failed to bind secret handle to the session.",
+            );
+            setResolvedHandle(null);
+            setCardState("pending");
+            setAttemptKey((n) => n + 1);
+          }
+        }
       })
       .finally(() => {
         if (mountedRef.current) {
@@ -148,10 +167,11 @@ export function SecretRequestApproval({
           data-testid="secret-request-handle-status"
           className="rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs text-muted-foreground"
         >
-          Checked with {providerLabel}.{" "}
-          <span className="font-mono">{resolvedHandle.envVar}</span> was not passed to the agent&apos;s
-          command: secret injection isn&apos;t active yet (preview). The value was discarded and never
-          entered the chat.
+          Authorized via {providerLabel}.{" "}
+          <span className="font-mono">{resolvedHandle.envVar}</span> is bound to isolated child-env
+          handle <span className="font-mono">{resolvedHandle.handleId}</span> with automatic{" "}
+          <span className="font-mono">[REDACTED]</span> output scrubbing and never enters chat or
+          agent context.
         </p>
       )}
       {blockedReason && (

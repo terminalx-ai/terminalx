@@ -50,7 +50,12 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   askDetail?: boolean;
   models: ModelInfo[];
   onOpenModels?: () => void;
-  onPermission: (id: string, option: string, message?: string) => void | Promise<void>;
+  onPermission: (
+    id: string,
+    option: string,
+    message?: string,
+    secretHandleId?: string,
+  ) => void | Promise<void>;
   onQuestions: (id: string, answers: Record<string, string>) => void | Promise<void>;
   onRetry: (model?: string) => void;
   onStop: () => void;
@@ -118,7 +123,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
         return <div key={ask.requestId}>{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
           ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />
           : isSecretRequestAsk(ask)
-          ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={option => void onPermission(ask.requestId, option)} />
+          ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={(option, secretHandleId) => (secretHandleId !== undefined ? onPermission(ask.requestId, option, undefined, secretHandleId) : onPermission(ask.requestId, option))} />
           : ask.kind === "permission"
           ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} aside={aside} onAnswer={option => void onPermission(ask.requestId, option)} />
           : <QuestionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} aside={aside} onAnswer={answers => onQuestions(ask.requestId, answers)} />}</div>;
@@ -142,7 +147,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     {asks.map(ask => <div key={ask.requestId} className="mt-2.5">{ask.kind === "permission" && ask.toolName === "ExitPlanMode"
       ? <PlanCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={(option, msg) => onPermission(ask.requestId, option, msg)} />
       : isSecretRequestAsk(ask)
-      ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={option => void onPermission(ask.requestId, option)} />
+      ? <SecretRequestApproval ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={(option, secretHandleId) => (secretHandleId !== undefined ? onPermission(ask.requestId, option, undefined, secretHandleId) : onPermission(ask.requestId, option))} />
       : ask.kind === "permission"
       ? <PermissionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} showDetail={askDetail} onAnswer={option => void onPermission(ask.requestId, option)} />
       : <QuestionCard ask={ask} busy={busy || answering} blockedReason={answerBlockedReason} onAnswer={answers => onQuestions(ask.requestId, answers)} />}</div>)}

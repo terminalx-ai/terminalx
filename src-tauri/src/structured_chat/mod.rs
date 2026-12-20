@@ -27,14 +27,16 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::enterprise_secrets::{current_unix_ms, ApprovedSecretHandleStore, RedactedSecret};
 use crate::store::settings::ExperimentalSettings;
+use crate::structured_chat::acp::build_acp_command;
 use crate::structured_chat::acp_stdio::AcpStdioDriver;
-use crate::structured_chat::claude_stdio::ClaudeStdioDriver;
+use crate::structured_chat::claude_stdio::{build_claude_command, ClaudeStdioDriver};
 use crate::structured_chat::codex_pool::{
-    CodexPoolStats, CodexServerPool, PooledCodexDriver, SharedCodexServer,
-    DEFAULT_CODEX_POOL_IDLE_TTL, DEFAULT_CODEX_POOL_MAX_SERVERS,
+    build_codex_app_server_command, CodexPoolStats, CodexServerPool, PooledCodexDriver,
+    SharedCodexServer, DEFAULT_CODEX_POOL_IDLE_TTL, DEFAULT_CODEX_POOL_MAX_SERVERS,
 };
-use crate::structured_chat::pi_rpc::PiRpcDriver;
+use crate::structured_chat::pi_rpc::{build_pi_command, PiRpcDriver};
 use crate::structured_chat::provider::{
     PromptImage, ProviderCapabilities, ProviderKind, StructuredDecision, StructuredEvent,
     StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
@@ -112,6 +114,7 @@ pub struct StructuredChatEngine {
     codex_pool: Arc<CodexServerPool<SharedCodexServer>>,
     requests: Arc<RuntimeRequestStore>,
     command_outputs: Arc<CommandOutputHub>,
+    secret_handles: Arc<ApprovedSecretHandleStore>,
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
     /// Per-tab in-flight start gates so background pre-warming and foreground
     /// prompt sends coalesce instead of spawning duplicate child processes.
@@ -128,6 +131,10 @@ impl Default for StructuredChatEngine {
 
 impl StructuredChatEngine {
     pub fn new() -> Self {
+        Self::with_secret_handles(Arc::new(ApprovedSecretHandleStore::new()))
+    }
+
+    pub fn with_secret_handles(secret_handles: Arc<ApprovedSecretHandleStore>) -> Self {
         Self {
             codex_pool: Arc::new(CodexServerPool::new(
                 DEFAULT_CODEX_POOL_MAX_SERVERS,
@@ -135,11 +142,16 @@ impl StructuredChatEngine {
             )),
             requests: Arc::new(RuntimeRequestStore::new()),
             command_outputs: Arc::new(CommandOutputHub::default()),
+            secret_handles,
             sessions: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
             prewarm_started: AtomicBool::new(false),
         }
+    }
+
+    pub fn secret_handles(&self) -> &Arc<ApprovedSecretHandleStore> {
+        &self.secret_handles
     }
 
     pub fn codex_pool(&self) -> &Arc<CodexServerPool<SharedCodexServer>> {
@@ -246,6 +258,17 @@ impl StructuredChatEngine {
         config: StructuredSessionConfig,
         on_event: Option<EventCallback>,
     ) -> anyhow::Result<StructuredSessionInfo> {
+        self.start_session_with_secret_handles(config, Vec::new(), on_event)
+    }
+
+    /// Start a structured stdio session while injecting any explicitly supplied
+    /// `secret_handle_ids` plus any unconsumed handles bound to `(session_id, tab_id)`.
+    pub fn start_session_with_secret_handles(
+        &self,
+        config: StructuredSessionConfig,
+        secret_handle_ids: Vec<String>,
+        on_event: Option<EventCallback>,
+    ) -> anyhow::Result<StructuredSessionInfo> {
         if self.shutting_down.load(Ordering::Acquire) {
             anyhow::bail!("structured chat engine is shutting down");
         }
@@ -271,19 +294,22 @@ impl StructuredChatEngine {
             entry
         };
 
-        // Fast path: reuse existing live driver if already started.
-        if let Some(info) = Self::live_info(&key, &entry) {
-            if let Some(mode) = config.permission_mode.as_deref() {
-                if let Some(driver) = entry
-                    .driver
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
-                    let _ = driver.set_permission_mode(mode);
+        // Fast path: reuse existing live driver if already started and no fresh
+        // explicit secret handles need to be injected into a new child.
+        if secret_handle_ids.is_empty() {
+            if let Some(info) = Self::live_info(&key, &entry) {
+                if let Some(mode) = config.permission_mode.as_deref() {
+                    if let Some(driver) = entry
+                        .driver
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        let _ = driver.set_permission_mode(mode);
+                    }
                 }
+                return Ok(info);
             }
-            return Ok(info);
         }
 
         // Single-flight gate per tab key: if another thread (e.g. tab-open
@@ -306,8 +332,10 @@ impl StructuredChatEngine {
                 while !*done {
                     done = cvar.wait(done).unwrap_or_else(|e| e.into_inner());
                 }
-                if let Some(info) = Self::live_info(&key, &entry) {
-                    return Ok(info);
+                if secret_handle_ids.is_empty() {
+                    if let Some(info) = Self::live_info(&key, &entry) {
+                        return Ok(info);
+                    }
                 }
             }
         };
@@ -336,11 +364,13 @@ impl StructuredChatEngine {
         };
 
         // Re-check after acquiring the single-flight gate.
-        if let Some(info) = Self::live_info(&key, &entry) {
-            return Ok(info);
+        if secret_handle_ids.is_empty() {
+            if let Some(info) = Self::live_info(&key, &entry) {
+                return Ok(info);
+            }
         }
 
-        let driver = self.spawn_driver(&key, &config, &entry)?;
+        let driver = self.spawn_driver(&key, &config, &secret_handle_ids, &entry)?;
         if self.shutting_down.load(Ordering::Acquire) {
             let _ = driver.close_sync(Duration::from_millis(200));
             anyhow::bail!("structured chat engine is shutting down");
@@ -388,16 +418,55 @@ impl StructuredChatEngine {
         &self,
         session_key: &str,
         config: &StructuredSessionConfig,
+        secret_handle_ids: &[String],
         entry: &Arc<StructuredSessionEntry>,
     ) -> anyhow::Result<Arc<dyn StructuredProvider>> {
+        let now_ms = current_unix_ms();
+        let has_secrets_for_codex = config.provider == ProviderKind::Codex
+            && self.secret_handles.has_unconsumed_handles_for_scope(
+                &config.session_id,
+                Some(&config.tab_id),
+                secret_handle_ids,
+                now_ms,
+            );
+
+        let mut prepared_cmd = match &config.provider {
+            ProviderKind::Claude => Some(build_claude_command(config)),
+            ProviderKind::Codex if has_secrets_for_codex => {
+                Some(build_codex_app_server_command(config))
+            }
+            ProviderKind::Codex => None,
+            ProviderKind::Pi => Some(build_pi_command(config)),
+            _ => Some(build_acp_command(config)),
+        };
+
+        let injected_secrets: Arc<Vec<RedactedSecret>> = if let Some(cmd) = prepared_cmd.as_mut() {
+            let (_env_names, snapshot) = self
+                .secret_handles
+                .apply_bound_handles_to_command(
+                    &config.session_id,
+                    Some(&config.tab_id),
+                    secret_handle_ids,
+                    cmd,
+                    now_ms,
+                )
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            Arc::new(snapshot)
+        } else {
+            Arc::new(Vec::new())
+        };
+
         let spool = Arc::clone(&entry.spool);
         let requests = Arc::clone(&self.requests);
         let outputs = Arc::clone(&self.command_outputs);
         let entry_ref = Arc::clone(entry);
         let sk_event = session_key.to_string();
+        let scrub_store = Arc::clone(&self.secret_handles);
+        let scrub_snapshot = Arc::clone(&injected_secrets);
 
-        let dispatch_event = move |ev: StructuredEvent| {
+        let dispatch_event = move |mut ev: StructuredEvent| {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            scrub_store.scrub_structured_event(&mut ev, &scrub_snapshot, now_ms);
             if !matches!(
                 ev,
                 StructuredEvent::ConfigOptionsUpdated { .. }
@@ -458,9 +527,14 @@ impl StructuredChatEngine {
         let reqs_exit = Arc::clone(&self.requests);
         let spool_exit = Arc::clone(&entry.spool);
         let entry_exit = Arc::clone(entry);
+        let exit_scrub_store = Arc::clone(&self.secret_handles);
+        let exit_scrub_snapshot = Arc::clone(&injected_secrets);
 
         let on_exit = move |code: Option<i32>, stderr: String| {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let stderr = exit_scrub_store
+                .scrub_text(&stderr, &exit_scrub_snapshot, now_ms)
+                .scrubbed_text;
             let psid = entry_exit
                 .config
                 .lock()
@@ -508,20 +582,31 @@ impl StructuredChatEngine {
 
         match &config.provider {
             ProviderKind::Claude => {
-                let driver = ClaudeStdioDriver::spawn(config, dispatch_event, on_exit)?;
+                let cmd = prepared_cmd.expect("prepared Claude command");
+                let driver = ClaudeStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
                 Ok(Arc::new(driver))
             }
             ProviderKind::Codex => {
-                let driver =
-                    PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?;
+                let driver = if let Some(cmd) = prepared_cmd {
+                    PooledCodexDriver::open_dedicated(
+                        Arc::clone(&self.codex_pool),
+                        config,
+                        cmd,
+                        dispatch_event,
+                    )?
+                } else {
+                    PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?
+                };
                 Ok(Arc::new(driver))
             }
             ProviderKind::Pi => {
-                let driver = PiRpcDriver::spawn(config, dispatch_event, on_exit)?;
+                let cmd = prepared_cmd.expect("prepared Pi command");
+                let driver = PiRpcDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
                 Ok(Arc::new(driver))
             }
             _ => {
-                let driver = AcpStdioDriver::spawn(config, dispatch_event, on_exit)?;
+                let cmd = prepared_cmd.expect("prepared ACP command");
+                let driver = AcpStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
                 Ok(Arc::new(driver))
             }
         }
@@ -574,7 +659,7 @@ impl StructuredChatEngine {
             let needs_spawn = guard.as_ref().is_none_or(|d| !d.is_alive());
             if needs_spawn {
                 let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let fresh = self.spawn_driver(&key, &cfg, &entry)?;
+                let fresh = self.spawn_driver(&key, &cfg, &[], &entry)?;
                 *guard = Some(Arc::clone(&fresh));
                 fresh
             } else {
@@ -598,6 +683,9 @@ impl StructuredChatEngine {
         decision: StructuredDecision,
     ) -> anyhow::Result<ResolutionDispatch> {
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        if matches!(decision, StructuredDecision::Deny { .. }) {
+            self.secret_handles.revoke_for_request(request_id);
+        }
         let resolution: RuntimeRequestResolution = decision.into();
         let dispatch = self.requests.resolve(request_id, resolution.clone(), now_ms)?;
         let key = tab_key(session_id, tab_id);
@@ -777,6 +865,7 @@ impl StructuredChatEngine {
         let _ = self
             .requests
             .cancel_session(&key, "session_stopped", now_ms);
+        self.secret_handles.revoke_for_tab(session_id, tab_id);
         let entry = self
             .sessions
             .lock()
@@ -856,6 +945,7 @@ impl StructuredChatEngine {
                 let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
                 self.requests.cancel(&request.request_id, "superseded_by_prompt", now_ms);
             }
+            self.secret_handles.revoke_for_request(&request.request_id);
             declined.push(request.request_id);
         }
         declined
@@ -944,6 +1034,7 @@ impl StructuredChatEngine {
         for srv in self.codex_pool.drain_all() {
             srv.retire_sync(grace);
         }
+        self.secret_handles.revoke_all();
     }
 }
 
@@ -1790,5 +1881,131 @@ done
             "expected a failed turn for an agent that exited with 1, got {failures:?}"
         );
         engine.stop_session("s-crash", "t").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn structured_chat_engine_consumes_bound_secret_handle_injects_child_env_and_scrubs_output() {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine as _;
+        use std::os::unix::fs::PermissionsExt;
+
+        let sentinel = "sk_live_STRUCTURED_CHAT_CHILD_SECRET_445566";
+        let b64 = STANDARD.encode(sentinel.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-claude-secret.sh");
+        // Emits Claude stream-json assistant text & tool output containing both the
+        // injected env var value AND its base64 encoding, plus stderr containing the secret.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 printf '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-sec-1\"}}\\n'\n\
+                 printf '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"injected=%s b64={b64}\"}}]}}}}\\n' \"$DEPLOY_API_TOKEN\"\n\
+                 printf 'stderr_secret=%s\\n' \"$DEPLOY_API_TOKEN\" >&2\n\
+                 exit 1\n"
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+        let mut inj = crate::enterprise_secrets::ChildEnvInjection::new();
+        inj.insert("DEPLOY_API_TOKEN", RedactedSecret::new(sentinel))
+            .unwrap();
+        let now_ms = current_unix_ms();
+        let meta = store.store_injection(
+            "req-sc-1",
+            "op://Engineering/Deploy/api_token",
+            "DEPLOY_API_TOKEN",
+            "1password-cli",
+            inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&meta.handle_id, "req-sc-1", "sess-sc-1", Some("tab-sc-1"), now_ms)
+            .unwrap();
+        assert!(!store.metadata_for_handle(&meta.handle_id, now_ms).unwrap().injected_into_child_env);
+
+        let engine = StructuredChatEngine::with_secret_handles(Arc::clone(&store));
+        let cfg = StructuredSessionConfig {
+            session_id: "sess-sc-1".into(),
+            tab_id: "tab-sc-1".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(script),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: std::collections::BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+
+        let captured: Arc<Mutex<Vec<StructuredEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = Arc::clone(&captured);
+        let cb: EventCallback = Arc::new(move |spooled| {
+            captured_cb.lock().unwrap().push(spooled.event.clone());
+        });
+
+        engine.start_session(cfg, Some(cb)).unwrap();
+
+        // Handle metadata MUST accurately flip to injected_into_child_env = true on spawn.
+        assert!(
+            store
+                .metadata_for_handle(&meta.handle_id, current_unix_ms())
+                .unwrap()
+                .injected_into_child_env
+        );
+
+        // Wait for both assistant output and ProviderExited stderr to arrive.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let guard = captured.lock().unwrap();
+            let has_exit = guard
+                .iter()
+                .any(|ev| matches!(ev, StructuredEvent::ProviderExited { .. }));
+            if has_exit || Instant::now() >= deadline {
+                break;
+            }
+            drop(guard);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let events = captured.lock().unwrap().clone();
+        let serialized_events = serde_json::to_string(&events).unwrap();
+        assert!(
+            serialized_events.contains("injected=[REDACTED] b64=[REDACTED]"),
+            "expected child env injection + redaction, got: {serialized_events}"
+        );
+        assert!(
+            serialized_events.contains("stderr_secret=[REDACTED]"),
+            "expected scrubbed stderr, got: {serialized_events}"
+        );
+        assert!(!serialized_events.contains(sentinel));
+        assert!(!serialized_events.contains(&b64));
+
+        // Replayed spool must also be completely secret-free.
+        let replay = engine.replay_events("sess-sc-1", "tab-sc-1", 0, None);
+        let serialized_replay = serde_json::to_string(&replay).unwrap();
+        assert!(!serialized_replay.contains(sentinel));
+        assert!(!serialized_replay.contains(&b64));
+
+        // Stopping the session revokes & zeroizes all bound handles for that tab.
+        engine.stop_session("sess-sc-1", "tab-sc-1").unwrap();
+        assert!(store.metadata_for_handle(&meta.handle_id, current_unix_ms()).is_none());
+        assert!(!store.has_scrub_targets());
     }
 }

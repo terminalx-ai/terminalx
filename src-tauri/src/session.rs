@@ -1763,6 +1763,9 @@ pub struct SessionManager {
     control: crate::hooks::ControlEndpoint,
     /// Unified pure-Rust structured chat engine (PRO-606).
     structured_chat: Arc<crate::structured_chat::StructuredChatEngine>,
+    /// Shared zeroizing 1Password secret handle store bound to child-process
+    /// execution and output scrubbing across structured chat, PTY, and Host.
+    secret_handles: Arc<crate::enterprise_secrets::ApprovedSecretHandleStore>,
     tabs: Arc<Mutex<HashMap<String, Arc<Mutex<TabRuntime>>>>>,
     /// Per-key creation gates so `SessionManager::runtime` drops `self.tabs`
     /// before doing disk I/O while still ensuring a single runtime per key.
@@ -2449,6 +2452,63 @@ impl SessionManager {
     /// Unified pure-Rust structured chat engine (PRO-606).
     pub fn structured_chat(&self) -> &Arc<crate::structured_chat::StructuredChatEngine> {
         &self.structured_chat
+    }
+
+    pub fn secret_handles(&self) -> &Arc<crate::enterprise_secrets::ApprovedSecretHandleStore> {
+        &self.secret_handles
+    }
+
+    /// Resolves a server-verified pending 1Password `secret_request` permission into
+    /// this manager's [`ApprovedSecretHandleStore`] and returns strictly secret-free
+    /// metadata. Raw secret bytes stay inside Rust memory and never cross IPC.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_approved_secret_env(
+        &self,
+        request_id: &str,
+        op_uri: &str,
+        env_var: &str,
+        command: &str,
+        reason: &str,
+        parent_scopes: Option<&[String]>,
+        requested_scopes: Option<&[String]>,
+    ) -> Result<crate::enterprise_secrets::ResolvedSecretHandleMetadata> {
+        use crate::enterprise_secrets::{
+            current_unix_ms, is_secret_request_permission, EnvironmentSecretProvider,
+        };
+        let now_ms = current_unix_ms();
+        if !self.secret_handles.has_pending_request(request_id, now_ms) {
+            let pending = self
+                .pending_permissions()
+                .into_iter()
+                .find(|p| p.request_id == request_id && is_secret_request_permission(&p.tool_name, &p.input))
+                .ok_or_else(|| {
+                    anyhow!("no pending server-side secret request found for `{request_id}`")
+                })?;
+            self.secret_handles
+                .register_pending_from_permission(
+                    request_id,
+                    &pending.tool_name,
+                    &pending.input,
+                    command,
+                    reason,
+                    now_ms,
+                )
+                .map_err(anyhow::Error::msg)?;
+        }
+        let provider = EnvironmentSecretProvider;
+        self.secret_handles
+            .resolve_and_store_approved_request(
+                &provider,
+                request_id,
+                op_uri,
+                env_var,
+                command,
+                reason,
+                parent_scopes,
+                requested_scopes,
+                now_ms,
+            )
+            .map_err(|err| anyhow!("{err}"))
     }
 
     /// Build environment variables and provider-specific extra CLI arguments for a
@@ -3744,6 +3804,12 @@ impl SessionManager {
         control: crate::hooks::ControlEndpoint,
     ) -> Self {
         let (watcher_lifetime, stop_watching) = std::sync::mpsc::channel();
+        let secret_handles = Arc::new(crate::enterprise_secrets::ApprovedSecretHandleStore::new());
+        host.attach_secret_handles(Arc::clone(&secret_handles));
+        terminals.attach_secret_handles(Arc::clone(&secret_handles));
+        let structured_chat = Arc::new(
+            crate::structured_chat::StructuredChatEngine::with_secret_handles(Arc::clone(&secret_handles)),
+        );
         let manager = Self {
             row_prs: Arc::default(),
             mobile: Arc::new(crate::local_runtime::mobile::Registry::default()),
@@ -3755,7 +3821,8 @@ impl SessionManager {
             codex_models,
             status,
             control,
-            structured_chat: Arc::new(crate::structured_chat::StructuredChatEngine::new()),
+            structured_chat,
+            secret_handles,
             tabs: Arc::new(Mutex::new(HashMap::new())),
             tab_inits: Arc::default(),
             cli_panes: Arc::default(),
@@ -3819,6 +3886,7 @@ impl SessionManager {
     /// follows from those two and the tabs, so it can be checked at any
     /// moment one cares to name, without waiting for it.
     fn watch_tabs(&self, patience: recovery::Patience, now: Instant, drawn_at: impl Fn(&str) -> Option<Instant>) {
+        self.secret_handles.evict_expired(crate::enterprise_secrets::current_unix_ms());
         self.provider_states.lock().unwrap().retain(|_, state| state.runtime.strong_count() != 0);
         let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
         for rt_arc in tabs {
@@ -4764,6 +4832,10 @@ impl SessionManager {
         prompt_request_id: Option<uuid::Uuid>,
         observed: Option<ObservedCheckpoint>,
     ) -> AgentEvent {
+        if self.secret_handles.has_scrub_targets() {
+            self.secret_handles
+                .scrub_payload(&mut payload, crate::enterprise_secrets::current_unix_ms());
+        }
         if rt.route_switch_after_turn && matches!(&payload, Payload::TurnCompleted { status, .. } if *status != TurnStatus::Ok) {
             rt.route_turn_unfinished = true;
         }
@@ -6099,7 +6171,13 @@ impl SessionManager {
         }
         env.retain(|(key, _)| !matches!(key.as_str(), "TERMINALX_PORT" | "TERMINALX_PORTS"));
         env.extend(index::workspace_ports::environment(cwd)?);
-        let child = self.host.spawn(&rt.key(), SpawnSpec { program, args, cwd: Path::new(cwd), env: &env, unset: &["TERMINALX_PORT".into(), "TERMINALX_PORTS".into()] }, sink.clone())?;
+        let child = self.host.spawn_with_secret_scope(
+            &rt.key(),
+            SpawnSpec { program, args, cwd: Path::new(cwd), env: &env, unset: &["TERMINALX_PORT".into(), "TERMINALX_PORTS".into()] },
+            &rt.session_id,
+            Some(&rt.tab_id),
+            sink.clone(),
+        )?;
         sink.epoch.store(child.epoch, std::sync::atomic::Ordering::Release);
         *sink.child.lock().unwrap() = Some(Arc::downgrade(&child));
         rt.environment = environment.stamp;
@@ -7489,6 +7567,7 @@ impl SessionManager {
     fn clear_asks_cancelling_mcp_questions(&self, rt: &mut TabRuntime) {
         let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
         for request_id in asks {
+            self.secret_handles.revoke_for_request(&request_id);
             if rt.mcp_questions.remove(&request_id).is_some() {
                 self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
             }
@@ -7505,6 +7584,7 @@ impl SessionManager {
         let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
         let mut actions = Vec::new();
         for request_id in &asks {
+            self.secret_handles.revoke_for_request(request_id);
             // A question from the built-in MCP server: dropping its sender tells the
             // asker at once that it was cancelled, instead of leaving it to time out.
             if rt.mcp_questions.remove(request_id).is_some() {
@@ -7557,6 +7637,7 @@ impl SessionManager {
     fn clear_pending_asks(&self, rt: &mut TabRuntime, label: &str) {
         let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
         for request_id in asks {
+            self.secret_handles.revoke_for_request(&request_id);
             rt.mcp_questions.remove(&request_id);
             self.publish(
                 rt,
@@ -7949,6 +8030,7 @@ impl SessionManager {
 
     /// Kill the agent but keep resume state, so the next prompt resumes.
     pub fn stop(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        self.secret_handles.revoke_for_tab(session_id, tab_id);
         self.stop_with(session_id, tab_id, false)?;
         self.observer.automation_cancelled(session_id, tab_id, "The automation agent was stopped.");
         Ok(())
@@ -8334,6 +8416,7 @@ impl SessionManager {
     }
 
     pub fn close_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        self.secret_handles.revoke_for_tab(session_id, tab_id);
         crate::cloud_browser::end_tab(session_id, tab_id);
         // Send/queue admission and view-triggered starts cannot reopen the
         // process between its confirmed exit and removal of the open entry.
@@ -8391,6 +8474,7 @@ impl SessionManager {
     /// cannot launch into a directory or conversation while it is being
     /// deleted, and no other session's prompt waits for it (#727).
     pub(crate) fn delete_session(&self, session_id: &str) -> Result<()> {
+        self.secret_handles.revoke_for_session(session_id);
         use crate::issue_pipeline::admission::{fence, Kind, Scope, SESSION_DELETED};
         let _deleting = fence(Kind::Refuse(SESSION_DELETED), [Scope::Session(session_id.into())]);
         self.accepting_work()?;
@@ -8503,7 +8587,7 @@ impl SessionManager {
     }
 
     pub fn respond_permission(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str) -> Result<()> {
-        self.respond_permission_with_message(session_id, tab_id, request_id, option_id, None)
+        self.respond_permission_with_secret(session_id, tab_id, request_id, option_id, None, None)
     }
 
     pub fn respond_permission_with_message(
@@ -8514,17 +8598,39 @@ impl SessionManager {
         option_id: &str,
         message: Option<&str>,
     ) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, message, None)
+        self.respond_permission_with_secret(session_id, tab_id, request_id, option_id, message, None)
+    }
+
+    pub fn respond_permission_with_secret(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        request_id: &str,
+        option_id: &str,
+        message: Option<&str>,
+        secret_handle_id: Option<&str>,
+    ) -> Result<()> {
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, message, secret_handle_id, None)
     }
 
     pub(crate) fn respond_permission_from_phone(&self, session_id: &str, tab_id: &str, request_id: &str,
         option_id: &str, permit: &crate::local_runtime::mobile::WritePermit) -> Result<()> {
-        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, Some(permit))
+        self.respond_permission_with(session_id, tab_id, request_id, option_id, None, None, Some(permit))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn respond_permission_with(&self, session_id: &str, tab_id: &str, request_id: &str, option_id: &str,
         message: Option<&str>,
+        secret_handle_id: Option<&str>,
         mobile: Option<&crate::local_runtime::mobile::WritePermit>) -> Result<()> {
+        let secret_handle_id = secret_handle_id.map(str::trim).filter(|id| !id.is_empty());
+        let option_is_deny = matches!(option_id.to_ascii_lowercase().as_str(), "deny" | "reject" | "cancel");
+        if option_is_deny {
+            if let Some(hid) = secret_handle_id {
+                self.secret_handles.revoke_handle(hid);
+            }
+            self.secret_handles.revoke_for_request(request_id);
+        }
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_approval()?; }
@@ -8559,12 +8665,53 @@ impl SessionManager {
             _ => rt.child.is_some(),
         };
         if !engine_running {
+            if let Some(hid) = secret_handle_id {
+                self.secret_handles.revoke_handle(hid);
+            }
+            self.secret_handles.revoke_for_request(request_id);
             rt.pending.remove(request_id);
             self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
             self.needs_recovery(&mut rt, RecoveryKind::PermissionExpired, crate::recovery_log::Source::PermissionLapsed);
             bail!("the agent is no longer running; the request lapsed");
         }
-        let ask = rt.pending.get(request_id).cloned().ok_or_else(|| anyhow!("that request is no longer open"))?;
+        let ask = rt.pending.get(request_id).cloned().ok_or_else(|| {
+            if let Some(hid) = secret_handle_id {
+                self.secret_handles.revoke_handle(hid);
+            }
+            anyhow!("that request is no longer open")
+        })?;
+        // Bind an approved 1Password secret handle strictly to `(session_id, tab_id, request_id)`
+        // before answering the agent. If answering fails or resolves to deny, revoke it immediately.
+        let mut bound_secret_handle: Option<String> = None;
+        if !option_is_deny {
+            if let Some(hid) = secret_handle_id {
+                self.secret_handles
+                    .bind_handle_to_scope(
+                        hid,
+                        request_id,
+                        session_id,
+                        Some(tab_id),
+                        crate::enterprise_secrets::current_unix_ms(),
+                    )
+                    .map_err(|err| anyhow!("{err}"))?;
+                bound_secret_handle = Some(hid.to_string());
+            }
+        }
+        struct BoundSecretRollback<'a> {
+            store: &'a crate::enterprise_secrets::ApprovedSecretHandleStore,
+            handle_id: Option<String>,
+        }
+        impl Drop for BoundSecretRollback<'_> {
+            fn drop(&mut self) {
+                if let Some(hid) = self.handle_id.take() {
+                    self.store.revoke_handle(&hid);
+                }
+            }
+        }
+        let mut secret_rollback = BoundSecretRollback {
+            store: &self.secret_handles,
+            handle_id: bound_secret_handle,
+        };
         let session_command = if option_id == crate::harness::read_only::SESSION_OPTION {
             match &rt.engine {
                 Engine::Cli(p) => p.decisions.get(request_id).filter(|d| p.harness != CliKind::Codex || d.gate == "PreToolUse").and_then(|d| d.session_command.clone()),
@@ -8579,6 +8726,7 @@ impl SessionManager {
                 crate::data_privacy::remote_ticket(), mobile.cloned(), None), RequiredAction::Approve, binding,
                 Correlation::Approval { ask_id: request_id.into(), provider_request, attempt: uuid::Uuid::new_v4().to_string() });
             self.answer_opencode_carried(&mut rt, request_id, option_id, context)?;
+            secret_rollback.handle_id = None;
             return Ok(());
         }
         if self.carried_acp(&rt) {
@@ -8593,6 +8741,7 @@ impl SessionManager {
             let Engine::Acp(a) = &mut rt.engine else { unreachable!() };
             let envelope = a.answer_carried(request_id, option_id, context)?;
             self.stage_acp_actions(&mut rt, vec![envelope]);
+            secret_rollback.handle_id = None;
             return Ok(());
         }
         let (allow, label) = match &mut rt.engine {
@@ -8634,6 +8783,9 @@ impl SessionManager {
                     tx.queue(QueuedDecision { decision, mobile: Some(MobileDecision {
                         permit: permit.clone(), label, session_command,
                     }) }).map_err(|_| anyhow!("the agent stopped waiting for that request"))?;
+                    if allow {
+                        secret_rollback.handle_id = None;
+                    }
                     return Ok(());
                 }
                 tx.send(decision).map_err(|_| anyhow!("the agent stopped waiting for that request"))?;
@@ -8651,12 +8803,14 @@ impl SessionManager {
                 let actions = o.answer(request_id, option_id).ok_or_else(|| anyhow!("that request is no longer open"))?;
                 self.apply_actions_with_mobile(&mut rt, actions, mobile);
                 // The card remains open until the HTTP response confirms delivery.
+                secret_rollback.handle_id = None;
                 return Ok(());
             }
             Engine::CodexStdio(engine) => {
                 let actions = engine.answer(request_id, option_id)?;
                 self.apply_codex_actions_with_approval(&mut rt, actions, mobile)?;
                 // Enqueueing is not delivery. A revoked unsent reply is retryable.
+                secret_rollback.handle_id = None;
                 return Ok(());
             }
             Engine::StructuredStdio(_) => {
@@ -8671,6 +8825,12 @@ impl SessionManager {
             }
             Engine::None => bail!("no engine"),
         };
+        // Commit or roll back the bound secret handle based on the resolved allow decision.
+        if allow {
+            secret_rollback.handle_id = None;
+        } else {
+            self.secret_handles.revoke_for_request(request_id);
+        }
         // Only remember a grant after the waiting hook accepted its answer.
         if option_id == crate::harness::read_only::SESSION_OPTION {
             self.session_commands.lock().unwrap().entry(key_of(session_id, tab_id)).or_default().insert(session_command);
@@ -9790,6 +9950,7 @@ impl SessionManager {
         self.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
         self.closing();
         self.structured_chat.shutdown_all();
+        self.secret_handles.revoke_all();
         let runtimes: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
         for runtime in runtimes {
             let mut runtime = runtime.lock().unwrap();
@@ -10177,7 +10338,21 @@ impl SessionManager {
         let refused = crate::bots::items::FAIL_LAUNCHES_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(test))]
         let refused = false;
-        let started = if refused { Err(anyhow!("the agent's CLI could not start (a test refused it)")) } else { self.terminals.spawn(self.sink.clone(), &pane, spec).context("start the agent's CLI").map(|_| ()) };
+        let started = if refused {
+            Err(anyhow!("the agent's CLI could not start (a test refused it)"))
+        } else {
+            self.terminals
+                .spawn_with_secret_scope(
+                    self.sink.clone(),
+                    &pane,
+                    spec,
+                    Some(&entry.id),
+                    Some(&tab.id),
+                    None,
+                )
+                .context("start the agent's CLI")
+                .map(|_| ())
+        };
         // The agent is running, or never will: in a bot's home chat that started, the owner's waiting messages are
         // sent now as messages (`bots::chat::launched`); after a failed launch they keep waiting.
         crate::bots::chat::launched(self, entry, &tab.id, started.is_ok());

@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps 
 import { agent as agentApi, errorMessage, experimental, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
 import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, retryLoadTab, useTabLog } from "@/lib/agentEvents";
+import { invokeRevokeSecretHandle } from "@/lib/secretRequests";
 import type { Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
@@ -606,7 +607,7 @@ export function TabView({
   );
   const openPlanAskRef = useRef(openPlanAsk);
   openPlanAskRef.current = openPlanAsk;
-  const answerPermissionRef = useRef<(requestId: string, optionId: string, message?: string) => Promise<void>>(async () => {});
+  const answerPermissionRef = useRef<(requestId: string, optionId: string, message?: string, secretHandleId?: string) => Promise<void>>(async () => {});
   /**
    * After a switch of agent, the first message carries the history the switch held for it. A command goes
    * on its own and the history waits for the next message; a message of only an image or a file carries it.
@@ -1462,14 +1463,22 @@ export function TabView({
   });
 
   const answerPermission = useCallback(
-    async (requestId: string, optionId: string, message?: string) => {
+    async (requestId: string, optionId: string, message?: string, secretHandleId?: string) => {
       setPermissionNotice(null);
       try {
         const outcome = await respondPermissionOnce(backend.logSessionId, tab.id, requestId,
-          () => backend.respondPermission(tab.id, requestId, optionId, message));
-        if (outcome === "already_answered") setPermissionNotice("This request was already answered or is no longer open.");
+          () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId));
+        if (outcome === "already_answered") {
+          if (secretHandleId) {
+            void invokeRevokeSecretHandle(secretHandleId).catch(() => {});
+          }
+          setPermissionNotice("This request was already answered or is no longer open.");
+        }
       } catch (e) {
         setError(local ? safeError(e) : commandError(e));
+        if (secretHandleId) {
+          throw e;
+        }
       }
     },
     [backend, local, tab.id],

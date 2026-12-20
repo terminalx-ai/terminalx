@@ -166,7 +166,7 @@ describe("SecretRequestCard", () => {
     expect(new Set(labelledBy).size).toBe(2);
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual([
-      "Approved — not passed to the command yet (preview)",
+      "Approved — bound for isolated child env injection",
       "Unavailable",
     ]);
     expect(container.textContent).not.toMatch(/[\x00-\x1f\u202e]/);

@@ -18,7 +18,7 @@ export interface SecretRequestCardData {
   readonly requestId: string;
   /** Validated 1Password URI (`op://<vault>/<item>[/<section>]/<field>`). */
   readonly opUri: string;
-  /** Environment variable the agent asked for. Not set on its command yet (preview). */
+  /** Environment variable injected into the isolated child process on approval. */
   readonly envVar: string;
   /** Command requesting the secret. */
   readonly command: string;
@@ -240,7 +240,7 @@ function escapeUntrusted(value: unknown): string {
 
 const STATUS_LABELS: Record<SecretRequestCardState, string> = {
   pending: "Waiting for approval",
-  approved: "Approved — not passed to the command yet (preview)",
+  approved: "Approved — bound for isolated child env injection",
   denied: "Denied",
   expired: "Expired",
 };
@@ -332,7 +332,7 @@ export function SecretRequestCard({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
         <p className={cn("tx-status-pill text-2xs uppercase tracking-wide", pillClass)}>
           <KeyRound className="size-3" aria-hidden="true" />
-          1Password secret request · Preview
+          1Password secret request
         </p>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {meta && (
@@ -411,10 +411,11 @@ export function SecretRequestCard({
         >
           <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span>
-            Preview: TerminalX doesn&apos;t pass secrets to agent commands yet. Approving checks this
-            reference with 1Password and lets the agent continue, but its command runs without{" "}
-            <span className="font-mono">{envVar}</span>. The value is never shown here, saved in
-            transcripts, or sent to the agent.
+            Approving resolves this reference from 1Password into a short-lived, single-use handle
+            and injects <span className="font-mono">{envVar}</span> only into the authorized child
+            process environment with automatic <span className="font-mono">[REDACTED]</span> output
+            scrubbing. The raw secret value is never shown here, saved in transcripts, or exposed
+            to agent context.
           </span>
         </p>
 

@@ -13,6 +13,9 @@ fn string<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 pub fn execute(manager: &SessionManager, sink: &Arc<dyn EventSink>, command: &str, params: Value) -> Result<Value> {
+    if let Some(method) = command.strip_prefix("runtime.secrets.") {
+        return secrets(manager, method, params);
+    }
     if let Some(method) = command.strip_prefix("runtime.session.") {
         return session(manager, method, params);
     }
@@ -90,7 +93,15 @@ pub fn execute(manager: &SessionManager, sink: &Arc<dyn EventSink>, command: &st
                 // On the session's agent accounts (#980), so `claude` or
                 // `codex` typed here signs in as its agent tabs do.
                 env.extend(crate::session_ops::session_account_env(&crate::store::index::get(session)?));
-                terminals.spawn(sink.clone(), id, crate::pty::PaneSpec { cwd, cols, rows, command: params["command"].as_str(), env: &env })?;
+                let secret_handle_id = params.get("secretHandleId").and_then(|v| v.as_str());
+                terminals.spawn_with_secret_scope(
+                    sink.clone(),
+                    id,
+                    crate::pty::PaneSpec { cwd, cols, rows, command: params["command"].as_str(), env: &env },
+                    Some(session),
+                    None,
+                    secret_handle_id,
+                )?;
                 if let Some(title) = params["title"].as_str().filter(|title| !title.trim().is_empty()) { terminals.set_title(id, title); }
                 if let Some(shell) = terminals.shell(id) { sink.emit("pty_opened", &shell); }
                 Ok(Value::Null)
@@ -334,12 +345,13 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "sendQueuedNow" => { manager.send_queued_now(session, tab, params["seq"].as_u64().context("seq is required")?)?; Value::Null }
         "cancelQueued" => serde_json::to_value(manager.cancel_queued(session, tab, string(&params, "messageId")?)?)?,
         "permission" => {
-            manager.respond_permission_with_message(
+            manager.respond_permission_with_secret(
                 session,
                 tab,
                 string(&params, "requestId")?,
                 string(&params, "optionId")?,
                 params.get("message").and_then(|v| v.as_str()),
+                params.get("secretHandleId").and_then(|v| v.as_str()),
             )?;
             Value::Null
         }
@@ -373,6 +385,73 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         _ => bail!("unsupported local session operation"),
     };
     Ok(value)
+}
+
+/// Runtime-owned 1Password secret handle operations. Raw secret bytes stay
+/// strictly inside the runtime's [`crate::enterprise_secrets::ApprovedSecretHandleStore`]
+/// and never cross local RPC.
+fn secrets(manager: &SessionManager, method: &str, params: Value) -> Result<Value> {
+    match method {
+        "resolve" => {
+            let parent_scopes: Option<Vec<String>> = match params.get("parentScopes") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(serde_json::from_value(v.clone())?),
+            };
+            let requested_scopes: Option<Vec<String>> = match params.get("requestedScopes") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(serde_json::from_value(v.clone())?),
+            };
+            let meta = manager.resolve_approved_secret_env(
+                string(&params, "requestId")?,
+                string(&params, "opUri")?,
+                string(&params, "envVar")?,
+                params.get("command").and_then(|v| v.as_str()).unwrap_or_default(),
+                params.get("reason").and_then(|v| v.as_str()).unwrap_or_default(),
+                parent_scopes.as_deref(),
+                requested_scopes.as_deref(),
+            )?;
+            Ok(serde_json::to_value(meta)?)
+        }
+        "revoke" => {
+            let revoked = manager.secret_handles().revoke_handle(string(&params, "handleId")?);
+            Ok(json!(revoked))
+        }
+        "metadata" => {
+            let meta = manager.secret_handles().metadata_for_handle(
+                string(&params, "handleId")?,
+                crate::enterprise_secrets::current_unix_ms(),
+            );
+            Ok(serde_json::to_value(meta)?)
+        }
+        "execute" => {
+            let handle_id = string(&params, "handleId")?;
+            let session_id = string(&params, "sessionId")?;
+            let tab_id = params.get("tabId").and_then(|v| v.as_str());
+            let program = string(&params, "program")?;
+            let args: Vec<String> = match params.get("args") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => serde_json::from_value(v.clone())?,
+            };
+            let cwd = params
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(std::path::PathBuf::from);
+            let exec = manager
+                .secret_handles()
+                .execute_with_handle_for_scope(
+                    handle_id,
+                    session_id,
+                    tab_id,
+                    program,
+                    &args,
+                    cwd.as_deref(),
+                    crate::enterprise_secrets::current_unix_ms(),
+                )
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            Ok(serde_json::to_value(exec)?)
+        }
+        _ => bail!("unsupported local secret operation"),
+    }
 }
 
 /// Attachment writes use the same owner and admission lock as session deletion.

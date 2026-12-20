@@ -519,6 +519,10 @@ pub fn run() {
     let computer = Arc::new(computer::ComputerService::new(None));
     let browser = Arc::new(browser::BrowserRuntime::open().unwrap_or_else(|error| startup_error::exit("open its browser stores", error)));
     let simulator = Arc::new(simulator::SimulatorRuntime::new());
+    let secret_handle_store = Arc::new(enterprise_secrets::ApprovedSecretHandleStore::new());
+    let secret_handle_store_reaper = secret_handle_store.clone();
+    host.attach_secret_handles(secret_handle_store.clone());
+    terminals.attach_secret_handles(secret_handle_store.clone());
     let state = AppState {
         account: account.clone(),
         cloud_workspaces,
@@ -543,7 +547,9 @@ pub fn run() {
         computer: computer.clone(),
         browser: browser.clone(),
         simulator: simulator.clone(),
-        structured_chat: Arc::new(structured_chat::StructuredChatEngine::new()),
+        structured_chat: Arc::new(structured_chat::StructuredChatEngine::with_secret_handles(
+            secret_handle_store.clone(),
+        )),
         manager: std::sync::Mutex::new(None),
         runtime: std::sync::Mutex::new(None),
         runtime_error: std::sync::Mutex::new("The background runtime is not attached.".into()),
@@ -559,8 +565,6 @@ pub fn run() {
     // app, where the deep-link handler below takes it, brings the window forward and ends the second copy.
     #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| account::focus_main_window(app)));
-    let secret_handle_store = Arc::new(enterprise_secrets::ApprovedSecretHandleStore::new());
-    let secret_handle_store_reaper = secret_handle_store.clone();
     builder
         .manage(media::MediaServer::default())
         .manage(artifact_preview::ArtifactPreviewRegistry::new())

@@ -1220,6 +1220,9 @@ pub struct Terminals {
     /// Every pane is being handed to the runtime that replaces this one
     /// (#765): none is opened meanwhile.
     frozen: Mutex<bool>,
+    /// Shared 1Password secret handle store for isolated PTY env injection and
+    /// automatic output redaction.
+    secret_handles: Mutex<Arc<crate::enterprise_secrets::ApprovedSecretHandleStore>>,
     /// Supervised launches being started, not yet listed (#467).
     #[cfg(target_os = "linux")]
     bootstrapping: std::sync::atomic::AtomicUsize,
@@ -1324,7 +1327,7 @@ struct Emitted {
 
 impl Default for Terminals {
     fn default() -> Self {
-        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), scrollback_tracker: Arc::default(), snapshot_store: Mutex::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
+        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), scrollback_tracker: Arc::default(), snapshot_store: Mutex::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), secret_handles: Mutex::new(Arc::new(crate::enterprise_secrets::ApprovedSecretHandleStore::new())), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
     }
 }
 
@@ -1938,6 +1941,14 @@ pub(crate) fn push_scrollback_limited(scrollback: &mut VecDeque<u8>, bytes: &[u8
 }
 
 impl Terminals {
+    pub(crate) fn attach_secret_handles(&self, store: Arc<crate::enterprise_secrets::ApprovedSecretHandleStore>) {
+        *self.secret_handles.lock().unwrap_or_else(|e| e.into_inner()) = store;
+    }
+
+    pub(crate) fn secret_handles(&self) -> Arc<crate::enterprise_secrets::ApprovedSecretHandleStore> {
+        Arc::clone(&self.secret_handles.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub(crate) fn set_startup_monitor(&self, monitor: Arc<crate::startup::Monitor>) {
         *self.startup.lock().unwrap() = Some(monitor);
     }
@@ -2061,6 +2072,24 @@ impl Terminals {
     }
 
     pub fn spawn(&self, sink: Arc<dyn EventSink>, id: &str, spec: PaneSpec<'_>) -> Result<()> {
+        let inferred_session = is_shell_id(id).then(|| shell_session(id)).flatten();
+        self.spawn_with_secret_scope(sink, id, spec, inferred_session, None, None)
+    }
+
+    /// Spawn a PTY pane while consuming any explicitly requested `secret_handle_id`
+    /// plus any unconsumed approved handles bound to `(session_id, tab_id)`.
+    /// Secrets are applied directly onto the child `CommandBuilder` environment
+    /// (never logged or passed through shell arguments) and automatically scrubbed
+    /// from PTY output before scrollback, emulator, or UI emission.
+    pub fn spawn_with_secret_scope(
+        &self,
+        sink: Arc<dyn EventSink>,
+        id: &str,
+        spec: PaneSpec<'_>,
+        session_id: Option<&str>,
+        tab_id: Option<&str>,
+        secret_handle_id: Option<&str>,
+    ) -> Result<()> {
         let mut printed = self.retained.lock().unwrap().get(id).map(|history| history.data.clone()).unwrap_or_default();
         let mut restored_cwd: Option<String> = None;
         if printed.is_empty() && is_shell_id(id) {
@@ -2082,7 +2111,8 @@ impl Terminals {
             command: spec.command,
             env: spec.env,
         };
-        let result = self.spawn_after(sink, id, effective_spec, printed, None);
+        let secret_scope = session_id.map(|s| (s, tab_id, secret_handle_id));
+        let result = self.spawn_after(sink, id, effective_spec, printed, None, secret_scope);
         if result.is_ok() { self.retained.lock().unwrap().remove(id); }
         result
     }
@@ -2096,17 +2126,26 @@ impl Terminals {
         if let Some(pane) = self.panes.lock().unwrap().remove(id) {
             pane.group.terminate();
         }
-        let result = self.spawn_after(sink, id, spec, printed, None);
+        let inferred_session = is_shell_id(id).then(|| shell_session(id)).flatten();
+        let result = self.spawn_after(sink, id, spec, printed, None, inferred_session.map(|s| (s, None, None)));
         if result.is_ok() { self.retained.lock().unwrap().remove(id); }
         result
     }
 
     /// A program with literal argv, independent of the user's shell syntax.
     pub(crate) fn spawn_program(&self, sink: Arc<dyn EventSink>, id: &str, spec: PaneSpec<'_>, program: &std::ffi::OsStr, args: &[&std::ffi::OsStr], started: &dyn Fn()) -> Result<()> {
-        self.spawn_after(sink, id, spec, Vec::new(), Some(PaneProgram { executable: program, args, started }))
+        self.spawn_after(sink, id, spec, Vec::new(), Some(PaneProgram { executable: program, args, started }), None)
     }
 
-    fn spawn_after(&self, sink: Arc<dyn EventSink>, id: &str, spec: PaneSpec<'_>, printed: Vec<u8>, executable: Option<PaneProgram<'_>>) -> Result<()> {
+    fn spawn_after(
+        &self,
+        sink: Arc<dyn EventSink>,
+        id: &str,
+        spec: PaneSpec<'_>,
+        printed: Vec<u8>,
+        executable: Option<PaneProgram<'_>>,
+        secret_scope: Option<(&str, Option<&str>, Option<&str>)>,
+    ) -> Result<()> {
         if self.panes.lock().unwrap().contains_key(id) {
             return Ok(());
         }
@@ -2208,6 +2247,23 @@ impl Terminals {
             }
             cmd.env(k, v);
         }
+        let secret_store = self.secret_handles();
+        let pane_secrets: Arc<Vec<crate::enterprise_secrets::RedactedSecret>> =
+            if let Some((session_id, tab_id, explicit_handle_id)) = secret_scope {
+                let explicit: Vec<String> = explicit_handle_id.into_iter().map(String::from).collect();
+                let (_applied, snapshot) = secret_store
+                    .apply_bound_handles_with(
+                        session_id,
+                        tab_id,
+                        &explicit,
+                        |k, v| cmd.env(k, v),
+                        crate::enterprise_secrets::current_unix_ms(),
+                    )
+                    .map_err(|err| anyhow!("{err}"))?;
+                Arc::new(snapshot)
+            } else {
+                Arc::new(Vec::new())
+            };
         let created = crate::store::index::now();
         let startup = self.startup_ticket(id, &created, None);
         // On a system that lacks what a supervisor needs, a launch is made
@@ -2247,7 +2303,7 @@ impl Terminals {
         let limit = self.scrollback_limit_bytes();
         let mut scrollback = VecDeque::with_capacity(printed.len().min(limit).min(64 * 1024));
         push_scrollback_limited(&mut scrollback, &printed, limit);
-        self.start(sink, id, Parts {
+        self.start_with_secrets(sink, id, Parts {
             reader: pair.master.try_clone_reader().map_err(|e| describe_pty_io_error("pty reader", e))?,
             #[cfg(not(target_os = "linux"))]
             writer: pair.master.take_writer().map_err(|e| describe_pty_io_error("pty writer", e))?,
@@ -2270,7 +2326,7 @@ impl Terminals {
             printed: 0,
             screen,
             last_output: None,
-        })
+        }, pane_secrets)
     }
 
     /// Start `cmd` in the terminal `master` leads, under a supervisor of its
@@ -2310,6 +2366,16 @@ impl Terminals {
     /// Run a pane's reader, emitter and waiter, and list it: one opened here
     /// or one handed over by the runtime this one replaced (#765).
     fn start(&self, sink: Arc<dyn EventSink>, id: &str, parts: Parts) -> Result<()> {
+        self.start_with_secrets(sink, id, parts, Arc::new(Vec::new()))
+    }
+
+    fn start_with_secrets(
+        &self,
+        sink: Arc<dyn EventSink>,
+        id: &str,
+        parts: Parts,
+        pane_secrets: Arc<Vec<crate::enterprise_secrets::RedactedSecret>>,
+    ) -> Result<()> {
         let Parts { master, reader, writer, mut waiter, pid, group, #[cfg(target_os = "linux")] owned, explicit_command, environment, cwd, created, scrollback, printed, screen, last_output } = parts;
         let startup = self.startup_ticket(id, &created, pid);
         if last_output.is_some() { if let Some(startup) = &startup { startup.ready(); } }
@@ -2457,9 +2523,21 @@ impl Terminals {
                 chunks.close();
             })?;
             let emit_end = gathered.close_on_drop();
+            let emit_secret_store = self.secret_handles();
+            let emit_pane_secrets = Arc::clone(&pane_secrets);
             std::thread::Builder::new().name(format!("pty-emit-{id}")).spawn(move || {
                 let _emit_end = emit_end;
                 let flush = |acc: &mut Vec<u8>, size: OutputSize| {
+                    if !acc.is_empty() && (!emit_pane_secrets.is_empty() || emit_secret_store.has_scrub_targets()) {
+                        if let Some(scrubbed) = emit_secret_store.scrub_bytes_lossy(
+                            acc,
+                            &emit_pane_secrets,
+                            crate::enterprise_secrets::current_unix_ms(),
+                        ) {
+                            zeroize::Zeroize::zeroize(acc);
+                            *acc = scrubbed;
+                        }
+                    }
                     type TapDelivery = (String, Arc<Mutex<SizedTap>>);
                     let (track_screen, deliveries): (bool, Vec<TapDelivery>) = {
                         // Held across scrollback update and view snapshotting, so a view
@@ -5448,5 +5526,95 @@ time.sleep(60)
         assert_eq!(missing, "spawn shell: No such file or directory");
         let refused = describe_spawn_error(anyhow!("connection refused (os error 111)")).to_string();
         assert_eq!(refused, "spawn shell: connection refused (os error 111)");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pty_spawn_consumes_bound_secret_handle_and_scrubs_output_and_scrollback() {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine as _;
+        use crate::enterprise_secrets::{
+            current_unix_ms, ApprovedSecretHandleStore, ChildEnvInjection, RedactedSecret,
+        };
+
+        let sentinel = "sk_live_PTY_SECRET_INJECTION_332211";
+        let b64 = STANDARD.encode(sentinel.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+        let mut inj = ChildEnvInjection::new();
+        inj.insert("PTY_SECRET_TOKEN", RedactedSecret::new(sentinel))
+            .unwrap();
+        let now_ms = current_unix_ms();
+        let meta = store.store_injection(
+            "req-pty-sec-1",
+            "op://Engineering/Pty/token",
+            "PTY_SECRET_TOKEN",
+            "1password-cli",
+            inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&meta.handle_id, "req-pty-sec-1", "sess-pty-sec", None, now_ms)
+            .unwrap();
+        assert!(!store.metadata_for_handle(&meta.handle_id, now_ms).unwrap().injected_into_child_env);
+
+        let terminals = Terminals::new();
+        terminals.attach_secret_handles(Arc::clone(&store));
+        let sink = Arc::new(crate::sink::BroadcastSink::new(128));
+        let mut rx = sink.subscribe();
+
+        let pane_id = "sess-pty-sec:1";
+        let cmd = format!("printf 'pty_secret=%s b64={b64}\\n' \"$PTY_SECRET_TOKEN\"");
+        terminals
+            .spawn(
+                sink,
+                pane_id,
+                PaneSpec {
+                    cwd: dir.path().to_str().unwrap(),
+                    cols: 80,
+                    rows: 24,
+                    command: Some(&cmd),
+                    env: &[],
+                },
+            )
+            .unwrap();
+
+        assert!(
+            store
+                .metadata_for_handle(&meta.handle_id, current_unix_ms())
+                .unwrap()
+                .injected_into_child_env
+        );
+
+        // Wait for the command output to appear in scrollback and emitted events.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut scrollback_text = String::new();
+        while Instant::now() < deadline {
+            if let Some(bytes) = terminals.read_output(pane_id) {
+                scrollback_text = String::from_utf8_lossy(&bytes).into_owned();
+                if scrollback_text.contains("pty_secret=[REDACTED]") {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        assert!(
+            scrollback_text.contains("pty_secret=[REDACTED]"),
+            "expected injected secret to be scrubbed in PTY scrollback, got: {scrollback_text:?}"
+        );
+        assert!(!scrollback_text.contains(sentinel));
+        assert!(!scrollback_text.contains(&b64));
+
+        // Drain emitted sink frames and prove raw/base64 secret never reached PTY events.
+        while let Ok(frame) = rx.try_recv() {
+            let text = format!("{frame:?}");
+            assert!(!text.contains(sentinel), "raw secret leaked in PTY sink frame");
+            assert!(!text.contains(&b64), "base64 secret leaked in PTY sink frame");
+        }
+
+        let _ = terminals.kill(pane_id);
+        assert_eq!(store.revoke_for_session("sess-pty-sec"), 1);
     }
 }

@@ -3254,8 +3254,22 @@ export const agent = {
   changeHeldQueue: (sessionId: string, tabId: string, change: import("@/lib/heldQueue").HeldQueueChange) =>
     invoke<SendOutcome>("change_held_queue", { sessionId, tabId, change }),
   listQueued: (sessionId: string, tabId: string) => invoke<QueuedMessage[]>("list_queued", { sessionId, tabId }),
-  respondPermission: (sessionId: string, tabId: string, requestId: string, optionId: string, message?: string) =>
-    invoke<void>("respond_permission", { sessionId, tabId, requestId, optionId, ...(message !== undefined ? { message } : {}) }),
+  respondPermission: (
+    sessionId: string,
+    tabId: string,
+    requestId: string,
+    optionId: string,
+    message?: string,
+    secretHandleId?: string,
+  ) =>
+    invoke<void>("respond_permission", {
+      sessionId,
+      tabId,
+      requestId,
+      optionId,
+      ...(message !== undefined ? { message } : {}),
+      ...(secretHandleId !== undefined ? { secretHandleId } : {}),
+    }),
   subagentTranscript: (sessionId: string, tabId: string, callId: string, promptHint?: string) =>
     invoke<SidechainTranscript>("read_subagent_transcript", { sessionId, tabId, callId, promptHint: promptHint ?? null }),
   answerQuestions: (sessionId: string, tabId: string, requestId: string, answers: Record<string, string>) =>
@@ -3910,8 +3924,24 @@ export const agentSetup = {
 export const pty = {
   localLinks: (id: string) => invoke<{ sessionId: string; cwd: string; urls: string[] } | null>("pty_local_links", { id }),
   /** `title` names a shell tab for every window that lists it. */
-  spawn: (id: string, cwd: string, cols: number, rows: number, command?: string, title?: string) =>
-    invoke<void>("pty_spawn", { id, cwd, cols, rows, command: command ?? null, title: title ?? null }),
+  spawn: (
+    id: string,
+    cwd: string,
+    cols: number,
+    rows: number,
+    command?: string,
+    title?: string,
+    secretHandleId?: string,
+  ) =>
+    invoke<void>("pty_spawn", {
+      id,
+      cwd,
+      cols,
+      rows,
+      command: command ?? null,
+      title: title ?? null,
+      ...(secretHandleId !== undefined ? { secretHandleId } : {}),
+    }),
   /** The shell tabs open in every session, for a window that was not there when they were opened. */
   shells: () => invoke<ShellPane[]>("pty_shells"),
   /** The agents in front of terminals right now (#437), for a window that loads after they were started. */

@@ -4248,6 +4248,7 @@ pub async fn list_queued(state: State<'_, AppState>, session_id: String, tab_id:
     tauri::async_runtime::spawn_blocking(move || m.queued(&session_id, &tab_id).map_err(err)).await.map_err(err)?
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn respond_permission(
     state: State<'_, AppState>,
@@ -4256,11 +4257,19 @@ pub async fn respond_permission(
     request_id: String,
     option_id: String,
     message: Option<String>,
+    secret_handle_id: Option<String>,
 ) -> CmdResult<()> {
     let m = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
-        m.respond_permission_with_message(&session_id, &tab_id, &request_id, &option_id, message.as_deref())
-            .map_err(err)
+        m.respond_permission_with_secret(
+            &session_id,
+            &tab_id,
+            &request_id,
+            &option_id,
+            message.as_deref(),
+            secret_handle_id.as_deref(),
+        )
+        .map_err(err)
     })
     .await
     .map_err(err)?
@@ -5227,9 +5236,33 @@ pub async fn gh_available() -> CmdResult<bool> {
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn pty_spawn(state: State<'_, AppState>, id: String, cwd: String, cols: u16, rows: u16, command: Option<String>, title: Option<String>) -> CmdResult<()> {
+pub async fn pty_spawn(
+    state: State<'_, AppState>,
+    id: String,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    command: Option<String>,
+    title: Option<String>,
+    secret_handle_id: Option<String>,
+) -> CmdResult<()> {
     let runtime = state.runtime().ok_or_else(|| state.runtime_error.lock().unwrap().clone())?;
-    tauri::async_runtime::spawn_blocking(move || runtime.terminals()?.spawn(&id, &cwd, cols, rows, command.as_deref(), title.as_deref())).await.map_err(err)?.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || {
+        runtime
+            .terminals()?
+            .spawn_with_secret(
+                &id,
+                &cwd,
+                cols,
+                rows,
+                command.as_deref(),
+                title.as_deref(),
+                secret_handle_id.as_deref(),
+            )
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -8424,10 +8457,12 @@ pub async fn structured_chat_start(
     app: AppHandle,
     state: State<'_, AppState>,
     config: crate::structured_chat::provider::StructuredSessionConfig,
+    secret_handle_ids: Option<Vec<String>>,
 ) -> CmdResult<crate::structured_chat::StructuredSessionInfo> {
     let engine = std::sync::Arc::clone(&state.structured_chat);
     let session_id = config.session_id.clone();
     let tab_id = config.tab_id.clone();
+    let handles = secret_handle_ids.unwrap_or_default();
     let cb: std::sync::Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync> =
         std::sync::Arc::new(move |spooled| {
             let _ = app.emit(
@@ -8439,9 +8474,13 @@ pub async fn structured_chat_start(
                 }),
             );
         });
-    tauri::async_runtime::spawn_blocking(move || engine.start_session(config, Some(cb)).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        engine
+            .start_session_with_secret_handles(config, handles, Some(cb))
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]

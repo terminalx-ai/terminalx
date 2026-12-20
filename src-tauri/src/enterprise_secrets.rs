@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
@@ -416,6 +417,15 @@ impl ChildEnvInjection {
     pub fn apply_to_tokio_command(&self, cmd: &mut tokio::process::Command) {
         for (name, secret) in &self.vars {
             cmd.env(name, secret.expose_secret());
+        }
+    }
+
+    /// Invokes `setter(env_var, raw_secret)` for every secret in this map so
+    /// child command builders such as `portable_pty::CommandBuilder` can inject
+    /// secrets directly without allocating unzeroized intermediate copies.
+    pub fn apply_with(&self, mut setter: impl FnMut(&str, &str)) {
+        for (name, secret) in &self.vars {
+            setter(name, secret.expose_secret());
         }
     }
 
@@ -1979,15 +1989,43 @@ pub struct ScrubbedCommandExecution {
     pub redactions_applied: bool,
 }
 
+/// Session/tab authorization scope bound to an approved secret handle.
+/// Once bound, only child processes spawned for the matching session (and tab,
+/// when specified) may consume the handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretHandleScope {
+    pub session_id: String,
+    pub tab_id: Option<String>,
+}
+
+impl SecretHandleScope {
+    fn matches(&self, session_id: &str, tab_id: Option<&str>) -> bool {
+        if self.session_id != session_id {
+            return false;
+        }
+        match (&self.tab_id, tab_id) {
+            // A tab-bound handle may be consumed by that exact tab OR by a
+            // session-scoped shell/PTY spawned for the same session (tab_id = None).
+            (Some(bound_tab), Some(candidate_tab)) => bound_tab == candidate_tab,
+            (Some(_), None) => true,
+            (None, _) => true,
+        }
+    }
+}
+
 struct StoredSecretHandle {
     metadata: ResolvedSecretHandleMetadata,
     injection: ChildEnvInjection,
+    scope: Option<SecretHandleScope>,
+    single_use: bool,
 }
 
 impl fmt::Debug for StoredSecretHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoredSecretHandle")
             .field("metadata", &self.metadata)
+            .field("scope", &self.scope)
+            .field("single_use", &self.single_use)
             .field("injection", &self.injection)
             .finish()
     }
@@ -2007,6 +2045,7 @@ struct RegisteredSecretRequest {
 pub struct ApprovedSecretHandleStore {
     handles: Mutex<HashMap<String, StoredSecretHandle>>,
     pending_requests: Mutex<HashMap<String, RegisteredSecretRequest>>,
+    has_scrub_targets: AtomicBool,
 }
 
 impl fmt::Debug for ApprovedSecretHandleStore {
@@ -2125,6 +2164,17 @@ impl ApprovedSecretHandleStore {
         pending.contains_key(request_id)
     }
 
+    /// Fast lock-free check indicating whether any active secret handles exist
+    /// that require output scrubbing on hot paths (PTY / structured events).
+    pub fn has_scrub_targets(&self) -> bool {
+        self.has_scrub_targets.load(Ordering::Acquire)
+    }
+
+    fn refresh_scrub_flag(&self, map: &HashMap<String, StoredSecretHandle>) {
+        self.has_scrub_targets
+            .store(!map.is_empty(), Ordering::Release);
+    }
+
     /// Evicts expired handles and pending requests, dropping and zeroizing underlying buffers.
     pub fn evict_expired(&self, now_ms: u64) -> usize {
         {
@@ -2134,6 +2184,7 @@ impl ApprovedSecretHandleStore {
         let mut map = self.handles.lock();
         let before = map.len();
         map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
         before.saturating_sub(map.len())
     }
 
@@ -2177,8 +2228,11 @@ impl ApprovedSecretHandleStore {
             StoredSecretHandle {
                 metadata: metadata.clone(),
                 injection,
+                scope: None,
+                single_use: true,
             },
         );
+        self.refresh_scrub_flag(&map);
         metadata
     }
 
@@ -2278,7 +2332,135 @@ impl ApprovedSecretHandleStore {
         ))
     }
 
-    /// Injects an active handle's secrets directly into a `std::process::Command`.
+    /// Binds an approved, unconsumed handle to an authorized `(session_id, tab_id)`
+    /// scope and verifies that it matches `request_id`. Prevents cross-session or
+    /// cross-request handle hijacking.
+    pub fn bind_handle_to_scope(
+        &self,
+        handle_id: &str,
+        request_id: &str,
+        session_id: &str,
+        tab_id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<ResolvedSecretHandleMetadata, EnterpriseSecretsError> {
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
+        let Some(entry) = map.get_mut(handle_id) else {
+            return Err(EnterpriseSecretsError::RequestExpired {
+                request_id: handle_id.to_string(),
+            });
+        };
+        if entry.metadata.request_id != request_id {
+            return Err(EnterpriseSecretsError::InvalidStateTransition {
+                from: "bound".into(),
+                action: format!(
+                    "bind_handle_to_scope: handle `{handle_id}` does not match request `{request_id}`"
+                ),
+            });
+        }
+        if entry.single_use && entry.metadata.injected_into_child_env {
+            return Err(EnterpriseSecretsError::InvalidStateTransition {
+                from: "consumed".into(),
+                action: format!("bind_handle_to_scope: handle `{handle_id}` was already consumed"),
+            });
+        }
+        let target_scope = SecretHandleScope {
+            session_id: session_id.to_string(),
+            tab_id: tab_id.map(str::to_string),
+        };
+        if let Some(existing) = &entry.scope {
+            if existing != &target_scope {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "bound".into(),
+                    action: format!(
+                        "bind_handle_to_scope: handle `{handle_id}` is already bound to another session"
+                    ),
+                });
+            }
+        } else {
+            entry.scope = Some(target_scope);
+        }
+        Ok(entry.metadata.clone())
+    }
+
+    /// Returns secret-free metadata for a single non-expired handle, if present.
+    pub fn metadata_for_handle(
+        &self,
+        handle_id: &str,
+        now_ms: u64,
+    ) -> Option<ResolvedSecretHandleMetadata> {
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
+        map.get(handle_id).map(|entry| entry.metadata.clone())
+    }
+
+    /// Returns whether any unconsumed handle is available for `(session_id, tab_id)`
+    /// or listed in `explicit_handle_ids`. Used to prevent secret-bearing child
+    /// processes from being shared via warm process pools (e.g., `CodexServerPool`).
+    pub fn has_unconsumed_handles_for_scope(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        explicit_handle_ids: &[String],
+        now_ms: u64,
+    ) -> bool {
+        if explicit_handle_ids.is_empty() && !self.has_scrub_targets() {
+            return false;
+        }
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
+        for id in explicit_handle_ids {
+            if let Some(entry) = map.get(id) {
+                let scope_ok = entry
+                    .scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.matches(session_id, tab_id));
+                if scope_ok && !(entry.single_use && entry.metadata.injected_into_child_env) {
+                    return true;
+                }
+            }
+        }
+        map.values().any(|entry| {
+            entry
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.matches(session_id, tab_id))
+                && !(entry.single_use && entry.metadata.injected_into_child_env)
+        })
+    }
+
+    fn consume_entry_checked<'a>(
+        entry: &'a mut StoredSecretHandle,
+        handle_id: &str,
+        scope_check: Option<(&str, Option<&str>)>,
+        action: &str,
+    ) -> Result<&'a ChildEnvInjection, EnterpriseSecretsError> {
+        if let Some((session_id, tab_id)) = scope_check {
+            if let Some(bound) = &entry.scope {
+                if !bound.matches(session_id, tab_id) {
+                    return Err(EnterpriseSecretsError::InvalidStateTransition {
+                        from: "bound".into(),
+                        action: format!(
+                            "{action}: handle `{handle_id}` is not authorized for this session/tab"
+                        ),
+                    });
+                }
+            }
+        }
+        if entry.single_use && entry.metadata.injected_into_child_env {
+            return Err(EnterpriseSecretsError::InvalidStateTransition {
+                from: "consumed".into(),
+                action: format!("{action}: single-use handle `{handle_id}` was already consumed"),
+            });
+        }
+        entry.metadata.injected_into_child_env = true;
+        Ok(&entry.injection)
+    }
+
+    /// Injects an active single-use handle's secrets directly into a `std::process::Command`.
     pub fn apply_handle_to_command(
         &self,
         handle_id: &str,
@@ -2287,22 +2469,18 @@ impl ApprovedSecretHandleStore {
     ) -> Result<Vec<String>, EnterpriseSecretsError> {
         let mut map = self.handles.lock();
         map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
         let Some(entry) = map.get_mut(handle_id) else {
             return Err(EnterpriseSecretsError::RequestExpired {
                 request_id: handle_id.to_string(),
             });
         };
-        entry.injection.apply_to_command(cmd);
-        entry.metadata.injected_into_child_env = true;
-        Ok(entry
-            .injection
-            .env_names()
-            .into_iter()
-            .map(String::from)
-            .collect())
+        let injection = Self::consume_entry_checked(entry, handle_id, None, "apply_handle_to_command")?;
+        injection.apply_to_command(cmd);
+        Ok(injection.env_names().into_iter().map(String::from).collect())
     }
 
-    /// Injects an active handle's secrets directly into a `tokio::process::Command`.
+    /// Injects an active single-use handle's secrets directly into a `tokio::process::Command`.
     pub fn apply_handle_to_tokio_command(
         &self,
         handle_id: &str,
@@ -2311,19 +2489,142 @@ impl ApprovedSecretHandleStore {
     ) -> Result<Vec<String>, EnterpriseSecretsError> {
         let mut map = self.handles.lock();
         map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
         let Some(entry) = map.get_mut(handle_id) else {
             return Err(EnterpriseSecretsError::RequestExpired {
                 request_id: handle_id.to_string(),
             });
         };
-        entry.injection.apply_to_tokio_command(cmd);
-        entry.metadata.injected_into_child_env = true;
-        Ok(entry
-            .injection
-            .env_names()
-            .into_iter()
-            .map(String::from)
-            .collect())
+        let injection =
+            Self::consume_entry_checked(entry, handle_id, None, "apply_handle_to_tokio_command")?;
+        injection.apply_to_tokio_command(cmd);
+        Ok(injection.env_names().into_iter().map(String::from).collect())
+    }
+
+    /// Consumes all authorized, unconsumed handles for `(session_id, tab_id)` plus any
+    /// explicitly requested `explicit_handle_ids`, applying their secrets directly via `setter`
+    /// (e.g., `std::process::Command::env`, `tokio::process::Command::env`, or
+    /// `portable_pty::CommandBuilder::env`). Returns the injected env var names and a
+    /// zeroizing snapshot of the injected secrets for child-lifetime output scrubbing.
+    pub fn apply_bound_handles_with(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        explicit_handle_ids: &[String],
+        mut setter: impl FnMut(&str, &str),
+        now_ms: u64,
+    ) -> Result<(Vec<String>, Vec<RedactedSecret>), EnterpriseSecretsError> {
+        if explicit_handle_ids.is_empty() && !self.has_scrub_targets() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
+
+        let mut target_ids: Vec<String> = Vec::new();
+        // Validate every explicit handle ID first so we fail closed before injecting anything.
+        for id in explicit_handle_ids {
+            let Some(entry) = map.get(id) else {
+                return Err(EnterpriseSecretsError::RequestExpired {
+                    request_id: id.clone(),
+                });
+            };
+            if let Some(bound) = &entry.scope {
+                if !bound.matches(session_id, tab_id) {
+                    return Err(EnterpriseSecretsError::InvalidStateTransition {
+                        from: "bound".into(),
+                        action: format!(
+                            "apply_bound_handles: handle `{id}` is not authorized for this session/tab"
+                        ),
+                    });
+                }
+            }
+            if entry.single_use && entry.metadata.injected_into_child_env {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "consumed".into(),
+                    action: format!(
+                        "apply_bound_handles: single-use handle `{id}` was already consumed"
+                    ),
+                });
+            }
+            if !target_ids.contains(id) {
+                target_ids.push(id.clone());
+            }
+        }
+
+        // Also gather any unconsumed handles bound to this `(session_id, tab_id)` scope.
+        let mut scoped_ids: Vec<String> = map
+            .iter()
+            .filter(|(id, entry)| {
+                !target_ids.contains(*id)
+                    && entry
+                        .scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.matches(session_id, tab_id))
+                    && !(entry.single_use && entry.metadata.injected_into_child_env)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        scoped_ids.sort();
+        target_ids.extend(scoped_ids);
+
+        if target_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let mut env_names = Vec::new();
+        let mut snapshot = Vec::new();
+        for id in &target_ids {
+            if let Some(entry) = map.get_mut(id) {
+                entry.injection.apply_with(&mut setter);
+                entry.metadata.injected_into_child_env = true;
+                env_names.extend(entry.injection.env_names().into_iter().map(String::from));
+                snapshot.extend(entry.injection.snapshot_secrets());
+            }
+        }
+        Ok((env_names, snapshot))
+    }
+
+    /// Consumes authorized handles for `(session_id, tab_id)` + `explicit_handle_ids`
+    /// directly into a `std::process::Command`.
+    pub fn apply_bound_handles_to_command(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        explicit_handle_ids: &[String],
+        cmd: &mut std::process::Command,
+        now_ms: u64,
+    ) -> Result<(Vec<String>, Vec<RedactedSecret>), EnterpriseSecretsError> {
+        self.apply_bound_handles_with(
+            session_id,
+            tab_id,
+            explicit_handle_ids,
+            |k, v| {
+                cmd.env(k, v);
+            },
+            now_ms,
+        )
+    }
+
+    /// Consumes authorized handles for `(session_id, tab_id)` + `explicit_handle_ids`
+    /// directly into a `tokio::process::Command`.
+    pub fn apply_bound_handles_to_tokio_command(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        explicit_handle_ids: &[String],
+        cmd: &mut tokio::process::Command,
+        now_ms: u64,
+    ) -> Result<(Vec<String>, Vec<RedactedSecret>), EnterpriseSecretsError> {
+        self.apply_bound_handles_with(
+            session_id,
+            tab_id,
+            explicit_handle_ids,
+            |k, v| {
+                cmd.env(k, v);
+            },
+            now_ms,
+        )
     }
 
     /// Runs a child command with the handle's secret injected directly into its isolated env,
@@ -2332,6 +2633,40 @@ impl ApprovedSecretHandleStore {
     pub fn execute_with_handle(
         &self,
         handle_id: &str,
+        program: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        now_ms: u64,
+    ) -> Result<ScrubbedCommandExecution, EnterpriseSecretsError> {
+        self.execute_with_handle_inner(handle_id, None, program, args, cwd, now_ms)
+    }
+
+    /// Scoped variant of [`Self::execute_with_handle`] that also verifies `(session_id, tab_id)`
+    /// matches the handle's bound scope before spawning.
+    pub fn execute_with_handle_for_scope(
+        &self,
+        handle_id: &str,
+        session_id: &str,
+        tab_id: Option<&str>,
+        program: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        now_ms: u64,
+    ) -> Result<ScrubbedCommandExecution, EnterpriseSecretsError> {
+        self.execute_with_handle_inner(
+            handle_id,
+            Some((session_id, tab_id)),
+            program,
+            args,
+            cwd,
+            now_ms,
+        )
+    }
+
+    fn execute_with_handle_inner(
+        &self,
+        handle_id: &str,
+        scope_check: Option<(&str, Option<&str>)>,
         program: &str,
         args: &[String],
         cwd: Option<&Path>,
@@ -2356,14 +2691,16 @@ impl ApprovedSecretHandleStore {
         let secret_snapshot: Vec<RedactedSecret> = {
             let mut map = self.handles.lock();
             map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+            self.refresh_scrub_flag(&map);
             let Some(entry) = map.get_mut(handle_id) else {
                 return Err(EnterpriseSecretsError::RequestExpired {
                     request_id: handle_id.to_string(),
                 });
             };
-            entry.injection.apply_to_command(&mut cmd);
-            entry.metadata.injected_into_child_env = true;
-            entry.injection.snapshot_secrets()
+            let injection =
+                Self::consume_entry_checked(entry, handle_id, scope_check, "execute_with_handle")?;
+            injection.apply_to_command(&mut cmd);
+            injection.snapshot_secrets()
         };
 
         let mut output = run_command_with_timeout(&mut cmd, DEFAULT_CHILD_EXEC_TIMEOUT).map_err(
@@ -2378,13 +2715,85 @@ impl ApprovedSecretHandleStore {
         output.stdout.zeroize();
         output.stderr.zeroize();
 
-        let snapshot_refs: Vec<&RedactedSecret> = secret_snapshot.iter().collect();
-        let snapshot_scrubbed_stdout = scrub_secrets_from_text(&raw_stdout, &snapshot_refs);
-        let snapshot_scrubbed_stderr = scrub_secrets_from_text(&raw_stderr, &snapshot_refs);
+        let final_stdout = self.scrub_text(&raw_stdout, &secret_snapshot, now_ms);
+        let final_stderr = self.scrub_text(&raw_stderr, &secret_snapshot, now_ms);
 
-        // Also scrub against any other active handles in the store.
-        let final_stdout = self.scrub_text_for_handle(None, &snapshot_scrubbed_stdout, now_ms);
-        let final_stderr = self.scrub_text_for_handle(None, &snapshot_scrubbed_stderr, now_ms);
+        let redactions_applied = final_stdout.scrubbed_text != *raw_stdout
+            || final_stderr.scrubbed_text != *raw_stderr;
+
+        Ok(ScrubbedCommandExecution {
+            exit_code: output.status.code(),
+            stdout: final_stdout.scrubbed_text,
+            stderr: final_stderr.scrubbed_text,
+            redactions_applied,
+        })
+    }
+
+    /// Async counterpart to [`Self::execute_with_handle`] using `tokio::process::Command`
+    /// and [`Self::apply_handle_to_tokio_command`] with guaranteed zeroized output scrubbing.
+    pub async fn execute_with_handle_async(
+        &self,
+        handle_id: &str,
+        program: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        now_ms: u64,
+    ) -> Result<ScrubbedCommandExecution, EnterpriseSecretsError> {
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let secret_snapshot: Vec<RedactedSecret> = {
+            let mut map = self.handles.lock();
+            map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+            self.refresh_scrub_flag(&map);
+            let Some(entry) = map.get_mut(handle_id) else {
+                return Err(EnterpriseSecretsError::RequestExpired {
+                    request_id: handle_id.to_string(),
+                });
+            };
+            let injection = Self::consume_entry_checked(
+                entry,
+                handle_id,
+                None,
+                "execute_with_handle_async",
+            )?;
+            injection.apply_to_tokio_command(&mut cmd);
+            injection.snapshot_secrets()
+        };
+
+        let mut output = tokio::time::timeout(DEFAULT_CHILD_EXEC_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| EnterpriseSecretsError::ProviderFailure {
+                provider: "child-exec".into(),
+                reason: format!(
+                    "command `{program}` timed out after {}s",
+                    DEFAULT_CHILD_EXEC_TIMEOUT.as_secs()
+                ),
+            })?
+            .map_err(|err| EnterpriseSecretsError::ProviderFailure {
+                provider: "child-exec".into(),
+                reason: format!("failed to execute `{program}`: {err}"),
+            })?;
+
+        let raw_stdout = Zeroizing::new(String::from_utf8_lossy(&output.stdout).into_owned());
+        let raw_stderr = Zeroizing::new(String::from_utf8_lossy(&output.stderr).into_owned());
+        output.stdout.zeroize();
+        output.stderr.zeroize();
+
+        let final_stdout = self.scrub_text(&raw_stdout, &secret_snapshot, now_ms);
+        let final_stderr = self.scrub_text(&raw_stderr, &secret_snapshot, now_ms);
 
         let redactions_applied = final_stdout.scrubbed_text != *raw_stdout
             || final_stderr.scrubbed_text != *raw_stderr;
@@ -2406,14 +2815,15 @@ impl ApprovedSecretHandleStore {
         text: &str,
         now_ms: u64,
     ) -> ScrubbedSecretOutput {
-        if text.is_empty() {
+        if text.is_empty() || !self.has_scrub_targets() {
             return ScrubbedSecretOutput {
-                scrubbed_text: String::new(),
+                scrubbed_text: text.to_string(),
                 redactions_applied: false,
             };
         }
         let mut map = self.handles.lock();
         map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
 
         let mut scrubbed = text.to_string();
         if let Some(id) = handle_id {
@@ -2432,25 +2842,385 @@ impl ApprovedSecretHandleStore {
         }
     }
 
+    /// Scrubs `text` against both caller-owned child snapshots (`extra_secrets`) and
+    /// all currently active handles in the store. Fast-paths with zero locking when
+    /// neither source contains secrets.
+    pub fn scrub_text(
+        &self,
+        text: &str,
+        extra_secrets: &[RedactedSecret],
+        now_ms: u64,
+    ) -> ScrubbedSecretOutput {
+        if text.is_empty() || (extra_secrets.is_empty() && !self.has_scrub_targets()) {
+            return ScrubbedSecretOutput {
+                scrubbed_text: text.to_string(),
+                redactions_applied: false,
+            };
+        }
+        let mut scrubbed = if extra_secrets.is_empty() {
+            text.to_string()
+        } else {
+            let refs: Vec<&RedactedSecret> = extra_secrets.iter().collect();
+            scrub_secrets_from_text(text, &refs)
+        };
+        if self.has_scrub_targets() {
+            let store_out = self.scrub_text_for_handle(None, &scrubbed, now_ms);
+            scrubbed = store_out.scrubbed_text;
+        }
+        let redactions_applied = scrubbed != text;
+        ScrubbedSecretOutput {
+            scrubbed_text: scrubbed,
+            redactions_applied,
+        }
+    }
+
+    /// Scrubs raw/base64 secret occurrences from PTY byte chunks. Returns `Some(scrubbed)`
+    /// only when at least one redaction occurred so non-matching binary/ANSI terminal
+    /// frames pass through untouched without extra allocations.
+    pub fn scrub_bytes_lossy(
+        &self,
+        bytes: &[u8],
+        extra_secrets: &[RedactedSecret],
+        now_ms: u64,
+    ) -> Option<Vec<u8>> {
+        if bytes.is_empty() || (extra_secrets.is_empty() && !self.has_scrub_targets()) {
+            return None;
+        }
+        let lossy = Zeroizing::new(String::from_utf8_lossy(bytes).into_owned());
+        let out = self.scrub_text(&lossy, extra_secrets, now_ms);
+        if out.redactions_applied {
+            Some(out.scrubbed_text.into_bytes())
+        } else {
+            None
+        }
+    }
+
+    /// Recursively scrubs every string inside a `serde_json::Value` against
+    /// `extra_secrets` and all active handles in this store.
+    pub fn scrub_json_value(
+        &self,
+        value: &mut serde_json::Value,
+        extra_secrets: &[RedactedSecret],
+        now_ms: u64,
+    ) -> bool {
+        if extra_secrets.is_empty() && !self.has_scrub_targets() {
+            return false;
+        }
+        match value {
+            serde_json::Value::String(s) => {
+                let out = self.scrub_text(s, extra_secrets, now_ms);
+                if out.redactions_applied {
+                    *s = out.scrubbed_text;
+                    true
+                } else {
+                    false
+                }
+            }
+            serde_json::Value::Array(items) => {
+                let mut changed = false;
+                for item in items {
+                    if self.scrub_json_value(item, extra_secrets, now_ms) {
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            serde_json::Value::Object(map) => {
+                let mut changed = false;
+                for val in map.values_mut() {
+                    if self.scrub_json_value(val, extra_secrets, now_ms) {
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
+
+    /// Scrubs all text and structured JSON fields of a [`crate::events::Payload`]
+    /// before persistence or emission to the UI.
+    pub fn scrub_payload(&self, payload: &mut crate::events::Payload, now_ms: u64) -> bool {
+        if !self.has_scrub_targets() {
+            return false;
+        }
+        let mut changed = false;
+        let scrub_str = |s: &mut String, changed: &mut bool| {
+            let out = self.scrub_text(s, &[], now_ms);
+            if out.redactions_applied {
+                *s = out.scrubbed_text;
+                *changed = true;
+            }
+        };
+        let scrub_opt = |opt: &mut Option<String>, changed: &mut bool| {
+            if let Some(s) = opt.as_mut() {
+                scrub_str(s, changed);
+            }
+        };
+
+        use crate::events::{Delta, Payload};
+        match payload {
+            Payload::TurnStarted {
+                initiating_prompt, ..
+            } => scrub_opt(initiating_prompt, &mut changed),
+            Payload::TurnCompleted {
+                final_text, detail, ..
+            } => {
+                scrub_opt(final_text, &mut changed);
+                scrub_opt(detail, &mut changed);
+            }
+            Payload::UserMessage { text, .. } => scrub_str(text, &mut changed),
+            Payload::PromptChanged { text, .. } => scrub_str(text, &mut changed),
+            Payload::AssistantText { text, .. } => scrub_str(text, &mut changed),
+            Payload::Reasoning { text, .. } => scrub_str(text, &mut changed),
+            Payload::Delta(delta) => match delta {
+                Delta::TextDelta { text, .. } | Delta::ThinkingDelta { text, .. } => {
+                    scrub_str(text, &mut changed)
+                }
+                Delta::InputDelta { partial_json, .. } => scrub_str(partial_json, &mut changed),
+                Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
+            },
+            Payload::ToolCallStarted { input, title, .. } => {
+                if self.scrub_json_value(input, &[], now_ms) {
+                    changed = true;
+                }
+                scrub_opt(title, &mut changed);
+            }
+            Payload::ToolCallCompleted { result, .. } => {
+                scrub_str(&mut result.text, &mut changed);
+                if let Some(structured) = result.structured.as_mut() {
+                    if self.scrub_json_value(structured, &[], now_ms) {
+                        changed = true;
+                    }
+                }
+                scrub_opt(&mut result.safety_check, &mut changed);
+            }
+            Payload::FileEdits { edits, .. } => {
+                for edit in edits {
+                    scrub_opt(&mut edit.old_text, &mut changed);
+                    scrub_opt(&mut edit.new_text, &mut changed);
+                    scrub_opt(&mut edit.unified, &mut changed);
+                }
+            }
+            Payload::SubagentCompleted { summary, .. } => scrub_opt(summary, &mut changed),
+            Payload::BackgroundTaskCancelled {
+                label,
+                command,
+                output,
+                ..
+            } => {
+                scrub_str(label, &mut changed);
+                scrub_opt(command, &mut changed);
+                scrub_opt(output, &mut changed);
+            }
+            Payload::PermissionRequested {
+                input,
+                title,
+                description,
+                reason,
+                ..
+            } => {
+                if self.scrub_json_value(input, &[], now_ms) {
+                    changed = true;
+                }
+                scrub_opt(title, &mut changed);
+                scrub_opt(description, &mut changed);
+                scrub_opt(reason, &mut changed);
+            }
+            Payload::PermissionDenied { message, .. } => scrub_str(message, &mut changed),
+            Payload::CompactionSummary { text } => scrub_str(text, &mut changed),
+            Payload::ApiRetry { reason, .. } => scrub_opt(reason, &mut changed),
+            Payload::RateLimited { message, .. } => scrub_opt(message, &mut changed),
+            Payload::Status { text, .. } => scrub_str(text, &mut changed),
+            Payload::Error {
+                message, detail, ..
+            } => {
+                scrub_str(message, &mut changed);
+                scrub_opt(detail, &mut changed);
+            }
+            _ => {}
+        }
+        changed
+    }
+
+    /// Scrubs all text, command output, tool input/results, and error fields on a
+    /// [`crate::structured_chat::provider::StructuredEvent`] before spooling or emission.
+    pub fn scrub_structured_event(
+        &self,
+        event: &mut crate::structured_chat::provider::StructuredEvent,
+        extra_secrets: &[RedactedSecret],
+        now_ms: u64,
+    ) -> bool {
+        if extra_secrets.is_empty() && !self.has_scrub_targets() {
+            return false;
+        }
+        let mut changed = false;
+        let scrub_str = |s: &mut String, changed: &mut bool| {
+            let out = self.scrub_text(s, extra_secrets, now_ms);
+            if out.redactions_applied {
+                *s = out.scrubbed_text;
+                *changed = true;
+            }
+        };
+        let scrub_opt = |opt: &mut Option<String>, changed: &mut bool| {
+            if let Some(s) = opt.as_mut() {
+                scrub_str(s, changed);
+            }
+        };
+
+        use crate::structured_chat::provider::StructuredEvent;
+        match event {
+            StructuredEvent::TokenDelta { text, .. }
+            | StructuredEvent::AssistantMessage { text, .. }
+            | StructuredEvent::ThinkingDelta { text, .. }
+            | StructuredEvent::Status { text } => scrub_str(text, &mut changed),
+            StructuredEvent::ToolUse { input, .. } => {
+                if self.scrub_json_value(input, extra_secrets, now_ms) {
+                    changed = true;
+                }
+            }
+            StructuredEvent::ToolResult { output, .. } => scrub_str(output, &mut changed),
+            StructuredEvent::CommandOutputDelta { chunk, .. } => scrub_str(chunk, &mut changed),
+            StructuredEvent::RuntimeRequest { request } => {
+                scrub_str(&mut request.title, &mut changed);
+                scrub_opt(&mut request.cancel_reason, &mut changed);
+                if self.scrub_json_value(&mut request.input, extra_secrets, now_ms) {
+                    changed = true;
+                }
+            }
+            StructuredEvent::TurnCompleted { final_text, .. } => {
+                scrub_opt(final_text, &mut changed)
+            }
+            StructuredEvent::TurnFailed { message, .. }
+            | StructuredEvent::AuthRequired { message, .. } => scrub_str(message, &mut changed),
+            StructuredEvent::ProviderExited { stderr, .. } => scrub_str(stderr, &mut changed),
+            StructuredEvent::SubagentUpdate { error, .. } => scrub_opt(error, &mut changed),
+            StructuredEvent::RetryNotice { cause } => scrub_str(cause, &mut changed),
+            _ => {}
+        }
+        changed
+    }
+
     /// Immediately revokes and zeroizes a secret handle.
     pub fn revoke_handle(&self, handle_id: &str) -> bool {
-        self.handles.lock().remove(handle_id).is_some()
+        let mut map = self.handles.lock();
+        let removed = map.remove(handle_id).is_some();
+        self.refresh_scrub_flag(&map);
+        removed
+    }
+
+    /// Revokes and zeroizes any active handles and pending registrations for `request_id`.
+    pub fn revoke_for_request(&self, request_id: &str) -> usize {
+        self.pending_requests.lock().remove(request_id);
+        let mut map = self.handles.lock();
+        let before = map.len();
+        map.retain(|_, entry| entry.metadata.request_id != request_id);
+        self.refresh_scrub_flag(&map);
+        before.saturating_sub(map.len())
+    }
+
+    /// Revokes and zeroizes all handles bound to `(session_id, tab_id)`.
+    pub fn revoke_for_tab(&self, session_id: &str, tab_id: &str) -> usize {
+        let mut map = self.handles.lock();
+        let before = map.len();
+        map.retain(|_, entry| {
+            !entry.scope.as_ref().is_some_and(|scope| {
+                scope.session_id == session_id && scope.tab_id.as_deref() == Some(tab_id)
+            })
+        });
+        self.refresh_scrub_flag(&map);
+        before.saturating_sub(map.len())
+    }
+
+    /// Revokes and zeroizes all handles bound to `session_id` (any tab or shell).
+    pub fn revoke_for_session(&self, session_id: &str) -> usize {
+        let mut map = self.handles.lock();
+        let before = map.len();
+        map.retain(|_, entry| {
+            !entry
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.session_id == session_id)
+        });
+        self.refresh_scrub_flag(&map);
+        before.saturating_sub(map.len())
+    }
+
+    /// Revokes and zeroizes every active handle and pending request (used on shutdown).
+    pub fn revoke_all(&self) -> usize {
+        self.pending_requests.lock().clear();
+        let mut map = self.handles.lock();
+        let count = map.len();
+        map.clear();
+        self.refresh_scrub_flag(&map);
+        count
     }
 
     /// Lists secret-free metadata for all non-expired handles.
     pub fn active_handles(&self, now_ms: u64) -> Vec<ResolvedSecretHandleMetadata> {
         let mut map = self.handles.lock();
         map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
         map.values().map(|entry| entry.metadata.clone()).collect()
+    }
+
+    /// Registers a server-side pending secret request from a live pending permission payload.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_pending_from_permission(
+        &self,
+        request_id: &str,
+        tool_name: &str,
+        input: &serde_json::Value,
+        fallback_command: &str,
+        fallback_reason: &str,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        if !is_secret_request_permission(tool_name, input) {
+            return Err(format!(
+                "pending permission `{request_id}` is not a 1Password secret request"
+            ));
+        }
+        let input_obj = input.as_object().ok_or_else(|| {
+            "pending secret request payload is missing structured metadata".to_string()
+        })?;
+        let server_op_uri = json_pick_string(
+            input_obj,
+            &["opUri", "op_uri", "secretRef", "secret_ref", "uri"],
+        )
+        .ok_or_else(|| "pending secret request is missing `opUri`".to_string())?;
+        let server_env_var = json_pick_string(
+            input_obj,
+            &["envVar", "env_var", "targetEnvVar", "target_env_var"],
+        )
+        .ok_or_else(|| "pending secret request is missing `envVar`".to_string())?;
+        let server_command = json_pick_string(input_obj, &["command", "cmd"])
+            .unwrap_or_else(|| fallback_command.to_string());
+        let server_reason = json_pick_string(input_obj, &["reason", "justification"])
+            .unwrap_or_else(|| fallback_reason.to_string());
+        let server_parent_scopes =
+            json_pick_string_vec(input_obj, &["parentScopes", "parent_scopes"]);
+        let server_requested_scopes =
+            json_pick_string_vec(input_obj, &["requestedScopes", "requested_scopes"]);
+
+        let req = SecretRequest::new(
+            request_id,
+            &server_op_uri,
+            &server_env_var,
+            &server_command,
+            &server_reason,
+            now_ms,
+            now_ms.saturating_add(DEFAULT_SECRET_HANDLE_TTL_MS),
+        )
+        .map_err(|err| err.to_string())?;
+        self.register_pending_request(req, server_parent_scopes, server_requested_scopes, now_ms)
+            .map_err(|err| err.to_string())
     }
 }
 
 /// Environment-backed [`SecretProvider`] delegating to Connect Server when configured,
 /// or local `op` CLI otherwise.
-#[cfg(feature = "desktop")]
-struct EnvironmentSecretProvider;
+pub struct EnvironmentSecretProvider;
 
-#[cfg(feature = "desktop")]
 impl SecretProvider for EnvironmentSecretProvider {
     fn provider_name(&self) -> &'static str {
         let connect_ready = std::env::var("OP_CONNECT_HOST")
@@ -2472,8 +3242,10 @@ impl SecretProvider for EnvironmentSecretProvider {
     }
 }
 
-#[cfg(feature = "desktop")]
-fn json_pick_string(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<String> {
+fn json_pick_string(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<String> {
     for key in keys {
         if let Some(val) = obj.get(*key).and_then(|v| v.as_str()) {
             let trimmed = val.trim();
@@ -2485,7 +3257,6 @@ fn json_pick_string(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&s
     None
 }
 
-#[cfg(feature = "desktop")]
 fn json_pick_string_vec(
     obj: &serde_json::Map<String, serde_json::Value>,
     keys: &[&str],
@@ -2510,8 +3281,7 @@ fn json_pick_string_vec(
     None
 }
 
-#[cfg(feature = "desktop")]
-fn is_secret_request_permission(tool_name: &str, input: &serde_json::Value) -> bool {
+pub fn is_secret_request_permission(tool_name: &str, input: &serde_json::Value) -> bool {
     let lower = tool_name.trim().to_ascii_lowercase();
     if matches!(
         lower.as_str(),
@@ -2565,6 +3335,10 @@ pub fn check_secret_provider_status() -> SecretProviderStatus {
 /// Resolves an approved `op://` secret on demand via 1Password Connect or `op` CLI and stores
 /// it strictly inside an isolated child-process environment handle. Never returns raw secret bytes.
 ///
+/// When the background `local_runtime` is attached, delegates resolution into the runtime's
+/// `SessionManager::secret_handles` store so spawned agent/shell child processes in the runtime
+/// can consume the handle directly without raw secret bytes ever crossing IPC.
+///
 /// Requires a matching server-side pending secret permission request (either pre-registered in
 /// [`ApprovedSecretHandleStore`] or currently pending in [`crate::AppState`] sessions) so the
 /// webview cannot fabricate arbitrary `op://` lookups or bypass scope attenuation.
@@ -2585,56 +3359,25 @@ pub async fn resolve_approved_secret_env(
     let store = std::sync::Arc::clone(store.inner());
     let sessions = app_state.sessions().ok();
     tokio::task::spawn_blocking(move || {
+        if let Some(ref sessions) = sessions {
+            return sessions
+                .resolve_approved_secret_env(
+                    &request_id,
+                    &op_uri,
+                    &env_var,
+                    &command,
+                    &reason,
+                    parent_scopes.as_deref(),
+                    requested_scopes.as_deref(),
+                )
+                .map_err(|err| format!("{err:#}"));
+        }
+
         let now_ms = current_unix_ms();
         if !store.has_pending_request(&request_id, now_ms) {
-            let pending_list = sessions
-                .as_ref()
-                .and_then(|s| s.pending_permissions().ok())
-                .unwrap_or_default();
-            let pending = pending_list
-                .into_iter()
-                .find(|p| p.request_id == request_id && is_secret_request_permission(&p.tool_name, &p.input))
-                .ok_or_else(|| {
-                    format!(
-                        "no pending server-side secret request found for `{request_id}`"
-                    )
-                })?;
-
-            let input_obj = pending.input.as_object().ok_or_else(|| {
-                "pending secret request payload is missing structured metadata".to_string()
-            })?;
-            let server_op_uri = json_pick_string(
-                input_obj,
-                &["opUri", "op_uri", "secretRef", "secret_ref", "uri"],
-            )
-            .ok_or_else(|| "pending secret request is missing `opUri`".to_string())?;
-            let server_env_var = json_pick_string(
-                input_obj,
-                &["envVar", "env_var", "targetEnvVar", "target_env_var"],
-            )
-            .ok_or_else(|| "pending secret request is missing `envVar`".to_string())?;
-            let server_command = json_pick_string(input_obj, &["command", "cmd"])
-                .unwrap_or_else(|| command.clone());
-            let server_reason = json_pick_string(input_obj, &["reason", "justification"])
-                .unwrap_or_else(|| reason.clone());
-            let server_parent_scopes =
-                json_pick_string_vec(input_obj, &["parentScopes", "parent_scopes"]);
-            let server_requested_scopes =
-                json_pick_string_vec(input_obj, &["requestedScopes", "requested_scopes"]);
-
-            let req = SecretRequest::new(
-                &request_id,
-                &server_op_uri,
-                &server_env_var,
-                &server_command,
-                &server_reason,
-                now_ms,
-                now_ms.saturating_add(DEFAULT_SECRET_HANDLE_TTL_MS),
-            )
-            .map_err(|err| err.to_string())?;
-            store
-                .register_pending_request(req, server_parent_scopes, server_requested_scopes, now_ms)
-                .map_err(|err| err.to_string())?;
+            return Err(format!(
+                "no pending server-side secret request found for `{request_id}`"
+            ));
         }
 
         let provider = EnvironmentSecretProvider;
@@ -2656,14 +3399,26 @@ pub async fn resolve_approved_secret_env(
     .map_err(|err| format!("secret resolution task failed: {err}"))?
 }
 
-/// Immediately revokes and zeroizes an active isolated secret handle.
+/// Immediately revokes and zeroizes an active isolated secret handle in both the
+/// attached local runtime and the desktop fallback store.
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn revoke_secret_handle(
+pub async fn revoke_secret_handle(
+    app_state: tauri::State<'_, crate::AppState>,
     store: tauri::State<'_, std::sync::Arc<ApprovedSecretHandleStore>>,
     handle_id: String,
-) -> bool {
-    store.revoke_handle(&handle_id)
+) -> Result<bool, String> {
+    let local_revoked = store.revoke_handle(&handle_id);
+    let sessions = app_state.sessions().ok();
+    if let Some(sessions) = sessions {
+        let runtime_revoked = tokio::task::spawn_blocking(move || {
+            sessions.revoke_secret_handle(&handle_id).unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+        return Ok(local_revoked || runtime_revoked);
+    }
+    Ok(local_revoked)
 }
 
 // ---------------------------------------------------------------------------
@@ -3638,5 +4393,385 @@ mod tests {
             }
             other => panic!("expected ProviderFailure timeout, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn scope_binding_enforces_session_isolation_request_matching_and_single_use() {
+        let sentinel = "sk_live_SCOPE_SINGLE_USE_SENTINEL_883322";
+        let mut provider = InMemorySecretProvider::new();
+        provider
+            .insert("op://Engineering/Deploy/api_key", RedactedSecret::new(sentinel))
+            .unwrap();
+
+        let store = ApprovedSecretHandleStore::new();
+        assert!(!store.has_scrub_targets());
+
+        let req = SecretRequest::new(
+            "req-scope-1",
+            "op://Engineering/Deploy/api_key",
+            "DEPLOY_SECRET_KEY",
+            "pnpm deploy",
+            "Deploy release",
+            1_000,
+            60_000,
+        )
+        .unwrap();
+        store.register_pending_request(req, None, None, 1_000).unwrap();
+
+        let meta = store
+            .resolve_and_store_approved_request(
+                &provider,
+                "req-scope-1",
+                "op://Engineering/Deploy/api_key",
+                "DEPLOY_SECRET_KEY",
+                "pnpm deploy",
+                "Deploy release",
+                None,
+                None,
+                1_100,
+            )
+            .unwrap();
+        assert!(!meta.injected_into_child_env);
+        assert!(store.has_scrub_targets());
+
+        // Mismatched request_id must fail closed.
+        assert!(matches!(
+            store.bind_handle_to_scope(&meta.handle_id, "req-other", "sess-a", Some("tab-1"), 1_200),
+            Err(EnterpriseSecretsError::InvalidStateTransition { .. })
+        ));
+
+        // Bind strictly to (sess-a, tab-1).
+        let bound = store
+            .bind_handle_to_scope(&meta.handle_id, "req-scope-1", "sess-a", Some("tab-1"), 1_200)
+            .unwrap();
+        assert!(!bound.injected_into_child_env);
+
+        // Re-binding to another session must fail closed.
+        assert!(matches!(
+            store.bind_handle_to_scope(&meta.handle_id, "req-scope-1", "sess-b", Some("tab-1"), 1_200),
+            Err(EnterpriseSecretsError::InvalidStateTransition { .. })
+        ));
+
+        // Another session must NOT receive or consume this handle.
+        let mut unauthorized_cmd = std::process::Command::new("sh");
+        assert!(matches!(
+            store.apply_bound_handles_to_command(
+                "sess-b",
+                Some("tab-1"),
+                std::slice::from_ref(&meta.handle_id),
+                &mut unauthorized_cmd,
+                1_250,
+            ),
+            Err(EnterpriseSecretsError::InvalidStateTransition { .. })
+        ));
+        let (other_names, other_snaps) = store
+            .apply_bound_handles_to_command("sess-b", Some("tab-1"), &[], &mut unauthorized_cmd, 1_250)
+            .unwrap();
+        assert!(other_names.is_empty());
+        assert!(other_snaps.is_empty());
+        assert!(!store.metadata_for_handle(&meta.handle_id, 1_250).unwrap().injected_into_child_env);
+
+        // Authorized (sess-a, tab-1) child consumes the handle and receives the env var.
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "echo val=%DEPLOY_SECRET_KEY%"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "printf 'val=%s' \"$DEPLOY_SECRET_KEY\""]);
+            c
+        };
+        let (applied, snapshot) = store
+            .apply_bound_handles_to_command("sess-a", Some("tab-1"), &[], &mut cmd, 1_300)
+            .unwrap();
+        assert_eq!(applied, vec!["DEPLOY_SECRET_KEY".to_string()]);
+        assert_eq!(snapshot.len(), 1);
+        assert!(store.metadata_for_handle(&meta.handle_id, 1_300).unwrap().injected_into_child_env);
+
+        let output = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout, format!("val={sentinel}"));
+
+        // Strict single-use: a second consumption attempt on the same handle is rejected.
+        let mut second_cmd = std::process::Command::new("sh");
+        assert!(matches!(
+            store.apply_handle_to_command(&meta.handle_id, &mut second_cmd, 1_350),
+            Err(EnterpriseSecretsError::InvalidStateTransition { .. })
+        ));
+        let (repeat_names, repeat_snaps) = store
+            .apply_bound_handles_to_command("sess-a", Some("tab-1"), &[], &mut second_cmd, 1_350)
+            .unwrap();
+        assert!(repeat_names.is_empty());
+        assert!(repeat_snaps.is_empty());
+
+        // Scoped tab revocation clears and zeroizes the handle.
+        assert_eq!(store.revoke_for_tab("sess-a", "tab-1"), 1);
+        assert!(!store.has_scrub_targets());
+        assert!(store.metadata_for_handle(&meta.handle_id, 1_400).is_none());
+    }
+
+    #[test]
+    fn execute_with_handle_async_injects_via_tokio_command_and_scrubs_raw_and_base64_output() {
+        let sentinel = "sk_live_TOKIO_ASYNC_HANDLE_994411";
+        let b64 = STANDARD.encode(sentinel.as_bytes());
+        let store = ApprovedSecretHandleStore::new();
+        let mut injection = ChildEnvInjection::new();
+        injection
+            .insert("TOKIO_DEPLOY_KEY", RedactedSecret::new(sentinel))
+            .unwrap();
+        let meta = store.store_injection(
+            "req-tokio-1",
+            "op://Engineering/Deploy/tokio_key",
+            "TOKIO_DEPLOY_KEY",
+            "1password-cli",
+            injection,
+            2_000,
+            DEFAULT_SECRET_HANDLE_TTL_MS,
+        );
+        assert!(!meta.injected_into_child_env);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let exec = rt
+            .block_on(async {
+                #[cfg(windows)]
+                {
+                    store
+                        .execute_with_handle_async(
+                            &meta.handle_id,
+                            "cmd",
+                            &[
+                                "/C".into(),
+                                format!("echo out=%TOKIO_DEPLOY_KEY% {b64} & echo err=%TOKIO_DEPLOY_KEY% 1>&2"),
+                            ],
+                            None,
+                            2_100,
+                        )
+                        .await
+                }
+                #[cfg(not(windows))]
+                {
+                    store
+                        .execute_with_handle_async(
+                            &meta.handle_id,
+                            "sh",
+                            &[
+                                "-c".into(),
+                                format!(
+                                    "printf 'out=%s b64={b64}' \"$TOKIO_DEPLOY_KEY\"; printf 'err=%s' \"$TOKIO_DEPLOY_KEY\" >&2"
+                                ),
+                            ],
+                            None,
+                            2_100,
+                        )
+                        .await
+                }
+            })
+            .unwrap();
+
+        assert_eq!(exec.exit_code, Some(0));
+        assert!(exec.redactions_applied);
+        assert!(exec.stdout.contains("out=[REDACTED]"));
+        assert!(!exec.stdout.contains(sentinel));
+        assert!(!exec.stdout.contains(&b64));
+        assert!(exec.stderr.contains("err=[REDACTED]"));
+        assert!(!exec.stderr.contains(sentinel));
+        assert!(store.metadata_for_handle(&meta.handle_id, 2_200).unwrap().injected_into_child_env);
+
+        // Single-use: second async execution on the same handle is rejected.
+        let second = rt.block_on(store.execute_with_handle_async(
+            &meta.handle_id,
+            "sh",
+            &["-c".into(), "true".into()],
+            None,
+            2_300,
+        ));
+        assert!(matches!(
+            second,
+            Err(EnterpriseSecretsError::InvalidStateTransition { .. })
+        ));
+    }
+
+    #[test]
+    fn scrub_payload_structured_event_and_pty_bytes_redact_raw_and_base64_and_revoke_lifecycle() {
+        let sentinel = "sk_live_TRANSCRIPT_SCRUB_SENTINEL_556677";
+        let b64 = STANDARD.encode(sentinel.as_bytes());
+        let url_b64 = URL_SAFE_NO_PAD.encode(sentinel.as_bytes());
+        let store = ApprovedSecretHandleStore::new();
+        let mut inj = ChildEnvInjection::new();
+        inj.insert("SCRUB_KEY", RedactedSecret::new(sentinel)).unwrap();
+        let meta = store.store_injection(
+            "req-scrub-1",
+            "op://Engineering/Scrub/key",
+            "SCRUB_KEY",
+            "1password-cli",
+            inj,
+            5_000,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&meta.handle_id, "req-scrub-1", "sess-scrub", Some("tab-1"), 5_000)
+            .unwrap();
+
+        // 1. Scrub AgentEvent Payload (ToolCallCompleted text + nested JSON, AssistantText, Delta, Error).
+        let mut tool_payload = crate::events::Payload::ToolCallCompleted {
+            call_id: "c1".into(),
+            result: crate::events::ToolResult {
+                text: format!("stdout raw={sentinel} b64={b64}"),
+                is_error: false,
+                structured: Some(json!({ "nested": { "token": url_b64, "ok": "safe" } })),
+                exit_code: Some(0),
+                images: Vec::new(),
+                safety_check: None,
+            },
+        };
+        assert!(store.scrub_payload(&mut tool_payload, 5_100));
+        let serialized_tool = serde_json::to_string(&tool_payload).unwrap();
+        assert!(!serialized_tool.contains(sentinel));
+        assert!(!serialized_tool.contains(&b64));
+        assert!(!serialized_tool.contains(&url_b64));
+        assert!(serialized_tool.contains(REDACTED_PLACEHOLDER));
+
+        // 2. Scrub StructuredEvent (CommandOutputDelta + ToolResult + ProviderExited stderr).
+        let mut cmd_delta = crate::structured_chat::provider::StructuredEvent::CommandOutputDelta {
+            call_id: "cmd-1".into(),
+            chunk: format!("echo {sentinel} {b64}"),
+        };
+        assert!(store.scrub_structured_event(&mut cmd_delta, &[], 5_100));
+        match cmd_delta {
+            crate::structured_chat::provider::StructuredEvent::CommandOutputDelta { chunk, .. } => {
+                assert_eq!(chunk, "echo [REDACTED] [REDACTED]");
+            }
+            _ => unreachable!(),
+        }
+
+        // 3. Scrub PTY byte chunks (matching returns Some, non-matching returns None).
+        let clean_bytes = b"normal terminal output \x1b[32mok\x1b[0m\r\n";
+        assert!(store.scrub_bytes_lossy(clean_bytes, &[], 5_100).is_none());
+        let dirty_bytes = format!("leaked={sentinel} enc={b64}\r\n").into_bytes();
+        let scrubbed_bytes = store.scrub_bytes_lossy(&dirty_bytes, &[], 5_100).unwrap();
+        assert_eq!(String::from_utf8(scrubbed_bytes).unwrap(), "leaked=[REDACTED] enc=[REDACTED]\r\n");
+
+        // 4. Session revocation & TTL expiry clear scrub targets cleanly.
+        assert_eq!(store.revoke_for_session("sess-scrub"), 1);
+        assert!(!store.has_scrub_targets());
+
+        // Verify TTL eviction also drops and zeroizes expired handles.
+        let mut ttl_inj = ChildEnvInjection::new();
+        ttl_inj.insert("TTL_KEY", RedactedSecret::new(sentinel)).unwrap();
+        store.store_injection(
+            "req-ttl-1",
+            "op://Engineering/Ttl/key",
+            "TTL_KEY",
+            "1password-cli",
+            ttl_inj,
+            10_000,
+            5_000,
+        );
+        assert!(store.has_scrub_targets());
+        assert_eq!(store.evict_expired(15_001), 1);
+        assert!(!store.has_scrub_targets());
+        assert!(store.active_handles(15_001).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_secrets_rpc_executes_scoped_handle_scrubs_output_and_revokes_on_session_stop() {
+        let _home = crate::store::temp_home();
+        let sink = std::sync::Arc::new(crate::sink::BroadcastSink::new(64));
+        let host = std::sync::Arc::new(crate::harness::host::Host::new());
+        let terminals = std::sync::Arc::new(crate::pty::Terminals::new());
+        let manager = crate::session::SessionManager::new(
+            sink.clone(),
+            std::sync::Arc::new(crate::sink::NoObserver),
+            host,
+            terminals,
+            std::sync::Arc::default(),
+            std::sync::Arc::default(),
+            crate::hooks::prepare_control().unwrap(),
+        );
+
+        let sentinel = "sk_live_RUNTIME_RPC_SENTINEL_778899";
+        let b64 = STANDARD.encode(sentinel.as_bytes());
+        let mut inj = ChildEnvInjection::new();
+        inj.insert("RUNTIME_RPC_SECRET", RedactedSecret::new(sentinel))
+            .unwrap();
+        let now_ms = current_unix_ms();
+        let meta = manager.secret_handles().store_injection(
+            "req-rpc-1",
+            "op://Engineering/Runtime/rpc_secret",
+            "RUNTIME_RPC_SECRET",
+            "1password-cli",
+            inj,
+            now_ms,
+            60_000,
+        );
+        manager
+            .secret_handles()
+            .bind_handle_to_scope(&meta.handle_id, "req-rpc-1", "sess-rpc-1", Some("tab-rpc-1"), now_ms)
+            .unwrap();
+
+        // Cross-session execution via local_runtime RPC must be rejected.
+        let cross_session = crate::local_runtime::calls::execute(
+            &manager,
+            &(sink.clone() as std::sync::Arc<dyn crate::sink::EventSink>),
+            "runtime.secrets.execute",
+            json!({
+                "handleId": meta.handle_id,
+                "sessionId": "sess-other",
+                "tabId": "tab-rpc-1",
+                "program": "sh",
+                "args": ["-c", "echo $RUNTIME_RPC_SECRET"],
+            }),
+        );
+        assert!(cross_session.is_err());
+
+        // Authorized session execution injects the env var and scrubs raw + base64 stdout/stderr.
+        let exec_val = crate::local_runtime::calls::execute(
+            &manager,
+            &(sink.clone() as std::sync::Arc<dyn crate::sink::EventSink>),
+            "runtime.secrets.execute",
+            json!({
+                "handleId": meta.handle_id,
+                "sessionId": "sess-rpc-1",
+                "tabId": "tab-rpc-1",
+                "program": "sh",
+                "args": ["-c", format!("printf 'rpc=%s b64={b64}' \"$RUNTIME_RPC_SECRET\"")],
+            }),
+        )
+        .unwrap();
+        let exec: ScrubbedCommandExecution = serde_json::from_value(exec_val).unwrap();
+        assert_eq!(exec.exit_code, Some(0));
+        assert!(exec.redactions_applied);
+        assert_eq!(exec.stdout, "rpc=[REDACTED] b64=[REDACTED]");
+        assert!(!exec.stdout.contains(sentinel));
+
+        // Metadata RPC confirms injectedIntoChildEnv flipped to true and contains zero secret bytes.
+        let meta_val = crate::local_runtime::calls::execute(
+            &manager,
+            &(sink.clone() as std::sync::Arc<dyn crate::sink::EventSink>),
+            "runtime.secrets.metadata",
+            json!({ "handleId": meta.handle_id }),
+        )
+        .unwrap();
+        assert!(!meta_val.to_string().contains(sentinel));
+        let queried: ResolvedSecretHandleMetadata = serde_json::from_value(meta_val).unwrap();
+        assert!(queried.injected_into_child_env);
+
+        // Revoke RPC removes and zeroizes the handle cleanly.
+        let revoked_val = crate::local_runtime::calls::execute(
+            &manager,
+            &(sink as std::sync::Arc<dyn crate::sink::EventSink>),
+            "runtime.secrets.revoke",
+            json!({ "handleId": meta.handle_id }),
+        )
+        .unwrap();
+        assert_eq!(revoked_val, json!(true));
+        assert!(!manager.secret_handles().has_scrub_targets());
     }
 }

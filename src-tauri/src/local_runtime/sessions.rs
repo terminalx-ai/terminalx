@@ -518,7 +518,7 @@ impl Sessions {
     }
 
     pub fn respond_permission(&self, session: &str, tab: &str, request: &str, option: &str) -> Result<()> {
-        self.respond_permission_with_message(session, tab, request, option, None)
+        self.respond_permission_with_secret(session, tab, request, option, None, None)
     }
 
     pub fn respond_permission_with_message(
@@ -529,11 +529,55 @@ impl Sessions {
         option: &str,
         message: Option<&str>,
     ) -> Result<()> {
+        self.respond_permission_with_secret(session, tab, request, option, message, None)
+    }
+
+    pub fn respond_permission_with_secret(
+        &self,
+        session: &str,
+        tab: &str,
+        request: &str,
+        option: &str,
+        message: Option<&str>,
+        secret_handle_id: Option<&str>,
+    ) -> Result<()> {
         let mut params = json!({"requestId": request, "optionId": option});
         if let Some(msg) = message {
             params["message"] = json!(msg);
         }
+        if let Some(hid) = secret_handle_id {
+            params["secretHandleId"] = json!(hid);
+        }
         self.quick_tab("permission", session, tab, params)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_approved_secret_env(
+        &self,
+        request_id: &str,
+        op_uri: &str,
+        env_var: &str,
+        command: &str,
+        reason: &str,
+        parent_scopes: Option<&[String]>,
+        requested_scopes: Option<&[String]>,
+    ) -> Result<crate::enterprise_secrets::ResolvedSecretHandleMetadata> {
+        self.call(
+            "runtime.secrets.resolve",
+            json!({
+                "requestId": request_id,
+                "opUri": op_uri,
+                "envVar": env_var,
+                "command": command,
+                "reason": reason,
+                "parentScopes": parent_scopes,
+                "requestedScopes": requested_scopes,
+            }),
+        )
+    }
+
+    pub fn revoke_secret_handle(&self, handle_id: &str) -> Result<bool> {
+        self.quick("runtime.secrets.revoke", json!({ "handleId": handle_id }))
     }
 
     pub fn answer_questions(&self, session: &str, tab: &str, request: &str, answers: HashMap<String, String>) -> Result<()> {

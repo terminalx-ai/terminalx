@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
+use crate::enterprise_secrets::{current_unix_ms, ApprovedSecretHandleStore, RedactedSecret};
+
 pub struct LiveChild {
     pub pid: u32,
     pub epoch: u64,
@@ -209,6 +211,7 @@ pub struct Host {
     children: ChildMap,
     epochs: Mutex<HashMap<String, u64>>,
     kill_gen: AtomicU64,
+    secret_handles: Mutex<Arc<ApprovedSecretHandleStore>>,
 }
 
 pub struct SpawnSpec<'a> {
@@ -226,6 +229,14 @@ impl Host {
         Self::default()
     }
 
+    pub fn attach_secret_handles(&self, store: Arc<ApprovedSecretHandleStore>) {
+        *self.secret_handles.lock().unwrap_or_else(|e| e.into_inner()) = store;
+    }
+
+    fn secret_store(&self) -> Arc<ApprovedSecretHandleStore> {
+        Arc::clone(&self.secret_handles.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn get(&self, key: &str) -> Option<Arc<LiveChild>> {
         self.children.lock().unwrap().get(key).cloned()
     }
@@ -239,6 +250,30 @@ impl Host {
 
     /// Spawn a child for `key`, evicting any previous one.
     pub fn spawn(&self, key: &str, spec: SpawnSpec<'_>, sink: Arc<dyn Sink>) -> Result<Arc<LiveChild>> {
+        self.spawn_inner(key, spec, None, sink)
+    }
+
+    /// Spawn a child for `key` while consuming any approved 1Password secret
+    /// handles bound to `(session_id, tab_id)` directly into its isolated env
+    /// and scrubbing stdout/stderr lines before delivering them to `sink`.
+    pub fn spawn_with_secret_scope(
+        &self,
+        key: &str,
+        spec: SpawnSpec<'_>,
+        session_id: &str,
+        tab_id: Option<&str>,
+        sink: Arc<dyn Sink>,
+    ) -> Result<Arc<LiveChild>> {
+        self.spawn_inner(key, spec, Some((session_id, tab_id)), sink)
+    }
+
+    fn spawn_inner(
+        &self,
+        key: &str,
+        spec: SpawnSpec<'_>,
+        secret_scope: Option<(&str, Option<&str>)>,
+        sink: Arc<dyn Sink>,
+    ) -> Result<Arc<LiveChild>> {
         if let Some(old) = self.children.lock().unwrap().remove(key) {
             terminate(old.pid);
         }
@@ -267,6 +302,15 @@ impl Host {
                 cmd.env(k, v);
             }
         }
+        let secret_store = self.secret_store();
+        let child_secrets: Arc<Vec<RedactedSecret>> = if let Some((session_id, tab_id)) = secret_scope {
+            let (_applied, snapshot) = secret_store
+                .apply_bound_handles_to_command(session_id, tab_id, &[], &mut cmd, current_unix_ms())
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            Arc::new(snapshot)
+        } else {
+            Arc::new(Vec::new())
+        };
         crate::process_safety::isolate(&mut cmd);
         let child = cmd.spawn().with_context(|| format!("spawn {}", spec.program.display()))?;
         let pid = child.id();
@@ -282,16 +326,34 @@ impl Host {
             let stdin = child.stdin.take().context("no stdin")?;
             let live = Arc::new(LiveChild { pid, epoch, stdin: Mutex::new(Some(stdin)), frame: Mutex::new(()), terminal: terminal.clone() });
             let out_sink = sink.clone();
+            let out_store = Arc::clone(&secret_store);
+            let out_secrets = Arc::clone(&child_secrets);
             start.readers.push(start_reader(format!("stdout-{key}"), move || {
-                let end = read_stdout(stdout, |line| out_sink.stdout_line(line));
+                let end = read_stdout(stdout, |line| {
+                    let line = if !out_secrets.is_empty() || out_store.has_scrub_targets() {
+                        out_store.scrub_text(&line, &out_secrets, current_unix_ms()).scrubbed_text
+                    } else {
+                        line
+                    };
+                    out_sink.stdout_line(line);
+                });
                 out_sink.stdout_closed(end);
                 end
             })?);
             let err_sink = sink.clone();
+            let err_store = Arc::clone(&secret_store);
+            let err_secrets = Arc::clone(&child_secrets);
             start.readers.push(start_reader(format!("stderr-{key}"), move || {
                 for line in BufReader::new(stderr).lines() {
                     match line {
-                        Ok(line) => err_sink.stderr_line(line),
+                        Ok(line) => {
+                            let line = if !err_secrets.is_empty() || err_store.has_scrub_targets() {
+                                err_store.scrub_text(&line, &err_secrets, current_unix_ms()).scrubbed_text
+                            } else {
+                                line
+                            };
+                            err_sink.stderr_line(line);
+                        }
                         Err(_) => return ReaderEnd::ReadError,
                     }
                 }
