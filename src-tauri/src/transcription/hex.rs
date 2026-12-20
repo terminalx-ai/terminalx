@@ -7,6 +7,7 @@
 //! transcription whenever Hex is absent or disabled.
 
 use serde::Serialize;
+#[cfg(any(target_os = "macos", test))]
 use std::path::{Path, PathBuf};
 
 /// Current status of the optional local Hex bridge.
@@ -29,6 +30,7 @@ pub struct HexStatus {
 }
 
 /// Only local loopback HTTP endpoints are permitted for an optional Hex hook.
+#[cfg(any(target_os = "macos", test))]
 pub fn is_loopback_endpoint(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -63,10 +65,12 @@ pub fn is_loopback_endpoint(raw: &str) -> bool {
     port.is_none_or(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_regular_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_app_bundle(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -76,6 +80,7 @@ fn is_app_bundle(path: &Path) -> bool {
 
 /// Pure, injectable probe so tests can exercise every installation and fallback path
 /// without touching host `/Applications` or environment variables.
+#[cfg(any(target_os = "macos", test))]
 pub fn probe_with(
     enabled: bool,
     endpoint_override: Option<&str>,

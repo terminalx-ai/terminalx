@@ -257,7 +257,7 @@ export function CloudAntigravitySignInDialog({
           ) : phase === "waiting" ? (
             <div className="space-y-3">
               <p className="text-xs text-muted-foreground">
-                Finish signing in on Google’s page, then paste the temporary verification code (or full <code className="text-[11px]">antigravity.google/oauth-callback</code> URL) below.
+                Finish signing in on Google’s page, then paste the temporary verification code (or full <code className="text-2xs">antigravity.google/oauth-callback</code> URL) below.
               </p>
               <input
                 type="password"

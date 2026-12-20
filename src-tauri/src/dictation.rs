@@ -20,8 +20,11 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
+#[cfg(target_os = "macos")]
+use tauri::Manager;
 
+#[cfg(target_os = "macos")]
 pub const OTHER_WINDOW_ACTIVE_ERROR: &str = "Dictation is already active in another window.";
 
 #[derive(Debug, Clone, Serialize)]
