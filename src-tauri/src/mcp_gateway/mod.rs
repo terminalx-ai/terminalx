@@ -1,0 +1,641 @@
+//! MCP Gateway subsystem:
+//! - [`executor`]: Opt-in external Executor (`executor.sh`) MCP Gateway integration.
+//! - [`security`]: Per-session HMAC-SHA256 bearer tokens (constant-time `subtle`
+//!   verification) + strict `Host` & `Origin` anti-DNS-rebinding guards.
+//! - [`pool`]: Shared refcounted upstream MCP server pool (HTTP/SSE/stdio
+//!   multiplexing + idle TTL reaping + centralized OAuth PKCE refresh hook).
+//! - [`approval`]: Server-side pending-addition approval state machine enforcing
+//!   a 400 ms minimum arming delay (`min_arm_ms = 400`) against clickjacking.
+//! - [`LoopbackMcpGateway`]: Loopback-only (`127.0.0.1:<ephemeral>`) Axum HTTP
+//!   gateway tying all components together cleanly alongside `mcp_servers`.
+
+pub mod approval;
+pub mod executor;
+pub mod pool;
+pub mod security;
+
+pub use executor::*;
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, State as AxumState};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::Router;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+use crate::mcp_gateway::approval::{
+    AdditionDecision, ApprovalError, PendingAdditionProposal, PendingAdditionStore,
+    PendingAdditionView, DEFAULT_APPROVAL_TTL_MS, DEFAULT_MIN_ARM_MS,
+};
+use crate::mcp_gateway::pool::{
+    PooledUpstreamSummary, UpstreamMcpPool, UpstreamPoolStats, UpstreamServerSpec,
+};
+use crate::mcp_gateway::security::{
+    validate_host_header, validate_origin_headers, IssuedSessionToken, SecurityError,
+    SessionTokenAuthority, VerifiedSessionToken, DEFAULT_SESSION_TOKEN_TTL_MS,
+};
+use crate::workspace_rpc_uds::{RpcErrorData, WorkspaceRpcDispatcher};
+
+const MAX_GATEWAY_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+pub(crate) fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopbackGatewayStatus {
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound_port: Option<u16>,
+    pub active_tokens: usize,
+    pub pending_additions: usize,
+    pub min_arm_ms: u64,
+    pub pool_stats: UpstreamPoolStats,
+    pub upstreams: Vec<PooledUpstreamSummary>,
+}
+
+struct RunningLoopbackServer {
+    addr: SocketAddr,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Clone)]
+struct HttpRouterState {
+    bound_port: u16,
+    authority: Arc<SessionTokenAuthority>,
+    pool: Arc<UpstreamMcpPool>,
+    approvals: Arc<PendingAdditionStore>,
+}
+
+/// Centralized loopback-only (`127.0.0.1:<ephemeral>`) shared MCP gateway.
+pub struct LoopbackMcpGateway {
+    authority: Arc<SessionTokenAuthority>,
+    pool: Arc<UpstreamMcpPool>,
+    approvals: Arc<PendingAdditionStore>,
+    running: Mutex<Option<RunningLoopbackServer>>,
+}
+
+impl Default for LoopbackMcpGateway {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LoopbackMcpGateway {
+    pub fn new() -> Self {
+        Self::with_components(
+            Arc::new(SessionTokenAuthority::new_random()),
+            Arc::new(UpstreamMcpPool::default()),
+            Arc::new(PendingAdditionStore::new(
+                DEFAULT_MIN_ARM_MS,
+                DEFAULT_APPROVAL_TTL_MS,
+            )),
+        )
+    }
+
+    pub fn with_components(
+        authority: Arc<SessionTokenAuthority>,
+        pool: Arc<UpstreamMcpPool>,
+        approvals: Arc<PendingAdditionStore>,
+    ) -> Self {
+        Self {
+            authority,
+            pool,
+            approvals,
+            running: Mutex::new(None),
+        }
+    }
+
+    pub fn authority(&self) -> &Arc<SessionTokenAuthority> {
+        &self.authority
+    }
+
+    pub fn pool(&self) -> &Arc<UpstreamMcpPool> {
+        &self.pool
+    }
+
+    pub fn approvals(&self) -> &Arc<PendingAdditionStore> {
+        &self.approvals
+    }
+
+    /// Bind and start the loopback HTTP gateway on `127.0.0.1:0` (ephemeral
+    /// loopback port). Safe to call multiple times; returns the active bound
+    /// address if already running.
+    pub async fn start(&self) -> Result<SocketAddr> {
+        if let Some(existing) = self.bound_addr() {
+            return Ok(existing);
+        }
+
+        let bind_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let listener = TcpListener::bind(bind_addr)
+            .await
+            .context("bind loopback MCP gateway on 127.0.0.1:0")?;
+        let local_addr = listener.local_addr()?;
+        anyhow::ensure!(
+            local_addr.ip().is_loopback(),
+            "loopback MCP gateway must bind strictly to a loopback IP"
+        );
+
+        let router_state = HttpRouterState {
+            bound_port: local_addr.port(),
+            authority: Arc::clone(&self.authority),
+            pool: Arc::clone(&self.pool),
+            approvals: Arc::clone(&self.approvals),
+        };
+
+        let app = Router::new()
+            .route("/health", get(handle_health))
+            .route("/status", get(handle_status))
+            .route("/mcp/{server_id}", post(handle_mcp_rpc))
+            .route("/mcp/{server_id}/lease", delete(handle_release_lease))
+            .with_state(router_state);
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            });
+            if let Err(err) = server.await {
+                log::warn!("loopback MCP gateway exited with error: {err}");
+            }
+        });
+
+        let mut guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            let existing_addr = existing.addr;
+            drop(guard);
+            let _ = shutdown_tx.send(());
+            task.abort();
+            return Ok(existing_addr);
+        }
+        *guard = Some(RunningLoopbackServer {
+            addr: local_addr,
+            shutdown_tx: Some(shutdown_tx),
+            task,
+        });
+        Ok(local_addr)
+    }
+
+    pub fn bound_addr(&self) -> Option<SocketAddr> {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|r| r.addr)
+    }
+
+    pub fn endpoint_url(&self) -> Option<String> {
+        self.bound_addr()
+            .map(|addr| format!("http://127.0.0.1:{}", addr.port()))
+    }
+
+    /// Issue a per-session HMAC-SHA256 bearer token for `session_id`.
+    pub fn issue_session_token(
+        &self,
+        session_id: &str,
+        ttl_ms: Option<u64>,
+    ) -> Result<IssuedSessionToken> {
+        self.authority.issue_session_token(
+            session_id,
+            ttl_ms.unwrap_or(DEFAULT_SESSION_TOKEN_TTL_MS),
+            now_epoch_ms(),
+        )
+    }
+
+    /// Revoke all gateway tokens for `session_id` and immediately release its
+    /// pooled upstream leases.
+    pub fn revoke_session(&self, session_id: &str) -> (usize, usize) {
+        let revoked = self.authority.revoke_session(session_id);
+        let released = self.pool.release_all_for_session(session_id, Instant::now());
+        (revoked, released)
+    }
+
+    /// Register an upstream MCP server specification in the shared pool.
+    pub fn register_upstream(&self, spec: UpstreamServerSpec) -> Result<()> {
+        self.pool.register_server(spec)
+    }
+
+    /// Propose a new MCP server addition subject to the server-side 400 ms
+    /// minimum arming delay before approval.
+    pub fn propose_addition(
+        &self,
+        proposal: PendingAdditionProposal,
+    ) -> std::result::Result<PendingAdditionView, ApprovalError> {
+        self.approvals.propose(proposal, now_epoch_ms())
+    }
+
+    pub fn list_pending_additions(&self) -> Vec<PendingAdditionView> {
+        self.approvals.list_pending(now_epoch_ms())
+    }
+
+    pub fn decide_addition(
+        &self,
+        approval_id: &str,
+        decision: AdditionDecision,
+    ) -> std::result::Result<PendingAdditionView, ApprovalError> {
+        self.approvals
+            .decide(approval_id, decision, now_epoch_ms())
+    }
+
+    pub fn status(&self) -> LoopbackGatewayStatus {
+        let now = now_epoch_ms();
+        let addr = self.bound_addr();
+        LoopbackGatewayStatus {
+            running: addr.is_some(),
+            endpoint_url: addr.map(|a| format!("http://127.0.0.1:{}", a.port())),
+            bound_port: addr.map(|a| a.port()),
+            active_tokens: self.authority.active_token_count(now),
+            pending_additions: self.approvals.list_pending(now).len(),
+            min_arm_ms: self.approvals.min_arm_ms(),
+            pool_stats: self.pool.stats(),
+            upstreams: self.pool.summaries(),
+        }
+    }
+
+    /// Stop the loopback HTTP listener and synchronously reap all pooled stdio
+    /// upstream processes so zero child processes leak on exit.
+    pub fn shutdown(&self) {
+        let running = self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut srv) = running {
+            if let Some(tx) = srv.shutdown_tx.take() {
+                let _ = tx.send(());
+            }
+            srv.task.abort();
+        }
+        self.pool.shutdown_sync(Duration::from_millis(250));
+    }
+}
+
+impl Drop for LoopbackMcpGateway {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+// ------------------------------------------------------------------ Axum HTTP handlers
+
+fn json_response(status: StatusCode, body: &Value) -> Response {
+    let encoded = serde_json::to_string(body).unwrap_or_else(|_| "{}".to_string());
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        encoded,
+    )
+        .into_response()
+}
+
+fn security_error_response(err: SecurityError) -> Response {
+    json_response(
+        err.http_status(),
+        &json!({
+            "error": {
+                "code": err.code(),
+                "message": err.to_string(),
+            }
+        }),
+    )
+}
+
+fn authenticate_request(
+    headers: &HeaderMap,
+    state: &HttpRouterState,
+) -> std::result::Result<VerifiedSessionToken, SecurityError> {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    validate_host_header(host, state.bound_port)?;
+
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let sec_fetch_site = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok());
+    validate_origin_headers(origin, sec_fetch_site)?;
+
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    state
+        .authority
+        .verify_authorization_header(authorization, now_epoch_ms())
+}
+
+async fn handle_health(
+    AxumState(state): AxumState<HttpRouterState>,
+    headers: HeaderMap,
+) -> Response {
+    let verified = match authenticate_request(&headers, &state) {
+        Ok(tok) => tok,
+        Err(err) => return security_error_response(err),
+    };
+    json_response(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "sessionId": verified.session_id,
+            "port": state.bound_port,
+        }),
+    )
+}
+
+async fn handle_status(
+    AxumState(state): AxumState<HttpRouterState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = authenticate_request(&headers, &state) {
+        return security_error_response(err);
+    }
+    let now = now_epoch_ms();
+    let status = LoopbackGatewayStatus {
+        running: true,
+        endpoint_url: Some(format!("http://127.0.0.1:{}", state.bound_port)),
+        bound_port: Some(state.bound_port),
+        active_tokens: state.authority.active_token_count(now),
+        pending_additions: state.approvals.list_pending(now).len(),
+        min_arm_ms: state.approvals.min_arm_ms(),
+        pool_stats: state.pool.stats(),
+        upstreams: state.pool.summaries(),
+    };
+    let val = serde_json::to_value(status).unwrap_or_else(|_| json!({}));
+    json_response(StatusCode::OK, &val)
+}
+
+async fn handle_mcp_rpc(
+    AxumState(state): AxumState<HttpRouterState>,
+    AxumPath(server_id): AxumPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let verified = match authenticate_request(&headers, &state) {
+        Ok(tok) => tok,
+        Err(err) => return security_error_response(err),
+    };
+    if body.len() > MAX_GATEWAY_BODY_BYTES {
+        return json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json!({
+                "error": {
+                    "code": "payload_too_large",
+                    "message": "MCP JSON-RPC payload exceeds gateway limit",
+                }
+            }),
+        );
+    }
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({
+                    "error": {
+                        "code": "invalid_json",
+                        "message": format!("Invalid JSON-RPC payload: {err}"),
+                    }
+                }),
+            );
+        }
+    };
+
+    let pool = Arc::clone(&state.pool);
+    let sid = verified.session_id;
+    let res = tokio::task::spawn_blocking(move || {
+        pool.forward_json_rpc(&server_id, &sid, payload, Instant::now())
+    })
+    .await;
+
+    match res {
+        Ok(Ok(reply)) => json_response(StatusCode::OK, &reply),
+        Ok(Err(err)) => json_response(
+            StatusCode::BAD_GATEWAY,
+            &json!({
+                "error": {
+                    "code": "upstream_error",
+                    "message": format!("{err:#}"),
+                }
+            }),
+        ),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({
+                "error": {
+                    "code": "internal_error",
+                    "message": format!("gateway worker failed: {err}"),
+                }
+            }),
+        ),
+    }
+}
+
+async fn handle_release_lease(
+    AxumState(state): AxumState<HttpRouterState>,
+    AxumPath(server_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let verified = match authenticate_request(&headers, &state) {
+        Ok(tok) => tok,
+        Err(err) => return security_error_response(err),
+    };
+    let remaining = state
+        .pool
+        .release(&server_id, &verified.session_id, Instant::now());
+    json_response(
+        StatusCode::OK,
+        &json!({
+            "released": true,
+            "serverId": server_id,
+            "sessionId": verified.session_id,
+            "remainingRefcount": remaining,
+        }),
+    )
+}
+
+// ------------------------------------------------------------------ Workspace RPC integration
+
+/// Register `mcpGateway.*` RPC handlers on a [`WorkspaceRpcDispatcher`] so
+/// `local_runtime` / UDS RPC clients can inspect gateway status, issue/revoke
+/// session tokens, and manage pending server additions with the 400 ms arming
+/// guard.
+pub fn register_workspace_rpc_handlers(
+    dispatcher: &WorkspaceRpcDispatcher,
+    gateway: Arc<LoopbackMcpGateway>,
+) {
+    {
+        let gw = Arc::clone(&gateway);
+        dispatcher.register_handler("mcpGateway.status", move |_params| {
+            serde_json::to_value(gw.status())
+                .map_err(|e| RpcErrorData::new("internal_error", e.to_string()))
+        });
+    }
+    {
+        let gw = Arc::clone(&gateway);
+        dispatcher.register_handler("mcpGateway.issueSessionToken", move |params| {
+            let session_id = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ttl_ms = params.get("ttlMs").and_then(Value::as_u64);
+            let issued = gw
+                .issue_session_token(session_id, ttl_ms)
+                .map_err(|e| RpcErrorData::new("invalid_request", e.to_string()))?;
+            serde_json::to_value(issued)
+                .map_err(|e| RpcErrorData::new("internal_error", e.to_string()))
+        });
+    }
+    {
+        let gw = Arc::clone(&gateway);
+        dispatcher.register_handler("mcpGateway.revokeSessionToken", move |params| {
+            let session_id = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (revoked_tokens, released_leases) = gw.revoke_session(session_id);
+            Ok(json!({
+                "sessionId": session_id,
+                "revokedTokens": revoked_tokens,
+                "releasedLeases": released_leases,
+            }))
+        });
+    }
+    {
+        let gw = Arc::clone(&gateway);
+        dispatcher.register_handler("mcpGateway.proposeAddition", move |params| {
+            let proposal: PendingAdditionProposal = serde_json::from_value(params.clone())
+                .map_err(|e| RpcErrorData::new("invalid_request", format!("Invalid proposal: {e}")))?;
+            let view = gw
+                .propose_addition(proposal)
+                .map_err(|e| RpcErrorData::new(e.code(), e.to_string()))?;
+            serde_json::to_value(view)
+                .map_err(|e| RpcErrorData::new("internal_error", e.to_string()))
+        });
+    }
+    {
+        let gw = Arc::clone(&gateway);
+        dispatcher.register_handler("mcpGateway.listPendingAdditions", move |_params| {
+            let pending = gw.list_pending_additions();
+            serde_json::to_value(pending)
+                .map_err(|e| RpcErrorData::new("internal_error", e.to_string()))
+        });
+    }
+    {
+        let gw = Arc::clone(&gateway);
+        dispatcher.register_handler("mcpGateway.decideAddition", move |params| {
+            let approval_id = params
+                .get("approvalId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| RpcErrorData::new("invalid_request", "approvalId is required"))?;
+            let decision: AdditionDecision = params
+                .get("decision")
+                .cloned()
+                .ok_or_else(|| RpcErrorData::new("invalid_request", "decision is required"))
+                .and_then(|v| {
+                    serde_json::from_value(v)
+                        .map_err(|e| RpcErrorData::new("invalid_request", e.to_string()))
+                })?;
+            let view = gw
+                .decide_addition(approval_id, decision)
+                .map_err(|e| match &e {
+                    ApprovalError::ArmingDelayNotElapsed {
+                        remaining_ms,
+                        min_arm_ms,
+                    } => RpcErrorData::new(e.code(), e.to_string()).with_data(json!({
+                        "remainingArmMs": remaining_ms,
+                        "minArmMs": min_arm_ms,
+                    })),
+                    _ => RpcErrorData::new(e.code(), e.to_string()),
+                })?;
+            serde_json::to_value(view)
+                .map_err(|e| RpcErrorData::new("internal_error", e.to_string()))
+        });
+    }
+}
+
+// ------------------------------------------------------------------ Tauri RPC commands (no UI chrome)
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn mcp_gateway_loopback_status(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<LoopbackGatewayStatus, String> {
+    Ok(state.mcp_gateway.status())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn mcp_gateway_issue_session_token(
+    state: tauri::State<'_, crate::AppState>,
+    session_id: String,
+    ttl_ms: Option<u64>,
+) -> Result<IssuedSessionToken, String> {
+    let gw = Arc::clone(&state.mcp_gateway);
+    let _ = gw.start().await.map_err(|e| format!("{e:#}"))?;
+    gw.issue_session_token(&session_id, ttl_ms)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn mcp_gateway_revoke_session_token(
+    state: tauri::State<'_, crate::AppState>,
+    session_id: String,
+) -> Result<Value, String> {
+    let (revoked_tokens, released_leases) = state.mcp_gateway.revoke_session(&session_id);
+    Ok(json!({
+        "sessionId": session_id,
+        "revokedTokens": revoked_tokens,
+        "releasedLeases": released_leases,
+    }))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn mcp_gateway_propose_addition(
+    state: tauri::State<'_, crate::AppState>,
+    proposal: PendingAdditionProposal,
+) -> Result<PendingAdditionView, String> {
+    state
+        .mcp_gateway
+        .propose_addition(proposal)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn mcp_gateway_list_pending_additions(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<PendingAdditionView>, String> {
+    Ok(state.mcp_gateway.list_pending_additions())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn mcp_gateway_decide_addition(
+    state: tauri::State<'_, crate::AppState>,
+    approval_id: String,
+    decision: AdditionDecision,
+) -> Result<PendingAdditionView, String> {
+    state
+        .mcp_gateway
+        .decide_addition(&approval_id, decision)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests;

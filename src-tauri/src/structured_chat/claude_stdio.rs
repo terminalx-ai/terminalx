@@ -50,12 +50,26 @@ pub fn is_builtin_swarm_mcp_tool(tool_name: &str) -> bool {
 /// Build the non-interactive `claude` command line for structured `stream-json`
 /// stdio operation.
 pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
+    build_claude_command_inner(config, false)
+}
+
+/// Build the non-interactive `claude -p` command line used for standby
+/// pre-warming before the first prompt of a new chat arrives.
+pub fn build_claude_prewarm_command(config: &StructuredSessionConfig) -> Command {
+    build_claude_command_inner(config, true)
+}
+
+fn build_claude_command_inner(config: &StructuredSessionConfig, print_flag: bool) -> Command {
     let binary = resolve_command_binary(config.binary.as_ref(), config.provider.default_binary());
     let mut cmd = Command::new(&binary);
     cmd.current_dir(&config.cwd);
 
     for arg in &config.extra_args {
         cmd.arg(arg);
+    }
+
+    if print_flag {
+        cmd.arg("-p");
     }
 
     cmd.args([
@@ -83,12 +97,14 @@ pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
     if let Some(effort) = config.effort.as_deref().filter(|e| !e.trim().is_empty()) {
         cmd.args(["--effort", effort]);
     }
-    if let Some(session_id) = config
-        .provider_session_id
-        .as_deref()
-        .filter(|id| !id.trim().is_empty())
-    {
-        cmd.args(["--resume", session_id]);
+    if !print_flag {
+        if let Some(session_id) = config
+            .provider_session_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        {
+            cmd.args(["--resume", session_id]);
+        }
     }
 
     // Prevent interactive auto-updater prompts and non-essential telemetry.
@@ -106,7 +122,7 @@ pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
     cmd
 }
 
-fn map_claude_permission_mode(mode: &str) -> &str {
+pub(crate) fn map_claude_permission_mode(mode: &str) -> &str {
     let trimmed = mode.trim();
     if is_bypass_permission_mode(trimmed) {
         return "bypassPermissions";
@@ -1067,6 +1083,110 @@ impl ClaudeStdioDriver {
             alive,
             interrupt_seq: AtomicU64::new(1),
         })
+    }
+
+    /// Claim and attach an already-initialized standby Claude process without
+    /// spawning a new child process.
+    pub fn attach_standby<F, E>(
+        standby: crate::structured_chat::claude_prewarm::ClaudeStandbyProcess,
+        config: &StructuredSessionConfig,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        let session_key = format!("{}:{}", config.session_id, config.tab_id);
+        let parser = Arc::new(Mutex::new(ClaudeStreamParser::with_permission_mode(
+            session_key,
+            config.permission_mode.clone(),
+        )));
+        let on_event = Arc::new(on_event);
+        let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
+            Arc::new(Mutex::new(None));
+
+        let parser_for_reader = Arc::clone(&parser);
+        let parser_for_exit = Arc::clone(&parser);
+        let on_event_for_reader = Arc::clone(&on_event);
+        let stdin_slot_reader = Arc::clone(&stdin_slot);
+
+        let handle_line = move |line: String| {
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let parsed = {
+                let mut p = parser_for_reader.lock().unwrap_or_else(|e| e.into_inner());
+                p.parse_line(&line, now_ms)
+            };
+            if !parsed.immediate_responses.is_empty() {
+                if let Some(stdin) = stdin_slot_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    for frame in parsed.immediate_responses {
+                        let _ = stdin.write_json(&frame);
+                    }
+                }
+            }
+            if parsed.should_abort_turn {
+                if let Some(stdin) = stdin_slot_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    let _ = stdin.write_json(&build_interrupt_control_request("auth-breaker"));
+                }
+            }
+            for ev in parsed.events {
+                on_event_for_reader(ev);
+            }
+        };
+
+        let claimed = standby.attach(handle_line, move |code, stderr| {
+            parser_for_exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .process_exited();
+            on_exit(code, stderr);
+        })?;
+
+        *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(claimed.child.stdin.clone());
+
+        // Replay any buffered pre-claim init lines through the live parser so
+        // `provider_session_id` and init metadata are immediately available.
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        for line in claimed.buffered_lines {
+            let parsed = {
+                let mut p = parser.lock().unwrap_or_else(|e| e.into_inner());
+                p.parse_line(&line, now_ms)
+            };
+            for frame in parsed.immediate_responses {
+                let _ = claimed.child.stdin.write_json(&frame);
+            }
+            for ev in parsed.events {
+                on_event(ev);
+            }
+        }
+        if let Some(sid) = claimed.init_session_id {
+            let mut p = parser.lock().unwrap_or_else(|e| e.into_inner());
+            if p.provider_session_id().is_none() {
+                let _ = p.parse_value(
+                    &json!({ "type": "system", "subtype": "init", "session_id": sid }),
+                    now_ms,
+                );
+            }
+        }
+
+        Ok(Self {
+            child: claimed.child,
+            parser,
+            alive: claimed.alive,
+            interrupt_seq: AtomicU64::new(1),
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.pid
     }
 
     pub fn capabilities_static() -> ProviderCapabilities {

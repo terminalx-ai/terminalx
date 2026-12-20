@@ -11,6 +11,7 @@
 
 pub mod acp;
 pub mod acp_stdio;
+pub mod claude_prewarm;
 pub mod claude_stdio;
 pub mod codex_pool;
 pub mod pi_rpc;
@@ -33,6 +34,11 @@ use crate::enterprise_secrets::{
 use crate::store::settings::ExperimentalSettings;
 use crate::structured_chat::acp::build_acp_command;
 use crate::structured_chat::acp_stdio::AcpStdioDriver;
+use crate::structured_chat::claude_prewarm::{
+    ClaudePrewarmKey, ClaudePrewarmPool, ClaudePrewarmStats, ClaudeStandbyProcess, PrewarmOutcome,
+    DEFAULT_CLAUDE_PREWARM_IDLE_TTL, DEFAULT_CLAUDE_PREWARM_INIT_TIMEOUT,
+    DEFAULT_CLAUDE_PREWARM_MAX_SLOTS,
+};
 use crate::structured_chat::claude_stdio::{build_claude_command, ClaudeStdioDriver};
 use crate::structured_chat::codex_pool::{
     build_codex_app_server_command, CodexPoolStats, CodexServerPool, PooledCodexDriver,
@@ -114,6 +120,7 @@ type StartGate = Arc<(Mutex<bool>, Condvar)>;
 /// Unified pure-Rust structured chat engine orchestrator.
 pub struct StructuredChatEngine {
     codex_pool: Arc<CodexServerPool<SharedCodexServer>>,
+    claude_prewarm: Arc<ClaudePrewarmPool<ClaudeStandbyProcess>>,
     requests: Arc<RuntimeRequestStore>,
     command_outputs: Arc<CommandOutputHub>,
     secret_handles: Arc<ApprovedSecretHandleStore>,
@@ -142,6 +149,10 @@ impl StructuredChatEngine {
                 DEFAULT_CODEX_POOL_MAX_SERVERS,
                 DEFAULT_CODEX_POOL_IDLE_TTL,
             )),
+            claude_prewarm: Arc::new(ClaudePrewarmPool::new(
+                DEFAULT_CLAUDE_PREWARM_MAX_SLOTS,
+                DEFAULT_CLAUDE_PREWARM_IDLE_TTL,
+            )),
             requests: Arc::new(RuntimeRequestStore::new()),
             command_outputs: Arc::new(CommandOutputHub::default()),
             secret_handles,
@@ -158,6 +169,48 @@ impl StructuredChatEngine {
 
     pub fn codex_pool(&self) -> &Arc<CodexServerPool<SharedCodexServer>> {
         &self.codex_pool
+    }
+
+    pub fn claude_prewarm(&self) -> &Arc<ClaudePrewarmPool<ClaudeStandbyProcess>> {
+        &self.claude_prewarm
+    }
+
+    /// Pre-warm a standby Claude Code `stream-json` process for a new-chat
+    /// draft matching `config`, completing the `initialize` handshake before
+    /// the user hits Enter.
+    pub fn prewarm_claude_standby(
+        &self,
+        config: &StructuredSessionConfig,
+    ) -> anyhow::Result<PrewarmOutcome> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Ok(PrewarmOutcome::SkippedShutdown);
+        }
+        if config.provider != ProviderKind::Claude || config.provider_session_id.is_some() {
+            anyhow::bail!("standby pre-warm is only supported for new Claude sessions");
+        }
+        let key = ClaudePrewarmKey::from_config(config);
+        let outcome = self.claude_prewarm.prewarm_with(key, || {
+            ClaudeStandbyProcess::spawn(config, DEFAULT_CLAUDE_PREWARM_INIT_TIMEOUT)
+        })?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            self.claude_prewarm
+                .shutdown_sync(Duration::from_millis(200));
+            return Ok(PrewarmOutcome::SkippedShutdown);
+        }
+        Ok(outcome)
+    }
+
+    /// Cancel a specific standby Claude process (when `key` is `Some`) or all
+    /// parked standby processes (when `key` is `None`).
+    pub fn cancel_claude_prewarm(&self, key: Option<&ClaudePrewarmKey>) -> usize {
+        match key {
+            Some(k) => usize::from(self.claude_prewarm.cancel(k)),
+            None => self.claude_prewarm.cancel_all(),
+        }
+    }
+
+    pub fn claude_prewarm_stats(&self) -> ClaudePrewarmStats {
+        self.claude_prewarm.stats()
     }
 
     pub fn requests(&self) -> &Arc<RuntimeRequestStore> {
@@ -823,6 +876,54 @@ impl StructuredChatEngine {
 
         match &config.provider {
             ProviderKind::Claude => {
+                if !has_handles_for_tab && config.provider_session_id.is_none() {
+                    let prewarm_key = ClaudePrewarmKey::from_config(config);
+                    if let Some(standby) = self.claude_prewarm.claim(&prewarm_key) {
+                        let shared_dispatch = Arc::new(dispatch_event);
+                        let shared_exit = Arc::new(Mutex::new(Some(on_exit)));
+                        let d_try = Arc::clone(&shared_dispatch);
+                        let e_try = Arc::clone(&shared_exit);
+                        match ClaudeStdioDriver::attach_standby(
+                            standby,
+                            config,
+                            move |ev| d_try(ev),
+                            move |code, stderr| {
+                                if let Some(cb) = e_try
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .take()
+                                {
+                                    cb(code, stderr);
+                                }
+                            },
+                        ) {
+                            Ok(driver) => return Ok(Arc::new(driver)),
+                            Err(err) => {
+                                log::debug!(
+                                    "claude standby claim failed; falling back to fresh spawn: {err:#}"
+                                );
+                                let cmd = prepared_cmd.expect("prepared Claude command");
+                                let d_fb = Arc::clone(&shared_dispatch);
+                                let e_fb = Arc::clone(&shared_exit);
+                                let driver = ClaudeStdioDriver::spawn_with_command(
+                                    config,
+                                    cmd,
+                                    move |ev| d_fb(ev),
+                                    move |code, stderr| {
+                                        if let Some(cb) = e_fb
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .take()
+                                        {
+                                            cb(code, stderr);
+                                        }
+                                    },
+                                )?;
+                                return Ok(Arc::new(driver));
+                            }
+                        }
+                    }
+                }
                 let cmd = prepared_cmd.expect("prepared Claude command");
                 let driver = ClaudeStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
                 Ok(Arc::new(driver))
@@ -1275,6 +1376,7 @@ impl StructuredChatEngine {
         for srv in self.codex_pool.drain_all() {
             srv.retire_sync(grace);
         }
+        self.claude_prewarm.shutdown_sync(grace);
         self.secret_handles.revoke_all();
     }
 }

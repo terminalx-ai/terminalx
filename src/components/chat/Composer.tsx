@@ -124,6 +124,7 @@ import type {
   UnifiedModelChoice,
 } from "@/lib/modelLoadouts";
 import { cancelSideQuestionThread, formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
+import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
 
 const NO_COMMANDS: ComposerCommandList = { commands: [], note: null };
@@ -1757,6 +1758,14 @@ export function Composer({
   const steerDisabledReason = compacting ? "Steering is unavailable while compacting context" : undefined;
   // Once there is a conversation, a new model rebuilds the prompt cache: asked first. Before the first turn it applies at once.
   const midChat = hasConversation || history.length > 0 || busy;
+  useClaudeStandbyPrewarm({
+    enabled: !midChat && !remote && !disabled && !setupRunning && tab.harness.trim().toLowerCase() === "claude" && !!cwd,
+    draft,
+    cwd,
+    model: tab.model ?? null,
+    permissionMode: tab.permissionMode ?? null,
+    effort: tab.effort ?? null,
+  });
   const labelOf = (id: string) => models.find((m) => m.id === id)?.label ?? prettyModelId(id);
   const pickModel = (id: string) => {
     if (id === model?.id) return;

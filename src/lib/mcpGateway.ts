@@ -144,4 +144,83 @@ export const mcpGateway = {
       mode: params?.mode ?? null,
       profile: params?.profile?.trim() || null,
     }),
+  loopbackStatus: () => invoke<LoopbackMcpGatewayStatus>("mcp_gateway_loopback_status"),
+  issueSessionToken: (sessionId: string, ttlMs?: number) =>
+    invoke<IssuedGatewaySessionToken>("mcp_gateway_issue_session_token", {
+      sessionId,
+      ttlMs: ttlMs ?? null,
+    }),
+  revokeSessionToken: (sessionId: string) =>
+    invoke<{ sessionId: string; revokedTokens: number; releasedLeases: number }>(
+      "mcp_gateway_revoke_session_token",
+      { sessionId },
+    ),
+  proposeAddition: (proposal: PendingMcpAdditionProposal) =>
+    invoke<PendingMcpAdditionView>("mcp_gateway_propose_addition", { proposal }),
+  listPendingAdditions: () =>
+    invoke<PendingMcpAdditionView[]>("mcp_gateway_list_pending_additions"),
+  decideAddition: (approvalId: string, decision: "approve" | "reject") =>
+    invoke<PendingMcpAdditionView>("mcp_gateway_decide_addition", { approvalId, decision }),
 };
+
+export interface PooledUpstreamSummary {
+  serverId: string;
+  name: string;
+  transportKind: "http" | "sse" | "stdio" | string;
+  refcount: number;
+  stdioRunning: boolean;
+  stdioPid?: number | null;
+  totalRequests: number;
+}
+
+export interface UpstreamPoolStats {
+  registeredServers: number;
+  liveStdioProcesses: number;
+  totalSessionLeases: number;
+  totalRequests: number;
+  stdioSpawns: number;
+  oauthRefreshRetries: number;
+  idleReaps: number;
+}
+
+export interface LoopbackMcpGatewayStatus {
+  running: boolean;
+  endpointUrl?: string | null;
+  boundPort?: number | null;
+  activeTokens: number;
+  pendingAdditions: number;
+  minArmMs: number;
+  poolStats: UpstreamPoolStats;
+  upstreams: PooledUpstreamSummary[];
+}
+
+export interface IssuedGatewaySessionToken {
+  tokenId: string;
+  sessionId: string;
+  bearerToken: string;
+  issuedAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface PendingMcpAdditionProposal {
+  name: string;
+  transportKind: "http" | "sse" | "stdio";
+  target: string;
+  requestedBySession?: string | null;
+  source?: string | null;
+}
+
+export interface PendingMcpAdditionView {
+  approvalId: string;
+  name: string;
+  transportKind: string;
+  target: string;
+  requestedBySession?: string | null;
+  source?: string | null;
+  status: "pending" | "approved" | "rejected" | "expired";
+  createdAtMs: number;
+  armedAtMs: number;
+  expiresAtMs: number;
+  remainingArmMs: number;
+  minArmMs: number;
+}

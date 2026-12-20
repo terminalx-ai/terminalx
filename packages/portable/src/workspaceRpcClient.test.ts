@@ -1,9 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_TRANSCRIPT_TAIL_LIMIT,
+  DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES,
+  TailFirstTranscriptSync,
   WORKSPACE_RPC_PROTOCOL,
   WorkspaceRpcClient,
   WorkspaceRpcClientError,
+  canonicalJsonString,
+  computeTranscriptChainHash,
+  sha256Hex,
+  transcriptChainGenesisHash,
+  verifyTailPageLink,
   workspaceRpcTargetKey,
+  type StructuredChatGetTranscriptParams,
+  type StructuredChatTranscript,
+  type StructuredChatTranscriptItem,
   type WorkspaceRpcConnectionState,
   type WorkspaceRpcCursorGapFrame,
   type WorkspaceRpcEventFrame,
@@ -668,5 +679,159 @@ describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
       stream.unsubscribe();
       await client.close();
     }
+  });
+
+  it("supports hash-chained tail-first transcript hydration, backward pagination, byte budget, and divergence detection", async () => {
+    // Verify pure-TS SHA-256 against well-known RFC/NIST vector ("abc").
+    expect(sha256Hex("abc")).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+    expect(canonicalJsonString({ b: 2, a: { d: 4, c: 3 } })).toBe('{"a":{"c":3,"d":4},"b":2}');
+
+    // Build a 25-turn transcript history on the mock server.
+    const serverHistory: StructuredChatTranscriptItem[] = Array.from({ length: 25 }, (_, i) => ({
+      id: `m-${i + 1}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: `Turn content #${i + 1}`,
+      seq: i + 1,
+    }));
+
+    function serveTailPage(params: StructuredChatGetTranscriptParams): StructuredChatTranscript {
+      const limit = params.tailLimit ?? DEFAULT_TRANSCRIPT_TAIL_LIMIT;
+      const maxBytes = params.tailMaxBytes ?? DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES;
+      const eligible = serverHistory.filter((item) =>
+        params.beforeSeq === undefined ? true : item.seq < params.beforeSeq,
+      );
+      const selectedRev: StructuredChatTranscriptItem[] = [];
+      let totalBytes = 0;
+      let truncatedByBytes = false;
+      for (let i = eligible.length - 1; i >= 0; i -= 1) {
+        if (selectedRev.length >= limit) break;
+        const item = eligible[i];
+        const size = new TextEncoder().encode(JSON.stringify(item)).length;
+        if (selectedRev.length > 0 && totalBytes + size > maxBytes) {
+          truncatedByBytes = true;
+          break;
+        }
+        totalBytes += size;
+        selectedRev.push(item);
+      }
+      const prefixCount = eligible.length - selectedRev.length;
+      const prefixHash = computeTranscriptChainHash(
+        eligible.slice(0, prefixCount),
+        transcriptChainGenesisHash(),
+      );
+      const items = selectedRev.reverse();
+      const tailHash = computeTranscriptChainHash(items, prefixHash);
+      const hasMore = prefixCount > 0;
+      const prefixHashMismatch =
+        params.expectedTailHash !== undefined && params.expectedTailHash !== tailHash;
+
+      return {
+        sessionId: params.sessionId,
+        tabId: params.tabId,
+        mode: "tail",
+        items,
+        lastSeq: serverHistory[serverHistory.length - 1]?.seq ?? 0,
+        hasMore,
+        beforeSeq: hasMore ? items[0]?.seq ?? null : null,
+        prefixHash,
+        tailHash,
+        totalBytes,
+        truncatedByBytes,
+        prefixHashMismatch,
+      };
+    }
+
+    const mock = createMockTransport(
+      { kind: "local", workspaceId: "ws-tail" },
+      (method, params) => {
+        if (method === "structuredChat.getTranscript") {
+          return serveTailPage(params as StructuredChatGetTranscriptParams);
+        }
+        return {};
+      },
+    );
+    const client = new WorkspaceRpcClient(mock.transport);
+    const onDivergence = vi.fn();
+    const sync = new TailFirstTranscriptSync(client, {
+      sessionId: "sess-huge",
+      tabId: "tab-1",
+      onDivergence,
+    });
+
+    // 1. Initial hydrateTail requests mode: "tail", tailLimit: 12, tailMaxBytes: 24_576.
+    const s1 = await sync.hydrateTail();
+    expect(mock.requests[0]).toMatchObject({
+      method: "structuredChat.getTranscript",
+      params: {
+        sessionId: "sess-huge",
+        tabId: "tab-1",
+        mode: "tail",
+        tailLimit: 12,
+        tailMaxBytes: 24_576,
+      },
+    });
+    expect(s1.items.map((i) => i.seq)).toEqual([14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]);
+    expect(s1.beforeSeq).toBe(14);
+    expect(s1.hasMore).toBe(true);
+    expect(s1.divergenceDetected).toBe(false);
+
+    // 2. First backward page chains cleanly (seq 2..13) with matching prefixHash.
+    const r2 = await sync.loadOlder();
+    expect(r2.diverged).toBe(false);
+    expect(r2.loaded).toBe(12);
+    expect(r2.state.items[0].seq).toBe(2);
+    expect(r2.state.items.length).toBe(24);
+    expect(r2.state.beforeSeq).toBe(2);
+    expect(r2.state.hasMore).toBe(true);
+
+    // 3. Final backward page loads seq 1 and reaches genesis (hasMore = false).
+    const r3 = await sync.loadOlder();
+    expect(r3.diverged).toBe(false);
+    expect(r3.loaded).toBe(1);
+    expect(r3.state.items.length).toBe(25);
+    expect(r3.state.items[0].seq).toBe(1);
+    expect(r3.state.prefixHash).toBe(transcriptChainGenesisHash());
+    expect(r3.state.hasMore).toBe(false);
+    expect(r3.state.beforeSeq).toBeNull();
+    expect(onDivergence).not.toHaveBeenCalled();
+
+    // 4. Detect history divergence when an earlier turn is rewritten before loadOlder!
+    const syncDiverged = new TailFirstTranscriptSync(client, {
+      sessionId: "sess-huge",
+      onDivergence,
+    });
+    const d1 = await syncDiverged.hydrateTail();
+    expect(d1.beforeSeq).toBe(14);
+
+    // Mutate older history on the server (seq 5 rewritten).
+    serverHistory[4] = { ...serverHistory[4], content: "REWRITTEN HISTORY" };
+
+    const d2 = await syncDiverged.loadOlder();
+    expect(d2.diverged).toBe(true);
+    expect(d2.loaded).toBe(0);
+    expect(d2.state.divergenceDetected).toBe(true);
+    expect(onDivergence).toHaveBeenCalledTimes(1);
+
+    // Direct verifyTailPageLink check catches client-side mismatch even if server flag is false.
+    const badCheck = verifyTailPageLink(
+      {
+        items: serverHistory.slice(0, 5),
+        prefixHash: transcriptChainGenesisHash(),
+        tailHash: computeTranscriptChainHash(serverHistory.slice(0, 5)),
+        prefixHashMismatch: false,
+      },
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    );
+    expect(badCheck.valid).toBe(false);
+    expect(badCheck.reason).toBe("prefix_hash_mismatch");
+
+    // 5. Resync cleanly recovers from divergence.
+    const recovered = await syncDiverged.resync();
+    expect(recovered.divergenceDetected).toBe(false);
+    expect(recovered.items.length).toBe(12);
+
+    await client.close();
   });
 });

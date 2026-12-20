@@ -388,6 +388,8 @@ pub struct AppState {
     pub simulator: Arc<simulator::SimulatorRuntime>,
     /// Unified pure-Rust structured chat engine (PRO-606).
     pub structured_chat: Arc<structured_chat::StructuredChatEngine>,
+    /// Centralized shared loopback MCP gateway (Phase 2).
+    pub mcp_gateway: Arc<mcp_gateway::LoopbackMcpGateway>,
     manager: std::sync::Mutex<Option<session::SessionManager>>,
     runtime: std::sync::Mutex<Option<Arc<local_runtime::desktop::Desktop>>>,
     runtime_error: std::sync::Mutex<String>,
@@ -553,6 +555,7 @@ pub fn run() {
         structured_chat: Arc::new(structured_chat::StructuredChatEngine::with_secret_handles(
             secret_handle_store.clone(),
         )),
+        mcp_gateway: Arc::new(mcp_gateway::LoopbackMcpGateway::new()),
         manager: std::sync::Mutex::new(None),
         runtime: std::sync::Mutex::new(None),
         runtime_error: std::sync::Mutex::new("The background runtime is not attached.".into()),
@@ -1795,6 +1798,8 @@ pub fn run() {
             commands::structured_chat_replay,
             commands::structured_chat_command_output,
             commands::structured_chat_discover_models,
+            commands::prewarm_claude_standby,
+            commands::cancel_claude_prewarm,
             commands::antigravity_sign_in_start,
             commands::antigravity_sign_in_complete,
             commands::antigravity_sign_in_cancel,
@@ -1863,6 +1868,12 @@ pub fn run() {
             mcp_gateway::mcp_gateway_set_token,
             mcp_gateway::mcp_gateway_clear_token,
             mcp_gateway::mcp_gateway_test_connection,
+            mcp_gateway::mcp_gateway_loopback_status,
+            mcp_gateway::mcp_gateway_issue_session_token,
+            mcp_gateway::mcp_gateway_revoke_session_token,
+            mcp_gateway::mcp_gateway_propose_addition,
+            mcp_gateway::mcp_gateway_list_pending_additions,
+            mcp_gateway::mcp_gateway_decide_addition,
             skills_sync::skills_lock_status,
             skills_sync::skills_lock_sync,
             design_context::project_context_files,
@@ -1975,6 +1986,7 @@ pub fn run() {
                 state.browser.shutdown();
                 state.simulator.shutdown_all_streams();
                 state.structured_chat.shutdown_all();
+                state.mcp_gateway.shutdown();
             }
         });
 }
@@ -2093,6 +2105,10 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_set_token"
             | "mcp_gateway_clear_token"
             | "mcp_gateway_test_connection"
+            | "mcp_gateway_issue_session_token"
+            | "mcp_gateway_revoke_session_token"
+            | "mcp_gateway_propose_addition"
+            | "mcp_gateway_decide_addition"
             | "skills_lock_sync"
     )
 }
@@ -2172,6 +2188,10 @@ mod navigation_guard_tests {
             "mcp_gateway_set_token",
             "mcp_gateway_clear_token",
             "mcp_gateway_test_connection",
+            "mcp_gateway_issue_session_token",
+            "mcp_gateway_revoke_session_token",
+            "mcp_gateway_propose_addition",
+            "mcp_gateway_decide_addition",
             "skills_lock_sync",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
