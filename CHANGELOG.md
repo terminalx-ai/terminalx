@@ -1,5 +1,11 @@
 # TerminalX changelog
 
+## 0.2.74
+
+- Automations & issue lifecycle triggers: added GitHub Issue (`githubIssue`) and Jira Issue (`jiraIssue`) polling sources with minimal-field/incremental JQL polling and batched deletion checks (Jira `bulkfetch` and GitHub GraphQL), expanded issue lifecycle events (`created`, `updated`, `deleted`) across GitHub, Linear, and Jira plus `updated` and `closed` PR events, hydrated issue bodies for bot duties, and added desktop trigger fields, badges, and validation (#2004).
+- Mobile automations: added automation search, status, and trigger filters, Cloud/Sessions automations shortcuts, Jira/GitHub issue trigger editing, and cloud schedule prompt read-for-edit support (#2004).
+- Build & lint hygiene: replaced the arbitrary `text-[11px]` class in `CloudAntigravitySignInDialog` with `text-2xs` to satisfy `lint:type-scale`, and gated macOS-only dictation and Hex probe helpers in `src-tauri/src/dictation.rs` and `src-tauri/src/transcription/hex.rs` so Linux `cargo clippy --all-targets -- -D warnings` builds cleanly.
+
 ## 0.2.73
 
 - Agents, harnesses & MCP: added automatic cross-agent quota failover and project shared memory (#1993); made the OpenCode harness first-class with custom providers, readiness probe, live model/effort selection, and ACP CLI checks (#1984); added opt-in Executor (`executor.sh`) MCP Gateway with Keychain tokens and schema parity (#1985); and added `skills-lock.json` detection with opt-in `npx skills` sync and `DESIGN.md` recognition (#1983).
