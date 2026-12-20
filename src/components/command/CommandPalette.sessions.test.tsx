@@ -302,12 +302,30 @@ describe("PRO-197: command palette tabs, richer session rows, tab results, chips
 
   it("pre-populates recent sessions, projects, and top actions on empty query without collapsing results height", () => {
     openPalette();
+    const dialog = screen.getByTestId("command-palette-dialog");
     const listbox = screen.getByRole("listbox", { name: "Results" });
-    expect(listbox.className).toContain("flex-auto");
-    expect(listbox.className).not.toContain("flex-1");
+    expect(listbox.classList.contains("flex-auto")).toBe(true);
+    expect(listbox.classList.contains("flex-1")).toBe(false);
+    // In WebKit/WKWebView, any flex-1 (flex-basis: 0%) ancestor inside an h-fit flex column collapses to 0px
+    // and lets the results list bleed into the footer.
+    const wrapper = listbox.parentElement;
+    expect(wrapper).toBeTruthy();
+    expect(wrapper!.classList.contains("flex-auto")).toBe(true);
+    expect(wrapper!.classList.contains("overflow-hidden")).toBe(true);
+    for (let el = wrapper; el && el !== dialog; el = el.parentElement) {
+      expect(el.classList.contains("flex-1")).toBe(false);
+    }
     expect(screen.getByRole("group", { name: "Recent sessions" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "Recent projects" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "App" })).toBeTruthy();
     expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+
+    // Same layout invariant holds on the Sessions tab when SessionFilterChips is rendered.
+    fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
+    expect(screen.getByRole("toolbar", { name: "Session filters" })).toBeTruthy();
+    const sessionsListbox = screen.getByRole("listbox", { name: "Results" });
+    for (let el: HTMLElement | null = sessionsListbox; el && el !== dialog; el = el.parentElement) {
+      expect(el.classList.contains("flex-1")).toBe(false);
+    }
   });
 });
