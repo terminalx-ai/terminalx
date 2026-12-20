@@ -970,9 +970,13 @@ const INSPECT_MAX_OWNERS: usize = 8;
 /// Bounded, CSP/error-resilient JS IIFE evaluated via CDP `Runtime.evaluate`
 /// to resolve React 18/19 fiber component metadata, `_debugSource`/`_debugStack`,
 /// owner stack, ARIA role/name, CSS selector, and bounding rect at `(__X__, __Y__)`.
+///
+/// SECURITY: Local filesystem paths (such as the user's workspace prefix) are
+/// NEVER embedded into this script; workspace prefix stripping is performed in
+/// Rust after CDP returns.
 const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
   try {
-    const cfg = { x: __X__, y: __Y__, maxDepth: 48, maxOwnerFrames: 8, stripPathPrefix: __STRIP_PREFIX__ };
+    const cfg = { x: __X__, y: __Y__, maxDepth: 48, maxOwnerFrames: 8 };
     const INTERNAL = new Set([
       "Anonymous", "anonymous", "default", "_default", "Fragment", "Profiler", "StrictMode", "Suspense",
       "SuspenseList", "ContextProvider", "ContextConsumer", "Provider", "Consumer",
@@ -985,6 +989,11 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
       header: "banner", img: "img", li: "listitem", main: "main", nav: "navigation",
       ol: "list", option: "option", progress: "progressbar", section: "region",
       select: "combobox", summary: "button", table: "table", textarea: "textbox", ul: "list"
+    };
+
+    const safeGet = (obj, key) => {
+      if (!obj || (typeof obj !== "object" && typeof obj !== "function")) return undefined;
+      try { return obj[key]; } catch { return undefined; }
     };
 
     const collapse = (text, maxLen = 80) => {
@@ -1010,9 +1019,7 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
         norm = norm.replace(/^https?:\/\/[^/]+\//i, "");
       }
       try { if (norm.includes("%")) norm = decodeURIComponent(norm); } catch {}
-      if (!cfg.stripPathPrefix) return norm;
-      const prefix = String(cfg.stripPathPrefix).replace(/\\/g, "/").replace(/\/+$/, "");
-      return prefix && norm.startsWith(prefix + "/") ? norm.slice(prefix.length + 1) : norm;
+      return norm;
     };
 
     const isInternalFrame = (line, rawFile) => {
@@ -1038,12 +1045,8 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
     };
 
     const parseStack = (stackInput) => {
-      const text =
-        typeof stackInput === "string"
-          ? stackInput
-          : stackInput && typeof stackInput === "object" && typeof stackInput.stack === "string"
-            ? stackInput.stack
-            : null;
+      const rawStack = typeof stackInput === "string" ? stackInput : safeGet(stackInput, "stack");
+      const text = typeof rawStack === "string" ? rawStack : null;
       if (!text) return null;
       const lines = text.split(/\r?\n/);
       for (let i = 0; i < lines.length && i < 24; i += 1) {
@@ -1071,37 +1074,52 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
 
     const readSource = (fiber) => {
       if (!fiber || typeof fiber !== "object") return null;
-      const raw = fiber._debugSource;
-      if (
-        raw &&
-        typeof raw === "object" &&
-        typeof raw.fileName === "string" &&
-        raw.fileName.trim() &&
-        typeof raw.lineNumber === "number" &&
-        Number.isFinite(raw.lineNumber) &&
-        raw.lineNumber >= 1
-      ) {
-        const out = { fileName: normalizePath(raw.fileName), lineNumber: Math.trunc(raw.lineNumber) };
-        if (typeof raw.columnNumber === "number" && Number.isFinite(raw.columnNumber) && raw.columnNumber >= 0) {
-          out.columnNumber = Math.trunc(raw.columnNumber);
+      const raw = safeGet(fiber, "_debugSource");
+      if (raw && typeof raw === "object") {
+        const rawFile = safeGet(raw, "fileName");
+        const rawLine = safeGet(raw, "lineNumber");
+        if (
+          typeof rawFile === "string" &&
+          rawFile.trim() &&
+          typeof rawLine === "number" &&
+          Number.isFinite(rawLine) &&
+          rawLine >= 1
+        ) {
+          const out = { fileName: normalizePath(rawFile), lineNumber: Math.trunc(rawLine) };
+          const rawCol = safeGet(raw, "columnNumber");
+          if (typeof rawCol === "number" && Number.isFinite(rawCol) && rawCol >= 0) {
+            out.columnNumber = Math.trunc(rawCol);
+          }
+          return out;
         }
-        return out;
       }
-      return parseStack(fiber._debugStack) || parseStack(fiber.debugStack) || parseStack(fiber.debugLocation);
+      return (
+        parseStack(safeGet(fiber, "_debugStack")) ||
+        parseStack(safeGet(fiber, "debugStack")) ||
+        parseStack(safeGet(fiber, "debugLocation"))
+      );
+    };
+
+    const readStringProp = (obj, key) => {
+      const v = safeGet(obj, key);
+      return typeof v === "string" && v.trim() ? v.trim() : null;
     };
 
     const readName = (t) => {
       if (!t || typeof t === "string") return null;
       if (typeof t === "function" || typeof t === "object") {
+        const render = safeGet(t, "render");
+        const innerType = safeGet(t, "type");
+        const innerRender = safeGet(innerType, "render");
         const direct =
-          (typeof t.displayName === "string" && t.displayName.trim()) ||
-          (typeof t.name === "string" && t.name.trim()) ||
-          (t.render && typeof t.render.displayName === "string" && t.render.displayName.trim()) ||
-          (t.render && typeof t.render.name === "string" && t.render.name.trim()) ||
-          (t.type && typeof t.type.displayName === "string" && t.type.displayName.trim()) ||
-          (t.type && typeof t.type.name === "string" && t.type.name.trim()) ||
-          (t.type && t.type.render && typeof t.type.render.displayName === "string" && t.type.render.displayName.trim()) ||
-          (t.type && t.type.render && typeof t.type.render.name === "string" && t.type.render.name.trim()) ||
+          readStringProp(t, "displayName") ||
+          readStringProp(t, "name") ||
+          readStringProp(render, "displayName") ||
+          readStringProp(render, "name") ||
+          readStringProp(innerType, "displayName") ||
+          readStringProp(innerType, "name") ||
+          readStringProp(innerRender, "displayName") ||
+          readStringProp(innerRender, "name") ||
           null;
         return direct && !INTERNAL.has(direct) ? direct : null;
       }
@@ -1110,10 +1128,11 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
 
     const readFiberName = (fiber) => {
       if (!fiber || typeof fiber !== "object") return null;
-      const fromType = readName(fiber.type) || readName(fiber.elementType);
+      const fiberType = safeGet(fiber, "type");
+      const fromType = readName(fiberType) || readName(safeGet(fiber, "elementType"));
       if (fromType) return fromType;
-      if (fiber.type == null && typeof fiber.name === "string") {
-        const trimmed = fiber.name.trim();
+      if (fiberType == null) {
+        const trimmed = readStringProp(fiber, "name");
         if (trimmed && !INTERNAL.has(trimmed)) return trimmed;
       }
       return null;
@@ -1224,6 +1243,8 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
     let el = null;
     let offsetX = 0;
     let offsetY = 0;
+    let totalScaleX = 1;
+    let totalScaleY = 1;
     if (typeof document.elementFromPoint === "function") {
       let doc = document;
       let curX = cfg.x;
@@ -1246,12 +1267,45 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
             const childDoc = el.contentDocument;
             if (!childDoc || typeof childDoc.elementFromPoint !== "function") break;
             const fRect = el.getBoundingClientRect();
-            const nextX = curX - fRect.left;
-            const nextY = curY - fRect.top;
+            const view = doc.defaultView || (typeof window !== "undefined" ? window : null);
+            const cs = view && typeof view.getComputedStyle === "function" ? view.getComputedStyle(el) : null;
+            const px = (v) => { const n = parseFloat(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+            const bl = cs ? px(cs.borderLeftWidth) : 0;
+            const br = cs ? px(cs.borderRightWidth) : 0;
+            const bt = cs ? px(cs.borderTopWidth) : 0;
+            const bb = cs ? px(cs.borderBottomWidth) : 0;
+            const pl = cs ? px(cs.paddingLeft) : 0;
+            const pr = cs ? px(cs.paddingRight) : 0;
+            const pt = cs ? px(cs.paddingTop) : 0;
+            const pb = cs ? px(cs.paddingBottom) : 0;
+            const ow = Number(el.offsetWidth) || 0;
+            const oh = Number(el.offsetHeight) || 0;
+            const scaleX = ow > 0 && fRect.width > 0 ? fRect.width / ow : 1;
+            const scaleY = oh > 0 && fRect.height > 0 ? fRect.height / oh : 1;
+            const contentLeft = fRect.left + (bl + pl) * scaleX;
+            const contentTop = fRect.top + (bt + pt) * scaleY;
+            const layoutW = ow > 0 ? ow : fRect.width;
+            const layoutH = oh > 0 ? oh : fRect.height;
+            const contentW = Math.max(0, layoutW - bl - br - pl - pr);
+            const contentH = Math.max(0, layoutH - bt - bb - pt - pb);
+            const nextX = (curX - contentLeft) / scaleX;
+            const nextY = (curY - contentTop) / scaleY;
+            if (
+              !Number.isFinite(nextX) ||
+              !Number.isFinite(nextY) ||
+              nextX < 0 ||
+              nextY < 0 ||
+              (contentW > 0 && nextX > contentW) ||
+              (contentH > 0 && nextY > contentH)
+            ) {
+              break;
+            }
             const inside = childDoc.elementFromPoint(nextX, nextY);
             if (!inside || inside.nodeType !== 1) break;
-            offsetX += fRect.left;
-            offsetY += fRect.top;
+            offsetX += contentLeft * totalScaleX;
+            offsetY += contentTop * totalScaleY;
+            totalScaleX *= scaleX;
+            totalScaleY *= scaleY;
             curX = nextX;
             curY = nextY;
             doc = childDoc;
@@ -1269,7 +1323,7 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
     try {
       for (const key of Object.keys(el)) {
         if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
-          const val = el[key];
+          const val = safeGet(el, key);
           if (val && typeof val === "object") { startFiber = val; break; }
         }
       }
@@ -1278,47 +1332,53 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
     }
 
     let componentName = null;
-    let source = startFiber ? readSource(startFiber) : null;
+    let source = null;
     const ownerStack = [];
 
     if (startFiber) {
-      const seenOwners = new WeakSet();
-      let owner = startFiber._debugOwner || startFiber.owner;
-      let oSteps = 0;
-      while (owner && typeof owner === "object" && oSteps < cfg.maxDepth) {
-        if (seenOwners.has(owner)) break;
-        seenOwners.add(owner);
-        oSteps += 1;
-        const name = readFiberName(owner);
-        const src = readSource(owner);
-        if (name) {
-          if (!componentName) componentName = name;
-          if (ownerStack.length < cfg.maxOwnerFrames) ownerStack.push({ name, source: src });
-        }
-        if (!source && src) source = src;
-        owner = owner._debugOwner || owner.owner;
-      }
+      try {
+        source = readSource(startFiber);
 
-      const seenReturn = new WeakSet();
-      let cur = startFiber;
-      let steps = 0;
-      while (cur && typeof cur === "object" && steps < cfg.maxDepth) {
-        if (seenReturn.has(cur)) break;
-        seenReturn.add(cur);
-        steps += 1;
-        const name = readFiberName(cur);
-        const src = readSource(cur);
-        if (!source && src) source = src;
-        if (name) {
-          if (!componentName) componentName = name;
-          if (
-            ownerStack.length < cfg.maxOwnerFrames &&
-            !ownerStack.some((f) => f.name === name && (f.source ? f.source.lineNumber : null) === (src ? src.lineNumber : null))
-          ) {
-            ownerStack.push({ name, source: src });
+        const seenOwners = new WeakSet();
+        let owner = safeGet(startFiber, "_debugOwner") || safeGet(startFiber, "owner");
+        let oSteps = 0;
+        while (owner && typeof owner === "object" && oSteps < cfg.maxDepth) {
+          if (seenOwners.has(owner)) break;
+          seenOwners.add(owner);
+          oSteps += 1;
+          const name = readFiberName(owner);
+          const src = readSource(owner);
+          if (name) {
+            if (!componentName) componentName = name;
+            if (ownerStack.length < cfg.maxOwnerFrames) ownerStack.push({ name, source: src });
           }
+          if (!source && src) source = src;
+          owner = safeGet(owner, "_debugOwner") || safeGet(owner, "owner");
         }
-        cur = cur.return;
+
+        const seenReturn = new WeakSet();
+        let cur = startFiber;
+        let steps = 0;
+        while (cur && typeof cur === "object" && steps < cfg.maxDepth) {
+          if (seenReturn.has(cur)) break;
+          seenReturn.add(cur);
+          steps += 1;
+          const name = readFiberName(cur);
+          const src = readSource(cur);
+          if (!source && src) source = src;
+          if (name) {
+            if (!componentName) componentName = name;
+            if (
+              ownerStack.length < cfg.maxOwnerFrames &&
+              !ownerStack.some((f) => f.name === name && (f.source ? f.source.lineNumber : null) === (src ? src.lineNumber : null))
+            ) {
+              ownerStack.push({ name, source: src });
+            }
+          }
+          cur = safeGet(cur, "return");
+        }
+      } catch {
+        // Degrade cleanly to DOM metadata if an adversarial Proxy throws during fiber traversal.
       }
     }
 
@@ -1336,10 +1396,10 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
       ariaName: resolveAriaName(el),
       textPreview: collapse(el.textContent),
       rect: {
-        x: r.left + offsetX,
-        y: r.top + offsetY,
-        width: r.width,
-        height: r.height,
+        x: offsetX + r.left * totalScaleX,
+        y: offsetY + r.top * totalScaleY,
+        width: r.width * totalScaleX,
+        height: r.height * totalScaleY,
       },
     });
   } catch {
@@ -1347,15 +1407,10 @@ const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
   }
 })()"##;
 
-pub(crate) fn build_inspect_element_script(x: f64, y: f64, strip_path_prefix: Option<&str>) -> String {
-    let prefix_json = match strip_path_prefix.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(prefix) => serde_json::to_string(prefix).unwrap_or_else(|_| "null".into()),
-        None => "null".into(),
-    };
+pub(crate) fn build_inspect_element_script(x: f64, y: f64) -> String {
     INSPECT_ELEMENT_SCRIPT
         .replace("__X__", &format!("{x:.2}"))
         .replace("__Y__", &format!("{y:.2}"))
-        .replace("__STRIP_PREFIX__", &prefix_json)
 }
 
 fn clean_inline(text: &str, max: usize) -> Option<String> {
@@ -1371,9 +1426,39 @@ fn clean_inline(text: &str, max: usize) -> Option<String> {
     }
 }
 
-fn parse_fiber_source(val: Option<&Value>) -> Option<FiberSourceLocation> {
+fn strip_source_path_prefix(file_name: &str, strip_path_prefix: Option<&str>) -> String {
+    let normalized = file_name.replace('\\', "/");
+    let Some(raw_prefix) = strip_path_prefix else {
+        return normalized;
+    };
+    let clean_prefix = raw_prefix.replace('\\', "/");
+    let clean_prefix = clean_prefix.trim().trim_end_matches('/');
+    if clean_prefix.is_empty() {
+        return normalized;
+    }
+    let prefix_with_slash = format!("{clean_prefix}/");
+    if let Some(rest) = normalized.strip_prefix(&prefix_with_slash) {
+        return rest.to_string();
+    }
+    // Handle macOS `/private/...` canonical prefix equivalence.
+    if let Some(alt_prefix) = clean_prefix.strip_prefix("/private") {
+        let alt_with_slash = format!("{alt_prefix}/");
+        if let Some(rest) = normalized.strip_prefix(&alt_with_slash) {
+            return rest.to_string();
+        }
+    } else if clean_prefix.starts_with('/') {
+        let private_with_slash = format!("/private{clean_prefix}/");
+        if let Some(rest) = normalized.strip_prefix(&private_with_slash) {
+            return rest.to_string();
+        }
+    }
+    normalized
+}
+
+fn parse_fiber_source(val: Option<&Value>, strip_path_prefix: Option<&str>) -> Option<FiberSourceLocation> {
     let obj = val?.as_object()?;
-    let file_name = clean_inline(obj.get("fileName")?.as_str()?, INSPECT_FILE_MAX)?;
+    let stripped = strip_source_path_prefix(obj.get("fileName")?.as_str()?, strip_path_prefix);
+    let file_name = clean_inline(&stripped, INSPECT_FILE_MAX)?;
     let line_raw = obj.get("lineNumber")?.as_u64()?;
     if line_raw == 0 || line_raw > u32::MAX as u64 {
         return None;
@@ -1390,7 +1475,10 @@ fn parse_fiber_source(val: Option<&Value>) -> Option<FiberSourceLocation> {
     })
 }
 
-pub(crate) fn parse_inspected_page_element(returned: &Value) -> Option<InspectedPageElement> {
+pub(crate) fn parse_inspected_page_element(
+    returned: &Value,
+    strip_path_prefix: Option<&str>,
+) -> Option<InspectedPageElement> {
     let raw = extract_eval_string(returned);
     if raw.is_empty() {
         return None;
@@ -1421,7 +1509,7 @@ pub(crate) fn parse_inspected_page_element(returned: &Value) -> Option<Inspected
         .get("componentName")
         .and_then(Value::as_str)
         .and_then(|s| clean_inline(s, INSPECT_COMPONENT_MAX));
-    let source = parse_fiber_source(found.get("source"));
+    let source = parse_fiber_source(found.get("source"), strip_path_prefix);
     let mut owner_stack = Vec::new();
     if let Some(items) = found.get("ownerStack").and_then(Value::as_array) {
         for item in items {
@@ -1435,7 +1523,7 @@ pub(crate) fn parse_inspected_page_element(returned: &Value) -> Option<Inspected
             {
                 owner_stack.push(FiberOwnerFrame {
                     name,
-                    source: parse_fiber_source(item.get("source")),
+                    source: parse_fiber_source(item.get("source"), strip_path_prefix),
                 });
             }
         }
@@ -1482,10 +1570,10 @@ pub async fn browser_inspect_element(
         return Ok(None);
     }
     let rt = runtime(&state);
-    let expression = build_inspect_element_script(x, y, strip_path_prefix.as_deref());
+    let expression = build_inspect_element_script(x, y);
     if rt.screencasts.is_live(&page_id) {
         match rt.screencasts.eval_live(&page_id, &expression).await {
-            Ok(returned) => return Ok(parse_inspected_page_element(&returned)),
+            Ok(returned) => return Ok(parse_inspected_page_element(&returned, strip_path_prefix.as_deref())),
             Err(e) if e.code == "browser_preview_not_live" => {}
             Err(_) => return Ok(None),
         }
@@ -1501,7 +1589,7 @@ pub async fn browser_inspect_element(
         ) else {
             return Ok(None);
         };
-        Ok(parse_inspected_page_element(&returned))
+        Ok(parse_inspected_page_element(&returned, strip_path_prefix.as_deref()))
     })
     .await
     .map_err(err)?
@@ -1893,19 +1981,60 @@ mod tests {
     }
 
     #[test]
-    fn inspect_element_script_embeds_coords_and_prefix_safely_and_covers_react18_19_and_aria() {
-        let script = build_inspect_element_script(123.456, 78.9, Some("/Users/dev/my \"repo\""));
+    fn inspect_element_script_never_embeds_workspace_path_and_covers_react18_19_aria_and_iframe_content_box() {
+        let secret_workspace = "/Users/alice/private-workspace";
+        let script = build_inspect_element_script(123.456, 78.9);
         assert!(script.contains("x: 123.46, y: 78.90"));
-        assert!(script.contains(r#"stripPathPrefix: "/Users/dev/my \"repo\"""#));
+        assert!(!script.contains("stripPathPrefix"), "workspace path stripping must happen in Rust, not in page JS");
+        assert!(!script.contains(secret_workspace));
         assert!(script.contains("__reactFiber$"));
         assert!(script.contains("__reactInternalInstance$"));
         assert!(script.contains("_debugSource"));
         assert!(script.contains("_debugStack"));
         assert!(script.contains("aria-labelledby"));
         assert!(script.contains("contentDocument"));
+        assert!(script.contains("borderLeftWidth"));
+        assert!(script.contains("paddingLeft"));
+        assert!(script.contains("safeGet"));
 
-        let no_prefix = build_inspect_element_script(10.0, 20.0, None);
-        assert!(no_prefix.contains("stripPathPrefix: null"));
+        // Verify workspace prefix stripping happens purely in Rust on both source and ownerStack frames.
+        let payload = json!({
+            "componentName": "CheckoutButton",
+            "source": {
+                "fileName": format!("{secret_workspace}/src/components/CheckoutButton.tsx"),
+                "lineNumber": 42,
+                "columnNumber": 8
+            },
+            "ownerStack": [
+                {
+                    "name": "CheckoutButton",
+                    "source": { "fileName": format!("{secret_workspace}/src/components/CheckoutButton.tsx"), "lineNumber": 42 }
+                },
+                {
+                    "name": "App",
+                    "source": { "fileName": format!("/private{secret_workspace}/src/App.tsx"), "lineNumber": 10 }
+                }
+            ],
+            "selector": "#pay-btn",
+            "tagName": "button",
+            "ariaRole": "button",
+            "ariaName": "Pay now",
+            "textPreview": "Pay now",
+            "rect": { "x": 10, "y": 20, "width": 100, "height": 32 }
+        });
+        let parsed = parse_inspected_page_element(&returned(payload), Some(secret_workspace)).unwrap();
+        assert_eq!(
+            parsed.source.as_ref().map(|s| s.file_name.as_str()),
+            Some("src/components/CheckoutButton.tsx")
+        );
+        assert_eq!(
+            parsed.owner_stack[0].source.as_ref().map(|s| s.file_name.as_str()),
+            Some("src/components/CheckoutButton.tsx")
+        );
+        assert_eq!(
+            parsed.owner_stack[1].source.as_ref().map(|s| s.file_name.as_str()),
+            Some("src/App.tsx")
+        );
     }
 
     #[test]
@@ -1969,9 +2098,9 @@ mod tests {
         };
 
         // Works for both `eval_live` (`{"result": "<json>"}`) and `cdp::call_on_page` (`{"result": {"value": "<json>"}}`).
-        assert_eq!(parse_inspected_page_element(&returned(payload.clone())), Some(expected.clone()));
+        assert_eq!(parse_inspected_page_element(&returned(payload.clone()), None), Some(expected.clone()));
         assert_eq!(
-            parse_inspected_page_element(&json!({ "result": { "value": payload.to_string() } })),
+            parse_inspected_page_element(&json!({ "result": { "value": payload.to_string() } }), None),
             Some(expected)
         );
     }
@@ -1992,7 +2121,7 @@ mod tests {
             "textPreview": "Hello\u{2028}World",
             "rect": { "x": 10, "y": 20, "width": -4, "height": 28 }
         });
-        let parsed = parse_inspected_page_element(&returned(plain)).unwrap();
+        let parsed = parse_inspected_page_element(&returned(plain), None).unwrap();
         assert_eq!(parsed.component_name, None);
         assert_eq!(parsed.source, None, "lineNumber 0 is invalid and ignored");
         assert_eq!(parsed.owner_stack.len(), INSPECT_MAX_OWNERS);
@@ -2013,7 +2142,7 @@ mod tests {
             json!({ "result": r#"{"tagName":"div onclick=x","rect":{"x":0,"y":0,"width":10,"height":10}}"# }),
             json!({ "result": r#"{"tagName":"div"}"# }),
         ] {
-            assert_eq!(parse_inspected_page_element(&bad), None, "{bad}");
+            assert_eq!(parse_inspected_page_element(&bad, None), None, "{bad}");
         }
     }
 }

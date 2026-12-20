@@ -492,4 +492,165 @@ describe("reactFiberAnnotator (PRO-615)", () => {
       rect: { x: 12, y: 34, width: 0, height: 120 },
     });
   });
+
+  it("converts coordinates through bordered, padded, and CSS-scaled same-origin iframe content boxes in both directions", () => {
+    document.body.innerHTML = `<iframe id="bordered-frame" style="border: 2px solid black; padding: 4px;"></iframe>`;
+    const iframe = document.getElementById("bordered-frame")!;
+    mockRect(iframe, { left: 100, top: 50, width: 312, height: 212 });
+    Object.defineProperty(iframe, "offsetWidth", { configurable: true, value: 312 });
+    Object.defineProperty(iframe, "offsetHeight", { configurable: true, value: 212 });
+
+    const innerDoc = document.implementation.createHTMLDocument("child");
+    innerDoc.body.innerHTML = `<button id="inner-cta">Inside Frame</button>`;
+    const innerBtn = innerDoc.getElementById("inner-cta")!;
+    mockRect(innerBtn, { left: 10, top: 20, width: 80, height: 30 });
+    function FramedButton() {}
+    (innerBtn as unknown as Record<string, unknown>).__reactFiber$frame = {
+      type: "button",
+      _debugSource: { fileName: "src/FramedButton.tsx", lineNumber: 12 },
+      _debugOwner: { type: FramedButton, _debugOwner: null, return: null },
+      return: null,
+    };
+
+    const innerElementFromPoint = vi.fn(() => innerBtn);
+    Object.defineProperty(innerDoc, "elementFromPoint", {
+      configurable: true,
+      value: innerElementFromPoint,
+    });
+    Object.defineProperty(iframe, "contentDocument", {
+      configurable: true,
+      value: innerDoc,
+    });
+
+    const origElementFromPoint = document.elementFromPoint;
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: vi.fn(() => iframe),
+    });
+
+    try {
+      // 1. Bordered + padded iframe (border: 2px, padding: 4px -> content box starts at 106, 56).
+      // Parent point (120, 80) -> inner point (14, 24). Inner rect (10, 20, 80, 30) -> outer (116, 76, 80, 30).
+      const borderedScript = buildCdpInspectorScript({ x: 120, y: 80 });
+      const borderedResult = new Function(`return ${borderedScript}`)();
+      expect(innerElementFromPoint).toHaveBeenCalledWith(14, 24);
+      expect(borderedResult).toMatchObject({
+        componentName: "FramedButton",
+        source: { fileName: "src/FramedButton.tsx", lineNumber: 12 },
+        selector: "#inner-cta",
+        tagName: "button",
+        rect: { x: 116, y: 76, width: 80, height: 30 },
+      });
+
+      // 2. Clicking on the 2px border at (101, 51) stays on the <iframe> element without descending.
+      innerElementFromPoint.mockClear();
+      const borderClickScript = buildCdpInspectorScript({ x: 101, y: 51 });
+      const borderClickResult = new Function(`return ${borderClickScript}`)();
+      expect(innerElementFromPoint).not.toHaveBeenCalled();
+      expect(borderClickResult).toMatchObject({
+        selector: "#bordered-frame",
+        tagName: "iframe",
+        rect: { x: 100, y: 50, width: 312, height: 212 },
+      });
+
+      // 3. CSS transform: scale(0.5) on a 2px bordered iframe (no padding).
+      // Layout size 404x204 -> rendered border-box 202x102 (scale 0.5). Content origin = (100 + 2*0.5, 50 + 2*0.5) = (101, 51).
+      // Parent click (111, 61) -> inner ((111 - 101) / 0.5, (61 - 51) / 0.5) = (20, 20).
+      // Inner rect (16, 16, 80, 40) -> outer (101 + 8, 51 + 8, 40, 20) = (109, 59, 40, 20).
+      iframe.setAttribute("style", "border: 2px solid black; padding: 0px;");
+      mockRect(iframe, { left: 100, top: 50, width: 202, height: 102 });
+      Object.defineProperty(iframe, "offsetWidth", { configurable: true, value: 404 });
+      Object.defineProperty(iframe, "offsetHeight", { configurable: true, value: 204 });
+      mockRect(innerBtn, { left: 16, top: 16, width: 80, height: 40 });
+      innerElementFromPoint.mockClear();
+
+      const scaledScript = buildCdpInspectorScript({ x: 111, y: 61 });
+      const scaledResult = new Function(`return ${scaledScript}`)();
+      expect(innerElementFromPoint).toHaveBeenCalledWith(20, 20);
+      expect(scaledResult).toMatchObject({
+        componentName: "FramedButton",
+        selector: "#inner-cta",
+        rect: { x: 109, y: 59, width: 40, height: 20 },
+      });
+    } finally {
+      Object.defineProperty(document, "elementFromPoint", {
+        configurable: true,
+        value: origElementFromPoint,
+      });
+    }
+  });
+
+  it("degrades cleanly when React fiber getters or exotic Proxies throw during inspection", () => {
+    // 1. Fiber with throwing _debugSource getter still resolves componentName from _debugOwner.
+    document.body.innerHTML = `<button id="partial-throw" aria-label="Save draft">Save</button>`;
+    const partialBtn = document.getElementById("partial-throw")!;
+    mockRect(partialBtn, { left: 10, top: 15, width: 80, height: 30 });
+
+    function DraftToolbar() {}
+    const partialFiber = {
+      type: "button",
+      get _debugSource() {
+        throw new Error("getter exploded");
+      },
+      _debugOwner: {
+        type: DraftToolbar,
+        _debugSource: { fileName: "src/DraftToolbar.tsx", lineNumber: 33 },
+        _debugOwner: null,
+        return: null,
+      },
+      return: null,
+    };
+    (partialBtn as unknown as Record<string, unknown>).__reactFiber$throw1 = partialFiber;
+
+    const partialTarget = extractFiberSourceFromElement(partialBtn);
+    expect(partialTarget).toMatchObject({
+      componentName: "DraftToolbar",
+      source: { fileName: "src/DraftToolbar.tsx", lineNumber: 33 },
+      selector: "#partial-throw",
+      tagName: "button",
+      ariaRole: "button",
+      ariaName: "Save draft",
+      rect: { x: 10, y: 15, width: 80, height: 30 },
+    });
+
+    // 2. Hostile Proxy whose getters all throw degrades cleanly to DOM metadata in both direct and CDP inspection.
+    document.body.innerHTML = `<a id="proxy-link" href="/settings">Account settings</a>`;
+    const proxyLink = document.getElementById("proxy-link")!;
+    mockRect(proxyLink, { left: 20, top: 40, width: 120, height: 24 });
+
+    const hostileProxy = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("hostile proxy trap");
+        },
+      },
+    );
+    (proxyLink as unknown as Record<string, unknown>).__reactFiber$hostile = hostileProxy;
+
+    const directTarget = extractFiberSourceFromElement(proxyLink);
+    expect(directTarget).toMatchObject({
+      componentName: null,
+      source: null,
+      ownerStack: [],
+      selector: "#proxy-link",
+      tagName: "a",
+      ariaRole: "link",
+      ariaName: "Account settings",
+      rect: { x: 20, y: 40, width: 120, height: 24 },
+    });
+
+    const cdpScript = buildCdpInspectorScript({ selector: "#proxy-link" });
+    const cdpTarget = new Function(`return ${cdpScript}`)();
+    expect(cdpTarget).toMatchObject({
+      componentName: null,
+      source: null,
+      ownerStack: [],
+      selector: "#proxy-link",
+      tagName: "a",
+      ariaRole: "link",
+      ariaName: "Account settings",
+      rect: { x: 20, y: 40, width: 120, height: 24 },
+    });
+  });
 });

@@ -81,17 +81,6 @@ interface DebugStackLike {
   stack?: unknown;
 }
 
-interface FiberTypeLike {
-  displayName?: unknown;
-  name?: unknown;
-  render?: { displayName?: unknown; name?: unknown } | null;
-  type?: {
-    displayName?: unknown;
-    name?: unknown;
-    render?: { displayName?: unknown; name?: unknown } | null;
-  } | null;
-}
-
 interface FiberNodeLike {
   type?: unknown;
   elementType?: unknown;
@@ -214,16 +203,26 @@ function isInternalStackFrame(line: string, rawFile: string): boolean {
   );
 }
 
+function safeGet(obj: unknown, key: string): unknown {
+  if (!obj || (typeof obj !== "object" && typeof obj !== "function")) return undefined;
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function readStringProp(obj: unknown, key: string): string | null {
+  const value = safeGet(obj, key);
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
 function parseDebugStack(
-  stackInput: DebugStackLike | string | null | undefined,
+  stackInput: unknown,
   stripPathPrefix?: string,
 ): FiberSourceLocation | null {
-  const stackText =
-    typeof stackInput === "string"
-      ? stackInput
-      : stackInput && typeof stackInput === "object" && typeof stackInput.stack === "string"
-        ? stackInput.stack
-        : null;
+  const rawStack = typeof stackInput === "string" ? stackInput : safeGet(stackInput, "stack");
+  const stackText = typeof rawStack === "string" ? rawStack : null;
   if (!stackText) return null;
 
   const lines = stackText.split(/\r?\n/);
@@ -262,22 +261,26 @@ function readDebugSource(
   fiber: FiberNodeLike | null | undefined,
   stripPathPrefix?: string,
 ): FiberSourceLocation | null {
-  const raw = fiber?._debugSource;
+  if (!fiber || typeof fiber !== "object") return null;
+  const raw = safeGet(fiber, "_debugSource");
   if (raw && typeof raw === "object") {
+    const rawFile = safeGet(raw, "fileName");
+    const rawLine = safeGet(raw, "lineNumber");
     if (
-      typeof raw.fileName === "string" &&
-      raw.fileName.trim() &&
-      typeof raw.lineNumber === "number" &&
-      Number.isFinite(raw.lineNumber) &&
-      raw.lineNumber >= 1
+      typeof rawFile === "string" &&
+      rawFile.trim() &&
+      typeof rawLine === "number" &&
+      Number.isFinite(rawLine) &&
+      rawLine >= 1
     ) {
+      const rawCol = safeGet(raw, "columnNumber");
       const col =
-        typeof raw.columnNumber === "number" && Number.isFinite(raw.columnNumber) && raw.columnNumber >= 0
-          ? Math.trunc(raw.columnNumber)
+        typeof rawCol === "number" && Number.isFinite(rawCol) && rawCol >= 0
+          ? Math.trunc(rawCol)
           : null;
       return {
-        fileName: normalizeSourcePath(raw.fileName, stripPathPrefix),
-        lineNumber: Math.trunc(raw.lineNumber),
+        fileName: normalizeSourcePath(rawFile, stripPathPrefix),
+        lineNumber: Math.trunc(rawLine),
         ...(col != null ? { columnNumber: col } : {}),
       };
     }
@@ -285,25 +288,27 @@ function readDebugSource(
 
   // React 19 dev builds removed `_debugSource` in favor of `_debugStack` / `debugStack` / `debugLocation`.
   return (
-    parseDebugStack(fiber?._debugStack, stripPathPrefix) ??
-    parseDebugStack(fiber?.debugStack, stripPathPrefix) ??
-    parseDebugStack(fiber?.debugLocation, stripPathPrefix)
+    parseDebugStack(safeGet(fiber, "_debugStack"), stripPathPrefix) ??
+    parseDebugStack(safeGet(fiber, "debugStack"), stripPathPrefix) ??
+    parseDebugStack(safeGet(fiber, "debugLocation"), stripPathPrefix)
   );
 }
 
 function readComponentName(typeValue: unknown): string | null {
   if (!typeValue || typeof typeValue === "string") return null;
   if (typeof typeValue === "function" || typeof typeValue === "object") {
-    const candidate = typeValue as FiberTypeLike;
+    const render = safeGet(typeValue, "render");
+    const innerType = safeGet(typeValue, "type");
+    const innerRender = safeGet(innerType, "render");
     const direct =
-      (typeof candidate.displayName === "string" && candidate.displayName.trim()) ||
-      (typeof candidate.name === "string" && candidate.name.trim()) ||
-      (typeof candidate.render?.displayName === "string" && candidate.render.displayName.trim()) ||
-      (typeof candidate.render?.name === "string" && candidate.render.name.trim()) ||
-      (typeof candidate.type?.displayName === "string" && candidate.type.displayName.trim()) ||
-      (typeof candidate.type?.name === "string" && candidate.type.name.trim()) ||
-      (typeof candidate.type?.render?.displayName === "string" && candidate.type.render.displayName.trim()) ||
-      (typeof candidate.type?.render?.name === "string" && candidate.type.render.name.trim()) ||
+      readStringProp(typeValue, "displayName") ||
+      readStringProp(typeValue, "name") ||
+      readStringProp(render, "displayName") ||
+      readStringProp(render, "name") ||
+      readStringProp(innerType, "displayName") ||
+      readStringProp(innerType, "name") ||
+      readStringProp(innerRender, "displayName") ||
+      readStringProp(innerRender, "name") ||
       null;
     if (!direct || INTERNAL_COMPONENT_NAMES.has(direct)) return null;
     return direct;
@@ -313,11 +318,12 @@ function readComponentName(typeValue: unknown): string | null {
 
 function readFiberComponentName(fiber: FiberNodeLike | null | undefined): string | null {
   if (!fiber || typeof fiber !== "object") return null;
-  const fromType = readComponentName(fiber.type) ?? readComponentName(fiber.elementType);
+  const fiberType = safeGet(fiber, "type");
+  const fromType = readComponentName(fiberType) ?? readComponentName(safeGet(fiber, "elementType"));
   if (fromType) return fromType;
   // React 19 ComponentInfo (e.g. RSC `_debugOwner`) exposes `name` directly without `type`.
-  if (fiber.type == null && typeof fiber.name === "string") {
-    const trimmed = fiber.name.trim();
+  if (fiberType == null) {
+    const trimmed = readStringProp(fiber, "name");
     if (trimmed && !INTERNAL_COMPONENT_NAMES.has(trimmed)) {
       return trimmed;
     }
@@ -326,15 +332,19 @@ function readFiberComponentName(fiber: FiberNodeLike | null | undefined): string
 }
 
 function findFiberOnElement(element: Element): FiberNodeLike | null {
-  const record = element as unknown as Record<string, unknown>;
-  const keys = Object.keys(record);
-  for (const key of keys) {
-    if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
-      const value = record[key];
-      if (value && typeof value === "object") {
-        return value as FiberNodeLike;
+  try {
+    const record = element as unknown as Record<string, unknown>;
+    const keys = Object.keys(record);
+    for (const key of keys) {
+      if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
+        const value = safeGet(record, key);
+        if (value && typeof value === "object") {
+          return value as FiberNodeLike;
+        }
       }
     }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -535,62 +545,68 @@ export function extractFiberSourceFromElement(
   const ownerStack: FiberOwnerFrame[] = [];
 
   if (startingFiber) {
-    // 1. Immediate host element source (often points to the JSX call site inside the owner component).
-    source = readDebugSource(startingFiber, stripPathPrefix);
+    try {
+      // 1. Immediate host element source (often points to the JSX call site inside the owner component).
+      source = readDebugSource(startingFiber, stripPathPrefix);
 
-    // 2. Walk `_debugOwner` / React 19 `owner` first for accurate logical React component ownership.
-    const seenOwners = new WeakSet<object>();
-    let ownerCursor: FiberNodeLike | null | undefined = startingFiber._debugOwner ?? startingFiber.owner;
-    let ownerSteps = 0;
+      // 2. Walk `_debugOwner` / React 19 `owner` first for accurate logical React component ownership.
+      const seenOwners = new WeakSet<object>();
+      let ownerCursor = (safeGet(startingFiber, "_debugOwner") ??
+        safeGet(startingFiber, "owner")) as FiberNodeLike | null | undefined;
+      let ownerSteps = 0;
 
-    while (ownerCursor && typeof ownerCursor === "object" && ownerSteps < maxDepth) {
-      if (seenOwners.has(ownerCursor)) break;
-      seenOwners.add(ownerCursor);
-      ownerSteps += 1;
+      while (ownerCursor && typeof ownerCursor === "object" && ownerSteps < maxDepth) {
+        if (seenOwners.has(ownerCursor)) break;
+        seenOwners.add(ownerCursor);
+        ownerSteps += 1;
 
-      const name = readFiberComponentName(ownerCursor);
-      const frameSource = readDebugSource(ownerCursor, stripPathPrefix);
+        const name = readFiberComponentName(ownerCursor);
+        const frameSource = readDebugSource(ownerCursor, stripPathPrefix);
 
-      if (name) {
-        if (!componentName) componentName = name;
-        if (ownerStack.length < maxOwnerFrames) {
-          ownerStack.push({ name, source: frameSource });
+        if (name) {
+          if (!componentName) componentName = name;
+          if (ownerStack.length < maxOwnerFrames) {
+            ownerStack.push({ name, source: frameSource });
+          }
         }
-      }
-      if (!source && frameSource) {
-        source = frameSource;
-      }
-
-      ownerCursor = ownerCursor._debugOwner ?? ownerCursor.owner;
-    }
-
-    // 3. Walk `.return` tree to fill missing component name / source / ancestor stack.
-    const seenReturn = new WeakSet<object>();
-    let cursor: FiberNodeLike | null | undefined = startingFiber;
-    let steps = 0;
-
-    while (cursor && typeof cursor === "object" && steps < maxDepth) {
-      if (seenReturn.has(cursor)) break;
-      seenReturn.add(cursor);
-      steps += 1;
-
-      const name = readFiberComponentName(cursor);
-      const nodeSource = readDebugSource(cursor, stripPathPrefix);
-
-      if (!source && nodeSource) {
-        source = nodeSource;
-      }
-      if (name) {
-        if (!componentName) componentName = name;
-        if (
-          ownerStack.length < maxOwnerFrames &&
-          !ownerStack.some((frame) => frame.name === name && frame.source?.lineNumber === nodeSource?.lineNumber)
-        ) {
-          ownerStack.push({ name, source: nodeSource });
+        if (!source && frameSource) {
+          source = frameSource;
         }
+
+        ownerCursor = (safeGet(ownerCursor, "_debugOwner") ??
+          safeGet(ownerCursor, "owner")) as FiberNodeLike | null | undefined;
       }
 
-      cursor = cursor.return;
+      // 3. Walk `.return` tree to fill missing component name / source / ancestor stack.
+      const seenReturn = new WeakSet<object>();
+      let cursor: FiberNodeLike | null | undefined = startingFiber;
+      let steps = 0;
+
+      while (cursor && typeof cursor === "object" && steps < maxDepth) {
+        if (seenReturn.has(cursor)) break;
+        seenReturn.add(cursor);
+        steps += 1;
+
+        const name = readFiberComponentName(cursor);
+        const nodeSource = readDebugSource(cursor, stripPathPrefix);
+
+        if (!source && nodeSource) {
+          source = nodeSource;
+        }
+        if (name) {
+          if (!componentName) componentName = name;
+          if (
+            ownerStack.length < maxOwnerFrames &&
+            !ownerStack.some((frame) => frame.name === name && frame.source?.lineNumber === nodeSource?.lineNumber)
+          ) {
+            ownerStack.push({ name, source: nodeSource });
+          }
+        }
+
+        cursor = safeGet(cursor, "return") as FiberNodeLike | null | undefined;
+      }
+    } catch {
+      // Degrade cleanly to DOM metadata if a fiber Proxy throws during traversal.
     }
   }
 
@@ -758,13 +774,19 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
       );
     };
 
+    const safeGet = (obj, key) => {
+      if (!obj || (typeof obj !== "object" && typeof obj !== "function")) return undefined;
+      try { return obj[key]; } catch { return undefined; }
+    };
+
+    const readStringProp = (obj, key) => {
+      const v = safeGet(obj, key);
+      return typeof v === "string" && v.trim() ? v.trim() : null;
+    };
+
     const parseStack = (stackInput) => {
-      const text =
-        typeof stackInput === "string"
-          ? stackInput
-          : stackInput && typeof stackInput === "object" && typeof stackInput.stack === "string"
-            ? stackInput.stack
-            : null;
+      const rawStack = typeof stackInput === "string" ? stackInput : safeGet(stackInput, "stack");
+      const text = typeof rawStack === "string" ? rawStack : null;
       if (!text) return null;
       const lines = text.split(/\\r?\\n/);
       for (let i = 0; i < lines.length && i < 24; i += 1) {
@@ -792,37 +814,47 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
 
     const readSource = (fiber) => {
       if (!fiber || typeof fiber !== "object") return null;
-      const raw = fiber._debugSource;
-      if (
-        raw &&
-        typeof raw === "object" &&
-        typeof raw.fileName === "string" &&
-        raw.fileName.trim() &&
-        typeof raw.lineNumber === "number" &&
-        Number.isFinite(raw.lineNumber) &&
-        raw.lineNumber >= 1
-      ) {
-        const out = { fileName: normalizePath(raw.fileName), lineNumber: Math.trunc(raw.lineNumber) };
-        if (typeof raw.columnNumber === "number" && Number.isFinite(raw.columnNumber) && raw.columnNumber >= 0) {
-          out.columnNumber = Math.trunc(raw.columnNumber);
+      const raw = safeGet(fiber, "_debugSource");
+      if (raw && typeof raw === "object") {
+        const rawFile = safeGet(raw, "fileName");
+        const rawLine = safeGet(raw, "lineNumber");
+        if (
+          typeof rawFile === "string" &&
+          rawFile.trim() &&
+          typeof rawLine === "number" &&
+          Number.isFinite(rawLine) &&
+          rawLine >= 1
+        ) {
+          const out = { fileName: normalizePath(rawFile), lineNumber: Math.trunc(rawLine) };
+          const rawCol = safeGet(raw, "columnNumber");
+          if (typeof rawCol === "number" && Number.isFinite(rawCol) && rawCol >= 0) {
+            out.columnNumber = Math.trunc(rawCol);
+          }
+          return out;
         }
-        return out;
       }
-      return parseStack(fiber._debugStack) || parseStack(fiber.debugStack) || parseStack(fiber.debugLocation);
+      return (
+        parseStack(safeGet(fiber, "_debugStack")) ||
+        parseStack(safeGet(fiber, "debugStack")) ||
+        parseStack(safeGet(fiber, "debugLocation"))
+      );
     };
 
     const readName = (t) => {
       if (!t || typeof t === "string") return null;
       if (typeof t === "function" || typeof t === "object") {
+        const render = safeGet(t, "render");
+        const innerType = safeGet(t, "type");
+        const innerRender = safeGet(innerType, "render");
         const direct =
-          (typeof t.displayName === "string" && t.displayName.trim()) ||
-          (typeof t.name === "string" && t.name.trim()) ||
-          (t.render && typeof t.render.displayName === "string" && t.render.displayName.trim()) ||
-          (t.render && typeof t.render.name === "string" && t.render.name.trim()) ||
-          (t.type && typeof t.type.displayName === "string" && t.type.displayName.trim()) ||
-          (t.type && typeof t.type.name === "string" && t.type.name.trim()) ||
-          (t.type && t.type.render && typeof t.type.render.displayName === "string" && t.type.render.displayName.trim()) ||
-          (t.type && t.type.render && typeof t.type.render.name === "string" && t.type.render.name.trim()) ||
+          readStringProp(t, "displayName") ||
+          readStringProp(t, "name") ||
+          readStringProp(render, "displayName") ||
+          readStringProp(render, "name") ||
+          readStringProp(innerType, "displayName") ||
+          readStringProp(innerType, "name") ||
+          readStringProp(innerRender, "displayName") ||
+          readStringProp(innerRender, "name") ||
           null;
         return direct && !INTERNAL.has(direct) ? direct : null;
       }
@@ -831,10 +863,11 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
 
     const readFiberName = (fiber) => {
       if (!fiber || typeof fiber !== "object") return null;
-      const fromType = readName(fiber.type) || readName(fiber.elementType);
+      const fiberType = safeGet(fiber, "type");
+      const fromType = readName(fiberType) || readName(safeGet(fiber, "elementType"));
       if (fromType) return fromType;
-      if (fiber.type == null && typeof fiber.name === "string") {
-        const trimmed = fiber.name.trim();
+      if (fiberType == null) {
+        const trimmed = readStringProp(fiber, "name");
         if (trimmed && !INTERNAL.has(trimmed)) return trimmed;
       }
       return null;
@@ -945,6 +978,8 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
     let el = null;
     let offsetX = 0;
     let offsetY = 0;
+    let totalScaleX = 1;
+    let totalScaleY = 1;
     if (cfg.x !== null && cfg.y !== null && typeof document.elementFromPoint === "function") {
       let doc = document;
       let curX = cfg.x;
@@ -967,12 +1002,45 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
             const childDoc = el.contentDocument;
             if (!childDoc || typeof childDoc.elementFromPoint !== "function") break;
             const fRect = el.getBoundingClientRect();
-            const nextX = curX - fRect.left;
-            const nextY = curY - fRect.top;
+            const view = doc.defaultView || (typeof window !== "undefined" ? window : null);
+            const cs = view && typeof view.getComputedStyle === "function" ? view.getComputedStyle(el) : null;
+            const px = (v) => { const n = parseFloat(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+            const bl = cs ? px(cs.borderLeftWidth) : 0;
+            const br = cs ? px(cs.borderRightWidth) : 0;
+            const bt = cs ? px(cs.borderTopWidth) : 0;
+            const bb = cs ? px(cs.borderBottomWidth) : 0;
+            const pl = cs ? px(cs.paddingLeft) : 0;
+            const pr = cs ? px(cs.paddingRight) : 0;
+            const pt = cs ? px(cs.paddingTop) : 0;
+            const pb = cs ? px(cs.paddingBottom) : 0;
+            const ow = Number(el.offsetWidth) || 0;
+            const oh = Number(el.offsetHeight) || 0;
+            const scaleX = ow > 0 && fRect.width > 0 ? fRect.width / ow : 1;
+            const scaleY = oh > 0 && fRect.height > 0 ? fRect.height / oh : 1;
+            const contentLeft = fRect.left + (bl + pl) * scaleX;
+            const contentTop = fRect.top + (bt + pt) * scaleY;
+            const layoutW = ow > 0 ? ow : fRect.width;
+            const layoutH = oh > 0 ? oh : fRect.height;
+            const contentW = Math.max(0, layoutW - bl - br - pl - pr);
+            const contentH = Math.max(0, layoutH - bt - bb - pt - pb);
+            const nextX = (curX - contentLeft) / scaleX;
+            const nextY = (curY - contentTop) / scaleY;
+            if (
+              !Number.isFinite(nextX) ||
+              !Number.isFinite(nextY) ||
+              nextX < 0 ||
+              nextY < 0 ||
+              (contentW > 0 && nextX > contentW) ||
+              (contentH > 0 && nextY > contentH)
+            ) {
+              break;
+            }
             const inside = childDoc.elementFromPoint(nextX, nextY);
             if (!inside || inside.nodeType !== 1) break;
-            offsetX += fRect.left;
-            offsetY += fRect.top;
+            offsetX += contentLeft * totalScaleX;
+            offsetY += contentTop * totalScaleY;
+            totalScaleX *= scaleX;
+            totalScaleY *= scaleY;
             curX = nextX;
             curY = nextY;
             doc = childDoc;
@@ -994,7 +1062,7 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
     try {
       for (const key of Object.keys(el)) {
         if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
-          const val = el[key];
+          const val = safeGet(el, key);
           if (val && typeof val === "object") { startFiber = val; break; }
         }
       }
@@ -1003,47 +1071,53 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
     }
 
     let componentName = null;
-    let source = startFiber ? readSource(startFiber) : null;
+    let source = null;
     const ownerStack = [];
 
     if (startFiber) {
-      const seenOwners = new WeakSet();
-      let owner = startFiber._debugOwner || startFiber.owner;
-      let oSteps = 0;
-      while (owner && typeof owner === "object" && oSteps < cfg.maxDepth) {
-        if (seenOwners.has(owner)) break;
-        seenOwners.add(owner);
-        oSteps += 1;
-        const name = readFiberName(owner);
-        const src = readSource(owner);
-        if (name) {
-          if (!componentName) componentName = name;
-          if (ownerStack.length < cfg.maxOwnerFrames) ownerStack.push({ name, source: src });
-        }
-        if (!source && src) source = src;
-        owner = owner._debugOwner || owner.owner;
-      }
+      try {
+        source = readSource(startFiber);
 
-      const seenReturn = new WeakSet();
-      let cur = startFiber;
-      let steps = 0;
-      while (cur && typeof cur === "object" && steps < cfg.maxDepth) {
-        if (seenReturn.has(cur)) break;
-        seenReturn.add(cur);
-        steps += 1;
-        const name = readFiberName(cur);
-        const src = readSource(cur);
-        if (!source && src) source = src;
-        if (name) {
-          if (!componentName) componentName = name;
-          if (
-            ownerStack.length < cfg.maxOwnerFrames &&
-            !ownerStack.some((f) => f.name === name && (f.source ? f.source.lineNumber : null) === (src ? src.lineNumber : null))
-          ) {
-            ownerStack.push({ name, source: src });
+        const seenOwners = new WeakSet();
+        let owner = safeGet(startFiber, "_debugOwner") || safeGet(startFiber, "owner");
+        let oSteps = 0;
+        while (owner && typeof owner === "object" && oSteps < cfg.maxDepth) {
+          if (seenOwners.has(owner)) break;
+          seenOwners.add(owner);
+          oSteps += 1;
+          const name = readFiberName(owner);
+          const src = readSource(owner);
+          if (name) {
+            if (!componentName) componentName = name;
+            if (ownerStack.length < cfg.maxOwnerFrames) ownerStack.push({ name, source: src });
           }
+          if (!source && src) source = src;
+          owner = safeGet(owner, "_debugOwner") || safeGet(owner, "owner");
         }
-        cur = cur.return;
+
+        const seenReturn = new WeakSet();
+        let cur = startFiber;
+        let steps = 0;
+        while (cur && typeof cur === "object" && steps < cfg.maxDepth) {
+          if (seenReturn.has(cur)) break;
+          seenReturn.add(cur);
+          steps += 1;
+          const name = readFiberName(cur);
+          const src = readSource(cur);
+          if (!source && src) source = src;
+          if (name) {
+            if (!componentName) componentName = name;
+            if (
+              ownerStack.length < cfg.maxOwnerFrames &&
+              !ownerStack.some((f) => f.name === name && (f.source ? f.source.lineNumber : null) === (src ? src.lineNumber : null))
+            ) {
+              ownerStack.push({ name, source: src });
+            }
+          }
+          cur = safeGet(cur, "return");
+        }
+      } catch {
+        // Degrade cleanly to DOM metadata if a fiber Proxy throws during traversal.
       }
     }
 
@@ -1061,10 +1135,10 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
       ariaName: resolveAriaName(el),
       textPreview: collapse(el.textContent),
       rect: {
-        x: Math.round(rawRect.left + offsetX),
-        y: Math.round(rawRect.top + offsetY),
-        width: Math.round(rawRect.width),
-        height: Math.round(rawRect.height),
+        x: Math.round(offsetX + rawRect.left * totalScaleX),
+        y: Math.round(offsetY + rawRect.top * totalScaleY),
+        width: Math.round(rawRect.width * totalScaleX),
+        height: Math.round(rawRect.height * totalScaleY),
       },
     };
   } catch {
