@@ -5,6 +5,7 @@
  * detection, barge-in callbacks, and clean teardown on unmount without crashing
  * in Expo Go or Vitest environments.
  */
+import Constants from "expo-constants";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform } from "react-native";
 import {
@@ -33,7 +34,14 @@ function detectReactNativePlatform(): MobilePlatformInfo {
   const os: MobilePlatformInfo["os"] =
     rawOs === "ios" || rawOs === "android" || rawOs === "web" ? rawOs : "unknown";
   const osVersion = Platform?.Version ?? 0;
-  return { os, osVersion };
+  const runtimeConstants = Constants as {
+    executionEnvironment?: string;
+    appOwnership?: string;
+  } | null;
+  const isExpoGo =
+    runtimeConstants?.executionEnvironment === "storeClient" ||
+    runtimeConstants?.appOwnership === "expo";
+  return { os, osVersion, ...(isExpoGo ? { isExpoGo: true } : {}) };
 }
 
 export function useTwoWayVoice(options: UseTwoWayVoiceOptions = {}) {

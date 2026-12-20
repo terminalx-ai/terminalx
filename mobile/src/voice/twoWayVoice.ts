@@ -8,6 +8,8 @@
  * - Graceful non-crashing fallback when native modules are unavailable (Expo Go / Vitest / web)
  */
 
+import { requireOptionalNativeModule } from "expo";
+
 export type MobileVoicePhase =
   | "idle"
   | "listening"
@@ -140,30 +142,69 @@ export function supportsIos26OnDeviceAppleSpeech(platform: MobilePlatformInfo): 
   return parseMajorOsVersion(platform.osVersion) >= 26;
 }
 
+export interface NativeTwoWayAudioProbeResult {
+  linked: boolean;
+  source: "expo-native" | "js-package" | "none";
+  module: ExpoTwoWayAudioNativeModule | null;
+}
+
+/**
+ * Validates that a dynamically resolved candidate implements the required
+ * `expo-two-way-audio` native module surface.
+ */
+export function isValidExpoTwoWayAudioModule(
+  candidate: unknown,
+): candidate is ExpoTwoWayAudioNativeModule {
+  if (!candidate || typeof candidate !== "object") {
+    return false;
+  }
+  const mod = candidate as Partial<ExpoTwoWayAudioNativeModule>;
+  return (
+    typeof mod.initialize === "function" &&
+    typeof mod.tearDown === "function" &&
+    typeof mod.toggleRecording === "function" &&
+    typeof mod.playPCMData === "function" &&
+    typeof mod.getMicrophonePermissionsAsync === "function" &&
+    typeof mod.requestMicrophonePermissionsAsync === "function" &&
+    typeof mod.addExpoTwoWayAudioEventListener === "function"
+  );
+}
+
+/**
+ * Probes whether native `expo-two-way-audio` is linked via Expo Modules or a
+ * runtime JS bridge without throwing in Expo Go, Jest/Vitest, or simulator builds.
+ */
+export function probeExpoTwoWayAudio(): NativeTwoWayAudioProbeResult {
+  try {
+    const expoNative = requireOptionalNativeModule<unknown>("ExpoTwoWayAudio");
+    if (isValidExpoTwoWayAudioModule(expoNative)) {
+      return { linked: true, source: "expo-native", module: expoNative };
+    }
+  } catch {
+    // Ignore missing Expo native bridge in non-native runtimes.
+  }
+
+  try {
+    // Dynamic runtime lookup avoids static bundler errors when the optional package is absent.
+    const maybeRequire = (globalThis as { require?: (id: string) => unknown }).require;
+    if (typeof maybeRequire === "function") {
+      const mod = maybeRequire("expo-two-way-audio");
+      if (isValidExpoTwoWayAudioModule(mod)) {
+        return { linked: true, source: "js-package", module: mod };
+      }
+    }
+  } catch {
+    // Package not installed or native module not linked.
+  }
+
+  return { linked: false, source: "none", module: null };
+}
+
 /**
  * Attempts to resolve `expo-two-way-audio` safely without throwing in Expo Go or Vitest.
  */
 export function tryLoadExpoTwoWayAudio(): ExpoTwoWayAudioNativeModule | null {
-  try {
-    // Dynamic runtime lookup avoids static bundler errors when the optional native module is absent.
-    const maybeRequire = (globalThis as { require?: (id: string) => unknown }).require;
-    if (typeof maybeRequire !== "function") {
-      return null;
-    }
-    const mod = maybeRequire("expo-two-way-audio") as Partial<ExpoTwoWayAudioNativeModule> | null;
-    if (
-      mod &&
-      typeof mod.initialize === "function" &&
-      typeof mod.toggleRecording === "function" &&
-      typeof mod.playPCMData === "function" &&
-      typeof mod.addExpoTwoWayAudioEventListener === "function"
-    ) {
-      return mod as ExpoTwoWayAudioNativeModule;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return probeExpoTwoWayAudio().module;
 }
 
 function detectDefaultPlatform(): MobilePlatformInfo {
@@ -441,7 +482,17 @@ export function createTwoWayVoiceController(
       };
     }
 
-    const permission = await nativeModule.requestMicrophonePermissionsAsync();
+    let permission: MicrophonePermissionResult;
+    try {
+      permission = await nativeModule.requestMicrophonePermissionsAsync();
+    } catch (error) {
+      const reason =
+        error instanceof Error
+          ? error.message
+          : "Failed to request microphone permission for voice mode.";
+      updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
+      return { ok: false, fallback: false, reason };
+    }
     if (!permission.granted) {
       const reason = "Microphone permission is required for full-duplex voice mode.";
       updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
@@ -449,20 +500,39 @@ export function createTwoWayVoiceController(
     }
 
     if (!nativeInitialized) {
-      const ready = await nativeModule.initialize();
-      if (!ready) {
-        const reason = "Failed to initialize native two-way audio engine.";
+      try {
+        const ready = await nativeModule.initialize();
+        if (!ready) {
+          const reason = "Failed to initialize native two-way audio engine.";
+          updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
+          return { ok: false, fallback: false, reason };
+        }
+        nativeInitialized = true;
+      } catch (error) {
+        const reason =
+          error instanceof Error
+            ? error.message
+            : "Failed to initialize native two-way audio engine.";
         updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
         return { ok: false, fallback: false, reason };
       }
-      nativeInitialized = true;
     }
 
-    attachNativeListeners(nativeModule);
-    const recordingStarted = nativeModule.toggleRecording(true);
-    if (!recordingStarted) {
+    try {
+      attachNativeListeners(nativeModule);
+      const recordingStarted = nativeModule.toggleRecording(true);
+      if (!recordingStarted) {
+        clearNativeSubscriptions();
+        const reason = "Failed to start native microphone capture.";
+        updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
+        return { ok: false, fallback: false, reason };
+      }
+    } catch (error) {
       clearNativeSubscriptions();
-      const reason = "Failed to start native microphone capture.";
+      const reason =
+        error instanceof Error
+          ? error.message
+          : "Failed to start native microphone capture.";
       updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
       return { ok: false, fallback: false, reason };
     }
@@ -559,8 +629,16 @@ export function createTwoWayVoiceController(
       updateSnapshot({ phase: "speaking" });
     }
     if (nativeModule && capabilities.hasTwoWayAudio) {
-      nativeModule.playPCMData(pcm);
-      return true;
+      try {
+        nativeModule.playPCMData(pcm);
+        return true;
+      } catch (error) {
+        updateSnapshot({
+          lastError:
+            error instanceof Error ? error.message : "Failed to play assistant audio frame.",
+        });
+        return false;
+      }
     }
     return false;
   }

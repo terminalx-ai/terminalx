@@ -33,8 +33,8 @@ import {
 } from "./model";
 import { loadNotificationSettings } from "./store";
 
-/** Canonical 4-state turn lifecycle matching Superdesign 28.01-28.04. */
-export type LiveActivityTurnState = "working" | "needs_approval" | "needs_answer" | "done";
+/** Canonical turn lifecycle states for Live Activities & Android 16 Live Updates. */
+export type LiveActivityTurnState = "working" | "needs_approval" | "needs_answer" | "done" | "error";
 
 /** Active screen target used to suppress and auto-clear Live Activities for the viewed session. */
 export interface ActiveLiveActivityTarget {
@@ -126,7 +126,7 @@ function normalizeProgress(value: number | null | undefined): number | null {
   return Math.max(0, Math.min(1, value));
 }
 
-/** Maps a canonical 4-state live activity state to the native `AgentTurnStatus` contract. */
+/** Maps a canonical live activity state to the native `AgentTurnStatus` contract. */
 export function toAgentTurnStatus(state: LiveActivityTurnState): AgentTurnStatus {
   switch (state) {
     case "working":
@@ -137,6 +137,8 @@ export function toAgentTurnStatus(state: LiveActivityTurnState): AgentTurnStatus
       return "waiting_for_input";
     case "done":
       return "completed";
+    case "error":
+      return "failed";
   }
 }
 
@@ -195,6 +197,8 @@ function defaultDetailForEverything(state: LiveActivityTurnState): string {
       return "Agent is waiting for your answer.";
     case "done":
       return "Turn complete.";
+    case "error":
+      return "Turn failed.";
   }
 }
 
@@ -208,6 +212,8 @@ function genericDetailForSessionName(state: LiveActivityTurnState): string {
       return "Open TerminalX to view the question.";
     case "done":
       return "Open TerminalX to see the result.";
+    case "error":
+      return "Open TerminalX to inspect the error.";
   }
 }
 
@@ -269,6 +275,9 @@ export function buildLiveActivityPayload(
       case "done":
         title = sessionTitle ? `${sessionTitle} finished` : "An agent finished";
         break;
+      case "error":
+        title = sessionTitle ? `${sessionTitle} failed` : "An agent failed";
+        break;
     }
     return {
       sessionId: input.sessionId,
@@ -308,6 +317,9 @@ export function buildLiveActivityPayload(
       break;
     case "done":
       title = sessionTitle ? `${sessionTitle} · Turn finished` : "Turn finished";
+      break;
+    case "error":
+      title = sessionTitle ? `${sessionTitle} · Turn failed` : "Turn failed";
       break;
   }
 
@@ -483,7 +495,7 @@ export function createLiveActivitiesController(
 
     const payload = buildLiveActivityPayload(input, settings.lockScreen.show, now());
 
-    if (input.state === "done") {
+    if (input.state === "done" || input.state === "error") {
       notificationDetails.delete(input.sessionId);
       if (!existing) return;
       const hostChanged = existing.payload.hostName !== payload.hostName;

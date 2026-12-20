@@ -1,9 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createTwoWayVoiceController,
   detectMobileVoiceCapabilities,
+  isValidExpoTwoWayAudioModule,
   parseMajorOsVersion,
+  probeExpoTwoWayAudio,
   supportsIos26OnDeviceAppleSpeech,
+  tryLoadExpoTwoWayAudio,
   type ExpoTwoWayAudioNativeModule,
 } from "./twoWayVoice";
 
@@ -184,5 +187,92 @@ describe("TwoWayVoiceController echo-cancelled full-duplex & barge-in", () => {
     expect(controller.getSnapshot().enabled).toBe(false);
     expect(controller.getSnapshot().phase).toBe("idle");
     expect(onAudioInterrupted).toHaveBeenCalledWith("blocked");
+  });
+});
+
+describe("expo-two-way-audio native probing & runtime error resilience", () => {
+  afterEach(() => {
+    delete (globalThis as { require?: unknown }).require;
+  });
+
+  it("validates module contract and probes safely when unlinked or malformed in Vitest/simulator", () => {
+    expect(isValidExpoTwoWayAudioModule(null)).toBe(false);
+    expect(isValidExpoTwoWayAudioModule({ initialize: () => true })).toBe(false);
+
+    const { native } = createFakeNativeTwoWayAudio();
+    expect(isValidExpoTwoWayAudioModule(native)).toBe(true);
+
+    // Without native module or require hook, probe returns none without throwing
+    expect(probeExpoTwoWayAudio()).toEqual({ linked: false, source: "none", module: null });
+    expect(tryLoadExpoTwoWayAudio()).toBeNull();
+
+    // Runtime require returning malformed object is rejected safely
+    (globalThis as { require?: (id: string) => unknown }).require = () => ({ initialize: vi.fn() });
+    expect(probeExpoTwoWayAudio()).toEqual({ linked: false, source: "none", module: null });
+
+    // Runtime require throwing is caught safely
+    (globalThis as { require?: (id: string) => unknown }).require = () => {
+      throw new Error("Cannot find module 'expo-two-way-audio'");
+    };
+    expect(probeExpoTwoWayAudio()).toEqual({ linked: false, source: "none", module: null });
+
+    // Runtime require returning valid contract resolves cleanly as js-package
+    (globalThis as { require?: (id: string) => unknown }).require = (id: string) =>
+      id === "expo-two-way-audio" ? native : null;
+    expect(probeExpoTwoWayAudio()).toEqual({ linked: true, source: "js-package", module: native });
+    expect(tryLoadExpoTwoWayAudio()).toBe(native);
+  });
+
+  it("handles native permission, initialize, recording, and playback exceptions without rejecting", async () => {
+    const { native } = createFakeNativeTwoWayAudio();
+    native.requestMicrophonePermissionsAsync = vi.fn(async () => {
+      throw new Error("Audio session unavailable in simulator");
+    });
+
+    const permFail = createTwoWayVoiceController({
+      platform: { os: "ios", osVersion: "26.1" },
+      loadNativeModule: () => native,
+    });
+    const permRes = await permFail.start();
+    expect(permRes).toEqual({
+      ok: false,
+      fallback: false,
+      reason: "Audio session unavailable in simulator",
+    });
+    expect(permFail.getSnapshot().phase).toBe("idle");
+    expect(permFail.getSnapshot().lastError).toBe("Audio session unavailable in simulator");
+
+    // Initialize throwing leaves controller clean and non-active
+    const { native: initThrows } = createFakeNativeTwoWayAudio();
+    initThrows.initialize = vi.fn(async () => {
+      throw new Error("AVAudioEngine failed to start");
+    });
+    const initCtrl = createTwoWayVoiceController({
+      platform: { os: "ios", osVersion: "26.1" },
+      loadNativeModule: () => initThrows,
+    });
+    expect(await initCtrl.start()).toEqual({
+      ok: false,
+      fallback: false,
+      reason: "AVAudioEngine failed to start",
+    });
+    expect(initCtrl.getSnapshot().enabled).toBe(false);
+
+    // playPCMData throwing returns false and records lastError instead of crashing
+    const { native: playThrows } = createFakeNativeTwoWayAudio();
+    playThrows.playPCMData = vi.fn(() => {
+      throw new Error("Playback buffer underrun");
+    });
+    const playCtrl = createTwoWayVoiceController({
+      platform: { os: "android", osVersion: 36 },
+      loadNativeModule: () => playThrows,
+    });
+    expect((await playCtrl.start()).ok).toBe(true);
+    expect(playCtrl.playAssistantPcm(new Uint8Array([1, 2, 3, 4]))).toBe(false);
+    expect(playCtrl.getSnapshot().lastError).toBe("Playback buffer underrun");
+
+    await playCtrl.destroy();
+    expect(playThrows.tearDown).toHaveBeenCalledTimes(1);
+    expect((await playCtrl.start()).ok).toBe(false);
   });
 });

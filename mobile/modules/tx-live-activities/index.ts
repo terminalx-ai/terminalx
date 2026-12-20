@@ -47,6 +47,7 @@ export type LiveActivityDismissalPolicy = "default" | "immediate";
 
 export interface TxLiveActivitiesNativeModule {
   areActivitiesEnabled(): boolean;
+  canPostPromotedNotifications?(): boolean;
   startActivity(payload: Record<string, unknown>): Promise<string | null>;
   updateActivity(activityId: string, payload: Record<string, unknown>): Promise<boolean>;
   endActivity(activityId: string, dismissalPolicy: LiveActivityDismissalPolicy): Promise<boolean>;
@@ -116,6 +117,16 @@ export function isLiveActivitiesEnabled(nativeModule?: TxLiveActivitiesNativeMod
   if (!mod) return false;
   try {
     return mod.areActivitiesEnabled();
+  } catch {
+    return false;
+  }
+}
+
+export function canPostPromotedLiveUpdates(nativeModule?: TxLiveActivitiesNativeModule | null): boolean {
+  const mod = nativeModule !== undefined ? nativeModule : getTxLiveActivitiesModule();
+  if (!mod?.canPostPromotedNotifications) return false;
+  try {
+    return mod.canPostPromotedNotifications();
   } catch {
     return false;
   }
