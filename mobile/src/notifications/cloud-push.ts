@@ -37,8 +37,31 @@ export function resolveCloudPushPlatform(os?: string): CloudPushPlatform | null 
   return null;
 }
 
-export function resolveApnsEnvironment(): CloudApnsEnvironment {
+export function resolveApnsEnvironment(configured?: unknown): CloudApnsEnvironment {
+  if (configured === "sandbox" || configured === "production") return configured;
   return typeof __DEV__ !== "undefined" && __DEV__ ? "sandbox" : "production";
+}
+
+async function detectConfiguredApnsEnvironment(): Promise<CloudApnsEnvironment> {
+  const constants = await import("expo-constants").catch(() => null);
+  const configured = constants?.default?.expoConfig?.extra?.apnsEnvironment;
+  return resolveApnsEnvironment(configured);
+}
+
+async function withUnauthorizedRetry(
+  initialToken: string,
+  send: (accessToken: string) => Promise<{ ok: boolean; status: number | null }>,
+  onUnauthorized?: () => Promise<string | null>,
+  canRetry: () => boolean = () => true,
+): Promise<{ ok: boolean; status: number | null }> {
+  let result = await send(initialToken);
+  if (result.status === 401 && onUnauthorized && canRetry()) {
+    const refreshedToken = await onUnauthorized().catch(() => null);
+    if (refreshedToken && refreshedToken !== initialToken && canRetry()) {
+      result = await send(refreshedToken);
+    }
+  }
+  return result;
 }
 
 function registerUrl(origin: string): string {
@@ -218,40 +241,29 @@ export async function syncCloudPushRegistration(options: {
     if (epoch !== syncEpoch || !relayDeviceId) return false;
 
     const apnsEnvironment =
-      platform === "ios" ? (options.apnsEnvironment ?? resolveApnsEnvironment()) : undefined;
+      platform === "ios"
+        ? (options.apnsEnvironment ?? (await detectConfiguredApnsEnvironment()))
+        : undefined;
+    if (epoch !== syncEpoch) return false;
     const cacheKey = `${options.session.user.userId}:${relayDeviceId}:${platform}:${apnsEnvironment ?? ""}:${pushToken}`;
     if (lastRegisteredKey === cacheKey) return true;
 
-    let result = await sendRegisterRequest({
-      origin,
-      accessToken: options.session.accessToken,
-      relayDeviceId,
-      platform,
-      pushToken,
-      apnsEnvironment,
-      fetchImpl: options.fetchImpl,
-      signal: controller.signal,
-    });
-    if (result.status === 401 && epoch === syncEpoch && options.onUnauthorized) {
-      const refreshedToken = await options.onUnauthorized().catch(() => null);
-      if (
-        refreshedToken &&
-        refreshedToken !== options.session.accessToken &&
-        epoch === syncEpoch &&
-        !controller.signal.aborted
-      ) {
-        result = await sendRegisterRequest({
+    const result = await withUnauthorizedRetry(
+      options.session.accessToken,
+      (accessToken) =>
+        sendRegisterRequest({
           origin,
-          accessToken: refreshedToken,
+          accessToken,
           relayDeviceId,
           platform,
           pushToken,
           apnsEnvironment,
           fetchImpl: options.fetchImpl,
           signal: controller.signal,
-        });
-      }
-    }
+        }),
+      options.onUnauthorized,
+      () => epoch === syncEpoch && !controller.signal.aborted,
+    );
     if (result.ok && epoch === syncEpoch) lastRegisteredKey = cacheKey;
     return result.ok && epoch === syncEpoch;
   })();
@@ -295,25 +307,18 @@ export async function unregisterCloudPushRegistration(options: {
     )(options.session.user.userId).catch(() => null);
     if (!relayDeviceId) return false;
 
-    let result = await sendUnregisterRequest({
-      origin,
-      accessToken: options.session.accessToken,
-      relayDeviceId,
-      ...(platform ? { platform } : {}),
-      fetchImpl: options.fetchImpl,
-    });
-    if (result.status === 401 && options.onUnauthorized) {
-      const refreshedToken = await options.onUnauthorized().catch(() => null);
-      if (refreshedToken && refreshedToken !== options.session.accessToken) {
-        result = await sendUnregisterRequest({
+    const result = await withUnauthorizedRetry(
+      options.session.accessToken,
+      (accessToken) =>
+        sendUnregisterRequest({
           origin,
-          accessToken: refreshedToken,
+          accessToken,
           relayDeviceId,
           ...(platform ? { platform } : {}),
           fetchImpl: options.fetchImpl,
-        });
-      }
-    }
+        }),
+      options.onUnauthorized,
+    );
     return result.ok;
   })();
 

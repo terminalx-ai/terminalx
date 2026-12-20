@@ -8,7 +8,13 @@
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
-import { readNativeNotificationData } from "./native-data";
+import {
+  hostIdsOverlap,
+  readNativeNotificationData,
+  readNotificationHostIds,
+  readNotificationString,
+  readNotificationTabId,
+} from "./native-data";
 
 const DISMISSAL_STORAGE_KEY = "terminalx:notifications:dismissals:v1";
 /** Retain dismissal fences for 24 hours so delayed push retries stay suppressed. */
@@ -175,11 +181,6 @@ export async function wasDismissed(
   );
 }
 
-function readStringField(record: Record<string, unknown> | undefined, key: string): string | null {
-  const value = record?.[key];
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 /**
  * Returns true when a delivered OS notification matches the acknowledged
  * session/thread target.
@@ -200,11 +201,9 @@ export function notificationMatchesAcknowledgement(
     return true;
   }
 
-  const notifSessionId = readStringField(data, "sessionId");
-  const notifHostIds = [readStringField(data, "hostId"), readStringField(data, "relayHostId")].filter(
-    (id): id is string => id !== null,
-  );
-  const notifTabId = readStringField(data, "tabId") ?? readStringField(data, "paneKey");
+  const notifSessionId = readNotificationString(data, "sessionId");
+  const notifHostIds = readNotificationHostIds(data);
+  const notifTabId = readNotificationTabId(data);
 
   if (!ack.sessionId) return false;
 
@@ -215,13 +214,7 @@ export function notificationMatchesAcknowledgement(
       (threadIdentifier === ack.sessionId || threadIdentifier.endsWith(`:${ack.sessionId}`)));
   if (!sessionMatches) return false;
 
-  const ackHostIds = [ack.hostId, ack.relayHostId].filter(
-    (id): id is string => typeof id === "string" && id.length > 0,
-  );
-  if (ackHostIds.length > 0 && notifHostIds.length > 0) {
-    const anyHostMatch = ackHostIds.some((id) => notifHostIds.includes(id));
-    if (!anyHostMatch) return false;
-  }
+  if (!hostIdsOverlap([ack.hostId, ack.relayHostId], notifHostIds)) return false;
   if (ack.tabId && notifTabId && notifTabId !== ack.tabId) return false;
 
   return true;

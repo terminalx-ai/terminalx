@@ -59,7 +59,7 @@ const SOUND: Choice<"default" | "none">[] = [
 /** Push delivery note when signed in to a TerminalX account (APNs/FCM enabled). */
 export const DELIVERY_NOTE = "Push notifications alert this device immediately — even when TerminalX is closed or in the background — without sending message contents through Apple or cloud servers.";
 /** Fallback note when signed out (only live WebSocket local notifications are available). */
-export const SIGNED_OUT_DELIVERY_NOTE = "Sign in to your TerminalX account to receive Apple Push notifications while the app is closed. While signed out, notifications only arrive while TerminalX is open and connected.";
+export const SIGNED_OUT_DELIVERY_NOTE = "Sign in to your TerminalX account to receive push notifications while the app is closed. While signed out, notifications only arrive while TerminalX is open and connected.";
 
 type Picking = null | "show" | "sound" | "start" | "end";
 

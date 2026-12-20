@@ -36,13 +36,22 @@ export default ({ config }) => {
   };
   const withScene = withSceneLifecycle(withOta);
   const hardened = withSecurityHardening(withScene, { isDevelopment });
-  // Explicitly align iOS APNs entitlement (`aps-environment`) with the build
-  // variant (`development` vs `production`) so prebuilds and local archives
-  // match `resolveApnsEnvironment()` instead of defaulting to development.
-  const withApns = withEntitlementsPlist(hardened, (mod) => {
-    mod.modResults["aps-environment"] = isDevelopment ? "development" : "production";
-    return mod;
-  });
+  // Explicitly align iOS APNs entitlement (`aps-environment`) and runtime
+  // `extra.apnsEnvironment` with the build variant (`development` vs
+  // `production`) so prebuilds, local archives, and push registration match.
+  const withApns = withEntitlementsPlist(
+    {
+      ...hardened,
+      extra: {
+        ...hardened.extra,
+        apnsEnvironment: isDevelopment ? "sandbox" : "production",
+      },
+    },
+    (mod) => {
+      mod.modResults["aps-environment"] = isDevelopment ? "development" : "production";
+      return mod;
+    },
+  );
   if (!isDevelopment) return withApns;
   const development = {
     ...withApns,

@@ -88,6 +88,14 @@ function Navigation() {
       router.push({ pathname: "/session/[sessionId]", params: { sessionId: intent.sessionId, tabId: intent.tabId, ...hostParam } });
     };
     if (intent.type === "open" || intent.type === "botQuestion") {
+      // If a remote push names a host not yet paired on this phone, refresh
+      // account machines and open the home list instead of opening the session
+      // against an unrelated active Mac.
+      if (intent.hostId && !matchedHost) {
+        if (app.session) void app.refreshMachines();
+        router.navigate("/");
+        return;
+      }
       // The session's own Mac first, when it is another than the one connected.
       if (matchedHost && app.activeHost?.id !== matchedHost.id) void app.connectHost(matchedHost).then(open);
       else open();

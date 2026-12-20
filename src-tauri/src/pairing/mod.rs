@@ -337,20 +337,12 @@ impl PairingManager {
                         &event,
                     );
                     let api_base_url = crate::account::api_base_url();
-                    let outcome = crate::phone::cloud_push::send_push_notify(
+                    let _ = crate::phone::cloud_push::send_push_notify_with_retry(
                         &api_base_url,
                         &context.access_token,
                         &payload,
+                        || manager.account.refresh_rejected(&context).map(|next| next.access_token),
                     );
-                    if outcome == crate::phone::cloud_push::CloudPushOutcome::Unauthorized {
-                        if let Some(refreshed) = manager.account.refresh_rejected(&context) {
-                            let _ = crate::phone::cloud_push::send_push_notify(
-                                &api_base_url,
-                                &refreshed.access_token,
-                                &payload,
-                            );
-                        }
-                    }
                 }
             });
         self.phone.mobile.attach_cloud_push(Arc::new(move |event| {
@@ -830,13 +822,16 @@ impl PairingManager {
         Ok(keypair)
     }
 
-    /// Returns the desktop's relay host id from in-memory state (live relay or
-    /// cached host public key), falling back to reading an existing Keychain
-    /// key without ever creating one. Avoids repeated macOS Keychain reads when
-    /// the screen is locked.
+    /// Returns the desktop's relay host id from in-memory state (window relay,
+    /// runtime relay, or cached host public key), falling back to reading an
+    /// existing Keychain key without ever creating one. Avoids repeated macOS
+    /// Keychain reads when the screen is locked.
     pub(super) fn cached_relay_host_id(&self) -> Option<String> {
         if let Some(relay) = self.current_relay() {
             return Some(relay.relay_host_id);
+        }
+        if let machine_route::RuntimeRelay::Registered(registration) = self.runtime_relay() {
+            return Some(registration.relay_host_id);
         }
         if let Some(public) = *self.host_public.lock().unwrap() {
             return Some(crate::relay_e2ee::host_id_of(&public));

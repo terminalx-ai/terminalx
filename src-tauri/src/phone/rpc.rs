@@ -203,8 +203,6 @@ struct BotQuestionNotice {
 #[serde(rename_all = "camelCase")]
 struct RunApprovalNotice {
     run_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    piece_id: Option<String>,
 }
 
 /// The notices a phone asked for (#990), held only by the subscription that
@@ -252,8 +250,8 @@ impl NotificationFilter {
             None => {}
         }
         let in_scope = match &self.sessions {
-            // A bot's question is the bot's, not one session's (PRO-479).
-            _ if notification.kind == NoticeKind::BotQuestion => true,
+            // Bots' questions and orchestrator run approval gates are not scoped to a single session.
+            _ if matches!(notification.kind, NoticeKind::BotQuestion | NoticeKind::RunApprovalGate) => true,
             None | Some(SessionScope::All) => true,
             Some(SessionScope::Only { ids }) => session.is_some_and(|id| ids.iter().any(|only| only == id)),
         };
@@ -301,6 +299,7 @@ struct MobileClient {
 struct NotificationBroadcast {
     live_clients: usize,
     admitted_clients: usize,
+    overflowed_clients: usize,
 }
 
 pub(crate) struct MobileRuntime {
@@ -582,6 +581,7 @@ impl MobileRuntime {
         let value = json!({ "method": "notifications.event", "params": notification });
         let mut clients = self.clients.lock().unwrap();
         let mut admitted_clients = 0usize;
+        let mut overflowed_clients = 0usize;
         clients.retain(|_, client| {
             if client.sender.is_closed() {
                 return false;
@@ -593,6 +593,7 @@ impl MobileRuntime {
                 admitted_clients += 1;
                 true
             } else {
+                overflowed_clients += 1;
                 client.overflowed.store(true, std::sync::atomic::Ordering::SeqCst);
                 client.health_wake.notify_waiters();
                 false
@@ -601,6 +602,7 @@ impl MobileRuntime {
         NotificationBroadcast {
             live_clients: clients.len(),
             admitted_clients,
+            overflowed_clients,
         }
     }
 
@@ -906,7 +908,6 @@ impl MobileRuntime {
             bot_question: None,
             run: Some(RunApprovalNotice {
                 run_id: run_id.to_string(),
-                piece_id: None,
             }),
         })
     }
@@ -942,7 +943,10 @@ impl MobileRuntime {
         //   fan-out to reach every registered device, not just one open socket.
         // - Only when live clients are connected and EVERY connected client's
         //   filter explicitly muted this notice do we suppress cloud push.
-        if broadcast.live_clients == 0 || broadcast.admitted_clients > 0 {
+        if broadcast.live_clients == 0
+            || broadcast.admitted_clients > 0
+            || broadcast.overflowed_clients > 0
+        {
             if let Some(cloud_push) = self.cloud_push.get() {
                 let kind = match notification.kind {
                     NoticeKind::Approval | NoticeKind::RunApprovalGate => {

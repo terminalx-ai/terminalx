@@ -147,8 +147,11 @@ export default function SessionScreen() {
   const { palette } = useTheme();
   const summary = app.sessions.find((item) => item.id === sessionId);
   const tabId = params.tabId ?? summary?.tabs[0]?.id ?? "";
-  const activeHostId = params.hostId ?? app.activeHost?.id ?? null;
-  const activeRelayHostId = app.activeHost?.relay?.relayHostId ?? null;
+  const targetHost = params.hostId
+    ? app.hosts?.find((item) => item.id === params.hostId || item.relay?.relayHostId === params.hostId)
+    : app.activeHost;
+  const activeHostId = targetHost?.id ?? params.hostId ?? app.activeHost?.id ?? null;
+  const activeRelayHostId = targetHost?.relay?.relayHostId ?? null;
   useEffect(() => {
     if (!sessionId) return;
     let active = true;
@@ -167,8 +170,7 @@ export default function SessionScreen() {
       active = false;
       void import("@mobile/notifications/local")
         .then((mod) => {
-          const current = mod.getActiveNotificationTarget();
-          if (current?.sessionId === sessionId) mod.setActiveNotificationTarget(null);
+          if (mod.getActiveNotificationTarget() === target) mod.setActiveNotificationTarget(null);
         })
         .catch(() => undefined);
     };

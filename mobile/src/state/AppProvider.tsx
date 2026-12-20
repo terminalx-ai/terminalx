@@ -400,9 +400,12 @@ export function AppProvider({ children }: PropsWithChildren) {
     adoptHost(await setHostNames(host.id, { hostName: name }));
   }, [adoptHost, api]);
 
-  const refreshCloudSession = useCallback(async (stored: CloudSession): Promise<CloudSession | null> => {
+  const refreshCloudSession = useCallback(async (
+    stored: CloudSession,
+    options?: { force?: boolean; rejectedToken?: string },
+  ): Promise<CloudSession | null> => {
     // `stored` is this screen's copy; what is refreshed is the stored session, which a refresh elsewhere may have replaced (PRO-600).
-    const outcome = await refreshStoredSession();
+    const outcome = options ? await refreshStoredSession(options) : await refreshStoredSession();
     if (outcome.status === "rejected") {
       selectionGeneration.current++;
       pendingCredentialHostRef.current = null;
@@ -749,7 +752,10 @@ export function AppProvider({ children }: PropsWithChildren) {
       const settings = await loadNotificationSettings();
       if (signingOutRef.current) return;
       const onUnauthorized = async () => {
-        const refreshed = await refreshCloudSession(targetSession);
+        const refreshed = await refreshCloudSession(targetSession, {
+          force: true,
+          rejectedToken: targetSession.accessToken,
+        });
         return refreshed?.accessToken ?? null;
       };
       if (settings.allow) {
@@ -1037,7 +1043,23 @@ export function AppProvider({ children }: PropsWithChildren) {
       await clearTranscriptCaches();
       await clearLocalStorageKey();
       api.resetConnection(true);
-      await unregisterCloudPushRegistration({ session, remote }).catch(() => undefined);
+      await unregisterCloudPushRegistration({
+        session,
+        remote,
+        ...(remote
+          ? {
+              onUnauthorized: async () => {
+                const outcome = await refreshStoredSession({
+                  force: true,
+                  rejectedToken: session.accessToken,
+                });
+                return outcome.status === "refreshed" || outcome.status === "fresh"
+                  ? outcome.session.accessToken
+                  : null;
+              },
+            }
+          : {}),
+      }).catch(() => undefined);
       await signOutPairing(session, { remote });
       if (remote) await revokeCloudSession(session);
       else await forgetStoredSession();

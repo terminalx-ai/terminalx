@@ -215,13 +215,19 @@ export async function readSession(): Promise<CloudSession | null> {
 }
 
 /**
- * The stored session, refreshed when its access token is about to run out. Only ever the stored one: a copy held
- * elsewhere (in a screen's state) may carry a refresh token a refresh since has replaced, and the server answers a
- * replaced refresh token, once its minute's grace is over, by ending the whole sign-in on every device (PRO-600).
+ * The stored session, refreshed when its access token is about to run out (or when
+ * `options.force` is set after an upstream HTTP 401 rejected `options.rejectedToken`).
+ * Only ever the stored one: a copy held elsewhere (in a screen's state) may carry a
+ * refresh token a refresh since has replaced, and the server answers a replaced refresh
+ * token, once its minute's grace is over, by ending the whole sign-in on every device (PRO-600).
  */
-export function refreshStoredSession(): Promise<StoredRefreshOutcome> {
+export function refreshStoredSession(options?: { force?: boolean; rejectedToken?: string }): Promise<StoredRefreshOutcome> {
   if (refreshInFlight) return refreshInFlight;
-  if (cachedSession && isFreshSession(cachedSession)) {
+  const force = options?.force === true;
+  const rejectedToken = options?.rejectedToken;
+  const accepted = (candidate: CloudSession) =>
+    isFreshSession(candidate) && (!force || (rejectedToken !== undefined && candidate.accessToken !== rejectedToken));
+  if (cachedSession && accepted(cachedSession)) {
     return Promise.resolve({ status: "fresh", session: cachedSession });
   }
   const started = generation;
@@ -233,7 +239,7 @@ export function refreshStoredSession(): Promise<StoredRefreshOutcome> {
     const session = read.session;
     // Nothing stored: signed out, here or by a refusal elsewhere. Nothing is sent.
     if (!session) return { status: "rejected" };
-    if (isFreshSession(session)) return { status: "fresh", session };
+    if (accepted(session)) return { status: "fresh", session };
     return settleRefresh(session, started, await refreshSession(AUTH_CONFIG, session));
   });
   refreshInFlight = run.finally(() => { refreshInFlight = null; });

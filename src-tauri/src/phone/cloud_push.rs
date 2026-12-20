@@ -146,13 +146,6 @@ pub(crate) enum CloudPushOutcome {
     TransportError,
 }
 
-impl CloudPushOutcome {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn is_sent(self) -> bool {
-        matches!(self, Self::Sent)
-    }
-}
-
 pub(crate) fn send_push_notify(
     api_base_url: &str,
     access_token: &str,
@@ -195,6 +188,25 @@ pub(crate) fn send_push_notify(
             CloudPushOutcome::TransportError
         }
     }
+}
+
+/// Sends a metadata-only push notification and retries once with a refreshed
+/// access token when the API rejects the current bearer token with HTTP 401.
+pub(crate) fn send_push_notify_with_retry(
+    api_base_url: &str,
+    access_token: &str,
+    payload: &CloudPushNotifyPayload,
+    refresh_token: impl FnOnce() -> Option<String>,
+) -> CloudPushOutcome {
+    let outcome = send_push_notify(api_base_url, access_token, payload);
+    if outcome == CloudPushOutcome::Unauthorized {
+        if let Some(refreshed) = refresh_token() {
+            if refreshed != access_token {
+                return send_push_notify(api_base_url, &refreshed, payload);
+            }
+        }
+    }
+    outcome
 }
 
 #[cfg(test)]
@@ -304,7 +316,6 @@ mod tests {
         );
         let outcome = send_push_notify(&format!("http://{addr}"), "desktop-access-tok", &payload);
         assert_eq!(outcome, CloudPushOutcome::Sent);
-        assert!(outcome.is_sent());
 
         let captured = server.join().unwrap();
         assert!(captured.starts_with("POST /v1/desktop/push/notify HTTP/1.1"));
