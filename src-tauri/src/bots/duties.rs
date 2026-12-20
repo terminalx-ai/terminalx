@@ -660,7 +660,7 @@ pub fn prompt(automation: &Automation, run: &AutomationRun, prompt: String) -> R
     let woke = match run.trigger {
         AutomationTrigger::Manual => "because your owner pressed Run now",
         AutomationTrigger::Scheduled => "on its schedule",
-        AutomationTrigger::LinearIssue | AutomationTrigger::PullRequest | AutomationTrigger::Event => "by the event described above",
+        AutomationTrigger::LinearIssue | AutomationTrigger::JiraIssue | AutomationTrigger::PullRequest | AutomationTrigger::Event => "by the event described above",
         _ => "when it was woken",
     };
     // A built-in says what its run may do in place of a duty's note (PRO-477).

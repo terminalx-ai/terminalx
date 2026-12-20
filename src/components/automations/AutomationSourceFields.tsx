@@ -15,11 +15,29 @@ import {
 import { automationsApi, errorMessage, issues as issuesApi, type IssueTeam } from "@/lib/api";
 import { issueOps, type IssueUser, type WorkflowState } from "@/lib/issueOps";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import type { AutomationEventTrigger, LinearIssueReport, LinearIssueSource, PullRequestEvent, PullRequestSource, SourceMatch } from "@/types/automations";
+import type {
+  AutomationEventTrigger,
+  GithubIssueSource,
+  IssueEvent,
+  JiraIssueSource,
+  LinearIssueReport,
+  LinearIssueSource,
+  PullRequestEvent,
+  PullRequestSource,
+  SourceMatch,
+} from "@/types/automations";
+
+const ISSUE_EVENTS: { value: IssueEvent; label: string }[] = [
+  { value: "created", label: "Created" },
+  { value: "updated", label: "Updated" },
+  { value: "deleted", label: "Deleted" },
+];
 
 const PR_EVENTS: { value: PullRequestEvent; label: string }[] = [
   { value: "opened", label: "Opened" },
   { value: "pushed", label: "New commits pushed" },
+  { value: "updated", label: "Updated" },
+  { value: "closed", label: "Closed" },
   { value: "reviewRequested", label: "Review requested from me" },
   { value: "checkFailed", label: "A check failed" },
 ];
@@ -76,7 +94,7 @@ export function defaultPullRequestTrigger(repo = ""): AutomationEventTrigger {
 /** Whether this version knows the trigger's kind; a newer TerminalX may have written another. */
 export function eventTriggerKnown(trigger: AutomationEventTrigger): boolean {
   const kind = trigger.source.kind as string;
-  return (kind === "linearIssue" || kind === "githubPullRequest") && sourceReadable(trigger.source);
+  return (kind === "linearIssue" || kind === "githubPullRequest" || kind === "githubIssue" || kind === "jiraIssue") && sourceReadable(trigger.source);
 }
 
 /**
@@ -95,7 +113,13 @@ function sourceReadable(source: AutomationEventTrigger["source"]): boolean {
     const reportOk = maybe("report", "object")
       && ["comment", "commentOnFailure"].every((key) => report[key] === undefined || typeof report[key] === "boolean")
       && ["moveToStateId", "moveToStateName"].every((key) => report[key] === undefined || report[key] === null || typeof report[key] === "string");
-    return text("teamId") && ["teamName", "state", "assignee", "text"].every(maybeText) && texts("labels") && reportOk;
+    return text("teamId") && ["teamName", "state", "assignee", "text"].every(maybeText) && texts("labels") && texts("events") && reportOk;
+  }
+  if (value.kind === "githubIssue") {
+    return text("repo") && ["state", "assignee", "query"].every(maybeText) && texts("labels") && texts("events");
+  }
+  if (value.kind === "jiraIssue") {
+    return text("projectKey") && ["state", "assignee", "text", "jql"].every(maybeText) && texts("labels") && texts("events");
   }
   return text("repo") && Array.isArray(value.events) && texts("events") && ["base", "author"].every(maybeText) && texts("labels")
     && (value.draft === undefined || value.draft === null || typeof value.draft === "boolean") && maybe("fromForks", "boolean");
@@ -156,7 +180,10 @@ export function eventTriggerReady(trigger: AutomationEventTrigger): boolean {
   const source = trigger.source;
   if (!eventTriggerKnown(trigger)) return true;
   if (!runsPerDayValid(trigger.maxRunsPerDay)) return false;
-  return source.kind === "linearIssue" ? !!source.teamId.trim() : isValidGithubRepo(source.repo) && source.events.length > 0;
+  if (source.kind === "linearIssue") return !!source.teamId.trim();
+  if (source.kind === "githubIssue") return isValidGithubRepo(source.repo);
+  if (source.kind === "jiraIssue") return /^[A-Z][A-Z0-9_]*$/.test(source.projectKey.trim().toUpperCase());
+  return isValidGithubRepo(source.repo) && source.events.length > 0;
 }
 
 /** How the list and the detail header say what an event trigger waits for. */
@@ -166,7 +193,18 @@ export function eventTriggerSentence(trigger: AutomationEventTrigger): string {
   if (!eventTriggerKnown(trigger)) return `A ${String(source.kind)} trigger this version does not know`;
   if (source.kind === "linearIssue") {
     const labels = source.labels.length ? ` labelled ${source.labels.join(" or ")}` : "";
+    if (source.events?.length) {
+      return `Linear: ${source.teamName ?? "team"} issues (${source.events.join(", ")})${labels}, ${every}`;
+    }
     return `Linear: new ${source.teamName ?? "team"} issues${labels}, ${every}`;
+  }
+  if (source.kind === "githubIssue") {
+    const evs = source.events?.length ? source.events.join(", ") : "created";
+    return `GitHub issues in ${source.repo}: ${evs}, ${every}`;
+  }
+  if (source.kind === "jiraIssue") {
+    const evs = source.events?.length ? source.events.join(", ") : "created";
+    return `Jira ${source.projectKey} issues: ${evs}, ${every}`;
   }
   const events = PR_EVENTS.filter((event) => source.events.includes(event.value)).map((event) => event.label.toLowerCase()).join(", ");
   return `GitHub pull requests in ${source.repo}: ${events}, ${every}`;
@@ -221,13 +259,17 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
     };
   }, [projectPath, sourceKey]);
 
-  const noun = source.kind === "linearIssue" ? "issue" : "pull request";
+  const noun = source.kind === "githubPullRequest" ? "pull request" : "issue";
   if (!eventTriggerKnown(trigger)) return <div role="note" className={AUTOMATION_WARNING_NOTE}>{NEEDS_NEWER}</div>;
   return (
     <>
       {source.kind === "linearIssue"
         ? <LinearFields projectPath={projectPath} source={source} onChange={merge} report={!forDuty} />
-        : <PullRequestFields projectPath={projectPath} source={source} onChange={merge} />}
+        : source.kind === "githubIssue"
+          ? <GithubIssueFields source={source} onChange={merge} />
+          : source.kind === "jiraIssue"
+            ? <JiraIssueFields source={source} onChange={merge} />
+            : <PullRequestFields projectPath={projectPath} source={source} onChange={merge} />}
       <label className={forDuty ? `${AUTOMATION_LABEL} col-span-2` : AUTOMATION_LABEL}>
         Check every (minutes)
         <BoundedNumberInput
@@ -494,6 +536,108 @@ function PullRequestFields({ projectPath, source, onChange }: { projectPath: str
           <span className="font-medium text-foreground">Runs can work on outsiders' code.</span> A pull request from a fork can contain anything; an unattended run that builds or tests it runs that code on {thisComputer}.
         </div>
       )}
+    </>
+  );
+}
+
+function IssueEventCheckboxes({
+  events,
+  onChange,
+}: {
+  events: IssueEvent[] | undefined;
+  onChange: (next: IssueEvent[]) => void;
+}) {
+  const active: IssueEvent[] = events && events.length > 0 ? events : ["created"];
+  const toggle = (event: IssueEvent, checked: boolean) => {
+    const next = checked ? [...new Set([...active, event])] : active.filter((item) => item !== event);
+    onChange(next.length > 0 ? next : ["created"]);
+  };
+  return (
+    <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 rounded-xl border border-hairline bg-well/60 px-3 py-2.5 text-xs">
+      <legend className={AUTOMATION_SECTION_TITLE}>Issue events</legend>
+      {ISSUE_EVENTS.map((event) => (
+        <Checkbox
+          key={event.value}
+          label={event.label}
+          checked={active.includes(event.value)}
+          onChange={(checked) => toggle(event.value, checked)}
+          className="text-foreground"
+        >
+          {event.label}
+        </Checkbox>
+      ))}
+    </fieldset>
+  );
+}
+
+function GithubIssueFields({
+  source,
+  onChange,
+}: {
+  source: GithubIssueSource;
+  onChange: (next: SourceChange<GithubIssueSource>) => void;
+}) {
+  return (
+    <>
+      <label className={`${AUTOMATION_LABEL} col-span-2`}>
+        Repository (owner/name)
+        <input
+          value={source.repo}
+          onChange={(event) => onChange({ repo: event.target.value })}
+          className={`${AUTOMATION_INPUT} font-mono`}
+          placeholder="owner/repo"
+        />
+      </label>
+      <IssueEventCheckboxes events={source.events} onChange={(events) => onChange({ events })} />
+      <label className={AUTOMATION_LABEL}>
+        Labels
+        <ListInput value={source.labels} onChange={(labels) => onChange({ labels })} placeholder="Optional" />
+      </label>
+      <label className={AUTOMATION_LABEL}>
+        Extra query
+        <input
+          value={source.query ?? ""}
+          onChange={(event) => onChange({ query: event.target.value || null })}
+          className={`${AUTOMATION_INPUT} font-mono`}
+          placeholder="Optional"
+        />
+      </label>
+    </>
+  );
+}
+
+function JiraIssueFields({
+  source,
+  onChange,
+}: {
+  source: JiraIssueSource;
+  onChange: (next: SourceChange<JiraIssueSource>) => void;
+}) {
+  return (
+    <>
+      <label className={`${AUTOMATION_LABEL} col-span-2`}>
+        Jira project key
+        <input
+          value={source.projectKey}
+          onChange={(event) => onChange({ projectKey: event.target.value.toUpperCase() })}
+          className={`${AUTOMATION_INPUT} font-mono`}
+          placeholder="ENG"
+        />
+      </label>
+      <IssueEventCheckboxes events={source.events} onChange={(events) => onChange({ events })} />
+      <label className={AUTOMATION_LABEL}>
+        Labels
+        <ListInput value={source.labels} onChange={(labels) => onChange({ labels })} placeholder="Optional" />
+      </label>
+      <label className={AUTOMATION_LABEL}>
+        Extra JQL
+        <input
+          value={source.jql ?? ""}
+          onChange={(event) => onChange({ jql: event.target.value || null })}
+          className={`${AUTOMATION_INPUT} font-mono`}
+          placeholder='priority = "High"'
+        />
+      </label>
     </>
   );
 }

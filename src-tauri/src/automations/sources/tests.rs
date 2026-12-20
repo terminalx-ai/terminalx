@@ -70,6 +70,7 @@ fn pr(number: i64, sha: &str) -> PullRequest {
         updated_at: "2026-11-20T09:00:00Z".into(),
         review_requests: Vec::new(),
         check_failed: false,
+        state: "OPEN".into(),
     }
 }
 
@@ -234,7 +235,7 @@ fn a_full_page_of_pull_requests_is_a_read_that_did_not_cover_everything() {
     assert_eq!(pull_request_read(&source, listed(250, "2026-11-20T08:00:00Z"), Some(at(0)), 250).1, None, "the oldest is from before the last read");
     assert_eq!(pull_request_read(&source, listed(40, "2026-11-20T09:30:00Z"), Some(at(0)), 250).1, None, "fewer than the limit is all of them");
     assert_eq!(pull_request_read(&source, listed(1000, "2026-01-01T00:00:00Z"), None, 1000).1, Some(1000), "a baseline that filled its limit");
-    let args = gh_list_args(&source, 250);
+    let args = gh_list_args(&source, None, 250);
     assert!(args.windows(2).any(|pair| pair == ["--search", "sort:updated-desc"]), "most recent activity first");
     assert!(args.windows(2).any(|pair| pair == ["--limit", "250"]));
 }
@@ -627,14 +628,14 @@ fn a_pull_request_source_filters_by_base_author_labels_draft_and_forks() {
     assert!(pull_request_matches(&source, &candidate));
     source.labels.push("missing".into());
     assert!(!pull_request_matches(&source, &candidate), "every label");
-    let args = gh_list_args(&source, 250);
+    let args = gh_list_args(&source, None, 250);
     assert_eq!(args[args.len() - 8..], ["--base", "main", "--author", "@OCTO", "--label", "ready", "--label", "missing"].map(String::from));
 }
 
 fn review_requests_and_checks_are_read_only_when_asked_for() {
     let fields = |events: &[PullRequestEvent]| {
         let AutomationEventSource::GithubPullRequest(source) = pr_source(events) else { unreachable!() };
-        let args = gh_list_args(&source, 50);
+        let args = gh_list_args(&source, None, 50);
         args[args.iter().position(|arg| arg == "--json").unwrap() + 1].clone()
     };
     let plain = fields(&[PullRequestEvent::Opened, PullRequestEvent::Pushed]);
@@ -955,9 +956,9 @@ fn a_read_that_finishes_after_its_trigger_was_removed_writes_nothing_back() {
 
 fn a_draft_filter_is_part_of_the_search_so_a_full_page_counts_only_what_can_match() {
     let mut source = PullRequestSource { repo: "acme/widgets".into(), events: vec![PullRequestEvent::Opened], draft: Some(false), ..Default::default() };
-    assert!(gh_list_args(&source, 250).windows(2).any(|pair| pair == ["--search", "sort:updated-desc draft:false"]));
+    assert!(gh_list_args(&source, None, 250).windows(2).any(|pair| pair == ["--search", "sort:updated-desc draft:false"]));
     source.draft = Some(true);
-    assert!(gh_list_args(&source, 250).windows(2).any(|pair| pair == ["--search", "sort:updated-desc draft:true"]));
+    assert!(gh_list_args(&source, None, 250).windows(2).any(|pair| pair == ["--search", "sort:updated-desc draft:true"]));
 }
 
 fn an_incomplete_baseline_backs_off_longer_each_time() {
@@ -1221,4 +1222,153 @@ fn every_prompt_token_the_editor_offers_is_filled_by_its_source() {
     let prompt = issue_prompt("{{identifier}}: {{description}}", &linear);
     assert!(prompt.starts_with("<untrusted-issue-identifier>ENG-42</untrusted-issue-identifier>: "), "{prompt}");
     assert!(prompt.contains("> Users get logged out."), "{prompt}");
+}
+
+#[test]
+fn smart_polling_builds_incremental_filters_and_minimal_fields() {
+    // 1. Linear incremental updatedAt filter
+    let linear = LinearIssueSource {
+        team_id: "team-1".into(),
+        events: vec![IssueEvent::Created, IssueEvent::Updated, IssueEvent::Deleted],
+        ..Default::default()
+    };
+    let vars = linear_variables_since(&linear, Some(at(10))).unwrap();
+    assert_eq!(vars["filter"]["updatedAt"]["gte"].as_str(), Some("2026-11-20T09:10:00.000Z"));
+
+    // 2. GitHub PR incremental updated:>= filter + --state all + ,state only when Closed is enabled
+    let mut pr_src = PullRequestSource {
+        repo: "acme/widgets".into(),
+        events: vec![PullRequestEvent::Opened, PullRequestEvent::Updated],
+        ..Default::default()
+    };
+    let open_args = gh_list_args(&pr_src, Some(at(15)), 250);
+    assert!(open_args.windows(2).any(|p| p == ["--state", "open"]));
+    assert!(open_args.windows(2).any(|p| p == ["--search", "sort:updated-desc updated:>=2026-11-20T09:15:00Z"]));
+    let json_fields = open_args.windows(2).find(|p| p[0] == "--json").map(|p| p[1].as_str()).unwrap();
+    assert!(!json_fields.contains(",state"));
+
+    pr_src.events.push(PullRequestEvent::Closed);
+    let closed_args = gh_list_args(&pr_src, Some(at(15)), 250);
+    assert!(closed_args.windows(2).any(|p| p == ["--state", "all"]));
+    let closed_fields = closed_args.windows(2).find(|p| p[0] == "--json").map(|p| p[1].as_str()).unwrap();
+    assert!(closed_fields.contains(",state"));
+
+    // 3. GitHub Issue search query with incremental updated:>=
+    let gh_src = GithubIssueSource {
+        repo: "acme/widgets".into(),
+        events: vec![IssueEvent::Created, IssueEvent::Updated, IssueEvent::Deleted],
+        labels: vec!["bug".into()],
+        ..Default::default()
+    };
+    let gh_query = gh_issue_search_query(&gh_src, Some(at(20)));
+    assert!(gh_query.contains("label:bug"));
+    assert!(gh_query.contains("updated:>=2026-11-20T09:20:00Z"));
+
+    // 4. Jira JQL with incremental updated >=
+    let jql = crate::issues::jira::jira_poll_jql("ENG", Some("open"), &["p1".into()], Some("me"), None, None, Some(at(30))).unwrap();
+    assert!(jql.contains("project = \"ENG\""));
+    assert!(jql.contains("labels in (\"p1\")"));
+    assert!(jql.contains("assignee = currentUser()"));
+    assert!(jql.contains("updated >= \"2026-11-20 09:29\""));
+
+    // 5. Retry-After backoff parsing
+    let err = SourceError { message: "Jira is limiting requests right now (429, retry-after: 180s).".into(), rate_limited: true, signed_out: false };
+    assert_eq!(backoff_for(5, 1, &err), chrono::TimeDelta::seconds(180));
+}
+
+#[test]
+fn issue_and_pr_lifecycle_events_plan_created_updated_deleted_and_closed() {
+    let ctx = PlanContext { cap: 10, now: at(10), ..Default::default() };
+
+    // Linear: created, updated, deleted (via trashed: true)
+    let linear_src = AutomationEventSource::LinearIssue(LinearIssueSource {
+        team_id: "team-1".into(),
+        events: vec![IssueEvent::Created, IssueEvent::Updated, IssueEvent::Deleted],
+        ..Default::default()
+    });
+    let mut state = SourceSeen::default();
+    let i1 = issue("1");
+    let base = plan(
+        &linear_src,
+        &Snapshot::LinearPolled(vec![crate::issues::LinearPolledIssue { issue: i1.clone(), trashed: false }]),
+        &state,
+        &ctx,
+    );
+    assert!(base.wakes.is_empty());
+    write(&mut state, &base.record, &stamp(at(0)), None);
+    state.initialized = true;
+
+    // Update i1 + create i2 + delete i1 in subsequent tick
+    let mut i1_updated = i1.clone();
+    i1_updated.updated_at = "2026-11-20T09:05:00Z".into();
+    let i2 = issue("2");
+    let next = plan(
+        &linear_src,
+        &Snapshot::LinearPolled(vec![
+            crate::issues::LinearPolledIssue { issue: i1_updated.clone(), trashed: false },
+            crate::issues::LinearPolledIssue { issue: i2.clone(), trashed: false },
+        ]),
+        &state,
+        &ctx,
+    );
+    assert_eq!(next.wakes.len(), 2);
+    assert!(matches!(&next.wakes[0].what, WakeSubject::Issue { provider, event: IssueEvent::Updated, .. } if provider == "linear"));
+    assert!(matches!(&next.wakes[1].what, WakeSubject::Issue { provider, event: IssueEvent::Created, .. } if provider == "linear"));
+    for wake in &next.wakes {
+        write(&mut state, &wake.record, &stamp(at(5)), Some("run-1"));
+    }
+
+    let trashed = plan(
+        &linear_src,
+        &Snapshot::LinearPolled(vec![crate::issues::LinearPolledIssue { issue: i1_updated, trashed: true }]),
+        &state,
+        &ctx,
+    );
+    assert_eq!(trashed.wakes.len(), 1);
+    assert!(matches!(&trashed.wakes[0].what, WakeSubject::IssueDeleted(d) if d.provider == "linear" && d.id == "1"));
+
+    // Jira: created, updated, deleted
+    let jira_src = AutomationEventSource::JiraIssue(JiraIssueSource {
+        project_key: "ENG".into(),
+        events: vec![IssueEvent::Created, IssueEvent::Updated, IssueEvent::Deleted],
+        ..Default::default()
+    });
+    let mut jira_state = SourceSeen::default();
+    let mut j1 = issue("10");
+    j1.provider = "jira".into();
+    j1.identifier = "ENG-10".into();
+    let jbase = plan(&jira_src, &Snapshot::JiraIssues { issues: vec![j1.clone()], deleted: vec![] }, &jira_state, &ctx);
+    assert!(jbase.wakes.is_empty());
+    write(&mut jira_state, &jbase.record, &stamp(at(0)), None);
+    jira_state.initialized = true;
+
+    let mut j1_upd = j1.clone();
+    j1_upd.updated_at = "2026-11-20T09:10:00Z".into();
+    let del = DeletedIssue { provider: "jira".into(), id: "ENG-99".into(), identifier: "ENG-99".into(), url: "https://acme.atlassian.net/browse/ENG-99".into() };
+    let jnext = plan(&jira_src, &Snapshot::JiraIssues { issues: vec![j1_upd], deleted: vec![del] }, &jira_state, &ctx);
+    assert_eq!(jnext.wakes.len(), 2);
+    assert!(matches!(&jnext.wakes[0].what, WakeSubject::Issue { provider, event: IssueEvent::Updated, .. } if provider == "jira"));
+    assert!(matches!(&jnext.wakes[1].what, WakeSubject::IssueDeleted(d) if d.provider == "jira" && d.identifier == "ENG-99"));
+
+    // GitHub PR: updated (title/label change) & closed
+    let pr_src = pr_source(&[PullRequestEvent::Opened, PullRequestEvent::Updated, PullRequestEvent::Closed]);
+    let mut pr_state = SourceSeen::default();
+    let mut p1 = pr(7, "aaaa");
+    let pbase = plan(&pr_src, &pulls(vec![p1.clone()]), &pr_state, &ctx);
+    assert!(pbase.wakes.is_empty());
+    write(&mut pr_state, &pbase.record, &stamp(at(0)), None);
+    pr_state.initialized = true;
+
+    // Metadata change triggers Updated
+    p1.title = "Change 7 (updated)".into();
+    let pupd = plan(&pr_src, &pulls(vec![p1.clone()]), &pr_state, &ctx);
+    assert_eq!(pupd.wakes.len(), 1);
+    assert!(matches!(&pupd.wakes[0].what, WakeSubject::PullRequest(_, PullRequestEvent::Updated)));
+    write(&mut pr_state, &pupd.wakes[0].record, &stamp(at(5)), Some("run-pr-1"));
+
+    // Closing PR triggers Closed
+    p1.state = "CLOSED".into();
+    let pclosed = plan(&pr_src, &pulls(vec![p1]), &pr_state, &ctx);
+    assert_eq!(pclosed.wakes.len(), 1);
+    assert!(matches!(&pclosed.wakes[0].what, WakeSubject::PullRequest(_, PullRequestEvent::Closed)));
 }

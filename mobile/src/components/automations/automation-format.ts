@@ -15,6 +15,7 @@ export type TriggerBadgeIcon =
   | "githubIssue"
   | "githubPr"
   | "linearIssue"
+  | "jiraIssue"
   | "webhook";
 
 export interface TriggerBadgeMeta {
@@ -101,6 +102,19 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
         tone: "success",
       };
     }
+    if (auto.eventTrigger?.source.kind === "githubIssue") {
+      const src = auto.eventTrigger.source;
+      const parts = [
+        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        src.repo || null,
+      ].filter(Boolean);
+      return {
+        label: "GitHub Issue",
+        detail: parts.length > 0 ? parts.join(" · ") : null,
+        icon: "githubIssue",
+        tone: "success",
+      };
+    }
     if (auto.eventTrigger?.source.kind === "githubPullRequest") {
       const src = auto.eventTrigger.source;
       const detail = src.events.length > 0 ? src.events.join(" · ") : src.repo || null;
@@ -113,12 +127,30 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     }
     if (auto.eventTrigger?.source.kind === "linearIssue") {
       const src = auto.eventTrigger.source;
-      const parts = [src.teamName || null, ...src.labels].filter(Boolean);
+      const parts = [
+        src.teamName || null,
+        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        ...src.labels,
+      ].filter(Boolean);
       return {
         label: "Linear Issue",
         detail: parts.length > 0 ? parts.join(" · ") : null,
         icon: "linearIssue",
         tone: "accent",
+      };
+    }
+    if (auto.eventTrigger?.source.kind === "jiraIssue") {
+      const src = auto.eventTrigger.source;
+      const parts = [
+        src.projectKey || null,
+        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        ...src.labels,
+      ].filter(Boolean);
+      return {
+        label: "Jira Issue",
+        detail: parts.length > 0 ? parts.join(" · ") : null,
+        icon: "jiraIssue",
+        tone: "info",
       };
     }
     if (auto.schedule.kind === "cron") {

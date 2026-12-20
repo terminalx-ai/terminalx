@@ -554,6 +554,10 @@ pub fn github_details_in(repo: &str, number: &str) -> Result<Issue> {
 }
 
 const GH_AUTOMATION_FIELDS: &str = "number,id,title,body,updatedAt,labels,url,state";
+/// Minimal field projection for polling GitHub issues: omits `body` so idle or
+/// baseline polls never transfer large Markdown payloads; full body + comments
+/// are hydrated via `github_details_in` only when an event actually wakes a run.
+const GH_POLL_FIELDS: &str = "number,id,title,updatedAt,labels,url,state";
 
 /// Run an automation's raw GitHub search through the same `gh` authority and
 /// error surface as the Issues view.
@@ -563,6 +567,38 @@ pub fn github_search(cwd: &Path, repo: &str, query: &str, limit: usize) -> Resul
     let out = run_gh(cwd, &["issue", "list", "--repo", repo, "--search", query, "--json", GH_AUTOMATION_FIELDS, "--limit", &limit])?;
     let value: Value = serde_json::from_str(&out).context("parse gh issue list")?;
     Ok(parse_github_issues(&value))
+}
+
+/// Lightweight poll of GitHub issues using `GH_POLL_FIELDS` (no `body`) and an
+/// explicit `--state` (`open`, `closed`, or `all`).
+pub fn github_poll_issues(cwd: &Path, repo: &str, state: &str, query: &str, limit: usize) -> Result<Vec<Issue>> {
+    let _request = crate::github_process::scope();
+    let limit = limit.clamp(1, 200).to_string();
+    let mut args = vec!["issue", "list", "--repo", repo, "--state", state, "--json", GH_POLL_FIELDS, "--limit", &limit];
+    if !query.trim().is_empty() {
+        args.extend(["--search", query]);
+    }
+    let out = run_gh(cwd, &args)?;
+    let value: Value = serde_json::from_str(&out).context("parse gh issue list")?;
+    Ok(parse_github_issues(&value))
+}
+
+/// Confirm whether a previously seen GitHub issue still exists (`Ok(false)` on
+/// HTTP 404/410, `Ok(true)` if present, `Err` on auth/rate-limit/network failures).
+pub fn github_issue_exists(cwd: &Path, repo: &str, number: i64) -> Result<bool> {
+    let _request = crate::github_process::scope();
+    let endpoint = format!("repos/{repo}/issues/{number}");
+    match run_gh(cwd, &["api", &endpoint, "--jq", ".number"]) {
+        Ok(_) => Ok(true),
+        Err(error) => {
+            let text = format!("{error:#}").to_ascii_lowercase();
+            if text.contains("404") || text.contains("410") || text.contains("not found") || text.contains("this issue was deleted") {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 pub fn github_comment(cwd: &Path, repo: &str, number: i64, body: &str) -> Result<String> {
@@ -634,6 +670,17 @@ pub fn parse_linear_teams(data: &Value) -> Vec<IssueTeam> {
 }
 
 const ISSUE_FIELDS: &str = "id identifier number title description url updatedAt priority state { name type color } labels { nodes { name color } } assignee { id name displayName avatarUrl } team { id key name }";
+/// Minimal Linear GraphQL projection for automation polling: omits `description`,
+/// `priority`, colors, avatars, and team metadata; adds `trashed` and `archivedAt`
+/// so deleted/trashed issues are detected in-band with zero extra API calls.
+const LINEAR_POLL_FIELDS: &str = "id identifier number title url updatedAt trashed archivedAt state { name type } labels { nodes { name } } assignee { id name }";
+
+/// One Linear issue returned by a lightweight automation poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearPolledIssue {
+    pub issue: Issue,
+    pub trashed: bool,
+}
 
 pub(crate) fn parse_linear_issue(n: &Value) -> Option<Issue> {
     let id = n["id"].as_str()?;
@@ -751,6 +798,33 @@ pub fn linear_page(key: &str, mut variables: Value, after: Option<&str>) -> Resu
     let page = &data["issues"]["pageInfo"];
     let next = page["hasNextPage"].as_bool().unwrap_or(false).then(|| page["endCursor"].as_str().map(String::from)).flatten();
     Ok((parse_linear_issues(&data), next))
+}
+
+/// Lightweight Linear poll page: requests only `LINEAR_POLL_FIELDS` (no `description`)
+/// and optionally includes archived/trashed issues so delete triggers require no extra lookups.
+pub fn linear_poll_page(key: &str, mut variables: Value, after: Option<&str>, include_archived: bool) -> Result<(Vec<LinearPolledIssue>, Option<String>)> {
+    variables["after"] = after.map_or(Value::Null, |cursor| json!(cursor));
+    variables["includeArchived"] = json!(include_archived);
+    let query = format!(
+        "query($first: Int!, $after: String, $filter: IssueFilter, $sort: [IssueSortInput!], $includeArchived: Boolean) {{ issues(first: $first, after: $after, filter: $filter, sort: $sort, includeArchived: $includeArchived) {{ nodes {{ {LINEAR_POLL_FIELDS} }} pageInfo {{ hasNextPage endCursor }} }} }}"
+    );
+    let data = graphql(key, &query, variables)?;
+    let page = &data["issues"]["pageInfo"];
+    let next = page["hasNextPage"].as_bool().unwrap_or(false).then(|| page["endCursor"].as_str().map(String::from)).flatten();
+    let issues = data["issues"]["nodes"]
+        .as_array()
+        .map(|nodes| {
+            nodes
+                .iter()
+                .filter_map(|node| {
+                    let issue = parse_linear_issue(node)?;
+                    let trashed = node["trashed"].as_bool().unwrap_or(false);
+                    Some(LinearPolledIssue { issue, trashed })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((issues, next))
 }
 
 /// The issue as an agent's first prompt carries it: the description with the

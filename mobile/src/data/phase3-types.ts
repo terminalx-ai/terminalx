@@ -101,7 +101,15 @@ export interface AutomationIssueTrigger {
   maxRunsPerDay?: number;
 }
 
-export type PullRequestEvent = "opened" | "pushed" | "reviewRequested" | "checkFailed";
+export type IssueEvent = "created" | "updated" | "deleted";
+
+export type PullRequestEvent =
+  | "opened"
+  | "pushed"
+  | "updated"
+  | "closed"
+  | "reviewRequested"
+  | "checkFailed";
 
 export interface LinearIssueReport {
   comment: boolean;
@@ -118,7 +126,29 @@ export interface LinearIssueSource {
   labels: string[];
   assignee?: string | null;
   text?: string | null;
+  events?: IssueEvent[];
   report: LinearIssueReport;
+}
+
+export interface GithubIssueSource {
+  kind: "githubIssue";
+  repo: string;
+  events?: IssueEvent[];
+  state?: string | null;
+  labels: string[];
+  assignee?: string | null;
+  query?: string | null;
+}
+
+export interface JiraIssueSource {
+  kind: "jiraIssue";
+  projectKey: string;
+  events?: IssueEvent[];
+  state?: string | null;
+  labels: string[];
+  assignee?: string | null;
+  text?: string | null;
+  jql?: string | null;
 }
 
 export interface PullRequestSource {
@@ -132,7 +162,11 @@ export interface PullRequestSource {
   fromForks?: boolean;
 }
 
-export type AutomationEventSource = LinearIssueSource | PullRequestSource;
+export type AutomationEventSource =
+  | LinearIssueSource
+  | PullRequestSource
+  | GithubIssueSource
+  | JiraIssueSource;
 
 export interface AutomationEventTrigger {
   source: AutomationEventSource;
@@ -152,7 +186,13 @@ export type AutomationRunStatus =
   | "skippedMissed"
   | "skippedUnavailable";
 
-export type AutomationTrigger = "scheduled" | "manual" | "issue" | "linearIssue" | "pullRequest";
+export type AutomationTrigger =
+  | "scheduled"
+  | "manual"
+  | "issue"
+  | "linearIssue"
+  | "jiraIssue"
+  | "pullRequest";
 
 export interface AutomationRunPullRequest {
   number: number;

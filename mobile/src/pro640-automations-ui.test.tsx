@@ -534,6 +534,10 @@ function makeCloudApiMocks(opts: {
     })),
     deleteOrgSchedule: vi.fn(async () => undefined),
     listOrgScheduleRuns: vi.fn(async () => runs),
+    readOrgScheduleForEdit: vi.fn(async (_orgId: string, id: string) => ({
+      schedule: schedules.find((s) => s.id === id) ?? sampleOrg({ id, updatedAt: 1700000000000 }),
+      prompt: "Existing cloud prompt",
+    })),
     createOrgSchedule: vi.fn(async (_orgId: string, input: any) =>
       sampleOrg({
         id: "org-sched-created",
@@ -1037,5 +1041,136 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     await waitFor(() => {
       expect(container.querySelector("[data-testid='settings-automations-row']")).toBeNull();
     });
+  });
+
+  it("filters automations by search query, status pill, and trigger pill with clear-filters recovery", async () => {
+    mocks.app.api = makeHostApiMocks({
+      automations: [
+        sampleLocal({ id: "loc-linear", name: "Linear Triage & Fix", enabled: true }),
+        sampleLocal({
+          id: "loc-paused",
+          name: "Paused Nightly Audit",
+          enabled: false,
+          eventTrigger: null,
+          issueTrigger: null,
+          schedule: { kind: "preset", preset: "daily", hour: 9, minute: 0, weekdays: [], timezone: "UTC", dtstart: "2026-12-01T00:00:00Z" },
+        }),
+      ],
+    });
+    await render(<AutomationsListScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='automation-row-loc-linear']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='automation-row-loc-paused']")).not.toBeNull();
+    });
+
+    // Status filter: Paused
+    await act(async () => {
+      (container.querySelector("[data-testid='status-filter-paused']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='automation-row-loc-linear']")).toBeNull();
+    expect(container.querySelector("[data-testid='automation-row-loc-paused']")).not.toBeNull();
+
+    // Trigger filter: Linear (none match paused + linear -> empty state with Clear filters)
+    await act(async () => {
+      (container.querySelector("[data-testid='trigger-filter-linear']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='clear-automation-filters-button']")).not.toBeNull();
+
+    await act(async () => {
+      (container.querySelector("[data-testid='clear-automation-filters-button']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='automation-row-loc-linear']")).not.toBeNull();
+
+    // Search toggle + query
+    await act(async () => {
+      (container.querySelector("[data-testid='automations-search-button']") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      setInputValue(
+        container.querySelector("[data-testid='automations-search-input']") as HTMLInputElement,
+        "nightly",
+      );
+    });
+    expect(container.querySelector("[data-testid='automation-row-loc-linear']")).toBeNull();
+    expect(container.querySelector("[data-testid='automation-row-loc-paused']")).not.toBeNull();
+  });
+
+  it("creates a Jira Issue automation with created/updated/deleted events and edits an Organization schedule via readOrgScheduleForEdit", async () => {
+    // 1. Create Jira Issue automation from mobile
+    mocks.params = { scope: "local" };
+    await render(<AutomationEditScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='edit-trigger-jiraIssue']")).not.toBeNull();
+    });
+    await act(async () => {
+      setInputValue(
+        container.querySelector("[data-testid='edit-name-input']") as HTMLInputElement,
+        "Jira Triage",
+      );
+      (container.querySelector("[data-testid='edit-trigger-jiraIssue']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='edit-jira-project-input']")).not.toBeNull();
+    });
+    await act(async () => {
+      setInputValue(
+        container.querySelector("[data-testid='edit-jira-project-input']") as HTMLInputElement,
+        "eng",
+      );
+      (container.querySelector("[data-testid='edit-jira-event-deleted']") as HTMLButtonElement).click();
+      setInputValue(
+        container.querySelector("[data-testid='edit-prompt-input']") as HTMLInputElement,
+        "Handle Jira event",
+      );
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='edit-save-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.app.api.automationsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          name: "Jira Triage",
+          workspace: "newWorktree",
+          eventTrigger: expect.objectContaining({
+            source: expect.objectContaining({
+              kind: "jiraIssue",
+              projectKey: "ENG",
+              events: expect.arrayContaining(["created", "updated", "deleted"]),
+            }),
+          }),
+        }),
+      }),
+    );
+
+    // 2. Edit Organization Cloud Schedule (loads prompt via readOrgScheduleForEdit & saves cleanly)
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    mocks.params = { id: "org-sched-1", source: "organization", orgId: "org-1" };
+    await render(<AutomationEditScreen />);
+    await waitFor(() => {
+      expect((container.querySelector("[data-testid='edit-prompt-input']") as HTMLInputElement).value).toBe(
+        "Existing cloud prompt",
+      );
+    });
+    await act(async () => {
+      setInputValue(
+        container.querySelector("[data-testid='edit-name-input']") as HTMLInputElement,
+        "Daily Security Audit v2",
+      );
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='edit-save-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.cloudCatalog.api.updateOrgSchedule).toHaveBeenCalledWith(
+      "org-1",
+      "org-sched-1",
+      expect.objectContaining({
+        name: "Daily Security Audit v2",
+        prompt: "Existing cloud prompt",
+        confirmProviderSpend: true,
+      }),
+    );
   });
 });

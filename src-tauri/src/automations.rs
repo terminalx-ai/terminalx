@@ -450,6 +450,7 @@ pub enum AutomationTrigger {
     Manual,
     Issue,
     LinearIssue,
+    JiraIssue,
     PullRequest,
     /// A bot's duty woken by a mention, an alert, a branch's checks, another bot or a watched change (PRO-472).
     Event,

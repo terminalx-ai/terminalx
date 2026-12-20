@@ -208,6 +208,7 @@ fn pr(number: i64, title: &str) -> PullRequest {
         updated_at: index::now(),
         review_requests: Vec::new(),
         check_failed: false,
+        state: "OPEN".into(),
     }
 }
 
