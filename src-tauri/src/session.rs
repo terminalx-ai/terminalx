@@ -1329,7 +1329,9 @@ struct RouteStandIn {
     taken: Vec<(RouteAction, std::thread::ThreadId)>,
 }
 
-enum StructuredTaskCall {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum StructuredTaskCall {
     Launch { label: Option<String>, command: Option<String>, full_command: Option<String>, explicit: bool },
     Poll { task_id: String },
 }
@@ -2632,6 +2634,28 @@ impl SessionManager {
     }
 
     /// Build the event callback and [`StructuredSessionConfig`] for a
+    pub(crate) fn structured_event_callback(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync> {
+        let mgr = self.clone();
+        let rt_cb = Arc::clone(rt_arc);
+        let sid_cb = session_id.to_string();
+        let tid_cb = tab_id.to_string();
+        let streamed_text = Arc::new(Mutex::new(String::new()));
+        Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
+            mgr.handle_structured_stdio_event(
+                &rt_cb,
+                &sid_cb,
+                &tid_cb,
+                &spooled.event,
+                &streamed_text,
+            );
+        })
+    }
+
     /// `StructuredStdio` tab without holding `Mutex<TabRuntime>`.
     fn prepare_structured_stdio_launch(
         &self,
@@ -2645,23 +2669,7 @@ impl SessionManager {
         let session_id = entry.id.clone();
         let tab_id = tab.id.clone();
         let session_key = crate::structured_chat::tab_key(&session_id, &tab_id);
-
-        let mgr = self.clone();
-        let rt_cb = Arc::clone(rt_arc);
-        let sid_cb = session_id.clone();
-        let tid_cb = tab_id.clone();
-        let streamed_text = Arc::new(Mutex::new(String::new()));
-        let on_event: Arc<
-            dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync,
-        > = Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
-            mgr.handle_structured_stdio_event(
-                &rt_cb,
-                &sid_cb,
-                &tid_cb,
-                &spooled.event,
-                &streamed_text,
-            );
-        });
+        let on_event = self.structured_event_callback(rt_arc, &session_id, &tab_id);
 
         let resolved_binary = match &provider {
             ProviderKind::Claude => {
@@ -5859,10 +5867,72 @@ impl SessionManager {
         })
     }
 
+    /// Whether any live structured agent session has active work (in-flight
+    /// turn, pending request, queued message, background task/subagent, open
+    /// tool call, or a compatibility `drain_only` child still finishing).
+    pub(crate) fn has_active_structured_agents(&self) -> bool {
+        if self.structured_chat.active_drain_count() > 0 {
+            return true;
+        }
+        let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
+        tabs.into_iter().any(|tab| {
+            let tab = tab.lock().unwrap();
+            matches!(tab.engine, Engine::StructuredStdio(_))
+                && (tab.structured_work().is_some()
+                    || self
+                        .structured_chat
+                        .has_confirmed_live_turn(&tab.session_id, &tab.tab_id))
+        })
+    }
+
+    /// Whether any non-agent PTY terminal or orphaned terminal process group
+    /// is still running.
+    pub(crate) fn has_active_ptys(&self) -> bool {
+        let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
+        let mut agent_panes = std::collections::HashSet::new();
+        for tab in tabs {
+            let tab = tab.lock().unwrap();
+            if let Engine::Cli(cli) = &tab.engine {
+                if cli.by_hand.is_none()
+                    && cli.ready.settled()
+                    && cli.awaiting_delivery.is_none()
+                    && cli.resend_after_abort.is_none()
+                    && cli.held.is_empty()
+                    && !tab.turn_open
+                    && tab.pending.is_empty()
+                    && tab.queued.is_empty()
+                    && !tab.stop_in_flight
+                    && tab.restart_claim.is_none()
+                {
+                    agent_panes.insert(cli.pane_id.clone());
+                }
+            }
+        }
+        let mut roots = std::collections::HashSet::new();
+        for pane in self.terminals.panes().into_iter().filter(|pane| pane.running) {
+            if !agent_panes.contains(&pane.id) {
+                return true;
+            }
+            match pane.pid {
+                Some(pid) => {
+                    roots.insert(pid);
+                }
+                None => return true,
+            }
+        }
+        self.terminals
+            .owned_groups()
+            .iter()
+            .any(|pid| !roots.contains(pid))
+    }
+
     /// Roots that may be stopped after the detached idle grace. A shell's
     /// environment and foreground job are state, so every open plain terminal
     /// and hand-started agent remains work. Only managed, settled agents qualify.
     pub(crate) fn idle_process_roots(&self) -> Option<Vec<u32>> {
+        if self.structured_chat.active_drain_count() > 0 {
+            return None;
+        }
         let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
         let mut agent_panes = std::collections::HashSet::new();
         let mut roots = Vec::new();
@@ -5877,8 +5947,24 @@ impl SessionManager {
                     }
                     agent_panes.insert(cli.pane_id.clone());
                 }
-                Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => roots.extend(tab.child_pid),
+                Engine::StructuredStdio(_) => {
+                    if self
+                        .structured_chat
+                        .has_confirmed_live_turn(&tab.session_id, &tab.tab_id)
+                    {
+                        return None;
+                    }
+                    roots.extend(tab.child_pid);
+                }
+                Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => roots.extend(tab.child_pid),
                 Engine::None => {}
+            }
+        }
+        // Include all live settled structured-agent & pooled-server child PIDs
+        // so `idle::safe` verifies zero descendant tool processes remain.
+        for pid in self.structured_chat.live_pids() {
+            if !roots.contains(&pid) {
+                roots.push(pid);
             }
         }
         for pane in self.terminals.panes().into_iter().filter(|pane| pane.running) {

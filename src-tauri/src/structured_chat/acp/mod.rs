@@ -23,7 +23,7 @@ use serde_json::Value;
 pub use dialect::{AcpDialect, AcpLaunchSpec, PermissionDisposition, SessionLossDisposition};
 pub use dialects::{dialect_for, launch_spec_for};
 pub use discovery::{cached_models, discover_acp_models, invalidate_cache};
-pub use protocol::{AcpParseOutput, AcpProtocol, TOOL_ASK_REQUEST_PREFIX};
+pub use protocol::{AcpParseOutput, AcpProtocol, AcpProtocolSnapshot, TOOL_ASK_REQUEST_PREFIX};
 
 use crate::structured_chat::provider::{
     apply_custom_route_env, apply_login_path, OllamaOverrideConfig, ProviderCapabilities,
@@ -240,6 +240,73 @@ impl AcpStdioDriver {
         })
     }
 
+    /// Re-attach to a live ACP stdio child whose pipes survived Unix `exec()` handover.
+    #[cfg(unix)]
+    pub fn adopt<F, E>(
+        config: &StructuredSessionConfig,
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: AcpProtocolSnapshot,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        let protocol = Arc::new(Mutex::new(AcpProtocol::from_snapshot(config, snapshot)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let on_event = Arc::new(on_event);
+        let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
+            Arc::new(Mutex::new(None));
+
+        let proto_reader = Arc::clone(&protocol);
+        let alive_exit = Arc::clone(&alive);
+        let on_event_reader = Arc::clone(&on_event);
+        let stdin_reader = Arc::clone(&stdin_slot);
+
+        let child = StdioChild::adopt(
+            pipes,
+            move |line| {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    return;
+                };
+                let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                let parsed = {
+                    let mut p = proto_reader.lock().unwrap_or_else(|e| e.into_inner());
+                    p.parse_frame(&value, now_ms)
+                };
+                if !parsed.outbound_frames.is_empty() {
+                    if let Some(stdin) = stdin_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        for frame in parsed.outbound_frames {
+                            let _ = stdin.write_json(&frame);
+                        }
+                    }
+                }
+                for ev in parsed.events {
+                    on_event_reader(ev);
+                }
+            },
+            move |code, stderr| {
+                alive_exit.store(false, Ordering::SeqCst);
+                on_exit(code, stderr);
+            },
+        )?;
+
+        *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+
+        Ok(Self {
+            provider: config.provider.clone(),
+            child,
+            protocol,
+            on_event,
+            alive,
+        })
+    }
+
     pub fn capabilities_static(provider: &ProviderKind) -> ProviderCapabilities {
         let spec = launch_spec_for(provider);
         ProviderCapabilities {
@@ -411,6 +478,32 @@ impl StructuredProvider for AcpStdioDriver {
 
     fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst) && self.child.is_alive()
+    }
+
+    fn child_pid(&self) -> Option<u32> {
+        self.is_alive().then_some(self.child.pid)
+    }
+
+    #[cfg(unix)]
+    fn freeze_for_handover(
+        &self,
+        within: std::time::Duration,
+    ) -> anyhow::Result<crate::structured_chat::handover::FrozenProviderDriver> {
+        let pipes = self.child.freeze_for_handover(within)?;
+        let protocol = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
+        Ok(crate::structured_chat::handover::FrozenProviderDriver::Acp {
+            pipes,
+            protocol: Box::new(protocol),
+        })
+    }
+
+    #[cfg(unix)]
+    fn thaw_after_handover(&self) {
+        self.child.thaw_after_handover();
     }
 }
 

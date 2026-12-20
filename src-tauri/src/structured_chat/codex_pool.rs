@@ -423,6 +423,65 @@ impl<S> CodexServerPool<S> {
         evicted
     }
 
+    /// Snapshot every currently registered server in the pool along with its
+    /// key, server ID, and active lease count.
+    pub fn snapshot_entries(&self) -> Vec<(CodexPoolKey, u64, Arc<S>, usize)> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, e)| (k.clone(), e.server_id, Arc::clone(&e.server), e.active_leases))
+            .collect()
+    }
+
+    /// Insert an adopted live server into the pool after an in-place `exec()`
+    /// handover, advancing `next_server_id` past `server_id`.
+    pub fn insert_adopted(
+        &self,
+        key: CodexPoolKey,
+        server_id: u64,
+        server: Arc<S>,
+        active_leases: usize,
+        now: Instant,
+    ) {
+        let mut next = self.next_server_id.load(Ordering::Relaxed);
+        while next <= server_id {
+            match self.next_server_id.compare_exchange_weak(
+                next,
+                server_id.saturating_add(1),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => next = actual,
+            }
+        }
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(
+            key,
+            PoolEntry {
+                server_id,
+                server,
+                active_leases,
+                last_used: now,
+            },
+        );
+    }
+
+    /// Acquire a lease pointing directly to an already-adopted server by `key`.
+    pub fn lease_adopted(&self, key: &CodexPoolKey, now: Instant) -> Option<PoolLease<S>> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.get_mut(key)?;
+        entry.active_leases += 1;
+        entry.last_used = now;
+        Some(PoolLease {
+            key: key.clone(),
+            server_id: entry.server_id,
+            server: Arc::clone(&entry.server),
+            reused: true,
+        })
+    }
+
     /// Snapshot current pool statistics.
     pub fn stats(&self) -> CodexPoolStats {
         let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -446,10 +505,42 @@ pub struct CodexParseOutput {
     pub outbound_frames: Vec<Value>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CodexMessage {
     text: String,
     committed: bool,
+}
+
+/// Serializable state snapshot of [`CodexProtocol`] carried across Unix `exec()` handover.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexProtocolSnapshot {
+    pub session_key: String,
+    pub cwd: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+    pub thread_id: Option<String>,
+    pub active_turn_id: Option<String>,
+    pub next_rpc_id: u64,
+    pub pending_thread_req_id: Option<u64>,
+    pub pending_turn_req_ids: Vec<u64>,
+    pub pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
+    pub awaiting_completion: bool,
+    messages: Vec<(String, CodexMessage)>,
+    pub pending_requests: HashMap<String, (Value, String, Value)>,
+    pub initialized: bool,
+}
+
+/// Serializable state snapshot of a [`SharedCodexServer`] carried across Unix `exec()` handover.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexServerSnapshot {
+    pub pool_key: CodexPoolKey,
+    pub initialized: bool,
+    pub queued: Vec<Value>,
+    pub next_rpc_id: u64,
 }
 
 impl CodexMessage {
@@ -532,6 +623,56 @@ impl CodexProtocol {
 
     pub fn permission_mode(&self) -> Option<&str> {
         self.permission_mode.as_deref()
+    }
+
+    /// Export protocol state for in-place runtime handover.
+    pub fn snapshot(&self) -> CodexProtocolSnapshot {
+        CodexProtocolSnapshot {
+            session_key: self.session_key.clone(),
+            cwd: self.cwd.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            permission_mode: self.permission_mode.clone(),
+            thread_id: self.thread_id.clone(),
+            active_turn_id: self.active_turn_id.clone(),
+            next_rpc_id: self.next_rpc_id,
+            pending_thread_req_id: self.pending_thread_req_id,
+            pending_turn_req_ids: self.pending_turn_req_ids.iter().copied().collect(),
+            pending_prompt: self.pending_prompt.clone(),
+            awaiting_completion: self.awaiting_completion,
+            messages: self
+                .messages
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            pending_requests: self.pending_requests.clone(),
+            initialized: self.initialized,
+        }
+    }
+
+    /// Restore protocol state from a handover snapshot.
+    pub fn from_snapshot(
+        snap: CodexProtocolSnapshot,
+        shared_rpc_ids: Option<Arc<AtomicU64>>,
+    ) -> Self {
+        Self {
+            session_key: snap.session_key,
+            cwd: snap.cwd,
+            model: snap.model,
+            effort: snap.effort,
+            permission_mode: snap.permission_mode,
+            thread_id: snap.thread_id,
+            active_turn_id: snap.active_turn_id,
+            next_rpc_id: snap.next_rpc_id,
+            shared_rpc_ids,
+            pending_thread_req_id: snap.pending_thread_req_id,
+            pending_turn_req_ids: snap.pending_turn_req_ids.into_iter().collect(),
+            pending_prompt: snap.pending_prompt,
+            awaiting_completion: snap.awaiting_completion,
+            messages: snap.messages.into_iter().collect(),
+            pending_requests: snap.pending_requests,
+            initialized: snap.initialized,
+        }
     }
 
     /// Update the active permission mode live without restarting the pooled
@@ -1397,6 +1538,123 @@ impl SharedCodexServer {
         })
     }
 
+    /// Re-attach to a live `codex app-server` child whose pipe descriptors
+    /// survived Unix `exec()` handover.
+    #[cfg(unix)]
+    pub fn adopt(
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: CodexServerSnapshot,
+    ) -> anyhow::Result<Self> {
+        let alive = Arc::new(AtomicBool::new(true));
+        let init_state = Arc::new(Mutex::new(ServerInitState {
+            initialized: snapshot.initialized,
+            queued: snapshot.queued,
+        }));
+        let listeners: RpcListenerMap = Arc::new(Mutex::new(HashMap::new()));
+        let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
+            Arc::new(Mutex::new(None));
+
+        let listeners_for_reader = Arc::clone(&listeners);
+        let listeners_for_exit = Arc::clone(&listeners);
+        let alive_for_exit = Arc::clone(&alive);
+        let init_for_reader = Arc::clone(&init_state);
+        let stdin_for_reader = Arc::clone(&stdin_slot);
+
+        let child = StdioChild::adopt(
+            pipes,
+            move |line| {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    return;
+                };
+                if value["id"].as_u64() == Some(1) && value.get("method").is_none() {
+                    let flushed = {
+                        let mut st = init_for_reader.lock().unwrap_or_else(|e| e.into_inner());
+                        if !st.initialized {
+                            st.initialized = true;
+                            Some(std::mem::take(&mut st.queued))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(queued) = flushed {
+                        if let Some(stdin) = stdin_for_reader
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
+                        {
+                            let _ = stdin.write_json(&json!({ "method": "initialized" }));
+                            for frame in queued {
+                                let _ = stdin.write_json(&frame);
+                            }
+                        }
+                    }
+                    return;
+                }
+                let cbs: Vec<RpcListener> = listeners_for_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .cloned()
+                    .collect();
+                for cb in cbs {
+                    cb(Some(&value));
+                }
+            },
+            move |_code, _stderr| {
+                alive_for_exit.store(false, Ordering::SeqCst);
+                let listeners = std::mem::take(
+                    &mut *listeners_for_exit.lock().unwrap_or_else(|e| e.into_inner()),
+                );
+                for cb in listeners.into_values() {
+                    cb(None);
+                }
+            },
+        )?;
+
+        *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+
+        Ok(Self {
+            child,
+            alive,
+            init_state,
+            rpc_ids: Arc::new(AtomicU64::new(snapshot.next_rpc_id.max(2))),
+            listeners,
+            next_listener_id: AtomicU64::new(1),
+        })
+    }
+
+    /// Underlying OS process ID of the `codex app-server` child.
+    pub fn pid(&self) -> u32 {
+        self.child.pid
+    }
+
+    /// Freeze this shared Codex server for Unix `exec()` handover.
+    #[cfg(unix)]
+    pub fn freeze_for_handover(
+        &self,
+        pool_key: CodexPoolKey,
+        within: Duration,
+    ) -> anyhow::Result<(
+        crate::structured_chat::provider::FrozenStdioPipes,
+        CodexServerSnapshot,
+    )> {
+        let pipes = self.child.freeze_for_handover(within)?;
+        let st = self.init_state.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = CodexServerSnapshot {
+            pool_key,
+            initialized: st.initialized,
+            queued: st.queued.clone(),
+            next_rpc_id: self.rpc_ids.load(Ordering::Relaxed),
+        };
+        Ok((pipes, snapshot))
+    }
+
+    /// Resume pipe I/O after a handover is cancelled or `exec()` fails.
+    #[cfg(unix)]
+    pub fn thaw_after_handover(&self) {
+        self.child.thaw_after_handover();
+    }
+
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst) && self.child.is_alive()
     }
@@ -1563,6 +1821,48 @@ impl PooledCodexDriver {
         })
     }
 
+    /// Re-attach a tab's Codex driver onto an adopted pooled server without
+    /// re-sending `thread/start` or `thread/resume`.
+    #[cfg(unix)]
+    pub fn adopt<F>(
+        pool: Arc<CodexServerPool<SharedCodexServer>>,
+        lease: PoolLease<SharedCodexServer>,
+        snapshot: CodexProtocolSnapshot,
+        on_event: F,
+    ) -> Self
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+    {
+        let proto = CodexProtocol::from_snapshot(snapshot, Some(lease.server.rpc_id_counter()));
+        let protocol = Arc::new(Mutex::new(proto));
+        let proto_for_cb = Arc::clone(&protocol);
+        let server_for_cb = Arc::clone(&lease.server);
+        let on_event = Arc::new(on_event);
+
+        let listener_id = lease.server.subscribe(Arc::new(move |frame| {
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let parsed = {
+                let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
+                p.receive(frame, now_ms)
+            };
+            for out_frame in parsed.outbound_frames {
+                let _ = server_for_cb.send(&out_frame);
+            }
+            for ev in parsed.events {
+                on_event(ev);
+            }
+        }));
+
+        Self {
+            pool,
+            lease,
+            listener_id,
+            protocol,
+            closed: AtomicBool::new(false),
+            dedicated: false,
+        }
+    }
+
     pub fn capabilities_static() -> ProviderCapabilities {
         ProviderCapabilities {
             provider: "codex".to_string(),
@@ -1702,6 +2002,32 @@ impl StructuredProvider for PooledCodexDriver {
 
     fn is_alive(&self) -> bool {
         !self.closed.load(Ordering::SeqCst) && self.lease.server.is_alive()
+    }
+
+    fn child_pid(&self) -> Option<u32> {
+        self.is_alive().then_some(self.lease.server.pid())
+    }
+
+    #[cfg(unix)]
+    fn freeze_for_handover(
+        &self,
+        _within: Duration,
+    ) -> anyhow::Result<crate::structured_chat::handover::FrozenProviderDriver> {
+        if self.dedicated {
+            anyhow::bail!("dedicated credential-scoped Codex server cannot be handed over");
+        }
+        let protocol = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
+        Ok(
+            crate::structured_chat::handover::FrozenProviderDriver::PooledCodex {
+                server_id: self.lease.server_id,
+                pool_key: self.lease.key.clone(),
+                protocol: Box::new(protocol),
+            },
+        )
     }
 
     fn has_confirmed_turn(&self) -> bool {

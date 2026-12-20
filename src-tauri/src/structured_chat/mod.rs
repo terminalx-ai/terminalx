@@ -14,6 +14,7 @@ pub mod acp_stdio;
 pub mod claude_prewarm;
 pub mod claude_stdio;
 pub mod codex_pool;
+pub mod handover;
 pub mod pi_rpc;
 pub mod provider;
 pub mod relay_spool;
@@ -113,6 +114,9 @@ struct StructuredSessionEntry {
     spool: Arc<ProviderRelaySpool>,
     callback: Mutex<Option<EventCallback>>,
     last_activity: Mutex<Instant>,
+    /// True once a child process for this session received injected credential
+    /// environment variables and relies on its in-memory redaction snapshot.
+    has_redaction_snapshot: AtomicBool,
 }
 
 type StartGate = Arc<(Mutex<bool>, Condvar)>;
@@ -128,6 +132,8 @@ pub struct StructuredChatEngine {
     /// Per-tab in-flight start gates so background pre-warming and foreground
     /// prompt sends coalesce instead of spawning duplicate child processes.
     starting: Mutex<HashMap<String, StartGate>>,
+    #[cfg(unix)]
+    draining: Mutex<Vec<crate::structured_chat::provider::DrainOnlyHandle>>,
     shutting_down: AtomicBool,
     prewarm_started: AtomicBool,
 }
@@ -158,6 +164,8 @@ impl StructuredChatEngine {
             secret_handles,
             sessions: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
+            #[cfg(unix)]
+            draining: Mutex::new(Vec::new()),
             shutting_down: AtomicBool::new(false),
             prewarm_started: AtomicBool::new(false),
         }
@@ -351,6 +359,7 @@ impl StructuredChatEngine {
                         spool: Arc::new(ProviderRelaySpool::default()),
                         callback: Mutex::new(on_event.clone()),
                         last_activity: Mutex::new(Instant::now()),
+                        has_redaction_snapshot: AtomicBool::new(false),
                     })
                 })
                 .clone();
@@ -554,7 +563,103 @@ impl StructuredChatEngine {
         } else {
             Arc::new(Vec::new())
         };
+        let has_injected_secrets = !injected_secrets.is_empty();
+        entry
+            .has_redaction_snapshot
+            .store(has_injected_secrets, Ordering::Release);
 
+        let (dispatch_event, on_exit) =
+            self.build_event_handlers(session_key, entry, injected_secrets);
+
+        match &config.provider {
+            ProviderKind::Claude => {
+                if !has_injected_secrets && config.provider_session_id.is_none() {
+                    let prewarm_key = ClaudePrewarmKey::from_config(config);
+                    if let Some(standby) = self.claude_prewarm.claim(&prewarm_key) {
+                        let shared_dispatch = Arc::new(dispatch_event);
+                        let shared_exit = Arc::new(Mutex::new(Some(on_exit)));
+                        let d_try = Arc::clone(&shared_dispatch);
+                        let e_try = Arc::clone(&shared_exit);
+                        match ClaudeStdioDriver::attach_standby(
+                            standby,
+                            config,
+                            move |ev| d_try(ev),
+                            move |code, stderr| {
+                                if let Some(cb) = e_try
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .take()
+                                {
+                                    cb(code, stderr);
+                                }
+                            },
+                        ) {
+                            Ok(driver) => return Ok(Arc::new(driver)),
+                            Err(err) => {
+                                log::debug!(
+                                    "claude standby claim failed; falling back to fresh spawn: {err:#}"
+                                );
+                                let cmd = prepared_cmd.expect("prepared Claude command");
+                                let d_fb = Arc::clone(&shared_dispatch);
+                                let e_fb = Arc::clone(&shared_exit);
+                                let driver = ClaudeStdioDriver::spawn_with_command(
+                                    config,
+                                    cmd,
+                                    move |ev| d_fb(ev),
+                                    move |code, stderr| {
+                                        if let Some(cb) = e_fb
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .take()
+                                        {
+                                            cb(code, stderr);
+                                        }
+                                    },
+                                )?;
+                                return Ok(Arc::new(driver));
+                            }
+                        }
+                    }
+                }
+                let cmd = prepared_cmd.expect("prepared Claude command");
+                let driver = ClaudeStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::Codex => {
+                let driver = if let Some(cmd) = prepared_cmd {
+                    PooledCodexDriver::open_dedicated(
+                        Arc::clone(&self.codex_pool),
+                        config,
+                        cmd,
+                        dispatch_event,
+                    )?
+                } else {
+                    PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?
+                };
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::Pi => {
+                let cmd = prepared_cmd.expect("prepared Pi command");
+                let driver = PiRpcDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+            _ => {
+                let cmd = prepared_cmd.expect("prepared ACP command");
+                let driver = AcpStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+        }
+    }
+
+    fn build_event_handlers(
+        &self,
+        session_key: &str,
+        entry: &Arc<StructuredSessionEntry>,
+        injected_secrets: Arc<Vec<RedactedSecret>>,
+    ) -> (
+        impl Fn(StructuredEvent) + Send + Sync + 'static,
+        impl FnOnce(Option<i32>, String) + Send + 'static,
+    ) {
         struct StreamScrubState {
             token_delta: StreamingSecretScrubber,
             thinking_delta: StreamingSecretScrubber,
@@ -852,9 +957,6 @@ impl StructuredChatEngine {
                     },
                     now_ms,
                 );
-                // Cloned out first: the callback must not run holding this lock (a callback
-                // that ends the session takes `sessions`, which `start_session` holds
-                // while it takes this one).
                 let cb = entry_exit.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(cb) = cb {
                     cb(&spooled);
@@ -864,9 +966,6 @@ impl StructuredChatEngine {
             // shutdown), which reports none; its own path says what happened.
             if code.is_some_and(|c| c != 0) {
                 let spooled = spool_exit.push(StructuredEvent::ProviderExited { code, stderr }, now_ms);
-                // Cloned out first: the callback must not run holding this lock (a callback
-                // that ends the session takes `sessions`, which `start_session` holds
-                // while it takes this one).
                 let cb = entry_exit.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(cb) = cb {
                     cb(&spooled);
@@ -874,84 +973,7 @@ impl StructuredChatEngine {
             }
         };
 
-        match &config.provider {
-            ProviderKind::Claude => {
-                if !has_handles_for_tab && config.provider_session_id.is_none() {
-                    let prewarm_key = ClaudePrewarmKey::from_config(config);
-                    if let Some(standby) = self.claude_prewarm.claim(&prewarm_key) {
-                        let shared_dispatch = Arc::new(dispatch_event);
-                        let shared_exit = Arc::new(Mutex::new(Some(on_exit)));
-                        let d_try = Arc::clone(&shared_dispatch);
-                        let e_try = Arc::clone(&shared_exit);
-                        match ClaudeStdioDriver::attach_standby(
-                            standby,
-                            config,
-                            move |ev| d_try(ev),
-                            move |code, stderr| {
-                                if let Some(cb) = e_try
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .take()
-                                {
-                                    cb(code, stderr);
-                                }
-                            },
-                        ) {
-                            Ok(driver) => return Ok(Arc::new(driver)),
-                            Err(err) => {
-                                log::debug!(
-                                    "claude standby claim failed; falling back to fresh spawn: {err:#}"
-                                );
-                                let cmd = prepared_cmd.expect("prepared Claude command");
-                                let d_fb = Arc::clone(&shared_dispatch);
-                                let e_fb = Arc::clone(&shared_exit);
-                                let driver = ClaudeStdioDriver::spawn_with_command(
-                                    config,
-                                    cmd,
-                                    move |ev| d_fb(ev),
-                                    move |code, stderr| {
-                                        if let Some(cb) = e_fb
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .take()
-                                        {
-                                            cb(code, stderr);
-                                        }
-                                    },
-                                )?;
-                                return Ok(Arc::new(driver));
-                            }
-                        }
-                    }
-                }
-                let cmd = prepared_cmd.expect("prepared Claude command");
-                let driver = ClaudeStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
-                Ok(Arc::new(driver))
-            }
-            ProviderKind::Codex => {
-                let driver = if let Some(cmd) = prepared_cmd {
-                    PooledCodexDriver::open_dedicated(
-                        Arc::clone(&self.codex_pool),
-                        config,
-                        cmd,
-                        dispatch_event,
-                    )?
-                } else {
-                    PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?
-                };
-                Ok(Arc::new(driver))
-            }
-            ProviderKind::Pi => {
-                let cmd = prepared_cmd.expect("prepared Pi command");
-                let driver = PiRpcDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
-                Ok(Arc::new(driver))
-            }
-            _ => {
-                let cmd = prepared_cmd.expect("prepared ACP command");
-                let driver = AcpStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
-                Ok(Arc::new(driver))
-            }
-        }
+        (dispatch_event, on_exit)
     }
 
     /// Whether the live structured session supports immediate mid-turn steering
@@ -1311,6 +1333,492 @@ impl StructuredChatEngine {
     /// Check whether a structured session driver is currently alive.
     pub fn is_alive(&self, session_id: &str, tab_id: &str) -> bool {
         self.driver(session_id, tab_id).is_some_and(|d| d.is_alive())
+    }
+
+    /// Returns whether this structured session carries an in-memory credential
+    /// redaction snapshot or has active scoped credential handles. Such sessions
+    /// MUST NEVER be handed over across `exec()`.
+    pub fn session_has_redaction_guard(&self, session_id: &str, tab_id: &str) -> bool {
+        let key = tab_key(session_id, tab_id);
+        let entry_flagged = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .is_some_and(|entry| entry.has_redaction_snapshot.load(Ordering::Acquire));
+        if entry_flagged {
+            return true;
+        }
+        self.secret_handles.has_active_redaction_scope(
+            session_id,
+            Some(tab_id),
+            current_unix_ms(),
+        )
+    }
+
+    /// Return all live child PIDs currently owned by structured sessions,
+    /// pooled Codex servers, and active `drain_only` compatibility drains.
+    pub fn live_pids(&self) -> Vec<u32> {
+        let mut pids = std::collections::HashSet::new();
+        let entries: Vec<Arc<StructuredSessionEntry>> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for entry in entries {
+            if let Some(driver) = entry
+                .driver
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                if let Some(pid) = driver.child_pid() {
+                    pids.insert(pid);
+                }
+            }
+        }
+        for (_, _, server, _) in self.codex_pool.snapshot_entries() {
+            if server.is_alive() {
+                pids.insert(server.pid());
+            }
+        }
+        #[cfg(unix)]
+        {
+            let mut drains = self.draining.lock().unwrap_or_else(|e| e.into_inner());
+            drains.retain(|handle| handle.is_active());
+            for handle in drains.iter() {
+                pids.insert(handle.pid);
+            }
+        }
+        let mut out: Vec<u32> = pids.into_iter().collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Number of forward-compatible `drain_only` children still draining to EOF.
+    pub fn active_drain_count(&self) -> usize {
+        #[cfg(unix)]
+        {
+            let mut drains = self.draining.lock().unwrap_or_else(|e| e.into_inner());
+            drains.retain(|handle| handle.is_active());
+            drains.len()
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
+    /// Freeze all live structured agents and pooled Codex servers for Unix
+    /// `exec()` handover. Refuses if any live session holds a credential
+    /// redaction snapshot or active scoped credential handle.
+    #[cfg(unix)]
+    pub fn freeze_for_handover(
+        &self,
+        within: Duration,
+    ) -> anyhow::Result<handover::FrozenStructuredRuntime> {
+        if !self
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
+            anyhow::bail!("A structured agent is starting");
+        }
+        if self.active_drain_count() > 0 {
+            anyhow::bail!("A compatibility-drained structured agent is still finishing");
+        }
+
+        let entries: Vec<(String, Arc<StructuredSessionEntry>)> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+
+        // Security invariant: refuse to freeze any live session carrying a
+        // redaction snapshot or active credential scope.
+        for (_, entry) in &entries {
+            let alive = entry
+                .driver
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|d| d.is_alive());
+            if !alive {
+                continue;
+            }
+            let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if entry.has_redaction_snapshot.load(Ordering::Acquire)
+                || self.secret_handles.has_active_redaction_scope(
+                    &cfg.session_id,
+                    Some(&cfg.tab_id),
+                    current_unix_ms(),
+                )
+            {
+                anyhow::bail!(
+                    "A credential-scoped structured agent ({}/{}) cannot be handed over to a replacement runtime.",
+                    cfg.session_id,
+                    cfg.tab_id
+                );
+            }
+        }
+
+        let pool_entries = self.codex_pool.snapshot_entries();
+        let mut frozen = handover::FrozenStructuredRuntime::default();
+        let mut frozen_servers: Vec<Arc<SharedCodexServer>> = Vec::new();
+        let mut frozen_drivers: Vec<Arc<dyn StructuredProvider>> = Vec::new();
+
+        let outcome = (|| -> anyhow::Result<()> {
+            for (pool_key, server_id, server, _) in &pool_entries {
+                if !server.is_alive() {
+                    continue;
+                }
+                let (pipes, snapshot) = server.freeze_for_handover(pool_key.clone(), within)?;
+                frozen_servers.push(Arc::clone(server));
+                frozen.codex_servers.push(handover::FrozenCodexServer {
+                    server_id: *server_id,
+                    pipes,
+                    snapshot,
+                });
+            }
+
+            for (session_key, entry) in &entries {
+                let Some(driver) = entry
+                    .driver
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                else {
+                    continue;
+                };
+                if !driver.is_alive() {
+                    continue;
+                }
+                let frozen_driver = driver.freeze_for_handover(within)?;
+                frozen_drivers.push(Arc::clone(&driver));
+                let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let spool = entry.spool.export_handover();
+                let pending_requests = self.requests.pending_for_session(session_key);
+                let active_turn = driver.has_confirmed_turn();
+                frozen.sessions.push(handover::FrozenStructuredSession {
+                    session_id: cfg.session_id.clone(),
+                    tab_id: cfg.tab_id.clone(),
+                    session_key: session_key.clone(),
+                    provider: cfg.provider.as_str().to_string(),
+                    config: cfg,
+                    spool,
+                    pending_requests,
+                    active_turn,
+                    driver: frozen_driver,
+                });
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = outcome {
+            for driver in frozen_drivers {
+                driver.thaw_after_handover();
+            }
+            for server in frozen_servers {
+                server.thaw_after_handover();
+            }
+            return Err(err);
+        }
+        Ok(frozen)
+    }
+
+    /// Resume pipe I/O on all live structured drivers and pooled servers when a
+    /// handover is aborted or `exec()` fails.
+    #[cfg(unix)]
+    pub fn thaw_after_handover(&self) {
+        let entries: Vec<Arc<StructuredSessionEntry>> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for entry in entries {
+            if let Some(driver) = entry
+                .driver
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                driver.thaw_after_handover();
+            }
+        }
+        for (_, _, server, _) in self.codex_pool.snapshot_entries() {
+            server.thaw_after_handover();
+        }
+    }
+
+    /// Re-attach handed-over structured agents and pooled Codex servers after
+    /// Unix `exec()`. Any record with an unrecognized or future schema version
+    /// enters `drain_only` mode so its child finishes cleanly without being killed.
+    #[cfg(unix)]
+    pub fn adopt_from_handover<T, F>(
+        &self,
+        servers: Vec<handover::StructuredCodexServerEnvelope>,
+        sessions: Vec<handover::StructuredAgentEnvelope>,
+        mut take_fd: T,
+        mut make_callback: F,
+    ) -> anyhow::Result<handover::StructuredAdoptionReport>
+    where
+        T: FnMut(std::os::fd::RawFd) -> anyhow::Result<std::os::fd::OwnedFd>,
+        F: FnMut(&str, &str) -> Option<EventCallback>,
+    {
+        use crate::structured_chat::handover::{
+            decode_agent_envelope, decode_codex_server_envelope, DecodedCodexServer,
+            DecodedStructuredAgent, StructuredDriverPayloadV1,
+        };
+        use crate::structured_chat::provider::{spawn_drain_only, AdoptedStdioPipes};
+        use crate::structured_chat::relay_spool::{
+            DEFAULT_SPOOL_MAX_BYTES, DEFAULT_SPOOL_MAX_EVENTS,
+        };
+
+        let mut report = handover::StructuredAdoptionReport::default();
+        let mut adopted_servers: HashMap<u64, crate::structured_chat::codex_pool::CodexPoolKey> =
+            HashMap::new();
+
+        for srv_env in servers {
+            let stdin = take_fd(srv_env.pipes.stdin_fd)?;
+            let stdout = take_fd(srv_env.pipes.stdout_fd)?;
+            let stderr = take_fd(srv_env.pipes.stderr_fd)?;
+            let pid = srv_env.pipes.pid;
+            match decode_codex_server_envelope(&srv_env) {
+                DecodedCodexServer::V1(payload) => {
+                    let pool_key = payload.server.pool_key.clone();
+                    let pipes = AdoptedStdioPipes {
+                        pid,
+                        stdin,
+                        stdout,
+                        stderr,
+                        pending_stdout: payload.pending_stdout,
+                        stderr_tail: payload.stderr_tail,
+                    };
+                    match SharedCodexServer::adopt(pipes, payload.server) {
+                        Ok(server) => {
+                            self.codex_pool.insert_adopted(
+                                pool_key.clone(),
+                                srv_env.server_id,
+                                Arc::new(server),
+                                0,
+                                Instant::now(),
+                            );
+                            adopted_servers.insert(srv_env.server_id, pool_key);
+                        }
+                        Err(err) => {
+                            log::error!(
+                                "adopt pooled Codex server {} (pid {}): {err:#}",
+                                srv_env.server_id,
+                                pid
+                            );
+                        }
+                    }
+                }
+                DecodedCodexServer::DrainOnly { reason } => {
+                    log::warn!(
+                        "pooled Codex server {} (pid {}) entering drain_only mode: {reason}",
+                        srv_env.server_id,
+                        pid
+                    );
+                    let handle = spawn_drain_only(pid, stdin, stdout, stderr, |outcome| {
+                        log::info!(
+                            "drain_only completed for pooled Codex server pid {} (exit={:?}, stdout={}B, stderr={}B)",
+                            outcome.pid,
+                            outcome.exit_code,
+                            outcome.stdout_bytes,
+                            outcome.stderr_bytes
+                        );
+                    })?;
+                    self.draining
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(handle.clone());
+                    report.drained_servers.push(handle);
+                }
+            }
+        }
+
+        for sess_env in sessions {
+            let fallback_key = if !sess_env.session_key.is_empty() {
+                sess_env.session_key.clone()
+            } else {
+                tab_key(&sess_env.session_id, &sess_env.tab_id)
+            };
+            match decode_agent_envelope(&sess_env) {
+                DecodedStructuredAgent::V1(payload) => {
+                    let payload = *payload;
+                    let session_id = payload.config.session_id.clone();
+                    let tab_id = payload.config.tab_id.clone();
+                    let key = tab_key(&session_id, &tab_id);
+                    let callback = make_callback(&session_id, &tab_id);
+                    let spool = Arc::new(ProviderRelaySpool::from_handover(
+                        payload.spool,
+                        DEFAULT_SPOOL_MAX_EVENTS,
+                        DEFAULT_SPOOL_MAX_BYTES,
+                    ));
+                    let entry = Arc::new(StructuredSessionEntry {
+                        config: Mutex::new(payload.config.clone()),
+                        driver: Mutex::new(None),
+                        spool,
+                        callback: Mutex::new(callback),
+                        last_activity: Mutex::new(Instant::now()),
+                        has_redaction_snapshot: AtomicBool::new(false),
+                    });
+
+                    let (dispatch_event, on_exit) =
+                        self.build_event_handlers(&key, &entry, Arc::new(Vec::new()));
+
+                    let adopted_driver: anyhow::Result<Option<Arc<dyn StructuredProvider>>> =
+                        match payload.driver {
+                            StructuredDriverPayloadV1::Claude { parser } => {
+                                if let Some(raw_pipes) = sess_env.pipes {
+                                    let pipes = AdoptedStdioPipes {
+                                        pid: raw_pipes.pid,
+                                        stdin: take_fd(raw_pipes.stdin_fd)?,
+                                        stdout: take_fd(raw_pipes.stdout_fd)?,
+                                        stderr: take_fd(raw_pipes.stderr_fd)?,
+                                        pending_stdout: payload.pending_stdout,
+                                        stderr_tail: payload.stderr_tail,
+                                    };
+                                    ClaudeStdioDriver::adopt(
+                                        pipes,
+                                        *parser,
+                                        dispatch_event,
+                                        on_exit,
+                                    )
+                                    .map(|d| Some(Arc::new(d) as Arc<dyn StructuredProvider>))
+                                } else {
+                                    anyhow::bail!("missing pipe FDs for Claude structured session {key}");
+                                }
+                            }
+                            StructuredDriverPayloadV1::Pi { protocol } => {
+                                if let Some(raw_pipes) = sess_env.pipes {
+                                    let pipes = AdoptedStdioPipes {
+                                        pid: raw_pipes.pid,
+                                        stdin: take_fd(raw_pipes.stdin_fd)?,
+                                        stdout: take_fd(raw_pipes.stdout_fd)?,
+                                        stderr: take_fd(raw_pipes.stderr_fd)?,
+                                        pending_stdout: payload.pending_stdout,
+                                        stderr_tail: payload.stderr_tail,
+                                    };
+                                    PiRpcDriver::adopt(pipes, protocol, dispatch_event, on_exit)
+                                        .map(|d| Some(Arc::new(d) as Arc<dyn StructuredProvider>))
+                                } else {
+                                    anyhow::bail!("missing pipe FDs for Pi structured session {key}");
+                                }
+                            }
+                            StructuredDriverPayloadV1::Acp { protocol } => {
+                                if let Some(raw_pipes) = sess_env.pipes {
+                                    let pipes = AdoptedStdioPipes {
+                                        pid: raw_pipes.pid,
+                                        stdin: take_fd(raw_pipes.stdin_fd)?,
+                                        stdout: take_fd(raw_pipes.stdout_fd)?,
+                                        stderr: take_fd(raw_pipes.stderr_fd)?,
+                                        pending_stdout: payload.pending_stdout,
+                                        stderr_tail: payload.stderr_tail,
+                                    };
+                                    AcpStdioDriver::adopt(
+                                        &payload.config,
+                                        pipes,
+                                        *protocol,
+                                        dispatch_event,
+                                        on_exit,
+                                    )
+                                    .map(|d| Some(Arc::new(d) as Arc<dyn StructuredProvider>))
+                                } else {
+                                    anyhow::bail!("missing pipe FDs for ACP structured session {key}");
+                                }
+                            }
+                            StructuredDriverPayloadV1::PooledCodex {
+                                server_id,
+                                pool_key,
+                                protocol,
+                            } => {
+                                if let Some(adopted_key) = adopted_servers.get(&server_id) {
+                                    let lookup = if adopted_key == &pool_key {
+                                        adopted_key
+                                    } else {
+                                        &pool_key
+                                    };
+                                    if let Some(lease) =
+                                        self.codex_pool.lease_adopted(lookup, Instant::now())
+                                    {
+                                        let driver = PooledCodexDriver::adopt(
+                                            Arc::clone(&self.codex_pool),
+                                            lease,
+                                            *protocol,
+                                            dispatch_event,
+                                        );
+                                        Ok(Some(Arc::new(driver) as Arc<dyn StructuredProvider>))
+                                    } else {
+                                        Ok(None)
+                                    }
+                                } else {
+                                    // Parent pooled server entered drain_only mode.
+                                    Ok(None)
+                                }
+                            }
+                        };
+
+                    match adopted_driver {
+                        Ok(Some(driver)) => {
+                            for req in payload.pending_requests {
+                                self.requests.register(req);
+                            }
+                            *entry.driver.lock().unwrap_or_else(|e| e.into_inner()) = Some(driver);
+                            self.sessions
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(key.clone(), entry);
+                            report.adopted_sessions.insert(key);
+                        }
+                        Ok(None) => {
+                            log::warn!(
+                                "structured session {key} could not attach to its pooled Codex server (draining cleanly)"
+                            );
+                        }
+                        Err(err) => {
+                            log::error!("adopt structured session {key}: {err:#}");
+                        }
+                    }
+                }
+                DecodedStructuredAgent::DrainOnly { reason } => {
+                    log::warn!(
+                        "structured agent {fallback_key} entering drain_only mode: {reason}"
+                    );
+                    if let Some(raw_pipes) = sess_env.pipes {
+                        let stdin = take_fd(raw_pipes.stdin_fd)?;
+                        let stdout = take_fd(raw_pipes.stdout_fd)?;
+                        let stderr = take_fd(raw_pipes.stderr_fd)?;
+                        let pid = raw_pipes.pid;
+                        let key_for_log = fallback_key.clone();
+                        let handle = spawn_drain_only(pid, stdin, stdout, stderr, move |outcome| {
+                            log::info!(
+                                "drain_only completed for structured agent {key_for_log} (pid {}, exit={:?}, stdout={}B, stderr={}B)",
+                                outcome.pid,
+                                outcome.exit_code,
+                                outcome.stdout_bytes,
+                                outcome.stderr_bytes
+                            );
+                        })?;
+                        self.draining
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(handle.clone());
+                        report.drained_sessions.insert(fallback_key, handle);
+                    }
+                }
+            }
+        }
+
+        Ok(report)
     }
 
     pub(crate) fn has_confirmed_live_turn(&self, session_id: &str, tab_id: &str) -> bool {

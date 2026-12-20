@@ -17,6 +17,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::structured_chat::provider::{
@@ -275,12 +276,32 @@ pub fn build_set_permission_mode_control_request(request_id: &str, mode: &str) -
 }
 
 /// Stored metadata for an open Claude `control_request` awaiting user input.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PendingClaudeControl {
     pub request_id: String,
     pub tool_name: String,
     pub input: Value,
     pub permission_suggestions: Option<Value>,
+}
+
+/// Serializable state snapshot of [`ClaudeStreamParser`] carried across Unix
+/// `exec()` handover.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeParserSnapshot {
+    pub session_key: String,
+    pub provider_session_id: Option<String>,
+    pub permission_mode: Option<String>,
+    pub message_index: usize,
+    pub emitted_text: HashMap<String, String>,
+    pub streaming_tools: HashMap<u64, (String, String, String)>,
+    pub pending_controls: HashMap<String, PendingClaudeControl>,
+    pub auth_retry_attempts: u32,
+    pub begun_current_turn: bool,
+    pub interrupt_requested: bool,
+    pub failure_reported: bool,
+    pub prompts_in_flight: u32,
 }
 
 /// Result of parsing a single Claude NDJSON stdout line.
@@ -408,6 +429,42 @@ impl ClaudeStreamParser {
 
     pub fn interrupt_requested(&self) -> bool {
         self.interrupt_requested
+    }
+
+    /// Export parser state for in-place runtime handover.
+    pub fn snapshot(&self) -> ClaudeParserSnapshot {
+        ClaudeParserSnapshot {
+            session_key: self.session_key.clone(),
+            provider_session_id: self.provider_session_id.clone(),
+            permission_mode: self.permission_mode.clone(),
+            message_index: self.message_index,
+            emitted_text: self.emitted_text.clone(),
+            streaming_tools: self.streaming_tools.clone(),
+            pending_controls: self.pending_controls.clone(),
+            auth_retry_attempts: self.auth_retry_attempts,
+            begun_current_turn: self.begun_current_turn,
+            interrupt_requested: self.interrupt_requested,
+            failure_reported: self.failure_reported,
+            prompts_in_flight: self.prompts_in_flight,
+        }
+    }
+
+    /// Restore parser state from a handover snapshot.
+    pub fn from_snapshot(snap: ClaudeParserSnapshot) -> Self {
+        Self {
+            session_key: snap.session_key,
+            provider_session_id: snap.provider_session_id,
+            permission_mode: snap.permission_mode,
+            message_index: snap.message_index,
+            emitted_text: snap.emitted_text,
+            streaming_tools: snap.streaming_tools,
+            pending_controls: snap.pending_controls,
+            auth_retry_attempts: snap.auth_retry_attempts,
+            begun_current_turn: snap.begun_current_turn,
+            interrupt_requested: snap.interrupt_requested,
+            failure_reported: snap.failure_reported,
+            prompts_in_flight: snap.prompts_in_flight,
+        }
     }
 
     /// Parse one NDJSON line from Claude stdout.
@@ -1185,10 +1242,87 @@ impl ClaudeStdioDriver {
         })
     }
 
+    /// Re-attach to a live Claude `stream-json` child whose pipes survived Unix
+    /// `exec()` handover.
+    #[cfg(unix)]
+    pub fn adopt<F, E>(
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: ClaudeParserSnapshot,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        let parser = Arc::new(Mutex::new(ClaudeStreamParser::from_snapshot(snapshot)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let on_event = Arc::new(on_event);
+
+        let parser_for_reader = Arc::clone(&parser);
+        let parser_for_exit = Arc::clone(&parser);
+        let alive_for_exit = Arc::clone(&alive);
+        let on_event_for_reader = Arc::clone(&on_event);
+
+        let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
+            Arc::new(Mutex::new(None));
+        let stdin_slot_reader = Arc::clone(&stdin_slot);
+
+        let child = StdioChild::adopt(
+            pipes,
+            move |line| {
+                let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                let parsed = {
+                    let mut p = parser_for_reader.lock().unwrap_or_else(|e| e.into_inner());
+                    p.parse_line(&line, now_ms)
+                };
+                if !parsed.immediate_responses.is_empty() {
+                    if let Some(stdin) = stdin_slot_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        for frame in parsed.immediate_responses {
+                            let _ = stdin.write_json(&frame);
+                        }
+                    }
+                }
+                if parsed.should_abort_turn {
+                    if let Some(stdin) = stdin_slot_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        let _ = stdin.write_json(&build_interrupt_control_request("auth-breaker"));
+                    }
+                }
+                for ev in parsed.events {
+                    on_event_for_reader(ev);
+                }
+            },
+            move |code, stderr| {
+                alive_for_exit.store(false, Ordering::SeqCst);
+                parser_for_exit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .process_exited();
+                on_exit(code, stderr);
+            },
+        )?;
+
+        *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+
+        Ok(Self {
+            child,
+            parser,
+            alive,
+            interrupt_seq: AtomicU64::new(1),
+        })
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.pid
     }
-
     pub fn capabilities_static() -> ProviderCapabilities {
         ProviderCapabilities {
             provider: "claude".to_string(),
@@ -1316,6 +1450,32 @@ impl StructuredProvider for ClaudeStdioDriver {
 
     fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst) && self.child.is_alive()
+    }
+
+    fn child_pid(&self) -> Option<u32> {
+        self.is_alive().then_some(self.child.pid)
+    }
+
+    #[cfg(unix)]
+    fn freeze_for_handover(
+        &self,
+        within: std::time::Duration,
+    ) -> anyhow::Result<crate::structured_chat::handover::FrozenProviderDriver> {
+        let pipes = self.child.freeze_for_handover(within)?;
+        let parser = self
+            .parser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
+        Ok(crate::structured_chat::handover::FrozenProviderDriver::Claude {
+            pipes,
+            parser: Box::new(parser),
+        })
+    }
+
+    #[cfg(unix)]
+    fn thaw_after_handover(&self) {
+        self.child.thaw_after_handover();
     }
 }
 

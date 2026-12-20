@@ -1,7 +1,179 @@
 //! Conservative last check at the end of an idle grace, not a polling sampler.
 //! A child or an unreadable process table is work we cannot safely discard.
+//!
+//! Also defines the deterministic zero-ghost idle rest gate ([`IdleRestSnapshot`],
+//! [`IdleVeto`], [`IdleRestTracker`]) used by detached/headless runtimes to
+//! verify that zero open desktop windows, zero active PTYs, zero active
+//! structured agents, zero active schedules/automations, zero active
+//! relays/mobile/remote links, and zero background/child processes remain
+//! before exiting cleanly.
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result};
+
+/// Default detached idle rest duration before clean zero-ghost exit (60s).
+pub const DEFAULT_IDLE_REST: Duration = crate::local_runtime::IDLE_GRACE;
+/// Minimum configurable detached idle rest duration (1s).
+pub const MIN_IDLE_REST: Duration = Duration::from_secs(1);
+/// Maximum configurable detached idle rest duration (1h).
+pub const MAX_IDLE_REST: Duration = Duration::from_secs(3600);
+
+/// Clamp a user- or CLI-configured idle rest duration into safe bounds.
+pub fn clamp_idle_rest(requested: Duration) -> Duration {
+    requested.clamp(MIN_IDLE_REST, MAX_IDLE_REST)
+}
+
+/// Specific runtime condition vetoing detached zero-ghost idle exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdleVeto {
+    /// One or more open desktop windows or live client attachments remain.
+    OpenDesktopWindows,
+    /// One or more active PTY terminals or orphaned terminal process groups remain.
+    ActivePtys,
+    /// One or more live/in-flight structured agents or draining handover children remain.
+    ActiveStructuredAgents,
+    /// One or more enabled schedules, automations, or issue pipelines remain.
+    ActiveSchedulesOrAutomations,
+    /// One or more relays, machine hosts, mobile links, or remote links remain.
+    ActiveRelaysOrRemoteLinks,
+    /// Local VM or other background runtime work remains.
+    ActiveBackgroundWork,
+    /// Settled agent root processes still have child processes, or the process
+    /// table could not be verified safely.
+    UnverifiedOrBusyChildProcesses,
+}
+
+/// Explicit snapshot of every runtime subsystem that can veto zero-ghost idle exit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdleRestSnapshot {
+    pub open_desktop_windows: bool,
+    pub active_ptys: bool,
+    pub active_structured_agents: bool,
+    pub active_schedules_or_automations: bool,
+    pub active_relays_or_remote_links: bool,
+    pub active_background_work: bool,
+}
+
+impl IdleRestSnapshot {
+    /// Collect all active veto reasons preventing idle exit right now.
+    pub fn vetoes(&self) -> Vec<IdleVeto> {
+        let mut out = Vec::new();
+        if self.open_desktop_windows {
+            out.push(IdleVeto::OpenDesktopWindows);
+        }
+        if self.active_ptys {
+            out.push(IdleVeto::ActivePtys);
+        }
+        if self.active_structured_agents {
+            out.push(IdleVeto::ActiveStructuredAgents);
+        }
+        if self.active_schedules_or_automations {
+            out.push(IdleVeto::ActiveSchedulesOrAutomations);
+        }
+        if self.active_relays_or_remote_links {
+            out.push(IdleVeto::ActiveRelaysOrRemoteLinks);
+        }
+        if self.active_background_work {
+            out.push(IdleVeto::ActiveBackgroundWork);
+        }
+        out
+    }
+
+    /// Returns `true` only when every single veto condition is clear.
+    pub fn is_idle(&self) -> bool {
+        !self.open_desktop_windows
+            && !self.active_ptys
+            && !self.active_structured_agents
+            && !self.active_schedules_or_automations
+            && !self.active_relays_or_remote_links
+            && !self.active_background_work
+    }
+}
+
+/// Decision produced by [`IdleRestTracker::evaluate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdleRestDecision {
+    /// At least one veto is active; idle rest clock is reset/cleared.
+    StayAlive(Vec<IdleVeto>),
+    /// All runtime vetoes are clear; waiting for the configured rest period to elapse.
+    Resting {
+        elapsed: Duration,
+        remaining: Duration,
+    },
+    /// All runtime vetoes remained clear for the full rest period and the final
+    /// conservative process-table confirmation passed: safe to exit cleanly.
+    ExitNow,
+}
+
+/// Deterministic zero-ghost idle rest tracker with configurable rest window.
+pub struct IdleRestTracker {
+    rest_after: Duration,
+    idle_since: Option<Instant>,
+}
+
+impl IdleRestTracker {
+    pub fn new(rest_after: Duration) -> Self {
+        Self {
+            rest_after,
+            idle_since: None,
+        }
+    }
+
+    pub fn rest_after(&self) -> Duration {
+        self.rest_after
+    }
+
+    #[cfg(test)]
+    pub fn idle_since(&self) -> Option<Instant> {
+        self.idle_since
+    }
+
+    pub fn arm(&mut self, at: Instant) {
+        self.idle_since = Some(at);
+    }
+
+    pub fn arm_if_unset(&mut self, at: Instant) {
+        self.idle_since.get_or_insert(at);
+    }
+
+    pub fn reset(&mut self) {
+        self.idle_since = None;
+    }
+
+    /// Evaluate whether the detached runtime should stay alive, continue
+    /// resting, or enter clean zero-ghost exit at timestamp `now`.
+    ///
+    /// `confirm_roots` is invoked conservatively ONLY once `snapshot.is_idle()`
+    /// has held continuously for `rest_after` (never polled on every tick).
+    pub fn evaluate(
+        &mut self,
+        now: Instant,
+        snapshot: &IdleRestSnapshot,
+        confirm_roots: impl FnOnce() -> bool,
+    ) -> IdleRestDecision {
+        let vetoes = snapshot.vetoes();
+        if !vetoes.is_empty() {
+            self.idle_since = None;
+            return IdleRestDecision::StayAlive(vetoes);
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed < self.rest_after {
+            return IdleRestDecision::Resting {
+                elapsed,
+                remaining: self.rest_after.saturating_sub(elapsed),
+            };
+        }
+        if !confirm_roots() {
+            // Re-arm the rest clock from `now` so a child process observed at
+            // the boundary defers exit cleanly without thrashing `/bin/ps`.
+            self.idle_since = Some(now);
+            return IdleRestDecision::StayAlive(vec![IdleVeto::UnverifiedOrBusyChildProcesses]);
+        }
+        IdleRestDecision::ExitNow
+    }
+}
 
 fn childless(output: &str, roots: &[u32]) -> Result<bool> {
     let mut seen = HashSet::new();
@@ -113,5 +285,131 @@ mod tests {
         assert!(working(&parse(&format!("{helpers}400 1 200 node\n")).unwrap(), 200));
         assert!(!working(&parse(&format!("{helpers}400 1 400 node\n")).unwrap(), 200), "one in a group of its own is not the agent's");
         assert!(parse("200 x 200 claude\n").is_err());
+    }
+
+    #[test]
+    fn idle_rest_clamp_enforces_safe_bounds() {
+        assert_eq!(clamp_idle_rest(Duration::ZERO), MIN_IDLE_REST);
+        assert_eq!(clamp_idle_rest(Duration::from_secs(20)), Duration::from_secs(20));
+        assert_eq!(clamp_idle_rest(DEFAULT_IDLE_REST), Duration::from_secs(60));
+        assert_eq!(clamp_idle_rest(Duration::from_secs(99_999)), MAX_IDLE_REST);
+    }
+
+    #[test]
+    fn every_veto_condition_blocks_idle_rest_and_reports_specific_reason() {
+        let cases: &[(IdleRestSnapshot, IdleVeto)] = &[
+            (
+                IdleRestSnapshot { open_desktop_windows: true, ..Default::default() },
+                IdleVeto::OpenDesktopWindows,
+            ),
+            (
+                IdleRestSnapshot { active_ptys: true, ..Default::default() },
+                IdleVeto::ActivePtys,
+            ),
+            (
+                IdleRestSnapshot { active_structured_agents: true, ..Default::default() },
+                IdleVeto::ActiveStructuredAgents,
+            ),
+            (
+                IdleRestSnapshot { active_schedules_or_automations: true, ..Default::default() },
+                IdleVeto::ActiveSchedulesOrAutomations,
+            ),
+            (
+                IdleRestSnapshot { active_relays_or_remote_links: true, ..Default::default() },
+                IdleVeto::ActiveRelaysOrRemoteLinks,
+            ),
+            (
+                IdleRestSnapshot { active_background_work: true, ..Default::default() },
+                IdleVeto::ActiveBackgroundWork,
+            ),
+        ];
+
+        let t0 = Instant::now();
+        for (snapshot, expected_veto) in cases {
+            assert!(!snapshot.is_idle());
+            assert_eq!(snapshot.vetoes(), vec![*expected_veto]);
+
+            let mut tracker = IdleRestTracker::new(Duration::from_secs(20));
+            let decision = tracker.evaluate(t0, snapshot, || {
+                panic!("confirm_roots must never be called while a veto is active")
+            });
+            assert_eq!(decision, IdleRestDecision::StayAlive(vec![*expected_veto]));
+            assert_eq!(tracker.idle_since(), None);
+        }
+    }
+
+    #[test]
+    fn idle_rest_tracker_exits_cleanly_only_after_uninterrupted_rest_and_root_confirmation() {
+        let mut tracker = IdleRestTracker::new(Duration::from_secs(25));
+        let clean = IdleRestSnapshot::default();
+        let t0 = Instant::now();
+
+        // Starts resting at t0; confirm_roots is NOT called before rest_after.
+        let d0 = tracker.evaluate(t0, &clean, || panic!("too early"));
+        assert_eq!(
+            d0,
+            IdleRestDecision::Resting {
+                elapsed: Duration::ZERO,
+                remaining: Duration::from_secs(25),
+            }
+        );
+
+        let d1 = tracker.evaluate(t0 + Duration::from_secs(10), &clean, || panic!("too early"));
+        assert_eq!(
+            d1,
+            IdleRestDecision::Resting {
+                elapsed: Duration::from_secs(10),
+                remaining: Duration::from_secs(15),
+            }
+        );
+
+        // Brief activity blip resets the rest clock completely.
+        let busy = IdleRestSnapshot {
+            active_structured_agents: true,
+            active_relays_or_remote_links: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            tracker.evaluate(t0 + Duration::from_secs(20), &busy, || panic!("busy")),
+            IdleRestDecision::StayAlive(vec![
+                IdleVeto::ActiveStructuredAgents,
+                IdleVeto::ActiveRelaysOrRemoteLinks,
+            ])
+        );
+        assert_eq!(tracker.idle_since(), None);
+
+        // Back to idle at t = 21s.
+        let t_idle = t0 + Duration::from_secs(21);
+        assert_eq!(
+            tracker.evaluate(t_idle, &clean, || panic!("just restarted")),
+            IdleRestDecision::Resting {
+                elapsed: Duration::ZERO,
+                remaining: Duration::from_secs(25),
+            }
+        );
+
+        // At t = 46s (25s elapsed), if confirm_roots detects a busy child process,
+        // exit is vetoed and the rest window re-arms from t = 46s.
+        let t_boundary = t_idle + Duration::from_secs(25);
+        assert_eq!(
+            tracker.evaluate(t_boundary, &clean, || false),
+            IdleRestDecision::StayAlive(vec![IdleVeto::UnverifiedOrBusyChildProcesses])
+        );
+        assert_eq!(tracker.idle_since(), Some(t_boundary));
+
+        // Still resting 10s after the failed root confirmation.
+        assert_eq!(
+            tracker.evaluate(t_boundary + Duration::from_secs(10), &clean, || panic!("re-armed")),
+            IdleRestDecision::Resting {
+                elapsed: Duration::from_secs(10),
+                remaining: Duration::from_secs(15),
+            }
+        );
+
+        // Once the re-armed rest period elapses and confirm_roots succeeds -> ExitNow!
+        assert_eq!(
+            tracker.evaluate(t_boundary + Duration::from_secs(25), &clean, || true),
+            IdleRestDecision::ExitNow
+        );
     }
 }

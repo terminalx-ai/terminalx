@@ -5252,6 +5252,9 @@ fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
                 call_id: "poll".into(), is_error: false, exit_code: None,
                 output: "Task: task\nStatus: DONE".into(),
             });
+            assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
+            // The reactive ToolUse reopened the turn until its TurnCompleted lands (#2001).
+            finish();
         }
         assert!(rig.manager.unadoptable().is_empty());
     }
