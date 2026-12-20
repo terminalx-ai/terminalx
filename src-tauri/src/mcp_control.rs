@@ -17,6 +17,8 @@ const MAX_TERMINAL_LINES: usize = 2000;
 const DEFAULT_TERMINAL_LINES: usize = 100;
 use crate::mcp_server::QUESTION_TIMEOUT;
 
+type ProjectMemoryScope = (String, Option<String>, Option<String>, Option<String>);
+
 /// The `ask_user_question` tool result: `status` says how the question ended, and
 /// `answered` is true only when the person chose an answer.
 fn question_outcome_reply(
@@ -652,7 +654,7 @@ impl ControlService {
     fn resolve_project_memory_scope(
         &self,
         params: &Value,
-    ) -> Result<(String, Option<String>, Option<String>, Option<String>), ControlError> {
+    ) -> Result<ProjectMemoryScope, ControlError> {
         let (session, cwd) = if let Some(cap) = crate::hooks::caller_capability() {
             let entry = index::get(&cap.session_id)
                 .map_err(|e| ControlError::invalid(format!("Session not found: {e}")))?;

@@ -199,6 +199,7 @@ pub enum FailoverDecision {
 }
 
 /// Choose the next eligible fallback agent from `settings.chain` without side effects.
+#[allow(clippy::too_many_arguments)]
 pub fn decide_target(
     settings: &AgentFailoverSettings,
     current_harness: &str,
