@@ -249,13 +249,29 @@ pub fn execute(command: &str, timeout: Duration, dir: &Path, set: &[(String, Str
         .arg("-c")
         .arg(command)
         .current_dir(dir)
-        .envs(set.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .envs(set.iter().map(|(name, value)| (name, value)));
     for name in unset {
         process.env_remove(name);
     }
+    let sandbox_profile = crate::os_sandbox::resolve_active_profile_for_workspace(dir);
+    let sandbox_ctx = crate::os_sandbox::SandboxLaunchContext::new(dir.to_path_buf());
+    let (mut process, _sandbox_guard) = match crate::os_sandbox::wrap_std_command(
+        process,
+        &sandbox_profile,
+        &sandbox_ctx,
+    ) {
+        Ok(wrapped) => wrapped.into_parts(),
+        Err(error) => {
+            return failed(
+                format!("Security profile `{}` blocked precheck: {error}", sandbox_profile.id),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+    };
+    process
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

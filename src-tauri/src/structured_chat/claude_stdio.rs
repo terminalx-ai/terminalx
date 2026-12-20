@@ -974,7 +974,18 @@ impl ClaudeStdioDriver {
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
         let cmd = build_claude_command(config);
-        Self::spawn_with_command(config, cmd, on_event, on_exit)
+        let sandbox_profile =
+            crate::os_sandbox::resolve_active_profile_for_workspace(&config.cwd);
+        let sandbox_ctx =
+            crate::os_sandbox::SandboxLaunchContext::new(config.cwd.clone());
+        let (cmd, sandbox_guard) =
+            crate::os_sandbox::wrap_std_command(cmd, &sandbox_profile, &sandbox_ctx)
+                .map_err(|err| anyhow::anyhow!("OS sandbox blocked Claude session launch: {err}"))?
+                .into_parts();
+        Self::spawn_with_command(config, cmd, on_event, move |code, stderr| {
+            drop(sandbox_guard);
+            on_exit(code, stderr);
+        })
     }
 
     pub fn spawn_with_command<F, E>(

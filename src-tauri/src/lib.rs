@@ -162,6 +162,7 @@ pub mod artifacts;
 pub mod artifact_preview;
 pub mod environment_recipes;
 pub mod enterprise_secrets;
+pub mod os_sandbox;
 pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
 mod artifacts_commands;
@@ -1845,6 +1846,10 @@ pub fn run() {
             enterprise_secrets::check_secret_provider_status,
             enterprise_secrets::resolve_approved_secret_env,
             enterprise_secrets::revoke_secret_handle,
+            os_sandbox::policy::os_sandbox_status,
+            os_sandbox::policy::list_security_profiles,
+            os_sandbox::policy::validate_security_profile,
+            os_sandbox::policy::preview_security_profile_command,
             release_hardening::commands::evaluate_release_rollout,
             release_hardening::commands::plan_remote_update,
             transfer::commands::transfer_pack_local,
