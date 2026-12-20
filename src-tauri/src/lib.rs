@@ -252,6 +252,8 @@ mod pairing_fingerprint;
 mod memory_baseline;
 mod mcp;
 pub mod mcp_gateway;
+pub mod mcp_full;
+pub mod mcp_http;
 pub mod mcp_server;
 mod merged_cleanup;
 mod models;
