@@ -215,6 +215,9 @@ Usage:
   terminalx vm screenshot [--out PATH] [--target JSON] [--json]
   terminalx vm recipe doctor RECIPE_ID [--repo-path PATH] [--provision] [--json]
   terminalx vm recipe scaffold exe.dev [--repo-path PATH] [--name ID] [--json]
+  terminalx mcp --full [--read-only]
+  terminalx mcp http [--host IP] [--port PORT] [--read-only] [--token-env VAR] [--allow-remote]
+  terminalx mcp config [--http] [--host IP] [--port PORT] [--read-only]
   terminalx skills get terminalx-cli|computer-use|local-vm|terminalx-orchestrator|terminalx-per-workspace-env [--full] [--json]
 
 Computer use (desktop apps on macOS, Linux and Windows):

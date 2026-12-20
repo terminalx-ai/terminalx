@@ -1137,6 +1137,18 @@ impl ToolError {
     }
 }
 
+/// Which tools and resources an MCP server instance exposes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpExposureMode {
+    /// Default in-tab agent server (`raccoon mcp`): strictly scoped to the
+    /// calling tab's workspace and permission mode.
+    TabScoped { session_tools: bool },
+    /// Full TerminalX parity server for external agents (`terminalx mcp --full`
+    /// or `terminalx mcp http`), exposing the complete control plane and
+    /// MCP resources.
+    Full { read_only: bool },
+}
+
 /// Execution backend for MCP `tools/call`. Production uses [`ControlExecutor`];
 /// tests inject deterministic or in-process `ControlService` executors.
 pub trait ToolExecutor: Send + Sync {
@@ -1149,10 +1161,19 @@ pub struct ControlExecutor {
     session_id: Option<String>,
     tab_id: Option<String>,
     cwd: Option<String>,
+    full_mode: bool,
 }
 
 impl ControlExecutor {
     pub fn from_env() -> Self {
+        Self::from_env_with_mode(false)
+    }
+
+    pub fn full_from_env() -> Self {
+        Self::from_env_with_mode(true)
+    }
+
+    fn from_env_with_mode(full_mode: bool) -> Self {
         let env_non_empty = |key: &str| {
             std::env::var(key)
                 .ok()
@@ -1166,6 +1187,33 @@ impl ControlExecutor {
             session_id: env_non_empty("RACCOON_SESSION_ID"),
             tab_id: env_non_empty("RACCOON_TAB_ID"),
             cwd,
+            full_mode,
+        }
+    }
+}
+
+fn call_control_chunked_wait(
+    command: &str,
+    params: &Value,
+    timeout: Duration,
+) -> Result<crate::control::ControlResponse, crate::control::ControlError> {
+    let mut left = params.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(600);
+    let chunk_timeout = Duration::from_secs(crate::cloud_control::WAIT_CHUNK_SECONDS.saturating_add(30)).min(timeout);
+    loop {
+        let chunk = left.min(crate::cloud_control::WAIT_CHUNK_SECONDS);
+        let mut asked = params.clone();
+        asked["timeoutSeconds"] = json!(chunk);
+        let resp = crate::control::call(command, asked, chunk_timeout)?;
+        left = left.saturating_sub(chunk);
+        let timed_out = resp.ok
+            && resp
+                .result
+                .as_ref()
+                .and_then(|r| r.get("reason"))
+                .and_then(Value::as_str)
+                == Some("timeout");
+        if !timed_out || left == 0 {
+            return Ok(resp);
         }
     }
 }
@@ -1185,21 +1233,31 @@ impl ToolExecutor for ControlExecutor {
                 Err(ToolError::new("invalid_arguments", "Send a non-empty steps list with a title and status for each step."))
             };
         }
-        let timeout = match name {
-            "ask_user_question" => QUESTION_CALL_TIMEOUT,
-            // As `terminalx sessions create --issue` allows: the tracker is read
-            // and a worktree made before the session exists.
-            "sessions_create" | "manage_swarm" => CREATE_CALL_TIMEOUT,
-            "simulator_open" | "simulator_app" | "browser_navigate" | "browser_interact" | "browser_screenshot" => MEDIA_CONTROL_TIMEOUT,
-            _ => DEFAULT_CALL_TIMEOUT,
-        };
         let caller = json!({
             "session": self.session_id,
             "tab": self.tab_id,
             "cwd": self.cwd,
         });
-        let (command, params) = control_request(name, arguments, caller);
-        match crate::control::call(&command, params, timeout) {
+        let (command, params, timeout) = if self.full_mode {
+            crate::mcp_full::full_control_request(name, arguments, caller)?
+        } else {
+            let timeout = match name {
+                "ask_user_question" => QUESTION_CALL_TIMEOUT,
+                // As `terminalx sessions create --issue` allows: the tracker is read
+                // and a worktree made before the session exists.
+                "sessions_create" | "manage_swarm" => CREATE_CALL_TIMEOUT,
+                "simulator_open" | "simulator_app" | "browser_navigate" | "browser_interact" | "browser_screenshot" => MEDIA_CONTROL_TIMEOUT,
+                _ => DEFAULT_CALL_TIMEOUT,
+            };
+            let (command, params) = control_request(name, arguments, caller);
+            (command, params, timeout)
+        };
+        let result = if command == "cloud.wait" || command == "machine.wait" {
+            call_control_chunked_wait(&command, &params, timeout)
+        } else {
+            crate::control::call(&command, params, timeout)
+        };
+        match result {
             Ok(resp) if resp.ok => Ok(resp.result.unwrap_or_else(|| json!({}))),
             Ok(resp) => {
                 let err = resp.error.unwrap_or_else(|| {
@@ -1231,10 +1289,18 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
     })
 }
 
-/// Process a single JSON-RPC 2.0 message line. Returns `None` for notifications
-/// (messages without an `id` field) per JSON-RPC 2.0 and MCP stdio transport.
-/// `session_tools` says whether the session tools are offered.
+/// Process a single JSON-RPC 2.0 message line in tab-scoped mode. Returns
+/// `None` for notifications (messages without an `id` field).
 pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bool) -> Option<Value> {
+    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools })
+}
+
+/// Process a single JSON-RPC 2.0 message line with the chosen [`McpExposureMode`].
+pub fn handle_message_with_mode(
+    executor: &dyn ToolExecutor,
+    line: &str,
+    mode: McpExposureMode,
+) -> Option<Value> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -1245,6 +1311,15 @@ pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bo
             return Some(jsonrpc_error(Value::Null, -32700, format!("Parse error: {err}")));
         }
     };
+    handle_json_value_with_mode(executor, msg, mode)
+}
+
+/// Process a parsed JSON-RPC 2.0 message value (shared by stdio & Streamable HTTP).
+pub fn handle_json_value_with_mode(
+    executor: &dyn ToolExecutor,
+    msg: Value,
+    mode: McpExposureMode,
+) -> Option<Value> {
     let Some(obj) = msg.as_object() else {
         return Some(jsonrpc_error(Value::Null, -32600, "Invalid Request: expected JSON object"));
     };
@@ -1265,15 +1340,22 @@ pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bo
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+            let mut capabilities = json!({
+                "tools": {
+                    "listChanged": false
+                }
+            });
+            if matches!(mode, McpExposureMode::Full { .. }) {
+                capabilities["resources"] = json!({
+                    "subscribe": false,
+                    "listChanged": false
+                });
+            }
             jsonrpc_result(
                 id,
                 json!({
                     "protocolVersion": protocol_version,
-                    "capabilities": {
-                        "tools": {
-                            "listChanged": false
-                        }
-                    },
+                    "capabilities": capabilities,
                     "serverInfo": {
                         "name": SERVER_NAME,
                         "version": env!("CARGO_PKG_VERSION"),
@@ -1282,20 +1364,60 @@ pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bo
             )
         }
         "ping" => jsonrpc_result(id, json!({})),
-        "tools/list" => jsonrpc_result(id, json!({ "tools": offered_tools(session_tools) })),
+        "tools/list" => {
+            let tools = match mode {
+                McpExposureMode::TabScoped { session_tools } => offered_tools(session_tools),
+                McpExposureMode::Full { read_only } => crate::mcp_full::full_tool_definitions(read_only),
+            };
+            jsonrpc_result(id, json!({ "tools": tools }))
+        }
+        "resources/list" if matches!(mode, McpExposureMode::Full { .. }) => {
+            jsonrpc_result(id, json!({ "resources": crate::mcp_full::full_resources() }))
+        }
+        "resources/templates/list" if matches!(mode, McpExposureMode::Full { .. }) => {
+            jsonrpc_result(
+                id,
+                json!({ "resourceTemplates": crate::mcp_full::full_resource_templates() }),
+            )
+        }
+        "resources/read" if matches!(mode, McpExposureMode::Full { .. }) => {
+            let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+                return Some(jsonrpc_error(id, -32602, "Invalid params: missing resource uri"));
+            };
+            match crate::mcp_full::read_full_resource(executor, uri) {
+                Ok(result) => jsonrpc_result(id, result),
+                Err(err) => jsonrpc_error(id, -32602, format!("{}: {}", err.code, err.message)),
+            }
+        }
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                 return Some(jsonrpc_error(id, -32602, "Invalid params: missing tool name"));
             };
-            if is_session_tool(name) && !session_tools {
-                return Some(jsonrpc_error(
-                    id,
-                    -32602,
-                    format!("Tool {name} is not enabled in this tab: it needs Settings › Experimental › Let agents start and prompt sessions on, in an agent tab TerminalX started after it was turned on."),
-                ));
-            }
-            if !TOOL_NAMES.contains(&name) && !is_session_tool(name) {
-                return Some(jsonrpc_error(id, -32602, format!("Unknown tool: {name}")));
+            match mode {
+                McpExposureMode::TabScoped { session_tools } => {
+                    if is_session_tool(name) && !session_tools {
+                        return Some(jsonrpc_error(
+                            id,
+                            -32602,
+                            format!("Tool {name} is not enabled in this tab: it needs Settings › Experimental › Let agents start and prompt sessions on, in an agent tab TerminalX started after it was turned on."),
+                        ));
+                    }
+                    if !TOOL_NAMES.contains(&name) && !is_session_tool(name) {
+                        return Some(jsonrpc_error(id, -32602, format!("Unknown tool: {name}")));
+                    }
+                }
+                McpExposureMode::Full { read_only } => {
+                    if !crate::mcp_full::is_known_full_tool(name) {
+                        return Some(jsonrpc_error(id, -32602, format!("Unknown tool: {name}")));
+                    }
+                    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    if !arguments.is_object() {
+                        return Some(jsonrpc_error(id, -32602, "Invalid params: arguments must be an object"));
+                    }
+                    if let Err(reason) = crate::mcp_full::validate_full_tool_call(name, &arguments, read_only) {
+                        return Some(jsonrpc_error(id, -32602, reason));
+                    }
+                }
             }
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             if !arguments.is_object() {
@@ -1332,10 +1454,25 @@ pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bo
 
 /// Run the MCP stdio server loop over any buffered reader and writer until EOF.
 pub fn serve_stdio<R: BufRead, W: Write>(
+    reader: R,
+    writer: W,
+    executor: &dyn ToolExecutor,
+    session_tools: bool,
+) -> io::Result<()> {
+    serve_stdio_with_mode(
+        reader,
+        writer,
+        executor,
+        McpExposureMode::TabScoped { session_tools },
+    )
+}
+
+/// Run the MCP stdio server loop with an explicit [`McpExposureMode`].
+pub fn serve_stdio_with_mode<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
     executor: &dyn ToolExecutor,
-    session_tools: bool,
+    mode: McpExposureMode,
 ) -> io::Result<()> {
     let mut line = String::new();
     loop {
@@ -1344,7 +1481,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         if n == 0 {
             break;
         }
-        if let Some(response) = handle_message(executor, &line, session_tools) {
+        if let Some(response) = handle_message_with_mode(executor, &line, mode) {
             let encoded = serde_json::to_string(&response)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             writeln!(writer, "{encoded}")?;
@@ -1354,27 +1491,307 @@ pub fn serve_stdio<R: BufRead, W: Write>(
     Ok(())
 }
 
-/// Entrypoint for `raccoon mcp` invoked before Tauri starts.
-/// Returns `Some(exit_code)` when invoked as `raccoon mcp`, else `None`.
+const MCP_HELP: &str = r#"terminalx mcp — expose TerminalX over the Model Context Protocol (MCP)
+
+Usage:
+  terminalx mcp                              Tab-scoped stdio MCP server (used internally by TerminalX tabs)
+  terminalx mcp --full [--read-only]         Full TerminalX parity stdio MCP server for external agents
+  terminalx mcp http [OPTIONS]               Streamable HTTP MCP server for external agents (Grok, Muse, etc.)
+  terminalx mcp config [--http] [OPTIONS]    Print ready-to-paste MCP client configuration JSON
+
+HTTP Options:
+  --host IP              Bind address (default: 127.0.0.1; loopback-only unless --allow-remote)
+  --port PORT            TCP port (default: 7742)
+  --read-only            Expose read-only tools and resources only
+  --token-env VAR        Environment variable holding the Bearer token (default: TERMINALX_MCP_HTTP_TOKEN)
+  --allow-remote         Allow binding to a non-loopback address (requires Bearer token)
+"#;
+
+/// Whether the current process environment indicates it is running inside a
+/// TerminalX agent tab (which must never escalate to `--full` external mode).
+pub fn running_inside_tab_env(
+    control_token: Option<&str>,
+    session_id: Option<&str>,
+    tab_id: Option<&str>,
+    hook_token: Option<&str>,
+    hook_socket: Option<&str>,
+    control_socket: Option<&str>,
+) -> bool {
+    let non_empty = |v: Option<&str>| v.is_some_and(|s| !s.trim().is_empty());
+    control_token.is_some_and(crate::hooks::is_tab_token)
+        || non_empty(session_id)
+        || non_empty(tab_id)
+        || non_empty(hook_token)
+        || non_empty(hook_socket)
+        || non_empty(control_socket)
+}
+
+/// Extract the arguments following `mcp` if invoked as `raccoon mcp ...`,
+/// `terminalx mcp ...`, `tnx mcp ...`, or `raccoon terminalx mcp ...`
+/// (the Windows `terminalx.cmd` shim invokes `"{target}" terminalx %*`).
+pub fn extract_mcp_cli_args(args: &[String]) -> Option<&[String]> {
+    if args.get(1).map(String::as_str) == Some("mcp") {
+        return Some(&args[2..]);
+    }
+    if matches!(args.get(1).map(String::as_str), Some("terminalx" | "tnx"))
+        && args.get(2).map(String::as_str) == Some("mcp")
+    {
+        return Some(&args[3..]);
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpCliCommand {
+    TabScopedStdio,
+    FullStdio { read_only: bool },
+    Http {
+        host: std::net::IpAddr,
+        port: u16,
+        read_only: bool,
+        allow_remote: bool,
+        token_env: Option<String>,
+    },
+    Config {
+        http: bool,
+        host: String,
+        port: u16,
+        read_only: bool,
+    },
+    Help,
+}
+
+pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
+    if rest.is_empty() {
+        return Ok(McpCliCommand::TabScopedStdio);
+    }
+    let first = rest[0].as_str();
+    if matches!(first, "-h" | "--help" | "help") {
+        return Ok(McpCliCommand::Help);
+    }
+    if first == "http" {
+        let mut host: std::net::IpAddr = crate::mcp_http::DEFAULT_HTTP_HOST.parse().expect("loopback ip");
+        let mut port = crate::mcp_http::DEFAULT_HTTP_PORT;
+        let mut read_only = false;
+        let mut allow_remote = false;
+        let mut token_env: Option<String> = None;
+        let mut i = 1;
+        while i < rest.len() {
+            match rest[i].as_str() {
+                "-h" | "--help" => return Ok(McpCliCommand::Help),
+                "--read-only" => read_only = true,
+                "--allow-remote" => allow_remote = true,
+                "--host" => {
+                    i += 1;
+                    let raw = rest.get(i).ok_or("--host requires an IP address")?;
+                    host = raw.parse().map_err(|_| format!("Invalid IP address for --host: {raw}"))?;
+                }
+                "--port" => {
+                    i += 1;
+                    let raw = rest.get(i).ok_or("--port requires a port number")?;
+                    port = raw.parse().map_err(|_| format!("Invalid port for --port: {raw}"))?;
+                }
+                "--token-env" => {
+                    i += 1;
+                    let raw = rest.get(i).ok_or("--token-env requires an environment variable name")?;
+                    if raw.trim().is_empty() {
+                        return Err("--token-env must not be empty".into());
+                    }
+                    token_env = Some(raw.trim().to_string());
+                }
+                other => return Err(format!("Unknown option for `terminalx mcp http`: {other}")),
+            }
+            i += 1;
+        }
+        return Ok(McpCliCommand::Http {
+            host,
+            port,
+            read_only,
+            allow_remote,
+            token_env,
+        });
+    }
+    if first == "config" {
+        let mut http = false;
+        let mut host = crate::mcp_http::DEFAULT_HTTP_HOST.to_string();
+        let mut port = crate::mcp_http::DEFAULT_HTTP_PORT;
+        let mut read_only = false;
+        let mut i = 1;
+        while i < rest.len() {
+            match rest[i].as_str() {
+                "-h" | "--help" => return Ok(McpCliCommand::Help),
+                "--http" => http = true,
+                "--read-only" => read_only = true,
+                "--host" => {
+                    i += 1;
+                    host = rest.get(i).ok_or("--host requires a value")?.clone();
+                }
+                "--port" => {
+                    i += 1;
+                    let raw = rest.get(i).ok_or("--port requires a port number")?;
+                    port = raw.parse().map_err(|_| format!("Invalid port for --port: {raw}"))?;
+                }
+                other => return Err(format!("Unknown option for `terminalx mcp config`: {other}")),
+            }
+            i += 1;
+        }
+        return Ok(McpCliCommand::Config {
+            http,
+            host,
+            port,
+            read_only,
+        });
+    }
+    let mut full = false;
+    let mut read_only = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--full" | "--external" => full = true,
+            "--read-only" => read_only = true,
+            "-h" | "--help" => return Ok(McpCliCommand::Help),
+            other => return Err(format!("Unknown option for `terminalx mcp`: {other}")),
+        }
+    }
+    if !full && read_only {
+        return Err("--read-only applies to `terminalx mcp --full` or `terminalx mcp http`.".into());
+    }
+    if full {
+        Ok(McpCliCommand::FullStdio { read_only })
+    } else {
+        Ok(McpCliCommand::TabScopedStdio)
+    }
+}
+
+/// Entrypoint for `raccoon mcp` / `terminalx mcp` invoked before Tauri starts.
+/// Returns `Some(exit_code)` when invoked as `mcp`, else `None`.
 pub fn run_mcp_cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) != Some("mcp") {
-        return None;
-    }
-    let executor = ControlExecutor::from_env();
-    // Read once: a tab's tools are settled when the tab starts its server.
-    let session_tools = session_tools_offered(
-        crate::store::settings::load().experimental.agent_session_tools_mcp,
-        std::env::var(crate::hooks::CONTROL_TOKEN_ENV).ok().as_deref(),
-    );
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    match serve_stdio(stdin.lock(), stdout.lock(), &executor, session_tools) {
-        Ok(()) => Some(0),
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
+    let rest = extract_mcp_cli_args(&args)?;
+    let cmd = match parse_mcp_cli_args(rest) {
+        Ok(cmd) => cmd,
         Err(err) => {
-            let _ = writeln!(io::stderr(), "raccoon mcp: {err}");
-            Some(1)
+            let _ = writeln!(io::stderr(), "terminalx mcp: {err}\n\n{MCP_HELP}");
+            return Some(2);
+        }
+    };
+    let env_opt = |key: &str| std::env::var(key).ok();
+    let control_token = env_opt(crate::hooks::CONTROL_TOKEN_ENV);
+    let session_id = env_opt("RACCOON_SESSION_ID");
+    let tab_id = env_opt("RACCOON_TAB_ID");
+    let hook_token = env_opt(crate::hooks::TOKEN_ENV);
+    let hook_socket = env_opt(crate::hooks::SOCKET_ENV);
+    let control_socket = env_opt(crate::hooks::CONTROL_SOCKET_ENV);
+    let inside_tab = running_inside_tab_env(
+        control_token.as_deref(),
+        session_id.as_deref(),
+        tab_id.as_deref(),
+        hook_token.as_deref(),
+        hook_socket.as_deref(),
+        control_socket.as_deref(),
+    );
+    match cmd {
+        McpCliCommand::Help => {
+            let _ = write!(io::stdout(), "{MCP_HELP}");
+            Some(0)
+        }
+        McpCliCommand::Config {
+            http,
+            host,
+            port,
+            read_only,
+        } => {
+            let exe = std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "terminalx".into());
+            let cfg = crate::mcp_full::client_config_json(&exe, http, &host, port, read_only);
+            let _ = writeln!(
+                io::stdout(),
+                "{}",
+                serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| cfg.to_string())
+            );
+            Some(0)
+        }
+        McpCliCommand::TabScopedStdio => {
+            let executor = ControlExecutor::from_env();
+            // Read once: a tab's tools are settled when the tab starts its server.
+            let session_tools = session_tools_offered(
+                crate::store::settings::load().experimental.agent_session_tools_mcp,
+                control_token.as_deref(),
+            );
+            let stdin = io::stdin();
+            let stdout = io::stdout();
+            match serve_stdio(stdin.lock(), stdout.lock(), &executor, session_tools) {
+                Ok(()) => Some(0),
+                Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
+                Err(err) => {
+                    let _ = writeln!(io::stderr(), "raccoon mcp: {err}");
+                    Some(1)
+                }
+            }
+        }
+        McpCliCommand::FullStdio { read_only } => {
+            if inside_tab {
+                let _ = writeln!(
+                    io::stderr(),
+                    "terminalx mcp --full cannot be started from inside a TerminalX agent tab; use the tab's built-in MCP server."
+                );
+                return Some(1);
+            }
+            let executor = ControlExecutor::full_from_env();
+            let stdin = io::stdin();
+            let stdout = io::stdout();
+            match serve_stdio_with_mode(
+                stdin.lock(),
+                stdout.lock(),
+                &executor,
+                McpExposureMode::Full { read_only },
+            ) {
+                Ok(()) => Some(0),
+                Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
+                Err(err) => {
+                    let _ = writeln!(io::stderr(), "terminalx mcp --full: {err}");
+                    Some(1)
+                }
+            }
+        }
+        McpCliCommand::Http {
+            host,
+            port,
+            read_only,
+            allow_remote,
+            token_env,
+        } => {
+            if inside_tab {
+                let _ = writeln!(
+                    io::stderr(),
+                    "terminalx mcp http cannot be started from inside a TerminalX agent tab."
+                );
+                return Some(1);
+            }
+            let (token, token_file) = match crate::mcp_http::resolve_or_mint_http_token(token_env.as_deref()) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    let _ = writeln!(io::stderr(), "terminalx mcp http: {err:#}");
+                    return Some(1);
+                }
+            };
+            let config = crate::mcp_http::HttpMcpConfig {
+                host,
+                port,
+                allow_remote,
+                read_only,
+                token,
+                token_file,
+            };
+            let executor = std::sync::Arc::new(ControlExecutor::full_from_env());
+            match crate::mcp_http::serve_http_blocking(executor, config) {
+                Ok(()) => Some(0),
+                Err(err) => {
+                    let _ = writeln!(io::stderr(), "terminalx mcp http: {err:#}");
+                    Some(1)
+                }
+            }
         }
     }
 }
@@ -1521,7 +1938,7 @@ mod tests {
 
     #[test]
     fn update_steps_validates_snapshots_without_contacting_the_control_socket() {
-        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None };
+        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None, full_mode: false };
         for input in [json!({}), json!({"steps":[]}), json!({"steps":[{"title":" ", "status":"done"}]}),
             json!({"steps":[{"title":"Test","status":"unknown"}]})] {
             assert!(exec.call_tool("update_steps", input).is_err());
