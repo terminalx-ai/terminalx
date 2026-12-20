@@ -93,6 +93,8 @@ pub const MAX_RUNS_PER_DAY: u32 = 1000;
 pub enum AutomationEventSource {
     LinearIssue(LinearIssueSource),
     GithubPullRequest(PullRequestSource),
+    GithubIssue(GithubIssueSource),
+    JiraIssue(JiraIssueSource),
     /// A source only a bot's duty has (PRO-472): a mention, an alert, a
     /// branch's checks, another bot's message, a watched change.
     Bot(crate::bots::wakes::BotSource),
@@ -106,15 +108,19 @@ pub enum AutomationEventSource {
 enum KnownSource {
     LinearIssue(LinearIssueSource),
     GithubPullRequest(PullRequestSource),
+    GithubIssue(GithubIssueSource),
+    JiraIssue(JiraIssueSource),
 }
 
-const KNOWN_KINDS: [&str; 2] = ["linearIssue", "githubPullRequest"];
+const KNOWN_KINDS: [&str; 4] = ["linearIssue", "githubPullRequest", "githubIssue", "jiraIssue"];
 
 impl Serialize for AutomationEventSource {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::LinearIssue(source) => KnownSource::LinearIssue(source.clone()).serialize(serializer),
             Self::GithubPullRequest(source) => KnownSource::GithubPullRequest(source.clone()).serialize(serializer),
+            Self::GithubIssue(source) => KnownSource::GithubIssue(source.clone()).serialize(serializer),
+            Self::JiraIssue(source) => KnownSource::JiraIssue(source.clone()).serialize(serializer),
             Self::Bot(source) => source.serialize(serializer),
             Self::Unsupported(value) => value.serialize(serializer),
         }
@@ -135,8 +141,66 @@ impl<'de> Deserialize<'de> for AutomationEventSource {
         Ok(match serde_json::from_value(value.clone()) {
             Ok(KnownSource::LinearIssue(source)) => Self::LinearIssue(source),
             Ok(KnownSource::GithubPullRequest(source)) => Self::GithubPullRequest(source),
+            Ok(KnownSource::GithubIssue(source)) => Self::GithubIssue(source),
+            Ok(KnownSource::JiraIssue(source)) => Self::JiraIssue(source),
             Err(_) => Self::Unsupported(value),
         })
+    }
+}
+
+/// An issue lifecycle event for GitHub, Linear, or Jira polling triggers.
+/// Unknown event names are preserved so older builds never drop newer configs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IssueEvent {
+    Created,
+    Updated,
+    Deleted,
+    Unsupported(String),
+}
+
+impl IssueEvent {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Created => "created",
+            Self::Updated => "updated",
+            Self::Deleted => "deleted",
+            Self::Unsupported(name) => name,
+        }
+    }
+
+    pub fn words(&self) -> &str {
+        match self {
+            Self::Created => "created",
+            Self::Updated => "updated",
+            Self::Deleted => "deleted",
+            Self::Unsupported(name) => name,
+        }
+    }
+}
+
+impl Serialize for IssueEvent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueEvent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Ok(match name.as_str() {
+            "created" => Self::Created,
+            "updated" => Self::Updated,
+            "deleted" => Self::Deleted,
+            _ => Self::Unsupported(name),
+        })
+    }
+}
+
+fn wants_issue_event(events: &[IssueEvent], target: &IssueEvent) -> bool {
+    if events.is_empty() {
+        *target == IssueEvent::Created
+    } else {
+        events.contains(target)
     }
 }
 
@@ -161,8 +225,72 @@ pub struct LinearIssueSource {
     /// Text in the title, or the issue's identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Lifecycle events to trigger on (`created`, `updated`, `deleted`). Empty defaults to `[created]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<IssueEvent>,
     #[serde(default)]
     pub report: LinearIssueReport,
+}
+
+impl LinearIssueSource {
+    pub fn wants(&self, event: &IssueEvent) -> bool {
+        wants_issue_event(&self.events, event)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubIssueSource {
+    /// `owner/name`; the automation's project is where `gh` runs.
+    pub repo: String,
+    /// Lifecycle events to trigger on (`created`, `updated`, `deleted`). Empty defaults to `[created]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<IssueEvent>,
+    /// `open` (default), `closed`, or `all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// Extra GitHub search qualifier (e.g. `in:title crash`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+impl GithubIssueSource {
+    pub fn wants(&self, event: &IssueEvent) -> bool {
+        wants_issue_event(&self.events, event)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JiraIssueSource {
+    /// Jira project key, such as `ENG`.
+    pub project_key: String,
+    /// Lifecycle events to trigger on (`created`, `updated`, `deleted`). Empty defaults to `[created]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<IssueEvent>,
+    /// `open` (default), `all`, or a specific Jira status name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// `me`, `unassigned`, or a Jira accountId.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Optional extra JQL clause ANDed into the project query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jql: Option<String>,
+}
+
+impl JiraIssueSource {
+    pub fn wants(&self, event: &IssueEvent) -> bool {
+        wants_issue_event(&self.events, event)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +319,8 @@ impl Default for LinearIssueReport {
 pub enum PullRequestEvent {
     Opened,
     Pushed,
+    Updated,
+    Closed,
     ReviewRequested,
     CheckFailed,
     Unsupported(String),
@@ -201,6 +331,8 @@ impl PullRequestEvent {
         match self {
             Self::Opened => "opened",
             Self::Pushed => "pushed",
+            Self::Updated => "updated",
+            Self::Closed => "closed",
             Self::ReviewRequested => "reviewRequested",
             Self::CheckFailed => "checkFailed",
             Self::Unsupported(name) => name,
@@ -211,6 +343,8 @@ impl PullRequestEvent {
         match self {
             Self::Opened => "opened",
             Self::Pushed => "new commits pushed",
+            Self::Updated => "updated",
+            Self::Closed => "closed",
             Self::ReviewRequested => "review requested from you",
             Self::CheckFailed => "a check failed",
             Self::Unsupported(name) => name,
@@ -230,6 +364,8 @@ impl<'de> Deserialize<'de> for PullRequestEvent {
         Ok(match name.as_str() {
             "opened" => Self::Opened,
             "pushed" => Self::Pushed,
+            "updated" => Self::Updated,
+            "closed" => Self::Closed,
             "reviewRequested" => Self::ReviewRequested,
             "checkFailed" => Self::CheckFailed,
             _ => Self::Unsupported(name),
@@ -326,6 +462,16 @@ pub(super) fn validate(trigger: &AutomationEventTrigger, has_issue_trigger: bool
             }
             if source.events.is_empty() {
                 bail!("Choose at least one pull request event.");
+            }
+        }
+        AutomationEventSource::GithubIssue(source) => {
+            if source.repo.split('/').count() != 2 || source.repo.split('/').any(|part| part.trim().is_empty()) {
+                bail!("Repository must be owner/name.");
+            }
+        }
+        AutomationEventSource::JiraIssue(source) => {
+            if !crate::issues::jira::is_project_key(source.project_key.trim()) {
+                bail!("Choose a valid Jira project key (for example ENG).");
             }
         }
         AutomationEventSource::Bot(source) => source.validate()?,
@@ -518,11 +664,29 @@ fn poll_due(state: &SourceSeen, interval_minutes: u32, now: DateTime<Utc>) -> bo
 }
 
 /// The wait after `failures` failed reads in a row: the interval doubled for
-/// each, up to an hour, and at least a quarter hour after a rate limit.
+/// each, up to an hour, and at least a quarter hour after a rate limit (or
+/// the server's explicit `retry-after: Ns` header when present).
 fn backoff(interval_minutes: u32, failures: u32, rate_limited: bool) -> chrono::TimeDelta {
     let doubled = u64::from(interval_minutes.max(1)) << failures.saturating_sub(1).min(6);
     let minutes = doubled.min(60).max(if rate_limited { 15 } else { 0 });
     chrono::TimeDelta::minutes(minutes as i64)
+}
+
+fn retry_after_secs(message: &str) -> Option<u64> {
+    let lower = message.to_ascii_lowercase();
+    let idx = lower.find("retry-after:")?;
+    let rest = lower[idx + "retry-after:".len()..].trim_start();
+    let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    digits.parse::<u64>().ok().filter(|secs| *secs > 0)
+}
+
+fn backoff_for(interval_minutes: u32, failures: u32, error: &SourceError) -> chrono::TimeDelta {
+    let base = backoff(interval_minutes, failures, error.rate_limited);
+    if let Some(secs) = retry_after_secs(&error.message) {
+        let clamped = secs.min(3600) as i64;
+        return chrono::TimeDelta::seconds(clamped).max(chrono::TimeDelta::minutes(1));
+    }
+    base
 }
 
 /// A short print of a secret, to notice it changed without keeping it.
@@ -556,6 +720,9 @@ pub struct PullRequest {
     pub review_requests: Vec<String>,
     /// Whether a check on the head commit failed.
     pub check_failed: bool,
+    /// `OPEN`, `CLOSED`, or `MERGED` (populated when `closed` event is enabled).
+    #[serde(default)]
+    pub state: String,
 }
 
 /// Why a source could not be read, in the words its status shows.
@@ -639,21 +806,33 @@ pub struct Read {
     pub resume: Option<DateTime<Utc>>,
 }
 
+#[cfg(test)]
 pub(crate) fn linear_variables(source: &LinearIssueSource) -> Result<Value, SourceError> {
+    linear_variables_since(source, None)
+}
+
+pub(crate) fn linear_variables_since(source: &LinearIssueSource, since: Option<DateTime<Utc>>) -> Result<Value, SourceError> {
     let mut variables = crate::issues::linear_list_variables(&linear_filter(source)).map_err(|error| SourceError::plain(format!("{error:#}")))?;
     variables["first"] = json!(LINEAR_PAGE);
+    if let Some(since) = since {
+        // Server-side incremental filter so idle polls return 0 issues instead of a full 100-item page.
+        if let Some(filter) = variables.get_mut("filter").and_then(Value::as_object_mut) {
+            filter.insert("updatedAt".into(), json!({ "gte": stamp(since) }));
+        }
+    }
     Ok(variables)
 }
 
 /// Pages of Linear issues, newest activity first, until there are no more,
 /// or a page ends at `since` or earlier, or `pages` were read.
+#[cfg(test)]
 fn read_linear_pages(
     source: &LinearIssueSource,
     since: Option<DateTime<Utc>>,
     pages: usize,
     mut page: impl FnMut(Value, Option<&str>) -> Result<(Vec<crate::issues::Issue>, Option<String>), SourceError>,
 ) -> Result<Read, SourceError> {
-    let variables = linear_variables(source)?;
+    let variables = linear_variables_since(source, since)?;
     let mut issues = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..pages {
@@ -670,7 +849,168 @@ fn read_linear_pages(
 
 fn read_linear(source: &LinearIssueSource, since: Option<DateTime<Utc>>, pages: usize) -> Result<Read, SourceError> {
     let key = linear_key()?;
-    read_linear_pages(source, since, pages, |variables, after| crate::issues::linear_page(&key, variables, after).map_err(|error| linear_error(&error)))
+    let include_archived = source.wants(&IssueEvent::Deleted);
+    let variables = linear_variables_since(source, since)?;
+    let mut issues = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..pages {
+        let (found, next) = crate::issues::linear_poll_page(&key, variables.clone(), cursor.as_deref(), include_archived).map_err(|error| linear_error(&error))?;
+        let reached_since = since.is_some_and(|since| found.last().and_then(|item| parse(Some(&item.issue.updated_at))).is_none_or(|oldest| oldest <= since));
+        issues.extend(found);
+        match next {
+            Some(next) if !reached_since => cursor = Some(next),
+            _ => return Ok(Read { snapshot: Snapshot::LinearPolled(issues), bound: None, resume: None }),
+        }
+    }
+    Ok(Read { snapshot: Snapshot::LinearPolled(issues), bound: Some(pages * LINEAR_PAGE), resume: None })
+}
+
+/// Minimum GitHub issue poll limit for baseline vs incremental activity reads.
+const GH_ISSUE_BASELINE: usize = 200;
+const GH_ISSUE_ACTIVITY: usize = 100;
+
+fn gh_issue_search_query(source: &GithubIssueSource, since: Option<DateTime<Utc>>) -> String {
+    let mut parts = vec!["sort:updated-desc".to_string()];
+    for label in source.labels.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        if label.contains(' ') {
+            parts.push(format!("label:\"{}\"", label.replace('"', "")));
+        } else {
+            parts.push(format!("label:{label}"));
+        }
+    }
+    if let Some(assignee) = filled(&source.assignee) {
+        parts.push(match assignee {
+            "me" | "@me" => "assignee:@me".into(),
+            "unassigned" => "no:assignee".into(),
+            other => format!("assignee:{}", other.trim_start_matches('@')),
+        });
+    }
+    if let Some(extra) = filled(&source.query) {
+        parts.push(extra.to_string());
+    }
+    if let Some(since) = since {
+        parts.push(format!("updated:>={}", since.format("%Y-%m-%dT%H:%M:%SZ")));
+    }
+    parts.join(" ")
+}
+
+fn read_github_issues(cwd: &Path, source: &GithubIssueSource, state: &SourceSeen, since: Option<DateTime<Utc>>, baseline: bool) -> Result<Read, SourceError> {
+    let limit = if baseline { GH_ISSUE_BASELINE } else { GH_ISSUE_ACTIVITY };
+    let issue_state = match filled(&source.state) {
+        Some(s @ ("open" | "closed" | "all")) => s,
+        _ => if source.wants(&IssueEvent::Deleted) { "all" } else { "open" },
+    };
+    let query = gh_issue_search_query(source, since);
+    let issues = crate::issues::github_poll_issues(cwd, source.repo.trim(), issue_state, &query, limit).map_err(|error| gh_error(&error))?;
+    let reached_since = since.is_some_and(|since| issues.last().and_then(|item| parse(Some(&item.updated_at))).is_none_or(|oldest| oldest <= since));
+    let bound = (issues.len() >= limit && !reached_since).then_some(limit);
+
+    let mut deleted = Vec::new();
+    if !baseline && source.wants(&IssueEvent::Deleted) {
+        let seen_now: BTreeSet<i64> = issues.iter().map(|item| item.number).collect();
+        let tracked_numbers: Vec<i64> = state
+            .events
+            .keys()
+            .filter_map(|k| k.strip_prefix("ghissue:")?.parse::<i64>().ok())
+            .filter(|num| !seen_now.contains(num) && !state.events.contains_key(&format!("ghissue:{num}:deleted")))
+            .collect();
+        if !tracked_numbers.is_empty() {
+            let existing = crate::issues::github_existing_issues(cwd, source.repo.trim(), &tracked_numbers).map_err(|error| gh_error(&error))?;
+            for number in tracked_numbers {
+                if !existing.contains(&number) {
+                    deleted.push(DeletedIssue {
+                        provider: "github".into(),
+                        id: number.to_string(),
+                        identifier: format!("#{number}"),
+                        url: format!("https://github.com/{}/issues/{number}", source.repo.trim()),
+                        updated_at: String::new(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(Read { snapshot: Snapshot::GithubIssues { issues, deleted }, bound, resume: None })
+}
+
+const JIRA_PAGE: usize = 50;
+const JIRA_BASELINE_PAGES: usize = 10;
+const JIRA_ACTIVITY_PAGES: usize = 4;
+
+fn jira_error(error: &anyhow::Error) -> SourceError {
+    let text = format!("{error:#}");
+    let lower = text.to_ascii_lowercase();
+    SourceError {
+        rate_limited: rate_limited(&text) || lower.contains("limiting requests"),
+        signed_out: lower.contains("did not accept") || lower.contains("not connected"),
+        message: text,
+    }
+}
+
+fn jira_credential_print() -> Option<String> {
+    crate::issues::jira::connection().ok().map(|creds| credential_print(&format!("{}:{}:{}", creds.site, creds.email, creds.token)))
+}
+
+fn read_jira_issues(source: &JiraIssueSource, state: &SourceSeen, since: Option<DateTime<Utc>>, baseline: bool) -> Result<Read, SourceError> {
+    let creds = crate::issues::jira::connection().map_err(|error| jira_error(&error))?;
+    let jql = crate::issues::jira::jira_poll_jql(&crate::issues::jira::JiraPollQuery {
+        project_key: &source.project_key,
+        state: source.state.as_deref(),
+        labels: &source.labels,
+        assignee: source.assignee.as_deref(),
+        text: source.text.as_deref(),
+        extra_jql: source.jql.as_deref(),
+        since,
+        now: Utc::now(),
+    })
+    .map_err(|error| SourceError::plain(format!("{error:#}")))?;
+
+    let pages = if baseline { JIRA_BASELINE_PAGES } else { JIRA_ACTIVITY_PAGES };
+    let mut issues = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut bound = None;
+    for page_idx in 0..pages {
+        let (found, next) = crate::issues::jira::jira_search_page(&creds, &jql, JIRA_PAGE, cursor.as_deref()).map_err(|error| jira_error(&error))?;
+        let reached_since = since.is_some_and(|since| found.last().and_then(|item| parse(Some(&item.updated_at))).is_none_or(|oldest| oldest <= since));
+        issues.extend(found);
+        match next {
+            Some(next) if !reached_since && Some(next.as_str()) != cursor.as_deref() => {
+                cursor = Some(next);
+                if page_idx + 1 == pages {
+                    bound = Some(pages * JIRA_PAGE);
+                }
+            }
+            _ => break,
+        }
+    }
+
+    let mut deleted = Vec::new();
+    if !baseline && source.wants(&IssueEvent::Deleted) {
+        let seen_now: BTreeSet<String> = issues.iter().map(|item| item.identifier.clone()).collect();
+        let tracked_keys: Vec<String> = state
+            .events
+            .keys()
+            .filter_map(|k| {
+                let rest = k.strip_prefix("jira:")?;
+                (!rest.contains(':')).then(|| rest.to_string())
+            })
+            .filter(|key| !seen_now.contains(key) && !state.events.contains_key(&format!("jira:{key}:deleted")))
+            .collect();
+        if !tracked_keys.is_empty() {
+            let existing = crate::issues::jira::jira_existing_keys(&creds, &tracked_keys).map_err(|error| jira_error(&error))?;
+            for key in tracked_keys {
+                if !existing.contains(&key) {
+                    deleted.push(DeletedIssue {
+                        provider: "jira".into(),
+                        id: key.clone(),
+                        identifier: key.clone(),
+                        url: format!("{}/browse/{key}", creds.site.trim_end_matches('/')),
+                        updated_at: String::new(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(Read { snapshot: Snapshot::JiraIssues { issues, deleted }, bound, resume: None })
 }
 
 const PR_FIELDS: &str = "number,title,url,headRefName,headRefOid,baseRefName,author,labels,isDraft,isCrossRepository,updatedAt";
@@ -707,6 +1047,7 @@ pub(crate) fn parse_pull_requests(value: &Value) -> Vec<PullRequest> {
                             let verdict = check["conclusion"].as_str().filter(|value| !value.is_empty()).or_else(|| check["state"].as_str()).unwrap_or_default();
                             FAILED.contains(&verdict.to_ascii_uppercase().as_str())
                         }),
+                        state: item["state"].as_str().unwrap_or("OPEN").to_ascii_uppercase(),
                     })
                 })
                 .collect()
@@ -724,9 +1065,10 @@ pub(crate) fn pull_request_matches(source: &PullRequestSource, pr: &PullRequest)
         && (source.from_forks || !pr.from_fork)
 }
 
-/// `gh pr list` for a source: open ones, most recent activity first, with
-/// review requests and checks only when an event asks for them.
-fn gh_list_args(source: &PullRequestSource, limit: usize) -> Vec<String> {
+/// `gh pr list` for a source: open ones (or `all` when `closed` is requested),
+/// most recent activity first, with minimal fields and an incremental
+/// `updated:>=` filter on subsequent polls so idle polls transfer zero PRs.
+fn gh_list_args(source: &PullRequestSource, since: Option<DateTime<Utc>>, limit: usize) -> Vec<String> {
     let mut fields = PR_FIELDS.to_string();
     if source.wants(&PullRequestEvent::ReviewRequested) {
         fields.push_str(",reviewRequests");
@@ -734,13 +1076,24 @@ fn gh_list_args(source: &PullRequestSource, limit: usize) -> Vec<String> {
     if source.wants(&PullRequestEvent::CheckFailed) {
         fields.push_str(",statusCheckRollup");
     }
-    // The draft filter goes into the search, so a full page counts only pull requests that can match.
-    let search = match source.draft {
-        Some(true) => "sort:updated-desc draft:true",
-        Some(false) => "sort:updated-desc draft:false",
-        None => "sort:updated-desc",
-    };
-    let mut args: Vec<String> = ["pr", "list", "--repo", source.repo.trim(), "--state", "open", "--search", search, "--json"].map(String::from).into();
+    let wants_closed = source.wants(&PullRequestEvent::Closed);
+    if wants_closed {
+        fields.push_str(",state");
+    }
+    let mut search_parts = vec!["sort:updated-desc".to_string()];
+    match source.draft {
+        Some(true) => search_parts.push("draft:true".into()),
+        Some(false) => search_parts.push("draft:false".into()),
+        None => {}
+    }
+    // GitHub check runs/statuses do not reliably bump PR `updatedAt`, so omit
+    // the incremental `updated:>=` filter whenever `CheckFailed` is enabled.
+    if let Some(since) = since.filter(|_| !source.wants(&PullRequestEvent::CheckFailed)) {
+        search_parts.push(format!("updated:>={}", since.format("%Y-%m-%dT%H:%M:%SZ")));
+    }
+    let search = search_parts.join(" ");
+    let pr_state = if wants_closed { "all" } else { "open" };
+    let mut args: Vec<String> = ["pr", "list", "--repo", source.repo.trim(), "--state", pr_state, "--search", &search, "--json"].map(String::from).into();
     args.extend([fields, "--limit".into(), limit.to_string()]);
     if let Some(base) = filled(&source.base) {
         args.extend(["--base".into(), base.into()]);
@@ -764,7 +1117,7 @@ fn pull_request_read(source: &PullRequestSource, listed: Vec<PullRequest>, since
 
 fn read_pull_requests(cwd: &Path, source: &PullRequestSource, since: Option<DateTime<Utc>>, limit: usize) -> Result<(Vec<PullRequest>, Option<usize>), SourceError> {
     let _request = crate::github_process::scope();
-    let args = gh_list_args(source, limit);
+    let args = gh_list_args(source, since, limit);
     let out = crate::issues::run_gh(cwd, &args.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|error| gh_error(&error))?;
     let value: Value = serde_json::from_str(&out).map_err(|error| SourceError::plain(format!("parse gh pr list: {error}")))?;
     Ok(pull_request_read(source, parse_pull_requests(&value), since, limit))
@@ -776,8 +1129,24 @@ fn read_viewer(cwd: &Path) -> Result<String, SourceError> {
     Ok(out.trim().to_string())
 }
 
+/// Minimal metadata for a confirmed-deleted issue across GitHub, Linear, or Jira.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedIssue {
+    pub provider: String,
+    pub id: String,
+    pub identifier: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub updated_at: String,
+}
+
 pub enum Snapshot {
+    #[cfg(test)]
     Linear(Vec<crate::issues::Issue>),
+    LinearPolled(Vec<crate::issues::LinearPolledIssue>),
+    GithubIssues { issues: Vec<crate::issues::Issue>, deleted: Vec<DeletedIssue> },
+    JiraIssues { issues: Vec<crate::issues::Issue>, deleted: Vec<DeletedIssue> },
     PullRequests { pulls: Vec<PullRequest>, viewer: Option<String> },
     Bot(Vec<crate::bots::wakes::BotEvent>),
 }
@@ -791,6 +1160,15 @@ fn read(automation: &Automation, source: &AutomationEventSource, state: &SourceS
     let baseline = !state.initialized;
     match source {
         AutomationEventSource::LinearIssue(source) => read_linear(source, since, if baseline { BASELINE_PAGES } else { ACTIVITY_PAGES }),
+        AutomationEventSource::GithubIssue(source) => {
+            let folder = if crate::bots::duties::is_duty(automation) {
+                crate::bots::duties::read_folder(automation).map_err(|error| SourceError::plain(format!("{error:#}")))?
+            } else {
+                PathBuf::from(&automation.project_path)
+            };
+            read_github_issues(folder.as_path(), source, state, since, baseline)
+        }
+        AutomationEventSource::JiraIssue(source) => read_jira_issues(source, state, since, baseline),
         AutomationEventSource::GithubPullRequest(source) => {
             // A bot's duty reads in a folder of its own, never in the bot's home (PRO-472).
             let folder = if crate::bots::duties::is_duty(automation) {
@@ -821,6 +1199,8 @@ fn read(automation: &Automation, source: &AutomationEventSource, state: &SourceS
 #[derive(Debug, Clone, PartialEq)]
 pub enum WakeSubject {
     Linear(Box<crate::issues::Issue>),
+    Issue { provider: String, issue: Box<crate::issues::Issue>, event: IssueEvent },
+    IssueDeleted(DeletedIssue),
     PullRequest(Box<PullRequest>, PullRequestEvent),
     Bot(Box<crate::bots::wakes::BotEvent>),
 }
@@ -890,13 +1270,23 @@ fn pr_subject(number: i64) -> String {
     format!("pr:{number}")
 }
 
+fn pr_meta_fingerprint(pr: &PullRequest) -> String {
+    let mut labels = pr.labels.clone();
+    labels.sort();
+    format!("{}|{}|{}|{}", pr.title, pr.base, pr.draft, labels.join(","))
+}
+
 /// What one pull request shows now, in the order its events wake a run.
 fn observed(pr: &PullRequest, viewer: Option<&str>) -> Vec<(PullRequestEvent, String, String)> {
     let base = pr_subject(pr.number);
     let mut events = vec![
         (PullRequestEvent::Opened, format!("{base}:opened"), String::new()),
         (PullRequestEvent::Pushed, format!("{base}:head"), pr.head_sha.clone()),
+        (PullRequestEvent::Updated, format!("{base}:updated"), pr_meta_fingerprint(pr)),
     ];
+    if pr.state.eq_ignore_ascii_case("CLOSED") || pr.state.eq_ignore_ascii_case("MERGED") {
+        events.push((PullRequestEvent::Closed, format!("{base}:closed"), pr.state.to_ascii_uppercase()));
+    }
     if viewer.is_some_and(|viewer| pr.review_requests.iter().any(|login| login.eq_ignore_ascii_case(viewer))) {
         events.push((PullRequestEvent::ReviewRequested, format!("{base}:review"), String::new()));
     }
@@ -906,35 +1296,145 @@ fn observed(pr: &PullRequest, viewer: Option<&str>) -> Vec<(PullRequestEvent, St
     events
 }
 
+struct IssueLifecycle<'a> {
+    provider: &'a str,
+    prefix: &'a str,
+    use_legacy_linear_wake: bool,
+    issues: &'a [crate::issues::Issue],
+    deleted: &'a [DeletedIssue],
+}
+
+fn plan_issue_lifecycle(
+    spec: &IssueLifecycle<'_>,
+    wants: impl Fn(&IssueEvent) -> bool,
+    state: &SourceSeen,
+    context: &PlanContext,
+    out: &mut Plan,
+) {
+    let is_new = |key: &str, value: &str| state.events.get(key).is_none_or(|seen| seen.value != value);
+    for issue in spec.issues {
+        let item_id = match spec.prefix {
+            "ghissue" => issue.number.to_string(),
+            "jira" => issue.identifier.clone(),
+            _ => issue.id.clone(),
+        };
+        let created_key = format!("{}:{item_id}", spec.prefix);
+        let updated_key = format!("{}:{item_id}:updated", spec.prefix);
+        let created_fresh = !state.events.contains_key(&created_key);
+        let updated_val = issue.updated_at.clone();
+        let updated_fresh = !updated_val.is_empty() && is_new(&updated_key, &updated_val);
+
+        if !state.initialized {
+            out.record.push((created_key, String::new()));
+            if !updated_val.is_empty() {
+                out.record.push((updated_key, updated_val));
+            }
+            continue;
+        }
+        if context.active.contains(&created_key) {
+            if (created_fresh && wants(&IssueEvent::Created)) || (!created_fresh && updated_fresh && wants(&IssueEvent::Updated)) {
+                out.pending.push(issue.updated_at.clone());
+            }
+            continue;
+        }
+        if created_fresh {
+            let mut rec = vec![(created_key.clone(), String::new())];
+            if !updated_val.is_empty() {
+                rec.push((updated_key.clone(), updated_val));
+            }
+            if wants(&IssueEvent::Created) {
+                if out.wakes.len() < context.cap {
+                    let what = if spec.use_legacy_linear_wake {
+                        WakeSubject::Linear(Box::new(issue.clone()))
+                    } else {
+                        WakeSubject::Issue { provider: spec.provider.into(), issue: Box::new(issue.clone()), event: IssueEvent::Created }
+                    };
+                    out.wakes.push(Wake { subject: created_key, record: rec, what });
+                } else {
+                    out.pending.push(issue.updated_at.clone());
+                }
+            } else {
+                out.record.extend(rec);
+            }
+        } else if updated_fresh {
+            if wants(&IssueEvent::Updated) {
+                if out.wakes.len() < context.cap {
+                    out.wakes.push(Wake {
+                        subject: created_key,
+                        record: vec![(updated_key, updated_val)],
+                        what: WakeSubject::Issue { provider: spec.provider.into(), issue: Box::new(issue.clone()), event: IssueEvent::Updated },
+                    });
+                } else {
+                    out.pending.push(issue.updated_at.clone());
+                }
+            } else {
+                out.record.push((updated_key, updated_val));
+            }
+        }
+    }
+
+    for del in spec.deleted {
+        let subject = format!("{}:{}", spec.prefix, del.id);
+        let deleted_key = format!("{subject}:deleted");
+        if !is_new(&deleted_key, "1") {
+            continue;
+        }
+        if !state.initialized || !wants(&IssueEvent::Deleted) {
+            out.record.push((deleted_key, "1".into()));
+        } else if out.wakes.len() < context.cap && !context.active.contains(&subject) {
+            out.wakes.push(Wake {
+                subject,
+                record: vec![(deleted_key, "1".into())],
+                what: WakeSubject::IssueDeleted(del.clone()),
+            });
+        } else if !del.updated_at.is_empty() {
+            out.pending.push(del.updated_at.clone());
+        }
+    }
+}
+
 /// Which events wake a run now. Pure: the caller writes the record.
 ///
 /// Before the baseline is complete nothing wakes and everything read is
-/// recorded. After it, whatever is unseen wakes, however old: a Linear issue
-/// once ever; a pull request once per event it asked for, one at a time (an
-/// event waits while a run for the same pull request is going, and the rest
-/// wait for a later tick past the cap). A pull request newly seen counts as
-/// opened, or as its first push for an automation that asked only for pushes.
-/// A head one of the automation's own runs left does not wake it. Nothing
-/// about a pull request changes while a run on it is going, and one past the
-/// rate limit is held with its events unseen.
+/// recorded. After it, whatever is unseen wakes, however old: issues on
+/// created/updated/deleted as configured; a pull request once per event it
+/// asked for, one at a time (an event waits while a run for the same pull
+/// request is going, and the rest wait for a later tick past the cap).
 pub fn plan(source: &AutomationEventSource, snapshot: &Snapshot, state: &SourceSeen, context: &PlanContext) -> Plan {
     let mut out = Plan::default();
     let is_new = |key: &str, value: &str| state.events.get(key).is_none_or(|seen| seen.value != value);
     match (source, snapshot) {
-        (AutomationEventSource::LinearIssue(_), Snapshot::Linear(issues)) => {
-            for issue in issues {
-                let key = format!("linear:{}", issue.id);
-                if !is_new(&key, "") {
-                    continue;
-                }
-                if !state.initialized {
-                    out.record.push((key, String::new()));
-                } else if out.wakes.len() < context.cap && !context.active.contains(&key) {
-                    out.wakes.push(Wake { subject: key.clone(), record: vec![(key, String::new())], what: WakeSubject::Linear(Box::new(issue.clone())) });
+        #[cfg(test)]
+        (AutomationEventSource::LinearIssue(source), Snapshot::Linear(issues)) => {
+            let spec = IssueLifecycle { provider: "linear", prefix: "linear", use_legacy_linear_wake: source.events.is_empty(), issues, deleted: &[] };
+            plan_issue_lifecycle(&spec, |ev| source.wants(ev), state, context, &mut out);
+        }
+        (AutomationEventSource::LinearIssue(source), Snapshot::LinearPolled(items)) => {
+            let mut active_issues = Vec::new();
+            let mut deleted = Vec::new();
+            for item in items {
+                if item.trashed {
+                    deleted.push(DeletedIssue {
+                        provider: "linear".into(),
+                        id: item.issue.id.clone(),
+                        identifier: item.issue.identifier.clone(),
+                        url: item.issue.url.clone(),
+                        updated_at: item.issue.updated_at.clone(),
+                    });
                 } else {
-                    out.pending.push(issue.updated_at.clone());
+                    active_issues.push(item.issue.clone());
                 }
             }
+            let spec = IssueLifecycle { provider: "linear", prefix: "linear", use_legacy_linear_wake: source.events.is_empty(), issues: &active_issues, deleted: &deleted };
+            plan_issue_lifecycle(&spec, |ev| source.wants(ev), state, context, &mut out);
+        }
+        (AutomationEventSource::GithubIssue(source), Snapshot::GithubIssues { issues, deleted }) => {
+            let spec = IssueLifecycle { provider: "github", prefix: "ghissue", use_legacy_linear_wake: false, issues, deleted };
+            plan_issue_lifecycle(&spec, |ev| source.wants(ev), state, context, &mut out);
+        }
+        (AutomationEventSource::JiraIssue(source), Snapshot::JiraIssues { issues, deleted }) => {
+            let spec = IssueLifecycle { provider: "jira", prefix: "jira", use_legacy_linear_wake: false, issues, deleted };
+            plan_issue_lifecycle(&spec, |ev| source.wants(ev), state, context, &mut out);
         }
         (AutomationEventSource::GithubPullRequest(source), Snapshot::PullRequests { pulls, viewer }) => {
             for pr in pulls {
@@ -959,10 +1459,11 @@ pub fn plan(source: &AutomationEventSource, snapshot: &Snapshot, state: &SourceS
                 }
                 let opened = fresh.iter().any(|(event, ..)| *event == PullRequestEvent::Opened);
                 let own_head = context.own_heads.contains(&format!("{}@{}", pr.number, pr.head_sha));
-                // A new pull request's first head is part of its opening, not a push of its own;
+                // A new pull request's first head and initial metadata are part of its opening, not an update or push;
                 // a head one of our runs left is not a push to wake on.
                 let quiet = |event: &PullRequestEvent| {
-                    (opened && *event == PullRequestEvent::Pushed && source.wants(&PullRequestEvent::Opened)) || (*event == PullRequestEvent::Pushed && own_head)
+                    (opened && matches!(event, PullRequestEvent::Pushed | PullRequestEvent::Updated) && source.wants(&PullRequestEvent::Opened))
+                        || (*event == PullRequestEvent::Pushed && own_head)
                 };
                 let mut waiting = Vec::new();
                 for (event, key, value) in fresh {
@@ -1084,7 +1585,11 @@ pub(super) fn due(automation: &Automation, now: DateTime<Utc>) -> bool {
     if !automation.enabled {
         return state.initialized || state.retry_after.is_some() || state.last_poll_error.is_some();
     }
-    let key_changed = matches!(trigger.source, AutomationEventSource::LinearIssue(_)) && state.credential != linear_key().ok().map(|key| credential_print(&key));
+    let key_changed = match &trigger.source {
+        AutomationEventSource::LinearIssue(_) => state.credential != linear_key().ok().map(|key| credential_print(&key)),
+        AutomationEventSource::JiraIssue(_) => state.credential != jira_credential_print(),
+        _ => false,
+    };
     key_changed || poll_due(&state, trigger.poll_interval_minutes, now)
 }
 
@@ -1214,14 +1719,25 @@ fn poll<G: Into<Gated>>(
         }
         return Ok(());
     }
-    if let AutomationEventSource::LinearIssue(_) = trigger.source {
-        // Another key is worth a read at once, whatever the last one met.
-        let print = linear_key().ok().map(|key| credential_print(&key));
-        if state.credential != print {
-            state.retry_after = None;
-            state.failures = 0;
-            state.credential = print;
+    match &trigger.source {
+        AutomationEventSource::LinearIssue(_) => {
+            // Another key is worth a read at once, whatever the last one met.
+            let print = linear_key().ok().map(|key| credential_print(&key));
+            if state.credential != print {
+                state.retry_after = None;
+                state.failures = 0;
+                state.credential = print;
+            }
         }
+        AutomationEventSource::JiraIssue(_) => {
+            let print = jira_credential_print();
+            if state.credential != print {
+                state.retry_after = None;
+                state.failures = 0;
+                state.credential = print;
+            }
+        }
+        _ => {}
     }
     if stored.as_ref() != Some(&state) {
         save_seen(&automation.id, &state)?;
@@ -1236,7 +1752,7 @@ fn poll<G: Into<Gated>>(
         Ok(read) => read,
         Err(error) => {
             state.failures = state.failures.saturating_add(1);
-            state.retry_after = Some(stamp(now + backoff(trigger.poll_interval_minutes, state.failures, error.rate_limited)));
+            state.retry_after = Some(stamp(now + backoff_for(trigger.poll_interval_minutes, state.failures, &error)));
             state.last_poll_error = Some(error.message.clone());
             if error.signed_out {
                 // Signed in again, perhaps as someone else: read the login afresh.
@@ -1478,8 +1994,53 @@ fn poll<G: Into<Gated>>(
 }
 
 
+fn issue_ref(provider: &str, issue: &crate::issues::Issue) -> index::IssueRef {
+    index::IssueRef { provider: provider.into(), id: issue.id.clone(), identifier: issue.identifier.clone(), title: issue.title.clone(), url: issue.url.clone() }
+}
+
+fn deleted_issue_ref(del: &DeletedIssue) -> index::IssueRef {
+    index::IssueRef {
+        provider: del.provider.clone(),
+        id: del.id.clone(),
+        identifier: del.identifier.clone(),
+        title: format!("Deleted {} issue {}", del.provider, del.identifier),
+        url: del.url.clone(),
+    }
+}
+
+fn deleted_issue_prompt(template: &str, del: &DeletedIssue) -> String {
+    let filled = template
+        .replace("{{identifier}}", &one_line(&del.identifier))
+        .replace("{{title}}", &format!("Deleted issue {}", one_line(&del.identifier)))
+        .replace("{{url}}", &one_line(&del.url))
+        .replace("{{event}}", "deleted");
+    format!(
+        "{filled}\n\nThis run was woken because {provider} issue {identifier} was deleted.\n> Provider: {provider}\n> Identifier: {identifier}\n> URL: {url}",
+        provider = one_line(&del.provider),
+        identifier = one_line(&del.identifier),
+        url = one_line(&del.url),
+    )
+}
+
+/// Hydrate full issue body/description on-demand ONLY when an automation run is actually starting.
+fn hydrate_issue_for_run(automation: &Automation, provider: &str, polled: &crate::issues::Issue) -> crate::issues::Issue {
+    if polled.body.is_some() {
+        return polled.clone();
+    }
+    let hydrated = match provider {
+        "linear" => linear_key().ok().and_then(|key| crate::issues::linear_details(&key, &polled.id).ok()),
+        "github" => match automation.event_trigger.as_ref().map(|t| &t.source) {
+            Some(AutomationEventSource::GithubIssue(src)) => crate::issues::github_details_in(src.repo.trim(), &polled.number.to_string()).ok(),
+            _ => None,
+        },
+        "jira" => crate::issues::jira::connection().ok().and_then(|creds| crate::issues::jira::jira_details_with(&creds, &polled.identifier).ok()),
+        _ => None,
+    };
+    hydrated.unwrap_or_else(|| polled.clone())
+}
+
 fn linear_ref(issue: &crate::issues::Issue) -> index::IssueRef {
-    index::IssueRef { provider: "linear".into(), id: issue.id.clone(), identifier: issue.identifier.clone(), title: issue.title.clone(), url: issue.url.clone() }
+    issue_ref("linear", issue)
 }
 
 fn slug(text: &str, limit: usize) -> String {
@@ -1541,6 +2102,8 @@ pub fn pull_request_prompt(template: &str, repo: &str, pr: &PullRequest, event: 
 fn run_trigger(source: &AutomationEventSource) -> AutomationTrigger {
     match source {
         AutomationEventSource::LinearIssue(_) => AutomationTrigger::LinearIssue,
+        AutomationEventSource::GithubIssue(_) => AutomationTrigger::Issue,
+        AutomationEventSource::JiraIssue(_) => AutomationTrigger::JiraIssue,
         AutomationEventSource::Bot(_) => AutomationTrigger::Event,
         _ => AutomationTrigger::PullRequest,
     }
@@ -1552,6 +2115,28 @@ fn insert_run(automation: &Automation, wake: &Wake) -> Result<AutomationRun> {
         WakeSubject::Linear(issue) => {
             let mut pending = new_run(&automation.id, AutomationTrigger::LinearIssue, None, AutomationRunStatus::Pending);
             pending.issue = Some(linear_ref(issue));
+            pending
+        }
+        WakeSubject::Issue { provider, issue, event } => {
+            let trig = match provider.as_str() {
+                "linear" => AutomationTrigger::LinearIssue,
+                "jira" => AutomationTrigger::JiraIssue,
+                _ => AutomationTrigger::Issue,
+            };
+            let mut pending = new_run(&automation.id, trig, None, AutomationRunStatus::Pending);
+            pending.issue = Some(issue_ref(provider, issue));
+            pending.unknown.insert("issueEvent".into(), json!(event.name()));
+            pending
+        }
+        WakeSubject::IssueDeleted(del) => {
+            let trig = match del.provider.as_str() {
+                "linear" => AutomationTrigger::LinearIssue,
+                "jira" => AutomationTrigger::JiraIssue,
+                _ => AutomationTrigger::Issue,
+            };
+            let mut pending = new_run(&automation.id, trig, None, AutomationRunStatus::Pending);
+            pending.issue = Some(deleted_issue_ref(del));
+            pending.unknown.insert("issueEvent".into(), json!("deleted"));
             pending
         }
         WakeSubject::PullRequest(pr, event) => {
@@ -1575,11 +2160,32 @@ fn insert_run(automation: &Automation, wake: &Wake) -> Result<AutomationRun> {
 fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, run: AutomationRun) -> Result<AutomationRun> {
     // A bot's duty is given the event fenced, as information (PRO-472).
     if crate::bots::duties::is_duty(automation) {
-        let prompt = duty_prompt(automation, &wake.what);
+        let hydrated = match &wake.what {
+            WakeSubject::Linear(issue) => Some(WakeSubject::Linear(Box::new(hydrate_issue_for_run(automation, "linear", issue)))),
+            WakeSubject::Issue { provider, issue, event } => Some(WakeSubject::Issue {
+                provider: provider.clone(),
+                issue: Box::new(hydrate_issue_for_run(automation, provider, issue)),
+                event: event.clone(),
+            }),
+            _ => None,
+        };
+        let prompt = duty_prompt(automation, hydrated.as_ref().unwrap_or(&wake.what));
         return start_run(app, automation, run, prompt, None, None);
     }
     let run = match &wake.what {
-        WakeSubject::Linear(issue) => start_run(app, automation, run, issue_prompt(&automation.prompt, issue), Some(linear_ref(issue)), Some(issue_worktree_name(issue)))?,
+        WakeSubject::Linear(issue) => {
+            let full = hydrate_issue_for_run(automation, "linear", issue);
+            start_run(app, automation, run, issue_prompt(&automation.prompt, &full), Some(linear_ref(&full)), Some(issue_worktree_name(&full)))?
+        }
+        WakeSubject::Issue { provider, issue, event } => {
+            let full = hydrate_issue_for_run(automation, provider, issue);
+            let template = automation.prompt.replace("{{event}}", event.name());
+            start_run(app, automation, run, issue_prompt(&template, &full), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)))?
+        }
+        WakeSubject::IssueDeleted(del) => {
+            let worktree = slug(&format!("deleted {} {}", del.provider, del.identifier), 40);
+            start_run(app, automation, run, deleted_issue_prompt(&automation.prompt, del), Some(deleted_issue_ref(del)), Some(worktree))?
+        }
         WakeSubject::PullRequest(pr, event) => {
             let repo = match automation.event_trigger.as_ref().map(|trigger| &trigger.source) {
                 Some(AutomationEventSource::GithubPullRequest(source)) => source.repo.trim().to_string(),
@@ -1615,6 +2221,18 @@ fn duty_prompt(automation: &Automation, what: &WakeSubject) -> String {
             &[("Title", issue.title.clone()), ("State", issue.state.clone()), ("Link", issue.url.clone())],
             issue.body.as_deref().unwrap_or_default(),
         ),
+        WakeSubject::Issue { provider, issue, event } => prompt(
+            &automation.prompt,
+            &format!("{provider} issue {} was {}", issue.identifier, event.words()),
+            &[("Title", issue.title.clone()), ("State", issue.state.clone()), ("Link", issue.url.clone())],
+            issue.body.as_deref().unwrap_or_default(),
+        ),
+        WakeSubject::IssueDeleted(del) => prompt(
+            &automation.prompt,
+            &format!("{} issue {} was deleted", del.provider, del.identifier),
+            &[("Identifier", del.identifier.clone()), ("Link", del.url.clone())],
+            "",
+        ),
         WakeSubject::PullRequest(pr, event) => {
             let repo = source_repo(automation);
             let mut text = prompt(
@@ -1644,6 +2262,8 @@ pub(super) fn wake_events(automation: &Automation, wakes: &[Wake]) -> Value {
         .iter()
         .map(|wake| match &wake.what {
             WakeSubject::Linear(issue) => json!({"kind": "linearIssue", "id": issue.id, "identifier": issue.identifier, "title": issue.title, "url": issue.url, "state": issue.state}),
+            WakeSubject::Issue { provider, issue, event } => json!({"kind": format!("{provider}Issue"), "event": event.name(), "id": issue.id, "identifier": issue.identifier, "title": issue.title, "url": issue.url, "state": issue.state}),
+            WakeSubject::IssueDeleted(del) => json!({"kind": format!("{}Issue", del.provider), "event": "deleted", "id": del.id, "identifier": del.identifier, "url": del.url}),
             WakeSubject::PullRequest(pr, event) => json!({
                 "kind": "pullRequest", "repo": repo, "number": pr.number, "event": event.name(), "title": pr.title, "url": pr.url,
                 "head": pr.head, "headSha": pr.head_sha, "base": pr.base, "author": pr.author,
@@ -1779,7 +2399,34 @@ pub fn preview(project_path: &Path, source: &AutomationEventSource) -> Result<Ve
                 bail!("Choose a Linear team.");
             }
             let read = read_linear(source, None, 1).map_err(|error| anyhow::anyhow!(error.message))?;
-            let Snapshot::Linear(issues) = read.snapshot else { return Ok(Vec::new()) };
+            let issues: Vec<crate::issues::Issue> = match read.snapshot {
+                #[cfg(test)]
+                Snapshot::Linear(issues) => issues,
+                Snapshot::LinearPolled(items) => items.into_iter().filter(|item| !item.trashed).map(|item| item.issue).collect(),
+                _ => return Ok(Vec::new()),
+            };
+            Ok(issues
+                .into_iter()
+                .map(|issue| SourceMatch { id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url, detail: issue.state })
+                .collect())
+        }
+        AutomationEventSource::GithubIssue(source) => {
+            if !crate::issues::is_github_repo(source.repo.trim()) {
+                bail!("Repository must be owner/name.");
+            }
+            let read = read_github_issues(project_path, source, &SourceSeen::default(), None, true).map_err(|error| anyhow::anyhow!(error.message))?;
+            let Snapshot::GithubIssues { issues, .. } = read.snapshot else { return Ok(Vec::new()) };
+            Ok(issues
+                .into_iter()
+                .map(|issue| SourceMatch { id: issue.number.to_string(), identifier: issue.identifier, title: issue.title, url: issue.url, detail: issue.state })
+                .collect())
+        }
+        AutomationEventSource::JiraIssue(source) => {
+            if !crate::issues::jira::is_project_key(source.project_key.trim()) {
+                bail!("Choose a valid Jira project key.");
+            }
+            let read = read_jira_issues(source, &SourceSeen::default(), None, true).map_err(|error| anyhow::anyhow!(error.message))?;
+            let Snapshot::JiraIssues { issues, .. } = read.snapshot else { return Ok(Vec::new()) };
             Ok(issues
                 .into_iter()
                 .map(|issue| SourceMatch { id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url, detail: issue.state })

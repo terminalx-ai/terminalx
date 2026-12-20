@@ -41,6 +41,8 @@ function renderTriggerIcon(icon: TriggerBadgeIcon, color: string) {
       return <GitPullRequest size={12} color={color} />;
     case "linearIssue":
       return <Layers size={12} color={color} />;
+    case "jiraIssue":
+      return <CircleDot size={12} color={color} />;
     case "webhook":
       return <Webhook size={12} color={color} />;
     case "schedule":

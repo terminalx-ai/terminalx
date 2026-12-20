@@ -44,7 +44,15 @@ export interface AutomationIssueTrigger {
   maxRunsPerDay?: number;
 }
 
-export type PullRequestEvent = "opened" | "pushed" | "reviewRequested" | "checkFailed";
+export type IssueEvent = "created" | "updated" | "deleted";
+
+export type PullRequestEvent =
+  | "opened"
+  | "pushed"
+  | "updated"
+  | "closed"
+  | "reviewRequested"
+  | "checkFailed";
 
 export interface LinearIssueReport {
   comment: boolean;
@@ -65,7 +73,32 @@ export interface LinearIssueSource {
   /** `me`, `unassigned`, or a Linear user id. */
   assignee?: string | null;
   text?: string | null;
+  /** Lifecycle events (`created`, `updated`, `deleted`). Omitted/empty defaults to `["created"]`. */
+  events?: IssueEvent[];
   report: LinearIssueReport;
+}
+
+/** GitHub issue lifecycle trigger (smart minimal-field polling). */
+export interface GithubIssueSource {
+  kind: "githubIssue";
+  repo: string;
+  events?: IssueEvent[];
+  state?: string | null;
+  labels: string[];
+  assignee?: string | null;
+  query?: string | null;
+}
+
+/** Jira issue lifecycle trigger (smart JQL incremental polling). */
+export interface JiraIssueSource {
+  kind: "jiraIssue";
+  projectKey: string;
+  events?: IssueEvent[];
+  state?: string | null;
+  labels: string[];
+  assignee?: string | null;
+  text?: string | null;
+  jql?: string | null;
 }
 
 /** Pull request events in the automation's repository, read with `gh`. */
@@ -84,7 +117,11 @@ export interface PullRequestSource {
 }
 
 /** Open to more kinds later (another bot's event, a watched file, a webhook). */
-export type AutomationEventSource = LinearIssueSource | PullRequestSource;
+export type AutomationEventSource =
+  | LinearIssueSource
+  | PullRequestSource
+  | GithubIssueSource
+  | JiraIssueSource;
 
 export interface AutomationEventTrigger {
   source: AutomationEventSource;
@@ -154,7 +191,13 @@ export type AutomationInput = Omit<
   "id" | "nextRunAt" | "lastRunAt" | "lastOutcome" | "created" | "modified" | "bot"
 >;
 
-export type AutomationTrigger = "scheduled" | "manual" | "issue" | "linearIssue" | "pullRequest";
+export type AutomationTrigger =
+  | "scheduled"
+  | "manual"
+  | "issue"
+  | "linearIssue"
+  | "jiraIssue"
+  | "pullRequest";
 
 /** The pull request event a run was woken by. */
 export interface AutomationRunPullRequest {

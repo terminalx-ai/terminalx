@@ -109,21 +109,33 @@ function statusPillTone(status: AutomationRunStatus | null | undefined, waiting 
   return "tx-pill-neutral";
 }
 
-const PR_EVENT_LABEL: Record<PullRequestEvent, string> = { opened: "Opened", pushed: "Pushed", reviewRequested: "Review requested", checkFailed: "Check failed" };
-const TRIGGER_LABEL: Partial<Record<AutomationRun["trigger"], string>> = { linearIssue: "Linear issue", pullRequest: "Pull request" };
+const PR_EVENT_LABEL: Record<PullRequestEvent, string> = {
+  opened: "Opened",
+  pushed: "Pushed",
+  updated: "Updated",
+  closed: "Closed",
+  reviewRequested: "Review requested",
+  checkFailed: "Check failed",
+};
+const TRIGGER_LABEL: Partial<Record<AutomationRun["trigger"], string>> = {
+  linearIssue: "Linear issue",
+  jiraIssue: "Jira issue",
+  pullRequest: "Pull request",
+};
 
 function projectBasename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
 function automationTriggerKind(automation: Automation): Exclude<TriggerFilter, "all"> {
-  if (automation.issueTrigger) return "issues";
+  if (automation.issueTrigger || automation.eventTrigger?.source.kind === "githubIssue" || automation.eventTrigger?.source.kind === "jiraIssue") return "issues";
   if (automation.eventTrigger?.source.kind === "linearIssue") return "linear";
   if (automation.eventTrigger) return "pullRequests";
   return "schedule";
 }
 
 function triggerBadgeMeta(automation: Automation): { label: string; Icon: typeof CalendarClock } {
+  if (automation.eventTrigger?.source.kind === "jiraIssue") return { label: "Jira", Icon: CircleDot };
   const kind = automationTriggerKind(automation);
   if (kind === "issues") return { label: "GitHub issues", Icon: CircleDot };
   if (kind === "linear") return { label: "Linear", Icon: CircleDot };

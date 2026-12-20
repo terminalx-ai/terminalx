@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, RefreshControl, SectionList, Settings, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react-native";
+import { CalendarClock, ChevronDown, ChevronRight, Plus } from "lucide-react-native";
 import type { CloudOrganization, CloudWorkspaceItem } from "@mobile/cloud/api";
 import { workspaceTitle } from "@mobile/cloud/catalog";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
@@ -125,6 +125,20 @@ function CloudScreen() {
     ...macPins.cloudActions(item.workspace.orgId, workspaceProject(item.workspace), workspaceTitle(snapshot, item.workspace)),
     ...workspaceActions({ catalog, item, openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId: item.workspace.orgId, workspaceId: item.workspace.id } }) }),
   ];
+  const canManageCloudAutomations = Boolean(
+    catalog?.api &&
+      typeof catalog.api.managesOrgSchedules === "function" &&
+      catalog.api.managesOrgSchedules() &&
+      snapshot.organizations.length > 0,
+  );
+  const automationsShortcut = canManageCloudAutomations ? (
+    <GlassIconButton
+      testID="cloud-automations-button"
+      label="Cloud automations"
+      icon={<CalendarClock size={20} color={palette.ink} strokeWidth={1.8} />}
+      onPress={() => router.push({ pathname: "/automations", params: { scope: "organization" } })}
+    />
+  ) : null;
   // + launches a workspace (25.05), once there is an organization to launch it in.
   const launch = snapshot.organizations.length ? <GlassIconButton testID="launch-workspace" label="New workspace" icon={<Plus size={22} color={palette.ink} strokeWidth={2} />} onPress={() => router.push("/cloud/new")} /> : null;
   const open = (item: CloudWorkspaceItem) => router.push({ pathname: "/cloud/[workspaceId]", params: { workspaceId: item.workspace.id, orgId: item.workspace.orgId, title: workspaceTitle(snapshot, item.workspace) } });
@@ -149,7 +163,7 @@ function CloudScreen() {
   return <View style={[styles.screen, { backgroundColor: palette.page }]}><SectionList sections={sections} keyExtractor={(item) => item.workspace.id} automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never" contentInset={contentInset} contentOffset={contentOffset} scrollIndicatorInsets={scrollIndicatorInsets} onScroll={top.onScroll} scrollEventThrottle={16} stickySectionHeadersEnabled={false} style={{ backgroundColor: palette.page }}
     contentContainerStyle={[styles.content, { paddingTop: paddingTop + styles.content.paddingTop, paddingBottom: bar + 24 }]}
     refreshControl={<RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} progressViewOffset={paddingTop} />}
-    ListHeaderComponent={<><LargeTitle title="Cloud" onLayout={(event) => top.onTitleLayout(event, paddingTop + styles.content.paddingTop)}>{launch}</LargeTitle><Pressable accessibilityRole="button" accessibilityLabel="Manage organizations" onPress={() => router.push("/account")} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ color: palette.accent }}>Manage organizations</Text></Pressable>{snapshot.error ? setupPage ? <View style={styles.warning}><Notice tone="warning" text={codeText(snapshot.error) ?? undefined} /></View> : <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}</>}
+    ListHeaderComponent={<><LargeTitle title="Cloud" onLayout={(event) => top.onTitleLayout(event, paddingTop + styles.content.paddingTop)}>{automationsShortcut}{launch}</LargeTitle><Pressable accessibilityRole="button" accessibilityLabel="Manage organizations" onPress={() => router.push("/account")} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ color: palette.accent }}>Manage organizations</Text></Pressable>{snapshot.error ? setupPage ? <View style={styles.warning}><Notice tone="warning" text={codeText(snapshot.error) ?? undefined} /></View> : <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}</>}
     renderSectionHeader={({ section }) => <View style={styles.sectionHeader}><Text accessibilityRole="header" numberOfLines={1} style={[styles.sectionTitle, { color: palette.muted }]}>{section.title}</Text>{section.error ? <Text style={[styles.notice, { color: palette.warning }]}>{codeText(section.error)}</Text> : null}</View>}
     renderItem={({ item, index, section }) => <CloudWorkspaceRow item={item} title={workspaceTitle(snapshot, item.workspace)} first={index === 0} last={index === section.data.length - 1} onPress={() => open(item)} actions={pinActions(item)} />}
     ListEmptyComponent={firstLoad ? <Placeholders />

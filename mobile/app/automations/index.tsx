@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
@@ -20,6 +21,8 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  Search,
+  X,
 } from "lucide-react-native";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type { ResidentPersonaView } from "@mobile/data/host-api";
@@ -27,6 +30,8 @@ import {
   AUTOMATIONS_UNAVAILABLE_MESSAGE,
   useAutomations,
   type AutomationScopeFilter,
+  type AutomationStatusFilter,
+  type AutomationTriggerKind,
   type UnifiedAutomation,
 } from "@mobile/data/use-automations";
 import { useApp } from "@mobile/state/AppProvider";
@@ -47,6 +52,22 @@ const SCOPE_OPTIONS: readonly { key: AutomationScopeFilter; label: string }[] = 
   { key: "organization", label: "Organization" },
 ];
 
+const STATUS_OPTIONS: readonly { key: AutomationStatusFilter; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "enabled", label: "Active" },
+  { key: "paused", label: "Paused" },
+];
+
+const TRIGGER_OPTIONS: readonly { key: "all" | AutomationTriggerKind; label: string }[] = [
+  { key: "all", label: "All triggers" },
+  { key: "schedule", label: "Scheduled" },
+  { key: "cron", label: "Cron" },
+  { key: "github", label: "GitHub" },
+  { key: "linear", label: "Linear" },
+  { key: "jira", label: "Jira" },
+  { key: "webhook", label: "Webhook" },
+];
+
 function initialScope(raw?: string): AutomationScopeFilter {
   if (raw === "local" || raw === "organization" || raw === "all") return raw;
   return "all";
@@ -62,6 +83,10 @@ function AutomationsListScreen() {
   const insets = useSafeAreaInsets();
 
   const [scope, setScope] = useState<AutomationScopeFilter>(() => initialScope(params.scope));
+  const [status, setStatus] = useState<AutomationStatusFilter>("all");
+  const [trigger, setTrigger] = useState<"all" | AutomationTriggerKind>("all");
+  const [searching, setSearching] = useState(false);
+  const [search, setSearch] = useState("");
   const [selectedOrgId, setSelectedOrgId] = useState<string | null>(params.orgId ?? null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [editingResident, setEditingResident] = useState<ResidentPersonaView | null>(null);
@@ -91,7 +116,21 @@ function AutomationsListScreen() {
   const linked = app.connectionStage === "connected" && Boolean(app.activeHost);
   const hostName = app.activeHost ? hostDisplayName(app.activeHost) : "Local Mac";
 
-  const filter = useMemo(() => ({ scope }), [scope]);
+  const hasActiveFilters = status !== "all" || trigger !== "all" || search.trim().length > 0;
+  const clearFilters = () => {
+    setStatus("all");
+    setTrigger("all");
+    setSearch("");
+  };
+  const closeSearch = () => {
+    setSearching(false);
+    setSearch("");
+  };
+
+  const filter = useMemo(
+    () => ({ scope, status, trigger, search }),
+    [scope, status, trigger, search],
+  );
 
   const state = useAutomations({
     hostApi: linked ? app.api : null,
@@ -226,6 +265,20 @@ function AutomationsListScreen() {
           </View>
 
           <GlassIconButton
+            testID="automations-search-button"
+            label={searching ? "Close search" : "Search automations"}
+            size={40}
+            icon={
+              searching ? (
+                <X size={18} color={palette.ink} strokeWidth={2} />
+              ) : (
+                <Search size={18} color={palette.ink} strokeWidth={2} />
+              )
+            }
+            onPress={() => (searching ? closeSearch() : setSearching(true))}
+          />
+
+          <GlassIconButton
             testID="automations-refresh-button"
             label="Refresh automations"
             size={40}
@@ -334,6 +387,107 @@ function AutomationsListScreen() {
                     ]}
                   >
                     {org.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+
+        {searching ? (
+          <View
+            style={[
+              styles.searchRow,
+              { backgroundColor: palette.raised, borderColor: palette.border },
+            ]}
+          >
+            <Search size={15} color={palette.muted} />
+            <TextInput
+              testID="automations-search-input"
+              autoFocus
+              value={search}
+              onChangeText={setSearch}
+              placeholder="Search automations, triggers, projects"
+              placeholderTextColor={palette.faint}
+              accessibilityLabel="Search automations"
+              autoCorrect={false}
+              autoCapitalize="none"
+              returnKeyType="search"
+              clearButtonMode="while-editing"
+              style={[styles.searchInput, { color: palette.ink }]}
+            />
+            {search.length > 0 ? (
+              <Pressable
+                testID="automations-search-clear"
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
+                onPress={() => setSearch("")}
+                hitSlop={8}
+              >
+                <X size={15} color={palette.muted} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* Status & trigger filter pills */}
+        {totalCount > 0 || hasActiveFilters ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterStrip}
+          >
+            {STATUS_OPTIONS.map((option) => {
+              const selected = status === option.key;
+              return (
+                <Pressable
+                  key={`status-${option.key}`}
+                  testID={`status-filter-${option.key}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => setStatus(option.key)}
+                  style={[
+                    styles.orgChip,
+                    selected
+                      ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                      : { backgroundColor: palette.raised, borderColor: palette.border },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.orgChipText,
+                      { color: selected ? palette.accent : palette.muted },
+                    ]}
+                  >
+                    {option.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            <View style={[styles.filterDivider, { backgroundColor: palette.border }]} />
+            {TRIGGER_OPTIONS.map((option) => {
+              const selected = trigger === option.key;
+              return (
+                <Pressable
+                  key={`trigger-${option.key}`}
+                  testID={`trigger-filter-${option.key}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => setTrigger(option.key)}
+                  style={[
+                    styles.orgChip,
+                    selected
+                      ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                      : { backgroundColor: palette.raised, borderColor: palette.border },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.orgChipText,
+                      { color: selected ? palette.accent : palette.muted },
+                    ]}
+                  >
+                    {option.label}
                   </Text>
                 </Pressable>
               );
@@ -473,16 +627,27 @@ function AutomationsListScreen() {
                   <CalendarClock size={24} color={palette.faint} />
                 </View>
                 <Text style={[styles.emptyTitle, { color: palette.ink }]}>
-                  {scope === "local" && state.localOffline
-                    ? `${hostName} is offline`
-                    : "No automations yet"}
+                  {hasActiveFilters
+                    ? "No matching automations"
+                    : scope === "local" && state.localOffline
+                      ? `${hostName} is offline`
+                      : "No automations yet"}
                 </Text>
                 <Text style={[styles.emptyDetail, { color: palette.muted }]}>
-                  {scope === "local" && state.localOffline
-                    ? "Switch to Organization to manage cloud schedules, or reconnect your computer."
-                    : "Schedule recurring agent checks or wake a worker automatically when a GitHub PR or Linear issue arrives."}
+                  {hasActiveFilters
+                    ? "Try clearing your search or status and trigger filters."
+                    : scope === "local" && state.localOffline
+                      ? "Switch to Organization to manage cloud schedules, or reconnect your computer."
+                      : "Schedule recurring agent checks or wake a worker automatically when a GitHub PR, Linear issue, or Jira issue arrives."}
                 </Text>
-                {canCreateInScope ? (
+                {hasActiveFilters ? (
+                  <Button
+                    testID="clear-automation-filters-button"
+                    label="Clear filters"
+                    kind="secondary"
+                    onPress={clearFilters}
+                  />
+                ) : canCreateInScope ? (
                   <Button
                     testID="empty-new-automation-button"
                     label="New Automation"
@@ -626,6 +791,30 @@ const styles = StyleSheet.create({
   orgStrip: {
     flexDirection: "row",
     gap: 6,
+  },
+  filterStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  filterDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 18,
+    marginHorizontal: 2,
+  },
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    minHeight: 38,
+    borderRadius: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    paddingVertical: 6,
   },
   orgChip: {
     flexDirection: "row",

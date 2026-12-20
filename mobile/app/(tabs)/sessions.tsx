@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Archive, ArrowRightLeft, ChevronDown, ChevronRight, CircleDot, Layers, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
+import { Archive, ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
 import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-api";
 import {
   chatRows,
@@ -150,6 +150,7 @@ function SessionsScreen() {
   const isUnified = dashboardMode === "all";
   const [unifiedGroupBy, setUnifiedGroupBy] = useState<UnifiedGroupBy>("status");
   const [hasIssuesPipeline, setHasIssuesPipeline] = useState(false);
+  const [hasLocalAutomations, setHasLocalAutomations] = useState(false);
   const [canTransfer, setCanTransfer] = useState(false);
   const [transferState, setTransferState] = useState<{ visible: boolean; sessionId: string | null }>({
     visible: false,
@@ -210,14 +211,18 @@ function SessionsScreen() {
     const hostApi = app.api;
     if (!hostApi) {
       setHasIssuesPipeline(false);
+      setHasLocalAutomations(false);
       setCanTransfer(false);
       return;
     }
     let cancelled = false;
     const probe = async () => {
-      const [issuesOk, transferOk, driveOk] = await Promise.all([
+      const [issuesOk, automationsOk, transferOk, driveOk] = await Promise.all([
         typeof hostApi.hasIssuesPipeline === "function"
           ? hostApi.hasIssuesPipeline().catch(() => false)
+          : Promise.resolve(false),
+        typeof hostApi.hasAutomations === "function"
+          ? hostApi.hasAutomations().catch(() => false)
           : Promise.resolve(false),
         typeof hostApi.hasMultiMachineTransfer === "function"
           ? hostApi.hasMultiMachineTransfer().catch(() => false)
@@ -228,6 +233,7 @@ function SessionsScreen() {
       ]);
       if (cancelled) return;
       setHasIssuesPipeline(issuesOk);
+      setHasLocalAutomations(automationsOk);
       setCanTransfer(transferOk && driveOk);
     };
     void probe();
@@ -722,6 +728,23 @@ function SessionsScreen() {
     </Pressable>
   ) : null;
 
+  const hasOrgAutomations = Boolean(
+    catalog?.api &&
+      typeof catalog.api.managesOrgSchedules === "function" &&
+      catalog.api.managesOrgSchedules(),
+  );
+  const showAutomationsShortcut = hasLocalAutomations || hasOrgAutomations;
+
+  const automationsShortcut = showAutomationsShortcut ? (
+    <GlassIconButton
+      testID="sessions-automations-button"
+      label="Automations"
+      size={40}
+      icon={<CalendarClock size={19} color={palette.ink} strokeWidth={1.7} />}
+      onPress={() => router.push("/automations")}
+    />
+  ) : null;
+
   const transferShortcut = canTransfer && host && app.sessions.length > 0 ? (
     <GlassIconButton
       label="Transfer workspace"
@@ -804,6 +827,7 @@ function SessionsScreen() {
           {!isUnified && state === "waiting" ? <Button label="Try again" kind="secondary" onPress={app.retryConnection} style={styles.retry} /> : null}
           {!isUnified && state === "held" ? <Button label="Reconnect" kind="secondary" onPress={() => app.connection.restart("reconnect was chosen", true)} style={styles.retry} /> : null}
           {issuesShortcut}
+          {automationsShortcut}
           {transferShortcut}
           <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={20} color={palette.ink} strokeWidth={1.6} /> : <Search size={20} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
           {/* Where the tab bar has no New session (Android): start one from here. */}

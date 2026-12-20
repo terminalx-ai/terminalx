@@ -15,14 +15,17 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Cloud, Laptop, Lock, Trash2 } from "lucide-react-native";
 import {
+  ORG_SCHEDULE_GITHUB_EVENTS,
   ORG_SCHEDULE_MODES,
   type CloudOrgScheduleCreateInput,
+  type CloudOrgScheduleGithubEvent,
   type CloudOrgScheduleMode,
   type CloudOrgScheduleUpdateInput,
 } from "@mobile/cloud/api";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type {
   AutomationWorkspace,
+  IssueEvent,
   NewSessionOptions,
   PhoneAutomationInput,
   PullRequestEvent,
@@ -48,7 +51,14 @@ import {
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
-type FormTriggerKind = "schedule" | "cron" | "githubIssue" | "githubPr" | "linearIssue" | "webhook";
+type FormTriggerKind =
+  | "schedule"
+  | "cron"
+  | "githubIssue"
+  | "githubPr"
+  | "linearIssue"
+  | "jiraIssue"
+  | "webhook";
 
 const LOCAL_TRIGGER_OPTIONS: readonly { key: FormTriggerKind; label: string }[] = [
   { key: "schedule", label: "Schedule" },
@@ -56,11 +66,12 @@ const LOCAL_TRIGGER_OPTIONS: readonly { key: FormTriggerKind; label: string }[] 
   { key: "githubIssue", label: "GitHub Issue" },
   { key: "githubPr", label: "GitHub PR" },
   { key: "linearIssue", label: "Linear Issue" },
+  { key: "jiraIssue", label: "Jira Issue" },
 ];
 
 const ORG_TRIGGER_OPTIONS: readonly { key: FormTriggerKind; label: string }[] = [
   { key: "schedule", label: "Schedule" },
-  { key: "githubPr", label: "GitHub PR" },
+  { key: "githubPr", label: "GitHub PR / Issue" },
   { key: "webhook", label: "Webhook" },
 ];
 
@@ -72,8 +83,16 @@ const SCHEDULE_PRESETS: readonly { key: SchedulePreset; label: string }[] = [
 ];
 
 const WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] as const;
-const LOCAL_PR_EVENTS: readonly PullRequestEvent[] = ["opened", "pushed", "reviewRequested", "checkFailed"];
-const ORG_PR_EVENTS = ["opened", "pushed", "merged"] as const;
+const ISSUE_LIFECYCLE_EVENTS: readonly IssueEvent[] = ["created", "updated", "deleted"];
+const LOCAL_PR_EVENTS: readonly PullRequestEvent[] = [
+  "opened",
+  "pushed",
+  "updated",
+  "closed",
+  "reviewRequested",
+  "checkFailed",
+];
+const ORG_PR_EVENTS = ORG_SCHEDULE_GITHUB_EVENTS;
 const DEFAULT_AGENTS = ["claude", "codex", "cursor"] as const;
 const TIMEOUT_PRESETS: readonly (number | null)[] = [10, 20, 30, 60, null];
 const GRACE_PRESETS: readonly number[] = [0, 15, 30, 60];
@@ -180,19 +199,23 @@ function AutomationEditScreen() {
   const [timezone, setTimezone] = useState("UTC");
   const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
 
-  // GitHub Issue / PR / Linear event trigger fields
+  // GitHub Issue / PR / Linear / Jira event trigger fields
   const [githubRepo, setGithubRepo] = useState("");
-  const [githubQuery, setGithubQuery] = useState("is:open");
+  const [githubQuery, setGithubQuery] = useState("");
+  const [issueEvents, setIssueEvents] = useState<IssueEvent[]>(["created", "updated"]);
   const [prEvents, setPrEvents] = useState<PullRequestEvent[]>(["opened", "checkFailed"]);
-  const [orgPrEvent, setOrgPrEvent] = useState<"opened" | "pushed" | "merged">("opened");
+  const [orgPrEvent, setOrgPrEvent] = useState<CloudOrgScheduleGithubEvent>("opened");
   const [orgAllowForks, setOrgAllowForks] = useState(false);
   const [prBase, setPrBase] = useState("");
   const [linearTeamId, setLinearTeamId] = useState("");
   const [linearTeamName, setLinearTeamName] = useState("");
   const [linearState, setLinearState] = useState("");
+  const [jiraProjectKey, setJiraProjectKey] = useState("");
+  const [jiraJql, setJiraJql] = useState("");
   const [eventLabels, setEventLabels] = useState("");
-  const [pollIntervalMinutes, setPollIntervalMinutes] = useState("10");
+  const [pollIntervalMinutes, setPollIntervalMinutes] = useState("5");
   const [maxRunsPerDay, setMaxRunsPerDay] = useState("48");
+  const [orgExpectedUpdatedAt, setOrgExpectedUpdatedAt] = useState<number | undefined>(undefined);
 
   // Prompt & Reliability policy
   const [prompt, setPrompt] = useState("");
@@ -266,8 +289,18 @@ function AutomationEditScreen() {
         setTriggerKind("githubIssue");
         setGithubRepo(auto.issueTrigger.repo);
         setGithubQuery(auto.issueTrigger.query);
+        setIssueEvents(["created", "updated"]);
         setPollIntervalMinutes(String(auto.issueTrigger.pollIntervalMinutes));
         if (auto.issueTrigger.maxRunsPerDay) setMaxRunsPerDay(String(auto.issueTrigger.maxRunsPerDay));
+      } else if (auto.eventTrigger?.source.kind === "githubIssue") {
+        const src = auto.eventTrigger.source;
+        setTriggerKind("githubIssue");
+        setGithubRepo(src.repo);
+        setGithubQuery(src.query ?? "");
+        setIssueEvents(src.events && src.events.length > 0 ? src.events : ["created"]);
+        setEventLabels(src.labels.join(", "));
+        setPollIntervalMinutes(String(auto.eventTrigger.pollIntervalMinutes));
+        if (auto.eventTrigger.maxRunsPerDay) setMaxRunsPerDay(String(auto.eventTrigger.maxRunsPerDay));
       } else if (auto.eventTrigger?.source.kind === "githubPullRequest") {
         const src = auto.eventTrigger.source;
         setTriggerKind("githubPr");
@@ -283,6 +316,16 @@ function AutomationEditScreen() {
         setLinearTeamId(src.teamId);
         setLinearTeamName(src.teamName ?? "");
         setLinearState(src.state ?? "");
+        setIssueEvents(src.events && src.events.length > 0 ? src.events : ["created"]);
+        setEventLabels(src.labels.join(", "));
+        setPollIntervalMinutes(String(auto.eventTrigger.pollIntervalMinutes));
+        if (auto.eventTrigger.maxRunsPerDay) setMaxRunsPerDay(String(auto.eventTrigger.maxRunsPerDay));
+      } else if (auto.eventTrigger?.source.kind === "jiraIssue") {
+        const src = auto.eventTrigger.source;
+        setTriggerKind("jiraIssue");
+        setJiraProjectKey(src.projectKey);
+        setJiraJql(src.jql ?? "");
+        setIssueEvents(src.events && src.events.length > 0 ? src.events : ["created"]);
         setEventLabels(src.labels.join(", "));
         setPollIntervalMinutes(String(auto.eventTrigger.pollIntervalMinutes));
         if (auto.eventTrigger.maxRunsPerDay) setMaxRunsPerDay(String(auto.eventTrigger.maxRunsPerDay));
@@ -294,6 +337,7 @@ function AutomationEditScreen() {
     } else if (existing.source === "organization" && existing.organization) {
       const org = existing.organization;
       setWorkspaceId(org.workspaceId);
+      setOrgExpectedUpdatedAt(org.updatedAt ?? undefined);
       setOrgMode(
         org.mode && (ORG_SCHEDULE_MODES as readonly string[]).includes(org.mode)
           ? (org.mode as CloudOrgScheduleMode)
@@ -320,11 +364,43 @@ function AutomationEditScreen() {
     }
   }, [existing, hydratedKey]);
 
+  const editingOrgScheduleId = existing?.source === "organization" ? existing.organization?.id ?? null : null;
+  useEffect(() => {
+    if (
+      !editingOrgScheduleId ||
+      !selectedOrgId ||
+      !cloudCatalog?.api ||
+      typeof cloudCatalog.api.readOrgScheduleForEdit !== "function"
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    void cloudCatalog.api
+      .readOrgScheduleForEdit(selectedOrgId, editingOrgScheduleId)
+      .then((editData) => {
+        if (cancelled) return;
+        setPrompt((current) => (current.trim().length === 0 ? editData.prompt : current));
+        if (editData.schedule.updatedAt) {
+          setOrgExpectedUpdatedAt(editData.schedule.updatedAt);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudCatalog?.api, editingOrgScheduleId, selectedOrgId]);
+
   const handleSelectSource = (next: AutomationSource) => {
     if (isEditing) return;
     setSource(next);
     setError(null);
-    if (next === "organization" && (triggerKind === "cron" || triggerKind === "githubIssue" || triggerKind === "linearIssue")) {
+    if (
+      next === "organization" &&
+      (triggerKind === "cron" ||
+        triggerKind === "githubIssue" ||
+        triggerKind === "linearIssue" ||
+        triggerKind === "jiraIssue")
+    ) {
       setTriggerKind("schedule");
     }
     if (next === "local" && triggerKind === "webhook") {
@@ -363,6 +439,16 @@ function AutomationEditScreen() {
 
   const togglePrEvent = (evt: PullRequestEvent) => {
     setPrEvents((prev) =>
+      prev.includes(evt)
+        ? prev.length > 1
+          ? prev.filter((item) => item !== evt)
+          : prev
+        : [...prev, evt],
+    );
+  };
+
+  const toggleIssueEvent = (evt: IssueEvent) => {
+    setIssueEvents((prev) =>
       prev.includes(evt)
         ? prev.length > 1
           ? prev.filter((item) => item !== evt)
@@ -425,6 +511,27 @@ function AutomationEditScreen() {
           setError("Linear team ID is required.");
           return;
         }
+        if (triggerKind === "jiraIssue" && !jiraProjectKey.trim()) {
+          setError("Jira project key (for example ENG) is required.");
+          return;
+        }
+
+        const isEventTrigger =
+          triggerKind === "githubIssue" ||
+          triggerKind === "githubPr" ||
+          triggerKind === "linearIssue" ||
+          triggerKind === "jiraIssue";
+
+        const existingLegacyIssue = existing?.local?.issueTrigger ?? null;
+        const existingEventSrc = existing?.local?.eventTrigger?.source ?? null;
+        const keepLegacyIssueTrigger =
+          triggerKind === "githubIssue" &&
+          existingLegacyIssue !== null &&
+          existingEventSrc === null &&
+          parseCommaList(eventLabels).length === 0 &&
+          issueEvents.length === 2 &&
+          issueEvents.includes("created") &&
+          issueEvents.includes("updated");
 
         const input: PhoneAutomationInput = {
           name: trimmedName,
@@ -434,61 +541,86 @@ function AutomationEditScreen() {
           ...(model.trim() ? { model: model.trim() } : {}),
           mode: existing?.local?.mode ?? "auto",
           prompt: trimmedPrompt,
-          workspace,
+          workspace: isEventTrigger ? "newWorktree" : workspace,
           archiveOnComplete,
           keepLatestRunVisible,
           schedule,
           precheck: precheckCmd ? { command: precheckCmd, timeoutSeconds: precheckSecs } : null,
           missedRunGraceMinutes,
           runTimeoutMinutes,
-          issueTrigger:
-            triggerKind === "githubIssue"
-              ? {
-                  provider: "github",
-                  repo: githubRepo.trim(),
-                  query: githubQuery.trim() || "is:open",
-                  pollIntervalMinutes: pollMins,
-                  maxRunsPerTick: 2,
-                  runOnExisting: false,
-                  report: {
-                    comment: true,
-                    addLabels: [],
-                    removeLabels: [],
-                    openPr: false,
-                    onFailure: { comment: true, addLabels: [] },
-                  },
-                  ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
-                }
-              : null,
-          eventTrigger:
-            triggerKind === "githubPr"
+          issueTrigger: keepLegacyIssueTrigger
+            ? {
+                ...existingLegacyIssue,
+                repo: githubRepo.trim(),
+                query: githubQuery.trim() || existingLegacyIssue.query,
+                pollIntervalMinutes: pollMins,
+                ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
+              }
+            : null,
+          eventTrigger: keepLegacyIssueTrigger
+            ? null
+            : triggerKind === "githubIssue"
               ? {
                   source: {
-                    kind: "githubPullRequest",
+                    ...(existingEventSrc?.kind === "githubIssue" ? existingEventSrc : {}),
+                    kind: "githubIssue",
                     repo: githubRepo.trim(),
-                    events: prEvents,
-                    base: prBase.trim() || null,
+                    events: issueEvents,
                     labels: parseCommaList(eventLabels),
+                    query: githubQuery.trim() || null,
                   },
                   pollIntervalMinutes: pollMins,
-                  maxRunsPerTick: 2,
+                  maxRunsPerTick: existing?.local?.eventTrigger?.maxRunsPerTick ?? 2,
                   ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
                 }
-              : triggerKind === "linearIssue"
+              : triggerKind === "githubPr"
                 ? {
                     source: {
-                      kind: "linearIssue",
-                      teamId: linearTeamId.trim(),
-                      teamName: linearTeamName.trim() || null,
-                      state: linearState.trim() || null,
+                      ...(existingEventSrc?.kind === "githubPullRequest" ? existingEventSrc : {}),
+                      kind: "githubPullRequest",
+                      repo: githubRepo.trim(),
+                      events: prEvents,
+                      base: prBase.trim() || null,
                       labels: parseCommaList(eventLabels),
-                      report: { comment: true, commentOnFailure: true },
                     },
                     pollIntervalMinutes: pollMins,
-                    maxRunsPerTick: 2,
+                    maxRunsPerTick: existing?.local?.eventTrigger?.maxRunsPerTick ?? 2,
                     ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
                   }
-                : null,
+                : triggerKind === "linearIssue"
+                  ? {
+                      source: {
+                        ...(existingEventSrc?.kind === "linearIssue" ? existingEventSrc : {}),
+                        kind: "linearIssue",
+                        teamId: linearTeamId.trim(),
+                        teamName: linearTeamName.trim() || null,
+                        state: linearState.trim() || null,
+                        events: issueEvents,
+                        labels: parseCommaList(eventLabels),
+                        report:
+                          existingEventSrc?.kind === "linearIssue"
+                            ? existingEventSrc.report
+                            : { comment: true, commentOnFailure: true },
+                      },
+                      pollIntervalMinutes: pollMins,
+                      maxRunsPerTick: existing?.local?.eventTrigger?.maxRunsPerTick ?? 2,
+                      ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
+                    }
+                  : triggerKind === "jiraIssue"
+                    ? {
+                        source: {
+                          ...(existingEventSrc?.kind === "jiraIssue" ? existingEventSrc : {}),
+                          kind: "jiraIssue",
+                          projectKey: jiraProjectKey.trim().toUpperCase(),
+                          events: issueEvents,
+                          labels: parseCommaList(eventLabels),
+                          jql: jiraJql.trim() || null,
+                        },
+                        pollIntervalMinutes: pollMins,
+                        maxRunsPerTick: existing?.local?.eventTrigger?.maxRunsPerTick ?? 2,
+                        ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
+                      }
+                    : null,
         };
 
         const res = isEditing && editingId
@@ -540,20 +672,21 @@ function AutomationEditScreen() {
       }
 
       if (isEditing && editingId) {
+        const expectedAt = orgExpectedUpdatedAt ?? existing?.organization?.updatedAt ?? undefined;
         const patch: CloudOrgScheduleUpdateInput = {
           workspaceId: targetWorkspaceId,
           name: trimmedName,
           agent: agent.trim() || "claude",
-          model: model.trim() || null,
+          ...(model.trim() ? { model: model.trim() } : {}),
           mode: orgMode,
           ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
-          schedule: orgScheduleTiming,
-          githubTrigger: orgGithubTrigger,
-          webhookTrigger: orgWebhookTrigger,
+          ...(orgScheduleTiming ? { schedule: orgScheduleTiming } : {}),
+          ...(orgGithubTrigger ? { githubTrigger: orgGithubTrigger } : {}),
+          ...(orgWebhookTrigger ? { webhookTrigger: orgWebhookTrigger } : {}),
           missedRunPolicy: orgMissedPolicy,
           completionPolicy: orgCompletionPolicy,
           maxRunMinutes: parsedMaxMin,
-          ...(existing?.organization?.updatedAt ? { expectedUpdatedAt: existing.organization.updatedAt } : {}),
+          ...(expectedAt !== undefined ? { expectedUpdatedAt: expectedAt } : {}),
           confirmProviderSpend: true,
         };
         const res = await state.updateOrgAutomation(editingId, patch);
@@ -634,6 +767,35 @@ function AutomationEditScreen() {
 
   const accentColors = toneColors(palette, "accent");
   const triggerOptions = source === "local" ? LOCAL_TRIGGER_OPTIONS : ORG_TRIGGER_OPTIONS;
+  const renderIssueEventChips = (keyPrefix: string, testIdPrefix: string) => (
+    <View style={styles.field}>
+      <Text style={[styles.label, { color: palette.muted }]}>Issue Events</Text>
+      <View style={styles.chips}>
+        {ISSUE_LIFECYCLE_EVENTS.map((evt) => {
+          const active = issueEvents.includes(evt);
+          return (
+            <Pressable
+              key={`${keyPrefix}-${evt}`}
+              testID={`${testIdPrefix}-${evt}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              onPress={() => toggleIssueEvent(evt)}
+              style={[
+                styles.chip,
+                active
+                  ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                  : { backgroundColor: palette.raised, borderColor: palette.border },
+              ]}
+            >
+              <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                {evt}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
   const agentOptions =
     sessionOptions?.agents.length
       ? sessionOptions.agents.map((a) => a.id)
@@ -1205,15 +1367,31 @@ function AutomationEditScreen() {
                     ]}
                   />
                 </View>
+                {renderIssueEventChips("gh", "edit-issue-event")}
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Issue Query</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Labels (comma-separated)</Text>
+                  <TextInput
+                    accessibilityLabel="GitHub issue labels"
+                    value={eventLabels}
+                    onChangeText={setEventLabels}
+                    autoCapitalize="none"
+                    placeholder="bug, triage"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Extra Query (optional)</Text>
                   <TextInput
                     testID="edit-github-query-input"
                     accessibilityLabel="GitHub issue query"
                     value={githubQuery}
                     onChangeText={setGithubQuery}
                     autoCapitalize="none"
-                    placeholder="is:open label:bug"
+                    placeholder="in:title crash"
                     placeholderTextColor={palette.faint}
                     style={[
                       styles.input,
@@ -1358,6 +1536,7 @@ function AutomationEditScreen() {
                     ]}
                   />
                 </View>
+                {renderIssueEventChips("linear", "edit-linear-event")}
                 <View style={styles.field}>
                   <Text style={[styles.label, { color: palette.muted }]}>Labels (comma-separated)</Text>
                   <TextInput
@@ -1377,8 +1556,66 @@ function AutomationEditScreen() {
               </View>
             ) : null}
 
+            {/* Jira Issue Trigger */}
+            {triggerKind === "jiraIssue" ? (
+              <View style={styles.eventFields}>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Jira Project Key</Text>
+                  <TextInput
+                    testID="edit-jira-project-input"
+                    accessibilityLabel="Jira project key"
+                    value={jiraProjectKey}
+                    onChangeText={setJiraProjectKey}
+                    autoCapitalize="characters"
+                    placeholder="ENG"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+                {renderIssueEventChips("jira", "edit-jira-event")}
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Labels (comma-separated)</Text>
+                  <TextInput
+                    accessibilityLabel="Jira labels"
+                    value={eventLabels}
+                    onChangeText={setEventLabels}
+                    autoCapitalize="none"
+                    placeholder="p1, backend"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Extra JQL (optional)</Text>
+                  <TextInput
+                    testID="edit-jira-jql-input"
+                    accessibilityLabel="Jira extra JQL"
+                    value={jiraJql}
+                    onChangeText={setJiraJql}
+                    autoCapitalize="none"
+                    placeholder='priority = "High"'
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+              </View>
+            ) : null}
+
             {/* Local Event Trigger Poll Interval & Daily Cap */}
-            {source === "local" && (triggerKind === "githubIssue" || triggerKind === "githubPr" || triggerKind === "linearIssue") ? (
+            {source === "local" &&
+            (triggerKind === "githubIssue" ||
+              triggerKind === "githubPr" ||
+              triggerKind === "linearIssue" ||
+              triggerKind === "jiraIssue") ? (
               <View style={styles.timeRow}>
                 <View style={styles.timeField}>
                   <Text style={[styles.smallLabel, { color: palette.muted }]}>Poll (min)</Text>

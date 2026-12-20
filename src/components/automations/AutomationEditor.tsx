@@ -449,7 +449,14 @@ export function AutomationEditor({
   }, [isGit, input.workspace, input.issueTrigger, input.eventTrigger]);
 
   const polled = !!input.issueTrigger || !!input.eventTrigger;
-  const triggerKind: TriggerKind = input.issueTrigger ? "issues" : input.eventTrigger?.source.kind === "linearIssue" ? "linear" : input.eventTrigger ? "pullRequests" : "schedule";
+  const triggerKind: TriggerKind =
+    input.issueTrigger || input.eventTrigger?.source.kind === "githubIssue" || input.eventTrigger?.source.kind === "jiraIssue"
+      ? "issues"
+      : input.eventTrigger?.source.kind === "linearIssue"
+        ? "linear"
+        : input.eventTrigger
+          ? "pullRequests"
+          : "schedule";
   const patch = (next: Partial<AutomationInput>) => {
     userEditedRef.current = true;
     setInput((current) => ({ ...current, ...next }));
@@ -642,7 +649,16 @@ export function AutomationEditor({
       if (!runsPerDayValid(input.issueTrigger.maxRunsPerDay)) issues.push("Fix the daily run limit");
     }
     if (input.eventTrigger && !eventTriggerReady(input.eventTrigger)) {
-      issues.push(input.eventTrigger.source.kind === "linearIssue" ? "Choose a Linear team" : "Enter a repository and select at least one PR event");
+      const kind = input.eventTrigger.source.kind;
+      issues.push(
+        kind === "linearIssue"
+          ? "Choose a Linear team"
+          : kind === "jiraIssue"
+            ? "Enter a valid Jira project key (for example ENG)"
+            : kind === "githubIssue"
+              ? "Enter repository as owner/name"
+              : "Enter a repository and select at least one PR event",
+      );
     }
     return issues;
   }, [input, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, oncePast, timeoutValid]);
@@ -1364,7 +1380,7 @@ export function AutomationEditor({
             <label className={AUTOMATION_TOGGLE_ROW}>
               <span className="min-w-0">
                 <span className="block font-medium text-foreground">Enabled</span>
-                <span className="text-faint">{input.issueTrigger || input.eventTrigger ? `${input.eventTrigger?.source.kind === "linearIssue" ? "Linear" : "GitHub"} is checked every ${pollMinutes} minute${pollMinutes === 1 ? "" : "s"}.` : "The scheduler checks this automation every 30 seconds."}</span>
+                <span className="text-faint">{input.issueTrigger || input.eventTrigger ? `${input.eventTrigger?.source.kind === "linearIssue" ? "Linear" : input.eventTrigger?.source.kind === "jiraIssue" ? "Jira" : "GitHub"} is checked every ${pollMinutes} minute${pollMinutes === 1 ? "" : "s"}.` : "The scheduler checks this automation every 30 seconds."}</span>
               </span>
               <Switch checked={input.enabled} onCheckedChange={(enabled) => patch({ enabled })} />
             </label>

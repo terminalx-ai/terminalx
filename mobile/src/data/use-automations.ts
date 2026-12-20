@@ -38,7 +38,7 @@ export const ORG_AUTOMATIONS_UNAVAILABLE_MESSAGE =
 export type AutomationSource = "local" | "organization";
 export type AutomationScopeFilter = "all" | "local" | "organization";
 export type AutomationStatusFilter = "all" | "enabled" | "paused";
-export type AutomationTriggerKind = "schedule" | "cron" | "github" | "linear" | "webhook";
+export type AutomationTriggerKind = "schedule" | "cron" | "github" | "linear" | "jira" | "webhook";
 
 export interface UnifiedAutomation {
   key: string;
@@ -139,6 +139,9 @@ export function normalizeLocalAutomation(auto: SanitizedAutomation): UnifiedAuto
   if (auto.issueTrigger) {
     triggerKind = "github";
     triggerLabel = `GitHub Issue (${auto.issueTrigger.repo})`;
+  } else if (auto.eventTrigger?.source.kind === "githubIssue") {
+    triggerKind = "github";
+    triggerLabel = `GitHub Issue (${auto.eventTrigger.source.repo})`;
   } else if (auto.eventTrigger?.source.kind === "githubPullRequest") {
     triggerKind = "github";
     triggerLabel = `GitHub PR (${auto.eventTrigger.source.repo})`;
@@ -147,6 +150,9 @@ export function normalizeLocalAutomation(auto: SanitizedAutomation): UnifiedAuto
     triggerLabel = auto.eventTrigger.source.teamName
       ? `Linear (${auto.eventTrigger.source.teamName})`
       : "Linear Issue";
+  } else if (auto.eventTrigger?.source.kind === "jiraIssue") {
+    triggerKind = "jira";
+    triggerLabel = `Jira (${auto.eventTrigger.source.projectKey})`;
   }
 
   return {

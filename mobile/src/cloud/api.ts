@@ -828,9 +828,22 @@ const orgScheduleGithubFilterSchema = z.object({
 });
 export type CloudOrgScheduleGithubFilter = z.infer<typeof orgScheduleGithubFilterSchema>;
 
+export const ORG_SCHEDULE_GITHUB_EVENTS = [
+  "opened",
+  "pushed",
+  "merged",
+  "updated",
+  "closed",
+  "issueOpened",
+  "issueEdited",
+  "issueDeleted",
+  "issueClosed",
+] as const;
+export type CloudOrgScheduleGithubEvent = (typeof ORG_SCHEDULE_GITHUB_EVENTS)[number];
+
 const orgScheduleGithubTriggerSchema = z.object({
   repositoryId: z.string().min(1),
-  event: z.enum(["opened", "pushed", "merged"]),
+  event: z.enum(ORG_SCHEDULE_GITHUB_EVENTS),
   filters: z.array(orgScheduleGithubFilterSchema).default([]),
   allowForkPullRequests: z.boolean().default(false),
 });
@@ -925,6 +938,20 @@ const orgScheduleDetailSchema = z.object({
   schedule: orgScheduleSchema,
   runs: z.array(orgScheduleRunSchema).default([]),
 });
+
+const orgScheduleEditReadSchema = z
+  .object({
+    schedule: orgScheduleSchema,
+    configuration: z.object({ prompt: z.string() }).passthrough().optional(),
+    prompt: z.string().optional(),
+  })
+  .refine((value) => typeof value.configuration?.prompt === "string" || typeof value.prompt === "string", {
+    message: "Cloud schedule edit response is missing configuration.prompt",
+  });
+export interface CloudOrgScheduleEditRead {
+  schedule: CloudOrgSchedule;
+  prompt: string;
+}
 
 const orgScheduleRunNowSchema = z.object({
   run: orgScheduleRunSchema,
@@ -1853,6 +1880,18 @@ export class CloudApi {
     );
   }
 
+  /** Read an organization cloud schedule with its decrypted prompt for editing (`GET /cloud-schedules/:id/edit`). */
+  async readOrgScheduleForEdit(orgId: string, scheduleId: string): Promise<CloudOrgScheduleEditRead> {
+    const cleanId = scheduleId.trim();
+    if (!cleanId) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    const answer = read(orgScheduleEditReadSchema, await this.request("GET", `${base(orgId)}/cloud-schedules/${id(cleanId)}/edit`));
+    if (answer.schedule.id !== cleanId) throw invalidResponse();
+    return {
+      schedule: answer.schedule,
+      prompt: answer.configuration?.prompt ?? answer.prompt ?? "",
+    };
+  }
+
   /** List recent runs for an organization cloud schedule (newest first). */
   async listOrgScheduleRuns(orgId: string, scheduleId: string): Promise<CloudOrgScheduleRun[]> {
     const cleanId = scheduleId.trim();
@@ -2071,9 +2110,9 @@ function orgScheduleUpdateBody(patch: CloudOrgScheduleUpdateInput): Record<strin
     validateOrgSchedulePrompt(patch.prompt);
     body.prompt = patch.prompt;
   }
-  if (patch.schedule !== undefined) body.schedule = patch.schedule;
-  if (patch.githubTrigger !== undefined) body.githubTrigger = patch.githubTrigger;
-  if (patch.webhookTrigger !== undefined) body.webhookTrigger = patch.webhookTrigger ? {} : null;
+  if (patch.schedule) body.schedule = patch.schedule;
+  if (patch.githubTrigger) body.githubTrigger = patch.githubTrigger;
+  if (patch.webhookTrigger) body.webhookTrigger = {};
   if (patch.workspaceMode !== undefined) body.workspaceMode = patch.workspaceMode;
   if (patch.archiveAfterDays !== undefined) {
     if (
