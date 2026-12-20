@@ -1,5 +1,5 @@
 /**
- * Managing one GitHub or Linear issue: reading it whole, its comments and
+ * Managing one GitHub, Linear, or Jira issue: reading it whole, its comments and
  * what its pickers offer, and changing it. The TypeScript side of
  * `src-tauri/src/issue_ops/mod.rs`; keep the two in step.
  *
@@ -21,7 +21,6 @@
  */
 import { invoke, type Issue } from "@/lib/api";
 
-/** Jira is read only: details, and nothing written. */
 export type IssueProvider = "github" | "linear" | "jira";
 
 export interface IssueUser {
@@ -43,7 +42,7 @@ export interface IssueCapabilities {
   priority: boolean;
   multiAssignee: boolean;
   maxAssignees: number;
-  /** Nothing about the issue can be changed from TerminalX (Jira). */
+  /** Nothing about the issue can be changed from TerminalX. */
   readOnly?: boolean;
 }
 

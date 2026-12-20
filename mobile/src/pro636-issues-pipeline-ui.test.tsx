@@ -505,10 +505,40 @@ function createMockApp(options: {
         capabilities: {
           workflowStates: provider !== "github",
           closeReasons: provider === "github",
-          priority: provider === "linear",
+          priority: provider !== "github",
           multiAssignee: provider === "github",
           maxAssignees: provider === "github" ? 10 : 1,
-          readOnly: provider === "jira",
+          readOnly: false,
+        },
+      })),
+      issuesProjects: vi.fn(async ({ provider }: { provider: string }) => ({
+        provider,
+        projects: provider === "jira" ? [{ id: "OPS", key: "OPS", name: "Operations" }] : [],
+      })),
+      issuesOptions: vi.fn(async ({ provider }: { provider: string }) => ({
+        options: {
+          provider,
+          states: [
+            { id: "st-todo", name: "To Do", type: "unstarted", color: "6b7280", position: 0 },
+            { id: "st-done", name: "Done", type: "completed", color: "22c55e", position: 1 },
+          ],
+          closeReasons: [],
+          members: [{ id: "u-you", name: "Paresh D." }],
+          labels: [],
+          priorities: [
+            { value: 1, label: "Urgent" },
+            { value: 2, label: "High" },
+            { value: 3, label: "Medium" },
+            { value: 4, label: "Low" },
+          ],
+          capabilities: {
+            workflowStates: provider !== "github",
+            closeReasons: provider === "github",
+            priority: provider !== "github",
+            multiAssignee: provider === "github",
+            maxAssignees: provider === "github" ? 10 : 1,
+            readOnly: false,
+          },
         },
       })),
       issuesClaims: vi.fn(async () => ({
@@ -528,12 +558,12 @@ function createMockApp(options: {
                 title: "Audit Jira Cloud webhook",
                 url: "https://org.atlassian.net/browse/OPS-10",
                 capabilities: {
-                  workflowStates: false,
+                  workflowStates: true,
                   closeReasons: false,
-                  priority: false,
+                  priority: true,
                   multiAssignee: false,
                   maxAssignees: 1,
-                  readOnly: true,
+                  readOnly: false,
                 },
               })
             : detail,
@@ -551,6 +581,23 @@ function createMockApp(options: {
             viewerCanDelete: true,
           },
         },
+      })),
+      issuesCommentEdit: vi.fn(async ({ commentId, body }: { commentId: string; body: string }) => ({
+        ok: true as const,
+        value: {
+          comment: {
+            id: commentId,
+            author: { id: "u-you", name: "Paresh D." },
+            body,
+            createdAt: "2026-12-12T03:00:00Z",
+            viewerCanEdit: true,
+            viewerCanDelete: true,
+          },
+        },
+      })),
+      issuesCommentDelete: vi.fn(async () => ({
+        ok: true as const,
+        value: { deleted: true },
       })),
       issuesCreate: vi.fn(async (params: any) => ({
         ok: true as const,
@@ -652,7 +699,7 @@ afterEach(async () => {
 });
 
 describe("PRO-636 IssuesBrowserScreen", () => {
-  it("renders GitHub/Linear/Jira switcher with RO badge, claim badges, claim filters, and Driver New Issue button", async () => {
+  it("renders GitHub/Linear/Jira switcher, Jira project picker, claim badges, claim filters, and Driver New Issue button", async () => {
     await act(async () => {
       root.render(<IssuesBrowserScreen />);
     });
@@ -661,11 +708,11 @@ describe("PRO-636 IssuesBrowserScreen", () => {
       expect(container.querySelector('[data-testid="issue-row-PRO-636"]')).not.toBeNull();
     });
 
-    // Provider switcher with explicit Jira read-only badge
+    // Provider switcher with GitHub, Linear, and full read/write Jira
     expect(container.querySelector('[data-testid="provider-tab-github"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="provider-tab-linear"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="provider-tab-jira"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="jira-readonly-badge"]')?.textContent).toContain("RO");
+    expect(container.querySelector('[data-testid="jira-readonly-badge"]')).toBeNull();
 
     // Live Team Work Claim badges
     expect(container.querySelector('[data-testid="claim-badge-you-PRO-636"]')?.textContent).toContain(
@@ -700,14 +747,19 @@ describe("PRO-636 IssuesBrowserScreen", () => {
     expect(container.querySelector('[data-testid="issue-row-PRO-636"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="issue-row-PRO-642"]')).toBeNull();
 
-    // Switching to Jira hides + New Issue button and displays read-only banner
+    // Reset claim filter to All, then switch to Jira -> loads Jira projects, shows OPS-10, and keeps + New Issue enabled for Drivers
+    await act(async () => {
+      (container.querySelector('[data-testid="claim-filter-all"]') as HTMLButtonElement).click();
+    });
     await act(async () => {
       (container.querySelector('[data-testid="provider-tab-jira"]') as HTMLButtonElement).click();
     });
     await waitFor(() => {
-      expect(container.querySelector('[data-testid="jira-readonly-banner"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="issue-row-OPS-10"]')).not.toBeNull();
     });
-    expect(container.querySelector('[data-testid="new-issue-button"]')).toBeNull();
+    expect(container.querySelector('[data-testid="jira-project-switcher"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="jira-readonly-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="new-issue-button"]')).not.toBeNull();
   });
 
   it("forwards search, assignedToMe, and label filters to issuesList", async () => {
@@ -940,7 +992,7 @@ describe("PRO-636 IssueDetailScreen, Collision Dialog & Safe Markdown", () => {
     });
   });
 
-  it("hides comment composer and edit button on Jira read-only issues", async () => {
+  it("enables editing, workflow state transitions, and commenting on Jira issues for Drivers", async () => {
     mocks.params = { issueId: "jira-10", provider: "jira" };
 
     await act(async () => {
@@ -948,17 +1000,37 @@ describe("PRO-636 IssueDetailScreen, Collision Dialog & Safe Markdown", () => {
     });
 
     await waitFor(() => {
-      expect(container.querySelector('[data-testid="detail-jira-readonly-banner"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="edit-issue-button"]')).not.toBeNull();
     });
 
-    expect(container.querySelector('[data-testid="edit-issue-button"]')).toBeNull();
-    expect(container.querySelector('[data-testid="issue-comment-composer"]')).toBeNull();
+    expect(container.querySelector('[data-testid="detail-jira-readonly-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="issue-comment-composer"]')).not.toBeNull();
+
+    // Open Edit sheet and transition workflow status to Done
+    await act(async () => {
+      (container.querySelector('[data-testid="edit-issue-button"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="edit-issue-state-st-done"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="save-issue-edit-button"]') as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(mocks.app.api.issuesUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "jira",
+          id: "jira-10",
+          state: { kind: "workflow_state", stateId: "st-done" },
+        }),
+      );
+    });
   });
 });
 
 describe("PRO-636 NewIssueScreen", () => {
-  it("excludes read-only Jira, creates a Linear issue, and navigates to its detail page", async () => {
-    mocks.params = { provider: "jira" }; // Even if passed jira, must fall back to Linear
+  it("supports Jira, Linear, and GitHub issue creation and navigates to detail page", async () => {
+    mocks.params = { provider: "jira", jiraProjectKey: "OPS" };
 
     await act(async () => {
       root.render(<NewIssueScreen />);
@@ -970,7 +1042,7 @@ describe("PRO-636 NewIssueScreen", () => {
 
     expect(container.querySelector('[data-testid="new-issue-provider-github"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="new-issue-provider-linear"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="new-issue-provider-jira"]')).toBeNull();
+    expect(container.querySelector('[data-testid="new-issue-provider-jira"]')).not.toBeNull();
 
     const titleInput = container.querySelector(
       '[data-testid="new-issue-title-input"]',
@@ -999,7 +1071,8 @@ describe("PRO-636 NewIssueScreen", () => {
     await waitFor(() => {
       expect(mocks.app.api.issuesCreate).toHaveBeenCalledWith(
         expect.objectContaining({
-          provider: "linear",
+          provider: "jira",
+          teamId: "OPS",
           title: "Add pipeline cancel confirmation",
           description: "Prevent accidental pipeline cancellation on phone.",
           labels: ["mobile", "pipeline"],
@@ -1011,7 +1084,7 @@ describe("PRO-636 NewIssueScreen", () => {
     expect(mocks.replace).toHaveBeenCalledWith(
       expect.objectContaining({
         pathname: "/issues/[issueId]",
-        params: expect.objectContaining({ issueId: "created-99", provider: "linear" }),
+        params: expect.objectContaining({ issueId: "created-99", provider: "jira" }),
       }),
     );
   });

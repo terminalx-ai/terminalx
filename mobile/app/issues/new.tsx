@@ -10,8 +10,8 @@ import {
 } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ChevronLeft, CircleDot, Layers, Lock } from "lucide-react-native";
-import type { DeviceScope, NewSessionOptions } from "@mobile/data/host-api";
+import { ChevronLeft, CircleDot, Layers } from "lucide-react-native";
+import type { DeviceScope, IssueProject, IssueProvider, NewSessionOptions } from "@mobile/data/host-api";
 import {
   ISSUES_PIPELINE_FORBIDDEN_MESSAGE,
   ISSUES_PIPELINE_UNAVAILABLE_MESSAGE,
@@ -25,14 +25,15 @@ import { Button, Card, EmptyState } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
 import { parseCommaTags } from "@mobile/components/issues/issue-format";
 
-type WritableProvider = "github" | "linear";
+type WritableProvider = IssueProvider;
 
 const WRITABLE_PROVIDERS: readonly { id: WritableProvider; label: string }[] = [
   { id: "github", label: "GitHub" },
   { id: "linear", label: "Linear" },
+  { id: "jira", label: "Jira" },
 ];
 
-const LINEAR_PRIORITIES: readonly { value: number; label: string }[] = [
+const ISSUE_PRIORITIES: readonly { value: number; label: string }[] = [
   { value: 0, label: "None" },
   { value: 1, label: "Urgent" },
   { value: 2, label: "High" },
@@ -41,13 +42,15 @@ const LINEAR_PRIORITIES: readonly { value: number; label: string }[] = [
 ];
 
 function initialWritableProvider(raw?: string): WritableProvider {
-  return raw?.toLowerCase() === "github" ? "github" : "linear";
+  const lower = raw?.toLowerCase();
+  if (lower === "github") return "github";
+  if (lower === "jira") return "jira";
+  return "linear";
 }
 
 /**
- * Create GitHub or Linear issue screen (PRO-636, board 36.02).
- * Explicitly excludes read-only Jira Cloud and gates creation on Driver scope
- * and `issuesPipeline: 1`.
+ * Create GitHub, Linear, or Jira issue screen (PRO-636, board 36.02).
+ * Gates creation on Driver scope and `issuesPipeline: 1`.
  */
 export default function NewIssueScreen() {
   const router = useRouter();
@@ -56,6 +59,7 @@ export default function NewIssueScreen() {
     projectId?: string;
     sessionId?: string;
     projectName?: string;
+    jiraProjectKey?: string;
   }>();
   const app = useApp();
   const { palette } = useTheme();
@@ -68,7 +72,8 @@ export default function NewIssueScreen() {
   const [description, setDescription] = useState("");
   const [labelsInput, setLabelsInput] = useState("");
   const [priority, setPriority] = useState<number>(0);
-  const [teamId, setTeamId] = useState("");
+  const [teamId, setTeamId] = useState(params.jiraProjectKey ?? "");
+  const [jiraProjects, setJiraProjects] = useState<IssueProject[]>([]);
   const [projectId, setProjectId] = useState<string | undefined>(params.projectId);
   const [sessionOptions, setSessionOptions] = useState<NewSessionOptions | null>(null);
   const [supported, setSupported] = useState<boolean | null>(null);
@@ -109,9 +114,27 @@ export default function NewIssueScreen() {
     };
   }, [app.api, linked, app.activeHost?.id]);
 
+  useEffect(() => {
+    if (!linked || provider !== "jira" || typeof app.api?.issuesProjects !== "function") return;
+    let active = true;
+    void app.api
+      .issuesProjects({ provider: "jira" })
+      .then((res) => {
+        if (!active) return;
+        const list = res?.projects ?? [];
+        setJiraProjects(list);
+        setTeamId((prev) => (prev.trim() ? prev : list[0]?.key || list[0]?.id || ""));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [app.api, linked, provider]);
+
   const parsedLabels = useMemo(() => parseCommaTags(labelsInput), [labelsInput]);
   const canDrive = deviceScope === "driver";
-  const canSubmit = Boolean(linked && supported && canDrive && title.trim() && !submitting);
+  const needsJiraKey = provider === "jira" && !teamId.trim();
+  const canSubmit = Boolean(linked && supported && canDrive && title.trim() && !needsJiraKey && !submitting);
 
   const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
   const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
@@ -131,8 +154,9 @@ export default function NewIssueScreen() {
         title: trimmedTitle,
         description: description.trim() || undefined,
         labels: parsedLabels.length > 0 ? parsedLabels : undefined,
-        ...(provider === "linear" && priority > 0 ? { priority } : {}),
+        ...(provider !== "github" && priority > 0 ? { priority } : {}),
         ...(provider === "linear" && teamId.trim() ? { teamId: teamId.trim() } : {}),
+        ...(provider === "jira" && teamId.trim() ? { teamId: teamId.trim().toUpperCase() } : {}),
       });
       if (!res.ok) {
         setError(res.message);
@@ -182,7 +206,7 @@ export default function NewIssueScreen() {
         <View style={styles.stateWrap}>
           <EmptyState
             title="Computer disconnected"
-            detail="Reconnect to create an issue on GitHub or Linear."
+            detail="Reconnect to create an issue on GitHub, Linear, or Jira."
           />
           <Button label="Reconnect" onPress={() => app.retryConnection()} />
         </View>
@@ -207,7 +231,7 @@ export default function NewIssueScreen() {
               { paddingBottom: Math.max(insets.bottom, 16) + 28 },
             ]}
           >
-            {/* Provider Selector (GitHub & Linear only; Jira read-only excluded) */}
+            {/* Provider Selector (GitHub / Linear / Jira) */}
             <View style={styles.fieldGroup}>
               <Text style={[styles.fieldLabel, { color: palette.muted }]}>TRACKER</Text>
               <View
@@ -240,13 +264,13 @@ export default function NewIssueScreen() {
                           color={active ? palette.accent : palette.muted}
                           strokeWidth={2}
                         />
-                      ) : (
+                      ) : entry.id === "linear" ? (
                         <Layers
                           size={14}
                           color={active ? palette.accent : palette.muted}
                           strokeWidth={2}
                         />
-                      )}
+                      ) : null}
                       <Text
                         style={[
                           styles.providerTabText,
@@ -261,12 +285,6 @@ export default function NewIssueScreen() {
                     </Pressable>
                   );
                 })}
-              </View>
-              <View style={styles.jiraHintRow}>
-                <Lock size={11} color={palette.faint} strokeWidth={2} />
-                <Text style={[styles.jiraHintText, { color: palette.faint }]}>
-                  Jira Cloud is read-only and excluded from issue creation.
-                </Text>
               </View>
             </View>
 
@@ -389,13 +407,13 @@ export default function NewIssueScreen() {
                 ) : null}
               </View>
 
-              {/* Linear-specific Priority & Team ID */}
-              {provider === "linear" ? (
+              {/* Linear & Jira Priority & Team/Project Key */}
+              {provider === "linear" || provider === "jira" ? (
                 <>
                   <View style={styles.fieldGroup}>
                     <Text style={[styles.fieldLabel, { color: palette.muted }]}>PRIORITY</Text>
                     <View style={styles.chipsWrap}>
-                      {LINEAR_PRIORITIES.map((opt) => {
+                      {ISSUE_PRIORITIES.map((opt) => {
                         const active = priority === opt.value;
                         return (
                           <Pressable
@@ -429,16 +447,56 @@ export default function NewIssueScreen() {
 
                   <View style={styles.fieldGroup}>
                     <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                      TEAM ID (OPTIONAL)
+                      {provider === "jira" ? "JIRA PROJECT KEY (REQUIRED)" : "TEAM ID (OPTIONAL)"}
                     </Text>
+                    {provider === "jira" && jiraProjects.length > 0 ? (
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.chipsRow}
+                      >
+                        {jiraProjects.map((proj) => {
+                          const key = proj.key || proj.id;
+                          const active = teamId.trim().toUpperCase() === key.toUpperCase();
+                          return (
+                            <Pressable
+                              key={proj.id}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: active }}
+                              onPress={() => setTeamId(key)}
+                              style={[
+                                styles.chip,
+                                {
+                                  backgroundColor: active ? accentSoft : palette.raised,
+                                  borderColor: active ? accentBorder : palette.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.chipText,
+                                  { color: active ? palette.accent : palette.muted },
+                                ]}
+                              >
+                                {`${key} · ${proj.name}`}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                    ) : null}
                     <TextInput
-                      accessibilityLabel="Linear team ID"
+                      accessibilityLabel={provider === "jira" ? "Jira project key" : "Linear team ID"}
                       testID="new-issue-team-input"
                       value={teamId}
-                      onChangeText={setTeamId}
-                      placeholder="Leave blank to use default Linear team"
+                      onChangeText={(text) => setTeamId(provider === "jira" ? text.toUpperCase() : text)}
+                      placeholder={
+                        provider === "jira"
+                          ? "e.g. ENG"
+                          : "Leave blank to use default Linear team"
+                      }
                       placeholderTextColor={palette.faint}
-                      autoCapitalize="none"
+                      autoCapitalize={provider === "jira" ? "characters" : "none"}
                       style={[
                         styles.input,
                         {
@@ -470,7 +528,7 @@ export default function NewIssueScreen() {
               label={
                 submitting
                   ? "Creating issue…"
-                  : `Create on ${provider === "github" ? "GitHub" : "Linear"}`
+                  : `Create on ${provider === "github" ? "GitHub" : provider === "jira" ? "Jira" : "Linear"}`
               }
               testID="create-issue-submit-button"
               disabled={!canSubmit}

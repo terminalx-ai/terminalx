@@ -87,8 +87,9 @@ const CLOCK_SLACK_MS = 2 * 60_000;
 export async function findJustCreated(projectPath: string, provider: IssueProvider, input: IssueCreate, viewer: IssueUser | null | undefined, since: number): Promise<IssueDetails | null> {
   const me = viewer ?? (await issueViewer(projectPath, provider).catch(() => null));
   if (!me) return null;
+  const teamScoped = provider === "linear" || provider === "jira";
   // Newest first, whatever its state: the create may have put it straight into a closed one.
-  const rows = await issues.list(projectPath, provider, { state: "all", sort: "created", teamId: provider === "linear" ? input.teamId : null });
+  const rows = await issues.list(projectPath, provider, { state: "all", sort: "created", teamId: teamScoped ? input.teamId : null });
   for (const row of rows.filter((each) => each.title.trim() === input.title).slice(0, 3)) {
     const issue = await issueOps.details(projectPath, provider, row.id).catch(() => null);
     if (issue && issue.author?.id === me.id && Date.parse(issue.createdAt) >= since - CLOCK_SLACK_MS) return issue;
@@ -110,16 +111,22 @@ async function createOrFind(projectPath: string, provider: IssueProvider, input:
 
 /** What the provider is asked to create: the draft, with only the labels and people it still offers. */
 export function createInput(draft: IssueDraft, provider: IssueProvider, options: IssueOptions | null): IssueCreate {
-  const labels = options ? draft.labels.filter((id) => options.labels.some((label) => label.id === id && !label.isGroup)) : draft.labels;
+  const teamScoped = provider === "linear" || provider === "jira";
+  const labels =
+    provider === "jira"
+      ? draft.labels.map((label) => label.trim().replace(/\s+/g, "-")).filter(Boolean)
+      : options
+        ? draft.labels.filter((id) => options.labels.some((label) => label.id === id && !label.isGroup))
+        : draft.labels;
   const assignees = (options ? draft.assignees.filter((person) => options.members.some((member) => member.id === person.id)) : draft.assignees).map((person) => person.id);
   return {
-    teamId: provider === "linear" ? draft.teamId : null,
+    teamId: teamScoped ? draft.teamId : null,
     title: draft.title.trim(),
     description: draft.description,
     assignees,
     labels,
-    stateId: provider === "linear" ? draft.stateId : null,
-    priority: provider === "linear" ? draft.priority : null,
+    stateId: teamScoped ? draft.stateId : null,
+    priority: teamScoped ? draft.priority : null,
   };
 }
 
@@ -158,6 +165,7 @@ export function NewIssueForm({
   defaultTeamId,
   viewer,
   unavailable,
+  jiraOffered = true,
   onCreated,
   onClose,
 }: {
@@ -166,20 +174,24 @@ export function NewIssueForm({
   onProviderChange: (provider: IssueProvider) => void;
   /** `owner/repo`, for GitHub. */
   repo: string | null;
-  /** Linear's teams; empty while they are read. */
+  /** Linear's teams or Jira's projects; empty while they are read. */
   teams: IssueTeam[];
-  /** The team the list is narrowed to, which a new draft starts in. */
+  /** The team or project the list is narrowed to, which a new draft starts in. */
   defaultTeamId: string | null;
   viewer?: IssueUser | null;
-  /** Why no issue can be created here (no `gh`, no Linear key), shown instead of the form. */
+  /** Why no issue can be created here (no `gh`, no Linear key, no Jira connection), shown instead of the form. */
   unavailable?: string | null;
+  /** Whether Jira can be picked as a target provider (false for cloud workspaces). */
+  jiraOffered?: boolean;
   /** The issue as the provider created it. Called even when the form has been closed since. */
   onCreated: (projectPath: string, issue: IssueDetails) => void;
   /** Closed without creating: the draft is kept. */
   onClose: () => void;
 }) {
+  const teamScoped = provider === "linear" || provider === "jira";
+  const scopeNoun = provider === "jira" ? "project" : "team";
   const key = draftKey(projectPath, provider);
-  const [draft, setDraftState] = useState<IssueDraft>(() => getIssueDraft(projectPath, provider) ?? emptyIssueDraft(provider === "linear" ? defaultTeamId : null));
+  const [draft, setDraftState] = useState<IssueDraft>(() => getIssueDraft(projectPath, provider) ?? emptyIssueDraft(teamScoped ? defaultTeamId : null));
   const [busy, setBusy] = useState(() => creating.has(key));
   const [error, setError] = useState<string | null>(null);
   // The last create may have made the issue though no answer came: creating again says so.
@@ -213,9 +225,9 @@ export function NewIssueForm({
     [projectPath, provider],
   );
 
-  // A Linear draft with no team yet takes the one the list is narrowed to, or the only one there is.
+  // A Linear/Jira draft with no team/project yet takes the one the list is narrowed to, or the only one there is.
   useEffect(() => {
-    if (provider !== "linear" || draft.teamId) return;
+    if (!teamScoped || draft.teamId) return;
     const team = defaultTeamId ?? (teams.length === 1 ? teams[0].id : null);
     if (!team) return;
     setDraftState((now) => {
@@ -225,22 +237,22 @@ export function NewIssueForm({
       if (draftHasContent(next)) setIssueDraft(projectPath, provider, next);
       return next;
     });
-  }, [projectPath, provider, draft.teamId, defaultTeamId, teams]);
+  }, [projectPath, provider, teamScoped, draft.teamId, defaultTeamId, teams]);
 
-  const scope = provider === "linear" ? draft.teamId : "repo";
+  const scope = teamScoped ? draft.teamId : "repo";
   useEffect(() => {
     setOptions(null);
     setOptionsError(null);
     if (!scope || unavailable) return;
     let on = true;
     issueOps
-      .options(projectPath, provider, provider === "linear" ? { teamId: scope } : {})
+      .options(projectPath, provider, teamScoped ? { teamId: scope } : {})
       .then((value) => on && setOptions(value))
       .catch((e) => on && setOptionsError(errorMessage(e)));
     return () => {
       on = false;
     };
-  }, [projectPath, provider, scope, unavailable]);
+  }, [projectPath, provider, teamScoped, scope, unavailable]);
 
   useEffect(() => {
     if (provider !== "github" || unavailable) return setTemplates([]);
@@ -263,7 +275,7 @@ export function NewIssueForm({
           if (!live.current) return;
           setBusy(false);
           setUncertain(false);
-          setDraftState(getIssueDraft(projectPath, provider) ?? emptyIssueDraft(provider === "linear" ? defaultTeamId : null));
+          setDraftState(getIssueDraft(projectPath, provider) ?? emptyIssueDraft(teamScoped ? defaultTeamId : null));
         },
         (e) => {
           if (!live.current) return;
@@ -292,13 +304,13 @@ export function NewIssueForm({
   const multiple = !!options?.capabilities.multiAssignee;
   const maxAssignees = options?.capabilities.maxAssignees ?? 1;
   const known = (id: string) => options?.labels.find((label) => label.id === id);
-  // Before the options come, what the draft holds is shown as it was picked.
-  const shownLabels = options ? draft.labels.filter((id) => known(id)) : draft.labels;
+  // Before the options come, what the draft holds is shown as it was picked. Jira also allows custom labels.
+  const shownLabels = options && provider !== "jira" ? draft.labels.filter((id) => known(id)) : draft.labels;
   const me = viewer && options?.members.find((person) => person.id === viewer.id);
   const state = options?.states.find((each) => each.id === draft.stateId) ?? null;
-  const team = teams.find((each) => each.id === draft.teamId) ?? null;
+  const team = teams.find((each) => each.id === draft.teamId || each.key === draft.teamId) ?? null;
   const template = templates.find((each) => each.file === draft.template) ?? null;
-  const missing = !draft.title.trim() ? "Give the issue a title." : provider === "linear" && !draft.teamId ? "Choose a team." : null;
+  const missing = !draft.title.trim() ? "Give the issue a title." : teamScoped && !draft.teamId ? `Choose a ${scopeNoun}.` : null;
 
   const submit = () => {
     if (busy) return;
@@ -355,6 +367,7 @@ export function NewIssueForm({
         options={[
           { value: "github", label: "GitHub" },
           { value: "linear", label: "Linear" },
+          ...(jiraOffered ? [{ value: "jira" as const, label: "Jira" }] : []),
         ]}
       />
       <WithTooltip label="Close (the draft is kept)">
@@ -386,33 +399,48 @@ export function NewIssueForm({
               <span className="min-w-0 truncate">
                 In <span className="font-mono text-foreground">{repo ?? "this project's repository"}</span>
               </span>
+            ) : provider === "jira" && teams.length === 0 ? (
+              <label className="flex h-6 items-center gap-1.5 rounded-md bg-well px-2 text-2xs text-faint">
+                Project
+                <input
+                  aria-label="Jira project key"
+                  value={draft.teamId ?? ""}
+                  onChange={(e) => {
+                    const next = e.target.value.trim().toUpperCase() || null;
+                    update((now) => ({ ...now, teamId: next, stateId: null, assignees: [] }));
+                  }}
+                  placeholder="ENG"
+                  spellCheck={false}
+                  className="w-20 bg-transparent font-mono text-2xs text-foreground outline-none placeholder:text-faint"
+                />
+              </label>
             ) : (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="secondary" size="xs" className="min-w-0 gap-1" aria-label={team ? `Team: ${team.name}` : "Choose a team"}>
+                  <Button variant="secondary" size="xs" className="min-w-0 gap-1" aria-label={team ? `${provider === "jira" ? "Project" : "Team"}: ${team.name}` : `Choose a ${scopeNoun}`}>
                     {team ? (
                       <>
                         <span className="font-mono text-faint">{team.key}</span>
                         <span className="truncate">{team.name}</span>
                       </>
                     ) : teams.length ? (
-                      "Choose a team"
+                      `Choose a ${scopeNoun}`
                     ) : (
                       <>
-                        <ProcessingMark size="icon" tone="current" decorative /> Loading teams…
+                        <ProcessingMark size="icon" tone="current" decorative /> Loading {scopeNoun}s…
                       </>
                     )}
                     <ChevronDown className="text-faint" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
-                  <DropdownMenuLabel>Team</DropdownMenuLabel>
+                  <DropdownMenuLabel>{provider === "jira" ? "Project" : "Team"}</DropdownMenuLabel>
                   {teams.map((each) => (
                     <DropdownMenuItem
                       key={each.id}
                       onSelect={() =>
                         each.id !== draft.teamId &&
-                        // Another team has its own states, labels and people.
+                        // Another team/project has its own states, labels and people.
                         update((now) => ({ ...now, teamId: each.id, stateId: null, labels: [], assignees: [] }))
                       }
                     >
@@ -527,7 +555,7 @@ export function NewIssueForm({
                           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading people…
                         </>
                       ) : (
-                        "Choose a team first."
+                        `Choose a ${scopeNoun} first.`
                       )}
                     </div>
                   ) : (
@@ -593,19 +621,19 @@ export function NewIssueForm({
                   className="z-(--z-menu) w-64 max-w-[calc(100vw-1rem)] rounded-lg bg-popover pt-1.5 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
                 >
                   {scope ? (
-                    <LabelChooser labels={options?.labels ?? null} error={optionsError} chosen={draft.labels} onChange={(labels) => update((now) => ({ ...now, labels }))} />
+                    <LabelChooser labels={options?.labels ?? null} error={optionsError} chosen={draft.labels} onChange={(labels) => update((now) => ({ ...now, labels }))} allowCustom={provider === "jira"} />
                   ) : (
-                    <div className="px-3 pb-2 text-xs text-faint">Choose a team first.</div>
+                    <div className="px-3 pb-2 text-xs text-faint">Choose a {scopeNoun} first.</div>
                   )}
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
 
-            {provider === "linear" && (
+            {teamScoped && (
               <>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <button type="button" className={chip} aria-label={`Status: ${state?.name ?? "Team default"}`} disabled={!scope}>
+                    <button type="button" className={chip} aria-label={`Status: ${state?.name ?? (provider === "jira" ? "Project default" : "Team default")}`} disabled={!scope}>
                       <span className="size-2 shrink-0 rounded-full" style={{ background: state?.color ? `#${state.color}` : "var(--ink-faint)" }} />
                       <span className="truncate">{state?.name ?? "Status"}</span>
                     </button>
@@ -621,7 +649,7 @@ export function NewIssueForm({
                       </p>
                     ) : (
                       <DropdownMenuRadioGroup value={draft.stateId ?? ""} onValueChange={(id) => update((now) => ({ ...now, stateId: id || null }))}>
-                        <DropdownMenuRadioItem value="">The team's default</DropdownMenuRadioItem>
+                        <DropdownMenuRadioItem value="">The {scopeNoun}&apos;s default</DropdownMenuRadioItem>
                         {groupWorkflowStates(options.states).map((group) => (
                           <div key={group.type} role="group" aria-label={group.label}>
                             <DropdownMenuLabel>{group.label}</DropdownMenuLabel>

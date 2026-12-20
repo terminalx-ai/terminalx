@@ -5,12 +5,13 @@ import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { IssueListItem } from "@/components/issues/IssueListItem";
-import { errorMessage, issues as issuesApi, type Issue } from "@/lib/api";
+import { errorMessage, issues as issuesApi, type Issue, type IssueTeam } from "@/lib/api";
+import { issueFilterKey } from "@/lib/issueListFilter";
 import { usePrefs } from "@/lib/prefs";
 import { linkSessionIssue } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 
-type Provider = "github" | "linear";
+type Provider = "github" | "linear" | "jira";
 
 /**
  * "Link to issue…" (#441): pick, from the session's project, the issue it
@@ -19,8 +20,10 @@ type Provider = "github" | "linear";
  */
 export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; onClose: () => void }) {
   const prefs = usePrefs();
-  // Jira issues are linked from the Issues page only; here GitHub or Linear.
-  const [provider, setProvider] = useState<Provider>(prefs.issueProvider === "linear" ? "linear" : "github");
+  const [provider, setProvider] = useState<Provider>(prefs.issueProvider === "linear" || prefs.issueProvider === "jira" ? prefs.issueProvider : "github");
+  const savedJiraKey = prefs.issueFilters?.[issueFilterKey(session.projectPath, "jira")]?.teamId ?? "";
+  const [jiraProject, setJiraProject] = useState(savedJiraKey);
+  const [jiraProjects, setJiraProjects] = useState<IssueTeam[]>([]);
   const [search, setSearch] = useState("");
   const [list, setList] = useState<Issue[]>([]);
   const [loading, setLoading] = useState(false);
@@ -28,12 +31,36 @@ export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; o
   const [linking, setLinking] = useState<string | null>(null);
 
   useEffect(() => {
+    if (provider !== "jira") return;
+    let live = true;
+    issuesApi
+      .jiraProjects()
+      .then((projects) => {
+        if (!live || !Array.isArray(projects)) return;
+        setJiraProjects(projects);
+        if (projects.length > 0 && !jiraProject.trim()) {
+          setJiraProject(projects[0].key || projects[0].id);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [provider]);
+
+  useEffect(() => {
+    if (provider === "jira" && !jiraProject.trim()) {
+      setList([]);
+      setLoading(false);
+      setError(null);
+      return;
+    }
     let live = true;
     const timer = window.setTimeout(() => {
       setLoading(true);
       setError(null);
       issuesApi
-        .list(session.projectPath, provider, { search })
+        .list(session.projectPath, provider, { search, ...(provider === "jira" ? { teamId: jiraProject.trim().toUpperCase() } : {}) })
         .then((found) => live && setList(found))
         .catch((e) => {
           if (!live) return;
@@ -46,7 +73,7 @@ export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; o
       live = false;
       window.clearTimeout(timer);
     };
-  }, [session.projectPath, provider, search]);
+  }, [session.projectPath, provider, jiraProject, search]);
 
   const link = async (issue: Issue) => {
     if (linking) return;
@@ -78,8 +105,34 @@ export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; o
             options={[
               { value: "github", label: "GitHub" },
               { value: "linear", label: "Linear" },
+              { value: "jira", label: "Jira" },
             ]}
           />
+          {provider === "jira" && (
+            jiraProjects.length > 0 ? (
+              <select
+                aria-label="Jira project"
+                value={jiraProject}
+                onChange={(e) => setJiraProject(e.target.value)}
+                className="h-7 rounded-md bg-well px-2 text-xs text-foreground outline-none"
+              >
+                {jiraProjects.map((p) => (
+                  <option key={p.id} value={p.key || p.id}>
+                    {p.key} · {p.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                aria-label="Jira project key"
+                value={jiraProject}
+                onChange={(e) => setJiraProject(e.target.value.toUpperCase())}
+                placeholder="ENG"
+                spellCheck={false}
+                className="h-7 w-20 rounded-md bg-well px-2 font-mono text-xs text-foreground outline-none placeholder:text-faint"
+              />
+            )
+          )}
           <div className="flex h-7 min-w-0 flex-1 items-center gap-1 rounded-md bg-well px-2">
             <Search className="size-3.5 shrink-0 text-faint" />
             <input

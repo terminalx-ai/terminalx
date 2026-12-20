@@ -13,6 +13,7 @@ import type {
   IssueCapabilities,
   IssueComment,
   IssueDetails,
+  IssueOptions,
   IssuePipelineSettings,
   IssueProvider,
   IssuesCreateParams,
@@ -37,16 +38,16 @@ export const ISSUES_PIPELINE_UNAVAILABLE_MESSAGE =
 export const ISSUES_PIPELINE_FORBIDDEN_MESSAGE =
   "This paired device is view-only and cannot create, edit, or run issue pipelines.";
 export const JIRA_READ_ONLY_MESSAGE =
-  "Jira Cloud integration is read-only; create and edit issues in Jira.";
+  "This issue tracker is read-only; create and edit issues in the tracker directly.";
 
 export type IssueClaimFilter = "all" | "hide_claimed" | "only_mine";
 
-/** Whether a tracker provider is read-only (Jira is always read-only). */
+/** Whether a tracker provider is read-only based on its capabilities. */
 export function isProviderReadOnly(
-  provider: IssueProvider,
+  _provider: IssueProvider,
   capabilities?: IssueCapabilities | null,
 ): boolean {
-  return provider === "jira" || capabilities?.readOnly === true;
+  return capabilities?.readOnly === true;
 }
 
 export interface WorkClaimCollision {
@@ -506,6 +507,7 @@ export interface UseIssueDetailOptions {
 export interface IssueDetailController {
   issue: IssueDetails | null;
   comments: IssueComment[];
+  options: IssueOptions | null;
   hasMoreComments: boolean;
   readOnly: boolean;
   canWrite: boolean;
@@ -516,6 +518,8 @@ export interface IssueDetailController {
   refresh(): Promise<void>;
   loadMoreComments(): Promise<void>;
   postComment(body: string): Promise<RpcMutationResult<{ comment: IssueComment }>>;
+  editComment(commentId: string, body: string): Promise<RpcMutationResult<{ comment: IssueComment }>>;
+  deleteComment(commentId: string): Promise<RpcMutationResult<{ deleted: boolean }>>;
   updateIssue(params: Omit<IssuesUpdateParams, "provider" | "id" | "projectId" | "sessionId">): Promise<RpcMutationResult<IssuesGetResult>>;
 }
 
@@ -531,6 +535,7 @@ export function useIssueDetail(
   const [resolvedCanDrive, setResolvedCanDrive] = useState<boolean>(deviceScope === "driver");
   const [issue, setIssue] = useState<IssueDetails | null>(null);
   const [comments, setComments] = useState<IssueComment[]>([]);
+  const [issueOptions, setIssueOptions] = useState<IssueOptions | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMoreComments, setLoadingMoreComments] = useState(false);
@@ -566,14 +571,18 @@ export function useIssueDetail(
     setLoading(true);
     setError(null);
     try {
-      const [detailRes, commentsRes] = await Promise.all([
+      const [detailRes, commentsRes, optionsRes] = await Promise.all([
         api.issuesGet({ provider, id, projectId, sessionId }),
         api.issuesComments({ provider, id, projectId, sessionId }),
+        typeof api.issuesOptions === "function"
+          ? api.issuesOptions({ provider, id, projectId, sessionId }).catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (seq !== seqRef.current) return;
       setIssue(detailRes.issue);
       setComments(commentsRes.comments);
       setNextCursor(commentsRes.nextCursor);
+      setIssueOptions(optionsRes?.options ?? null);
     } catch (cause: unknown) {
       if (seq !== seqRef.current) return;
       setError(cause instanceof Error ? cause.message : "Could not load issue details.");
@@ -633,6 +642,68 @@ export function useIssueDetail(
     [api, id, supported, readOnly, canDrive, provider, projectId, sessionId],
   );
 
+  const editComment = useCallback(
+    async (commentId: string, body: string): Promise<RpcMutationResult<{ comment: IssueComment }>> => {
+      if (!api || !id || !supported) {
+        return { ok: false, message: ISSUES_PIPELINE_UNAVAILABLE_MESSAGE, code: "unavailable" };
+      }
+      if (readOnly) {
+        setError(JIRA_READ_ONLY_MESSAGE);
+        return { ok: false, message: JIRA_READ_ONLY_MESSAGE, code: "unsupported" };
+      }
+      if (!canDrive) {
+        setError(ISSUES_PIPELINE_FORBIDDEN_MESSAGE);
+        return { ok: false, message: ISSUES_PIPELINE_FORBIDDEN_MESSAGE, code: "forbidden" };
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await api.issuesCommentEdit({ provider, id, commentId, body, projectId, sessionId });
+        if (res.ok) setComments((prev) => prev.map((c) => (c.id === res.value.comment.id ? res.value.comment : c)));
+        else setError(res.message);
+        return res;
+      } catch (cause: unknown) {
+        const message = cause instanceof Error ? cause.message : "Could not edit comment.";
+        setError(message);
+        return { ok: false, message };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, id, supported, readOnly, canDrive, provider, projectId, sessionId],
+  );
+
+  const deleteComment = useCallback(
+    async (commentId: string): Promise<RpcMutationResult<{ deleted: boolean }>> => {
+      if (!api || !id || !supported) {
+        return { ok: false, message: ISSUES_PIPELINE_UNAVAILABLE_MESSAGE, code: "unavailable" };
+      }
+      if (readOnly) {
+        setError(JIRA_READ_ONLY_MESSAGE);
+        return { ok: false, message: JIRA_READ_ONLY_MESSAGE, code: "unsupported" };
+      }
+      if (!canDrive) {
+        setError(ISSUES_PIPELINE_FORBIDDEN_MESSAGE);
+        return { ok: false, message: ISSUES_PIPELINE_FORBIDDEN_MESSAGE, code: "forbidden" };
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await api.issuesCommentDelete({ provider, id, commentId, projectId, sessionId });
+        if (res.ok) setComments((prev) => prev.filter((c) => c.id !== commentId));
+        else setError(res.message);
+        return res;
+      } catch (cause: unknown) {
+        const message = cause instanceof Error ? cause.message : "Could not delete comment.";
+        setError(message);
+        return { ok: false, message };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, id, supported, readOnly, canDrive, provider, projectId, sessionId],
+  );
+
   const updateIssue = useCallback(
     async (
       params: Omit<IssuesUpdateParams, "provider" | "id" | "projectId" | "sessionId">,
@@ -669,6 +740,7 @@ export function useIssueDetail(
   return {
     issue,
     comments,
+    options: issueOptions,
     hasMoreComments: nextCursor !== null,
     readOnly,
     canWrite,
@@ -679,6 +751,8 @@ export function useIssueDetail(
     refresh,
     loadMoreComments,
     postComment,
+    editComment,
+    deleteComment,
     updateIssue,
   };
 }

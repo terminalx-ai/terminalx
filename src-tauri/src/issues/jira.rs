@@ -1,35 +1,35 @@
-//! Jira Cloud, read only: a project's issues listed with a JQL search, one
-//! issue read whole, and who the credentials belong to. TerminalX never
-//! writes to Jira.
+//! Jira Cloud integration: projects, JQL search, full issue details,
+//! comments, transitions, creation, editing, and credential management.
 //!
 //! The person connects with their site (`https://<name>.atlassian.net`), the
 //! e-mail of their Atlassian account and an API token, sent as Basic auth.
 //! The three are kept together in the OS keychain beside the Linear key; the
 //! token never leaves this module except in the `Authorization` header.
-//! Settings → Experimental → Jira turns the whole integration on.
 
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::{AssigneeFilter, Issue, IssueAssignee, IssueFilter, IssueLabel, IssueUser};
+use super::{AssigneeFilter, Issue, IssueAssignee, IssueFilter, IssueLabel, IssueTeam, IssueUser};
 
 /// Where the credentials are kept: the Linear key's keychain service.
 pub const SECRET_SERVICE: &str = "com.terminalx.next.integrations";
 pub const SECRET_ACCOUNT: &str = "jira-credentials";
 
-/// What a refused write says, wherever it is refused.
+/// Kept for backwards-compatible error references where a write is refused.
+#[allow(dead_code)]
 pub const READ_ONLY: &str = "Jira issues are read-only in TerminalX.";
-pub const SWITCHED_OFF: &str = "Jira is off. Turn it on in Settings → Experimental → Jira.";
-pub const TURN_ON_FIRST: &str = "Turn on Settings → Experimental → Jira first.";
+pub const SWITCHED_OFF: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Integrations.";
+#[allow(dead_code)]
+pub const TURN_ON_FIRST: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Integrations.";
 pub const NOT_CONNECTED: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Integrations.";
 
-/// The fields a list row needs, and the description on top for one issue.
-const LIST_FIELDS: &str = "summary,status,assignee,labels,priority,updated,resolution";
-const DETAIL_FIELDS: &str = "summary,status,assignee,labels,priority,updated,resolution,description";
+/// The fields a list row needs, and full detail fields for one issue.
+pub(crate) const LIST_FIELDS: &str = "summary,status,assignee,labels,priority,updated,resolution,project";
+pub(crate) const DETAIL_FIELDS: &str = "summary,status,assignee,labels,priority,updated,created,resolution,description,reporter,project,issuetype";
 /// The largest reply read from Jira; anything longer is refused rather than held.
 pub const REPLY_CAP: usize = 4 * 1024 * 1024;
 /// Jira's own default page size.
@@ -189,11 +189,8 @@ pub fn connected_site() -> Option<String> {
     connection().ok().map(|creds| creds.site)
 }
 
-/// The credentials to read with: Jira switched on and connected.
+/// The credentials to talk to Jira with when connected.
 pub fn connection() -> Result<JiraCredentials> {
-    if !crate::store::settings::load().experimental.jira {
-        bail!(SWITCHED_OFF);
-    }
     read_stored_credentials().map_err(|error| anyhow!(unreadable(&error)))?.ok_or_else(|| anyhow!(NOT_CONNECTED))
 }
 
@@ -204,7 +201,6 @@ fn unreadable(error: &anyhow::Error) -> String {
 
 /// Check the credentials against Jira and keep them only when Jira answers.
 pub(crate) fn connect(secrets: &dyn crate::keychain::SecretStore, site: &str, email: &str, token: &str) -> Result<JiraStatus> {
-    switched_on()?;
     let site = normalize_site(site)?;
     let email = email.trim();
     let token = token.trim();
@@ -220,16 +216,8 @@ pub(crate) fn connect(secrets: &dyn crate::keychain::SecretStore, site: &str, em
     Ok(JiraStatus { connected: true, site: Some(creds.site), email: Some(creds.email), viewer: Some(viewer.display_name), last_error: None })
 }
 
-fn switched_on() -> Result<()> {
-    if !crate::store::settings::load().experimental.jira {
-        bail!(TURN_ON_FIRST);
-    }
-    Ok(())
-}
-
-/// Settings' view of the connection, while the switch is on; Jira is not asked otherwise.
+/// Settings' view of the connection.
 pub(crate) fn status() -> Result<JiraStatus> {
-    switched_on()?;
     Ok(status_of(read_stored_credentials()))
 }
 
@@ -253,10 +241,11 @@ pub(crate) fn status_from(creds: Option<JiraCredentials>) -> JiraStatus {
 
 // ------------------------------------------------------------------ requests
 
-const ISSUE_PATH: &str = "/rest/api/3/issue/";
+pub(crate) const ISSUE_PATH: &str = "/rest/api/3/issue/";
 const BULKFETCH_PATH: &str = "/rest/api/3/issue/bulkfetch";
 const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 const MYSELF_PATH: &str = "/rest/api/3/myself";
+const PROJECT_SEARCH_PATH: &str = "/rest/api/3/project/search";
 
 /// The base requests go to: the site, or a test's local server.
 fn api_base(site: &str) -> String {
@@ -311,13 +300,20 @@ fn request_agent() -> &'static ureq::Agent {
     jira_agent()
 }
 
-/// A reply's body as JSON, read up to [`REPLY_CAP`].
+/// A reply's body as JSON, read up to [`REPLY_CAP`]. Returns `Value::Null` for
+/// empty / `204 No Content` responses (which Jira returns on PUT/DELETE/transitions).
 fn read_json(reply: ureq::Response) -> Result<Value> {
     use std::io::Read as _;
+    if reply.status() == 204 {
+        return Ok(Value::Null);
+    }
     let mut body = Vec::new();
     reply.into_reader().take(REPLY_CAP as u64 + 1).read_to_end(&mut body).context("Could not read Jira's reply")?;
     if body.len() > REPLY_CAP {
         bail!("Jira's reply was too large to read.");
+    }
+    if body.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(Value::Null);
     }
     serde_json::from_slice(&body).context("Jira's reply was not JSON")
 }
@@ -332,7 +328,7 @@ fn handle_jira_response(result: std::result::Result<ureq::Response, ureq::Error>
         Ok(reply) if !(200..300).contains(&reply.status()) => bail!("Jira answered {}.", reply.status()),
         Ok(reply) => read_json(reply),
         Err(ureq::Error::Status(401, _)) => bail!("Jira did not accept the e-mail and API token. Check them in Settings → Integrations."),
-        Err(ureq::Error::Status(403, _)) => bail!("Your Jira account can't see that."),
+        Err(ureq::Error::Status(403, _)) => bail!("Your Jira account doesn't have permission for that."),
         Err(ureq::Error::Status(404, _)) => bail!("Jira couldn't find that, or your account can't see it."),
         Err(ureq::Error::Status(429, reply)) => {
             if let Some(secs) = reply.header("Retry-After").and_then(|v| v.trim().parse::<u64>().ok()) {
@@ -341,18 +337,30 @@ fn handle_jira_response(result: std::result::Result<ureq::Response, ureq::Error>
             bail!("Jira is limiting requests right now (429). Wait a minute, then try again.");
         }
         Err(ureq::Error::Status(code, reply)) => {
-            // Jira's own words for a refused query, such as a project that does not exist.
-            let said = read_json(reply).ok().and_then(|body| body["errorMessages"].as_array().map(|all| all.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")));
-            match said.filter(|said| !said.trim().is_empty()) {
-                Some(said) => bail!("Jira answered {code}: {}", said.chars().take(200).collect::<String>()),
-                None => bail!("Jira answered {code}."),
+            // Jira's own words for a refused query or field error.
+            let body = read_json(reply).ok();
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(msgs) = body.as_ref().and_then(|b| b["errorMessages"].as_array()) {
+                parts.extend(msgs.iter().filter_map(Value::as_str).map(String::from));
             }
+            if let Some(errs) = body.as_ref().and_then(|b| b["errors"].as_object()) {
+                for (field, msg) in errs {
+                    if let Some(text) = msg.as_str() {
+                        parts.push(format!("{field}: {text}"));
+                    }
+                }
+            }
+            let said = parts.join(" ");
+            if !said.trim().is_empty() {
+                bail!("Jira answered {code}: {}", said.chars().take(240).collect::<String>());
+            }
+            bail!("Jira answered {code}.");
         }
         Err(error) => bail!("Could not reach Jira: {}", error.kind()),
     }
 }
 
-fn get(creds: &JiraCredentials, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+pub(crate) fn get(creds: &JiraCredentials, path: &str, query: &[(&str, &str)]) -> Result<Value> {
     let mut request = request_agent().get(&format!("{}{path}", api_base(&creds.site))).set("Authorization", &authorization(creds)).set("Accept", "application/json");
     for (name, value) in query {
         request = request.query(name, value);
@@ -360,13 +368,30 @@ fn get(creds: &JiraCredentials, path: &str, query: &[(&str, &str)]) -> Result<Va
     handle_jira_response(request.call())
 }
 
-fn post(creds: &JiraCredentials, path: &str, body: Value) -> Result<Value> {
+pub(crate) fn post(creds: &JiraCredentials, path: &str, body: Value) -> Result<Value> {
     let request = request_agent()
         .post(&format!("{}{path}", api_base(&creds.site)))
         .set("Authorization", &authorization(creds))
         .set("Accept", "application/json")
         .set("Content-Type", "application/json");
     handle_jira_response(request.send_json(body))
+}
+
+pub(crate) fn put(creds: &JiraCredentials, path: &str, body: Value) -> Result<Value> {
+    let request = request_agent()
+        .put(&format!("{}{path}", api_base(&creds.site)))
+        .set("Authorization", &authorization(creds))
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json");
+    handle_jira_response(request.send_json(body))
+}
+
+pub(crate) fn delete(creds: &JiraCredentials, path: &str) -> Result<Value> {
+    let request = request_agent()
+        .delete(&format!("{}{path}", api_base(&creds.site)))
+        .set("Authorization", &authorization(creds))
+        .set("Accept", "application/json");
+    handle_jira_response(request.call())
 }
 
 // ------------------------------------------------------------------ reads
@@ -377,36 +402,71 @@ pub fn jira_viewer(creds: &JiraCredentials) -> Result<JiraViewer> {
     Ok(JiraViewer { account_id: account_id.into(), display_name: me["displayName"].as_str().unwrap_or(account_id).into() })
 }
 
-/// The JQL a list asks for, bounded by the project:
-/// `project = KEY AND resolution is empty [AND assignee = currentUser()]
-/// [AND summary ~ "text"] ORDER BY updated DESC`.
+/// Projects accessible to the connected Jira account, formatted as `IssueTeam`
+/// (with `id = key = project.key`) so Issues list and Create dialogs share one selector.
+pub fn jira_projects() -> Result<Vec<IssueTeam>> {
+    jira_projects_with(&connection()?)
+}
+
+pub fn jira_projects_with(creds: &JiraCredentials) -> Result<Vec<IssueTeam>> {
+    let reply = get(creds, PROJECT_SEARCH_PATH, &[("maxResults", "50"), ("orderBy", "name")])?;
+    let values = reply["values"].as_array().or_else(|| reply.as_array()).map(Vec::as_slice).unwrap_or_default();
+    let mut projects: Vec<IssueTeam> = values
+        .iter()
+        .filter_map(|p| {
+            let key = p["key"].as_str().filter(|k| !k.is_empty())?;
+            let name = p["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(key);
+            Some(IssueTeam { id: key.into(), key: key.into(), name: name.into() })
+        })
+        .collect();
+    projects.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    Ok(projects)
+}
+
+/// The JQL a list asks for, bounded by the project, supporting state, assignee,
+/// labels, summary search, and sort order (parity with GitHub and Linear).
 pub fn jira_jql(project_key: &str, filter: &IssueFilter) -> Result<String> {
     let key = project_key.trim();
     if !is_project_key(key) {
         bail!("{key:?} is not a Jira project key. A key is capital letters, digits and underscores, starting with a letter, such as ENG.");
     }
-    // Quoted, though a key is only capitals, digits and underscores.
     let mut clauses = vec![format!("project = \"{key}\"")];
     match filter.state() {
         "open" => clauses.push("resolution is empty".into()),
+        "closed" | "completed" => clauses.push("resolution is not empty".into()),
+        "unstarted" | "backlog" | "triage" => clauses.push("statusCategory = \"To Do\"".into()),
+        "started" => clauses.push("statusCategory = \"In Progress\"".into()),
+        "canceled" => clauses.push("statusCategory = \"Done\"".into()),
         "all" => {}
-        other => bail!("Jira lists show open issues or all of them, not {other}."),
+        other => clauses.push(format!("status = \"{}\"", escape_jql(other))),
     }
     match filter.assignee() {
         Some(AssigneeFilter::Me) => clauses.push("assignee = currentUser()".into()),
+        Some(AssigneeFilter::Unassigned) => clauses.push("assignee is EMPTY".into()),
+        Some(AssigneeFilter::Person { id }) => clauses.push(format!("assignee = \"{}\"", escape_jql(&id))),
         None => {}
-        Some(_) => bail!("A Jira list can be narrowed to your own issues only."),
     }
-    if filter.labels.iter().any(|label| !label.trim().is_empty()) {
-        bail!("Jira lists are not narrowed by label in TerminalX.");
-    }
-    if filter.sort() != "updated" {
-        bail!("Jira lists are sorted by recently updated only.");
+    let labels: Vec<String> = filter
+        .labels
+        .iter()
+        .map(|label| label.trim())
+        .filter(|label| !label.is_empty())
+        .map(|label| format!("\"{}\"", escape_jql(label)))
+        .collect();
+    if !labels.is_empty() {
+        clauses.push(format!("labels in ({})", labels.join(", ")));
     }
     if let Some(text) = filter.search() {
         clauses.push(format!("summary ~ \"{}\"", escape_jql(text)));
     }
-    Ok(format!("{} ORDER BY updated DESC", clauses.join(" AND ")))
+    let order_by = match filter.sort() {
+        "updated" => "updated DESC",
+        "created" => "created DESC",
+        "created_asc" => "created ASC",
+        "priority" => "priority DESC, updated DESC",
+        other => bail!("Unknown sort {other}."),
+    };
+    Ok(format!("{} ORDER BY {order_by}", clauses.join(" AND ")))
 }
 
 /// Query options for Jira automation polling.
@@ -586,21 +646,50 @@ pub fn jira_details_with(creds: &JiraCredentials, key: &str) -> Result<Issue> {
     Ok(issue)
 }
 
-/// An `IssueBean` as a row. Jira's status is shown by its name; the issue
-/// counts as open, since a status category's values are not read here.
+pub(crate) fn status_category_to_workflow_type(category: &str) -> &'static str {
+    match category {
+        "done" => "completed",
+        "indeterminate" => "started",
+        "new" => "unstarted",
+        _ => "unstarted",
+    }
+}
+
+pub(crate) fn parse_jira_user(person: &Value) -> Option<IssueUser> {
+    let obj = person.as_object()?;
+    let id = obj.get("accountId")?.as_str().filter(|s| !s.is_empty())?;
+    let name = obj.get("displayName").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(id);
+    let avatar_url = obj
+        .get("avatarUrls")
+        .and_then(|urls| urls.get("48x48").or_else(|| urls.get("32x32")).or_else(|| urls.get("24x24")))
+        .and_then(Value::as_str)
+        .map(String::from);
+    Some(IssueUser { id: id.into(), name: name.into(), login: None, avatar_url })
+}
+
+/// An `IssueBean` as a row. Maps Jira's status category, labels, project, and assignee.
 pub fn parse_jira_issue(bean: &Value, site: &str) -> Option<Issue> {
     let key = bean["key"].as_str().filter(|key| !key.is_empty())?;
     let fields = &bean["fields"];
-    let labels = fields["labels"].as_array().map(|all| all.iter().filter_map(Value::as_str).map(|name| IssueLabel { id: None, name: name.into(), color: String::new() }).collect()).unwrap_or_default();
-    let assignees: Vec<IssueUser> = fields["assignee"]
-        .as_object()
-        .and_then(|person| {
-            let id = person.get("accountId")?.as_str()?;
-            let name = person.get("displayName").and_then(Value::as_str).unwrap_or(id);
-            Some(IssueUser { id: id.into(), name: name.into(), login: None, avatar_url: None })
-        })
-        .into_iter()
-        .collect();
+    let labels = fields["labels"]
+        .as_array()
+        .map(|all| all.iter().filter_map(Value::as_str).map(|name| IssueLabel { id: Some(name.into()), name: name.into(), color: String::new() }).collect())
+        .unwrap_or_default();
+    let assignees: Vec<IssueUser> = parse_jira_user(&fields["assignee"]).into_iter().collect();
+    let category_key = fields["status"]["statusCategory"]["key"].as_str().unwrap_or("");
+    let workflow_state_type = (!category_key.is_empty()).then(|| status_category_to_workflow_type(category_key).to_string());
+    let state_type = if !fields["resolution"].is_null() || category_key == "done" {
+        "completed"
+    } else if category_key == "indeterminate" {
+        "started"
+    } else {
+        "open"
+    };
+    let team = fields["project"].as_object().and_then(|p| {
+        let pkey = p.get("key").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+        let pname = p.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(pkey);
+        Some(IssueTeam { id: pkey.into(), key: pkey.into(), name: pname.into() })
+    });
     Some(Issue {
         provider: "jira".into(),
         id: key.into(),
@@ -610,15 +699,14 @@ pub fn parse_jira_issue(bean: &Value, site: &str) -> Option<Issue> {
         title: fields["summary"].as_str().unwrap_or("").into(),
         url: browse_url(site, key),
         state: fields["status"]["name"].as_str().unwrap_or("").into(),
-        // `resolution is empty` is what open means to Jira: a resolved issue is done.
-        state_type: if fields["resolution"].is_null() { "open" } else { "completed" }.into(),
-        workflow_state_type: None,
+        state_type: state_type.into(),
+        workflow_state_type,
         labels,
-        assignee: assignees.first().map(|first| IssueAssignee { name: first.name.clone(), avatar_url: None }),
+        assignee: assignees.first().map(|first| IssueAssignee { name: first.name.clone(), avatar_url: first.avatar_url.clone() }),
         assignees,
         updated_at: fields["updated"].as_str().unwrap_or("").into(),
         body: None,
-        team: None,
+        team,
         priority_name: fields["priority"]["name"].as_str().filter(|name| !name.is_empty()).map(String::from),
     })
 }
@@ -742,6 +830,231 @@ fn inline(nodes: &[Value]) -> String {
         }
     }
     out
+}
+
+/// Convert Markdown into a valid Jira Cloud Atlassian Document Format (ADF v1)
+/// document for issue descriptions and comments.
+pub fn markdown_to_adf(markdown: &str) -> Value {
+    let normalized = markdown.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
+    let mut content: Vec<Value> = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        // Fenced code block
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            let lang = rest.trim();
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            let code_text = code_lines.join("\n");
+            let mut node = json!({
+                "type": "codeBlock",
+                "content": if code_text.is_empty() { json!([]) } else { json!([{ "type": "text", "text": code_text }]) },
+            });
+            if !lang.is_empty() {
+                node["attrs"] = json!({ "language": lang });
+            }
+            content.push(node);
+            continue;
+        }
+        // Horizontal rule
+        if trimmed.len() >= 3 && (trimmed.chars().all(|c| c == '-') || trimmed.chars().all(|c| c == '*')) {
+            content.push(json!({ "type": "rule" }));
+            i += 1;
+            continue;
+        }
+        // Heading (# .. ######)
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+            let text = trimmed[hashes + 1..].trim();
+            content.push(json!({
+                "type": "heading",
+                "attrs": { "level": hashes },
+                "content": parse_adf_inline(text),
+            }));
+            i += 1;
+            continue;
+        }
+        // Blockquote
+        if trimmed.starts_with("> ") || trimmed == ">" {
+            let mut quote_lines = Vec::new();
+            while i < lines.len() {
+                let qt = lines[i].trim();
+                if let Some(after) = qt.strip_prefix("> ") {
+                    quote_lines.push(after);
+                    i += 1;
+                } else if qt == ">" {
+                    quote_lines.push("");
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let inner = markdown_to_adf(&quote_lines.join("\n"));
+            content.push(json!({
+                "type": "blockquote",
+                "content": inner["content"].clone(),
+            }));
+            continue;
+        }
+        // Bullet list
+        if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                let lt = lines[i].trim();
+                if let Some(text) = lt.strip_prefix("- ").or_else(|| lt.strip_prefix("* ")) {
+                    items.push(json!({
+                        "type": "listItem",
+                        "content": [{ "type": "paragraph", "content": parse_adf_inline(text) }],
+                    }));
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            content.push(json!({ "type": "bulletList", "content": items }));
+            continue;
+        }
+        // Ordered list
+        if strip_ordered_marker(trimmed).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                if let Some(text) = strip_ordered_marker(lines[i].trim()) {
+                    items.push(json!({
+                        "type": "listItem",
+                        "content": [{ "type": "paragraph", "content": parse_adf_inline(text) }],
+                    }));
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            content.push(json!({ "type": "orderedList", "content": items }));
+            continue;
+        }
+        // Paragraph (collect consecutive plain lines)
+        let mut para_lines = Vec::new();
+        while i < lines.len() {
+            let cur = lines[i].trim();
+            if cur.is_empty()
+                || cur.starts_with("```")
+                || cur.starts_with("> ")
+                || cur == ">"
+                || cur.starts_with("- ")
+                || cur.starts_with("* ")
+                || strip_ordered_marker(cur).is_some()
+                || ((1..=6).contains(&cur.bytes().take_while(|&b| b == b'#').count())
+                    && cur.as_bytes().get(cur.bytes().take_while(|&b| b == b'#').count()) == Some(&b' '))
+            {
+                break;
+            }
+            para_lines.push(lines[i]);
+            i += 1;
+        }
+        let mut nodes = Vec::new();
+        for (idx, pline) in para_lines.iter().enumerate() {
+            if idx > 0 {
+                nodes.push(json!({ "type": "hardBreak" }));
+            }
+            nodes.extend(parse_adf_inline(pline));
+        }
+        if !nodes.is_empty() {
+            content.push(json!({ "type": "paragraph", "content": nodes }));
+        }
+    }
+
+    json!({
+        "version": 1,
+        "type": "doc",
+        "content": content,
+    })
+}
+
+fn strip_ordered_marker(line: &str) -> Option<&str> {
+    let digits = line.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let rest = &line[digits..];
+    rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))
+}
+
+fn parse_adf_inline(text: &str) -> Vec<Value> {
+    let mut nodes: Vec<Value> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut buf = String::new();
+
+    let flush = |buf: &mut String, nodes: &mut Vec<Value>| {
+        if !buf.is_empty() {
+            nodes.push(json!({ "type": "text", "text": std::mem::take(buf) }));
+        }
+    };
+
+    while i < bytes.len() {
+        // Inline code `...`
+        if bytes[i] == b'`' {
+            if let Some(end) = text[i + 1..].find('`') {
+                let inner = &text[i + 1..i + 1 + end];
+                if !inner.is_empty() {
+                    flush(&mut buf, &mut nodes);
+                    nodes.push(json!({ "type": "text", "text": inner, "marks": [{ "type": "code" }] }));
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
+        // Bold **...**
+        if text[i..].starts_with("**") {
+            if let Some(end) = text[i + 2..].find("**") {
+                let inner = &text[i + 2..i + 2 + end];
+                if !inner.is_empty() {
+                    flush(&mut buf, &mut nodes);
+                    nodes.push(json!({ "type": "text", "text": inner, "marks": [{ "type": "strong" }] }));
+                    i += end + 4;
+                    continue;
+                }
+            }
+        }
+        // Markdown link [label](https://...)
+        if bytes[i] == b'[' {
+            if let Some(close_bracket) = text[i + 1..].find("](") {
+                let label = &text[i + 1..i + 1 + close_bracket];
+                let after = &text[i + 1 + close_bracket + 2..];
+                if let Some(close_paren) = after.find(')') {
+                    let href = &after[..close_paren];
+                    if !label.is_empty() && (href.starts_with("https://") || href.starts_with("http://")) {
+                        flush(&mut buf, &mut nodes);
+                        nodes.push(json!({
+                            "type": "text",
+                            "text": label,
+                            "marks": [{ "type": "link", "attrs": { "href": href } }],
+                        }));
+                        i += 1 + close_bracket + 2 + close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        buf.push(ch);
+        i += ch.len_utf8();
+    }
+    flush(&mut buf, &mut nodes);
+    nodes
 }
 
 #[cfg(test)]

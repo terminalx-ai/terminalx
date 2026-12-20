@@ -21,7 +21,6 @@ describe("Settings → Integrations → Jira", () => {
     render(<JiraAccountRow />);
     const row = await screen.findByTestId("jira-row");
     await waitFor(() => expect(row.textContent).toContain("Connected to https://acme.atlassian.net as Kim Lee."));
-    expect(row.textContent).toContain("TerminalX reads issues only.");
     expect(screen.queryByLabelText("Jira API token")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "jira_clear")).toBe(true));

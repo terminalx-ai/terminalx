@@ -35,6 +35,9 @@ import type {
   GitRenameBranchResult,
   IssuesClaimsParams,
   IssuesClaimsResult,
+  IssuesCommentDeleteParams,
+  IssuesCommentDeleteResult,
+  IssuesCommentEditParams,
   IssuesCommentParams,
   IssuesCommentResult,
   IssuesCommentsParams,
@@ -44,6 +47,10 @@ import type {
   IssuesGetResult,
   IssuesListParams,
   IssuesListResult,
+  IssuesOptionsParams,
+  IssuesOptionsResult,
+  IssuesProjectsParams,
+  IssuesProjectsResult,
   IssuesUpdateParams,
   NewSessionIssueRef,
   PipelineCancelResult,
@@ -2423,6 +2430,44 @@ export class HostApi {
       body: params.body,
       projectId: params.projectId,
       sessionId: params.sessionId,
+    });
+  }
+
+  issuesCommentEdit(params: IssuesCommentEditParams): Promise<RpcMutationResult<IssuesCommentResult>> {
+    return this.phase2Mutate<IssuesCommentResult>("issues.commentEdit", {
+      provider: params.provider,
+      id: params.id,
+      commentId: params.commentId,
+      body: params.body,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  issuesCommentDelete(params: IssuesCommentDeleteParams): Promise<RpcMutationResult<IssuesCommentDeleteResult>> {
+    return this.phase2Mutate<IssuesCommentDeleteResult>("issues.commentDelete", {
+      provider: params.provider,
+      id: params.id,
+      commentId: params.commentId,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  issuesOptions(params: IssuesOptionsParams): Promise<IssuesOptionsResult> {
+    return this.phase2Read<IssuesOptionsResult>("issues.options", {
+      provider: params.provider,
+      id: params.id,
+      teamId: params.teamId,
+      refresh: params.refresh,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  issuesProjects(params: IssuesProjectsParams): Promise<IssuesProjectsResult> {
+    return this.phase2Read<IssuesProjectsResult>("issues.projects", {
+      provider: params.provider,
     });
   }
 

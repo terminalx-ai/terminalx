@@ -379,8 +379,9 @@ impl Backend for Live {
     }
     fn teams(&self) -> OpResult<Vec<IssueTeam>> {
         match &self.0 {
-            crate::issue_ops::Target::Github { .. } | crate::issue_ops::Target::Jira { .. } => Ok(Vec::new()),
+            crate::issue_ops::Target::Github { .. } => Ok(Vec::new()),
             crate::issue_ops::Target::Linear { key } => crate::issues::linear_teams(key).map_err(|_| crate::issue_ops::IssueOpError::new(crate::issue_ops::IssueOpErrorKind::Network, Provider::Linear)),
+            crate::issue_ops::Target::Jira { creds } => crate::issues::jira::jira_projects_with(creds).map_err(|e| crate::issue_ops::jira_error(&e)),
         }
     }
     fn place(&self) -> String {
@@ -415,10 +416,6 @@ pub type Gate<'a> = dyn Fn(&Write, &str, Option<&str>) -> Result<(), ControlErro
 /// `parse_issue_reference` read from the command line; `create` has none.
 pub fn run(command: &str, params: &Value, id: Option<&str>, backend: &dyn Backend, gate: &Gate) -> Result<Value, ControlError> {
     let provider = backend.provider();
-    // Jira is read only: nothing but `view` reaches it.
-    if provider == Provider::Jira && command != "view" {
-        return Err(op_error(IssueOpError::jira_read_only()));
-    }
     if command == "create" {
         return create(params, backend, gate);
     }
@@ -467,14 +464,13 @@ pub fn run(command: &str, params: &Value, id: Option<&str>, backend: &dyn Backen
                         (StateChange::Close { reason }, why.to_string())
                     }
                 }
-                Provider::Linear => {
+                Provider::Linear | Provider::Jira => {
                     let options = backend.options(Some(id), None).map_err(op_error)?;
                     let mut states = options.states;
                     states.sort_by(|a, b| a.position.total_cmp(&b.position));
                     let state = pick_state(&states, |state| &state.name, &to)?;
                     (StateChange::WorkflowState { state_id: state.id.clone() }, state.name.clone())
                 }
-                Provider::Jira => return Err(op_error(IssueOpError::jira_read_only())),
             };
             gate(&Write::Status { to: named }, &subject, repo)?;
             reread(backend.set_state(id, &change).map_err(op_error)?)
@@ -524,10 +520,16 @@ pub fn run(command: &str, params: &Value, id: Option<&str>, backend: &dyn Backen
             }).collect();
             let (mut added, mut removed) = (Vec::new(), Vec::new());
             for name in &add {
-                let label = pick("label", "labels", &labels, |label| vec![label.name.as_str()], name)?;
-                if !kept.iter().any(|(id, _)| *id == label.id) {
-                    kept.push((label.id.clone(), label.name.clone()));
-                    added.push(label.name.clone());
+                let (lid, lname) = if provider == Provider::Jira && labels.iter().all(|l| !same_name(&l.name, name)) {
+                    let clean = name.trim().replace(' ', "-");
+                    (clean.clone(), clean)
+                } else {
+                    let label = pick("label", "labels", &labels, |label| vec![label.name.as_str()], name)?;
+                    (label.id.clone(), label.name.clone())
+                };
+                if !kept.iter().any(|(id, _)| *id == lid) {
+                    kept.push((lid, lname.clone()));
+                    added.push(lname);
                 }
             }
             for name in &remove {
@@ -570,7 +572,23 @@ fn create(params: &Value, backend: &dyn Backend, gate: &Gate) -> Result<Value, C
             let place = format!("the Linear team {}", team.key);
             (Some(team), place)
         }
-        Provider::Jira => return Err(op_error(IssueOpError::jira_read_only())),
+        Provider::Jira => {
+            let projects = backend.teams().map_err(op_error)?;
+            let project = match text("team") {
+                Some(named) => {
+                    if let Ok(found) = pick("project", "projects", &projects, |p| vec![p.key.as_str(), p.name.as_str(), p.id.as_str()], &named) {
+                        found.clone()
+                    } else {
+                        let key = named.to_ascii_uppercase();
+                        IssueTeam { id: key.clone(), key: key.clone(), name: key }
+                    }
+                }
+                None if projects.len() == 1 => projects[0].clone(),
+                None => return Err(ControlError::invalid(format!("A Jira issue is created in a project: pass --team with a project key (e.g. {}).", projects.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(", ")))),
+            };
+            let place = format!("the Jira project {}", project.key);
+            (Some(project), place)
+        }
     };
     let (assignees, labels) = (list("assignees"), list("labels"));
     let needs_options = !assignees.is_empty() || !labels.is_empty() || text("state").is_some();

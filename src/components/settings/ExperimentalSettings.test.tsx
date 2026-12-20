@@ -391,7 +391,7 @@ describe("Settings → Experimental: Jira", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(jira().hasAttribute("disabled")).toBe(false));
     expect(jira().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("TerminalX reads issues only and never changes them.");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain("Manage Jira Cloud issues on the Issues page");
     fireEvent.click(jira());
     await waitFor(() => expect(mocks.setJira).toHaveBeenCalledWith(true));
     await waitFor(() => expect(jira().getAttribute("aria-checked")).toBe("true"));

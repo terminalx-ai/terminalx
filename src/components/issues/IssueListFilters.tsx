@@ -80,6 +80,7 @@ export function IssueListFilters({
           </DropdownMenuContent>
         </DropdownMenu>
       )}
+      {provider === "jira" && <JiraProjectFilter filter={filter} teams={teams} onChange={(teamId) => set({ teamId })} />}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" aria-label={`Sort: ${sort.label}`} className="gap-1 text-xs">
@@ -113,8 +114,11 @@ interface FilterChoices {
 
 /** The people and labels the filter menus offer, read on first use. */
 function useFilterChoices(projectPath: string | null, provider: IssueListProvider, teamId: string | null, teams: IssueTeam[]): FilterChoices {
-  // Every team's, when none is chosen: Linear's options are per team.
-  const scopes = useMemo(() => (provider === "github" ? [null] : teamId ? [teamId] : teams.slice(0, 10).map((team) => team.id)), [provider, teamId, teams]);
+  // Every team's, when none is chosen: Linear's options are per team; Jira's are per project key.
+  const scopes = useMemo(
+    () => (provider === "github" ? [null] : teamId ? [teamId] : provider === "jira" ? [] : teams.slice(0, 10).map((team) => team.id)),
+    [provider, teamId, teams],
+  );
   const key = projectPath ? `${projectPath}\n${provider}\n${scopes.join(",")}` : null;
   const [state, setState] = useState<{ key: string | null; people: IssueUser[]; labels: FilterChoices["labels"]; loading: boolean; error: string | null }>({ key: null, people: [], labels: [], loading: false, error: null });
   const asked = useRef<string | null>(null);
@@ -122,7 +126,7 @@ function useFilterChoices(projectPath: string | null, provider: IssueListProvide
   current.current = key;
 
   const load = () => {
-    if (!key || !projectPath || asked.current === key || (provider === "linear" && scopes.length === 0)) return;
+    if (!key || !projectPath || asked.current === key || ((provider === "linear" || provider === "jira") && scopes.length === 0)) return;
     asked.current = key;
     setState({ key, people: [], labels: [], loading: true, error: null });
     Promise.all(scopes.map((teamId) => issueOps.options(projectPath, provider, { teamId })))
@@ -151,6 +155,64 @@ function ChoicesStatus({ choices, what }: { choices: FilterChoices; what: string
   if (choices.error) return <div role="alert" className="px-3 py-2 text-xs text-destructive">{choices.error}</div>;
   if (choices.loading) return <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading {what}…</div>;
   return null;
+}
+
+const isJiraProjectKey = (key: string) => /^[A-Z][A-Z0-9_]+$/.test(key);
+
+function JiraProjectFilter({ filter, teams, onChange }: { filter: IssueListFilter; teams: IssueTeam[]; onChange: (teamId: string) => void }) {
+  const [key, setKey] = useState(filter.teamId ?? "");
+  useEffect(() => setKey(filter.teamId ?? ""), [filter.teamId]);
+  const typed = key.trim().toUpperCase();
+  const valid = isJiraProjectKey(typed);
+  const commit = () => {
+    if (valid && typed !== filter.teamId) onChange(typed);
+  };
+  if (teams.length > 0) {
+    const active = teams.find((t) => t.id === filter.teamId || t.key === filter.teamId);
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="sm" aria-label={active ? `Project: ${active.name}` : "Choose Jira project"} className="gap-1 text-xs">
+            {active ? (
+              <>
+                <span className="font-mono text-2xs text-faint">{active.key}</span>
+                <span>{active.name}</span>
+              </>
+            ) : (
+              filter.teamId || "Choose project"
+            )}
+            <ChevronDown className="text-faint" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          {teams.map((t) => (
+            <DropdownMenuItem key={t.id} onSelect={() => onChange(t.key || t.id)}>
+              <span className="font-mono text-2xs text-faint">{t.key}</span>
+              <span>{t.name}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+  return (
+    <label className="flex h-7 items-center gap-1.5 rounded-md bg-well px-2 text-xs text-faint">
+      Project
+      <input
+        aria-label="Jira project key"
+        aria-invalid={!!typed && !valid}
+        value={key}
+        onChange={(e) => setKey(e.target.value.toUpperCase())}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+        }}
+        placeholder="ENG"
+        spellCheck={false}
+        className={cn("w-20 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-faint", !!typed && !valid && "text-destructive")}
+      />
+    </label>
+  );
 }
 
 const popoverClass = "z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in";

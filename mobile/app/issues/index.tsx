@@ -30,7 +30,7 @@ import {
   Users,
   X,
 } from "lucide-react-native";
-import type { DeviceScope, Issue, IssueProvider, NewSessionProject } from "@mobile/data/host-api";
+import type { DeviceScope, Issue, IssueProject, IssueProvider, NewSessionProject } from "@mobile/data/host-api";
 import {
   ISSUES_PIPELINE_UNAVAILABLE_MESSAGE,
   JIRA_READ_ONLY_MESSAGE,
@@ -162,6 +162,9 @@ export default function IssuesBrowserScreen() {
   const [projects, setProjects] = useState<NewSessionProject[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(params.projectId);
   const [projectsLoaded, setProjectsLoaded] = useState<boolean>(Boolean(params.projectId || params.sessionId));
+  const [jiraProjects, setJiraProjects] = useState<IssueProject[]>([]);
+  const [jiraProjectKey, setJiraProjectKey] = useState<string>("");
+  const [jiraProjectsLoaded, setJiraProjectsLoaded] = useState<boolean>(false);
 
   const linked = app.connectionStage === "connected" && Boolean(app.activeHost);
 
@@ -205,6 +208,33 @@ export default function IssuesBrowserScreen() {
     };
   }, [app.api, linked, app.activeHost?.id]);
 
+  useEffect(() => {
+    if (!linked || provider !== "jira") return;
+    let active = true;
+    if (typeof app.api?.issuesProjects === "function") {
+      void app.api
+        .issuesProjects({ provider: "jira" })
+        .then((res) => {
+          if (!active) return;
+          const list = res?.projects ?? [];
+          setJiraProjects(list);
+          setJiraProjectKey((prev) => {
+            if (prev.trim()) return prev;
+            return list[0]?.key || list[0]?.id || "";
+          });
+          setJiraProjectsLoaded(true);
+        })
+        .catch(() => {
+          if (active) setJiraProjectsLoaded(true);
+        });
+    } else {
+      setJiraProjectsLoaded(true);
+    }
+    return () => {
+      active = false;
+    };
+  }, [app.api, linked, provider, app.activeHost?.id]);
+
   // Clear label filter when switching tracker providers.
   const handleSelectProvider = (next: IssueProvider) => {
     setProvider(next);
@@ -224,18 +254,21 @@ export default function IssuesBrowserScreen() {
   );
   const effectiveProjectName = selectedProject?.name ?? params.projectName;
   const githubReady = provider !== "github" || Boolean(effectiveProjectId || effectiveSessionId) || projectsLoaded;
+  const effectiveJiraKey = jiraProjectKey.trim().toUpperCase() || undefined;
+  const jiraReady = provider !== "jira" || Boolean(effectiveJiraKey) || jiraProjectsLoaded;
 
   const browser = useIssuesBrowser(linked ? app.api : null, {
     provider,
     projectId: effectiveProjectId,
     sessionId: effectiveSessionId,
+    jiraProjectKey: provider === "jira" ? effectiveJiraKey : undefined,
     state: stateFilter === "all" ? undefined : stateFilter,
     search: searchInput.trim() || undefined,
     assignedToMe: assignedToMe || undefined,
     labels: activeLabels,
     claimFilter,
     deviceScope,
-    enabled: linked && githubReady,
+    enabled: linked && githubReady && jiraReady && (provider !== "jira" || Boolean(effectiveJiraKey)),
   });
 
   // Auto-refresh issues if the phone just returned online.
@@ -311,7 +344,8 @@ export default function IssuesBrowserScreen() {
     router.push({
       pathname: "/issues/new",
       params: {
-        provider: provider === "jira" ? "linear" : provider,
+        provider,
+        ...(provider === "jira" && effectiveJiraKey ? { jiraProjectKey: effectiveJiraKey } : {}),
         ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
         ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
         ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
@@ -376,7 +410,7 @@ export default function IssuesBrowserScreen() {
           ) : null}
         </View>
 
-        {/* Provider Switcher: GitHub / Linear / Jira (Read-Only) */}
+        {/* Provider Switcher: GitHub / Linear / Jira */}
         <View
           accessibilityRole="tablist"
           testID="provider-switcher"
@@ -384,12 +418,11 @@ export default function IssuesBrowserScreen() {
         >
           {PROVIDERS.map((entry) => {
             const active = provider === entry;
-            const isJira = entry === "jira";
             return (
               <Pressable
                 key={entry}
                 accessibilityRole="tab"
-                accessibilityLabel={isJira ? "Jira, read-only" : providerLabel(entry)}
+                accessibilityLabel={providerLabel(entry)}
                 accessibilityState={{ selected: active }}
                 testID={`provider-tab-${entry}`}
                 onPress={() => handleSelectProvider(entry)}
@@ -426,25 +459,76 @@ export default function IssuesBrowserScreen() {
                 >
                   {providerLabel(entry)}
                 </Text>
-                {isJira ? (
-                  <View
-                    testID="jira-readonly-badge"
-                    style={[
-                      styles.roBadge,
-                      {
-                        backgroundColor: active ? palette.raised : palette.card,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                  >
-                    <Lock size={9} color={palette.muted} strokeWidth={2.2} />
-                    <Text style={[styles.roBadgeText, { color: palette.muted }]}>RO</Text>
-                  </View>
-                ) : null}
               </Pressable>
             );
           })}
         </View>
+
+        {/* Jira Project Selector */}
+        {linked && provider === "jira" ? (
+          jiraProjects.length > 0 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterChips}
+              testID="jira-project-switcher"
+            >
+              {jiraProjects.map((proj) => {
+                const key = proj.key || proj.id;
+                const selected = effectiveJiraKey === key.toUpperCase();
+                return (
+                  <Pressable
+                    key={proj.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Jira project ${proj.name}`}
+                    accessibilityState={{ selected }}
+                    testID={`jira-project-chip-${key}`}
+                    onPress={() => setJiraProjectKey(key)}
+                    style={[
+                      styles.filterChip,
+                      {
+                        backgroundColor: selected ? accentSoft : palette.raised,
+                        borderColor: selected ? accentBorder : palette.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        {
+                          color: selected ? palette.accent : palette.ink,
+                          fontWeight: selected ? "600" : "500",
+                        },
+                      ]}
+                    >
+                      {`${key} · ${proj.name}`}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : (
+            <View
+              style={[
+                styles.searchRow,
+                { backgroundColor: palette.raised, borderColor: palette.border },
+              ]}
+            >
+              <Text style={[styles.filterChipText, { color: palette.muted }]}>Project</Text>
+              <TextInput
+                accessibilityLabel="Jira project key"
+                testID="jira-project-key-input"
+                value={jiraProjectKey}
+                onChangeText={(text) => setJiraProjectKey(text.toUpperCase())}
+                placeholder="Enter project key (e.g. ENG)"
+                placeholderTextColor={palette.faint}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                style={[styles.searchInput, { color: palette.ink, fontFamily: MONO }]}
+              />
+            </View>
+          )
+        ) : null}
 
         {/* GitHub Project Switcher */}
         {browser.supported && provider === "github" && projects.length > 0 ? (

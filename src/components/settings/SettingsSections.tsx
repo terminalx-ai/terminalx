@@ -1098,7 +1098,6 @@ export function IntegrationsTab() {
   const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
   const [githubManageOpen, setGithubManageOpen] = useState(false);
   const experimentalSettings = useExperimentalSettings();
-  const jiraOn = experimentalSettings?.jira === true;
   const gitlabOn = experimentalSettings?.gitlab === true;
 
   const loadGithub = async (refresh = false) => {
@@ -1154,13 +1153,11 @@ export function IntegrationsTab() {
             <LinearAccountRow variant="connections" revision={revision} />
           </div>
         </RegisteredSetting>
-        {jiraOn && (
-          <RegisteredSetting setting="integrations.jira">
-            <div className="px-4 py-0.5">
-              <JiraAccountRow revision={revision} />
-            </div>
-          </RegisteredSetting>
-        )}
+        <RegisteredSetting setting="integrations.jira">
+          <div className="px-4 py-0.5">
+            <JiraAccountRow revision={revision} />
+          </div>
+        </RegisteredSetting>
         {gitlabOn && (
           <RegisteredSetting setting="integrations.gitlab">
             <div className="px-4 py-3.5">

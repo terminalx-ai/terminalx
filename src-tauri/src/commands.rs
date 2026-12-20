@@ -6206,6 +6206,11 @@ pub async fn jira_clear(window: tauri::WebviewWindow) -> CmdResult<crate::issues
 }
 
 #[tauri::command]
+pub async fn jira_projects() -> CmdResult<Vec<crate::issues::IssueTeam>> {
+    tauri::async_runtime::spawn_blocking(|| crate::issues::jira::jira_projects().map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
 pub async fn linear_teams() -> CmdResult<Vec<crate::issues::IssueTeam>> {
     tauri::async_runtime::spawn_blocking(move || crate::issues::linear_teams(&linear_key()?).map_err(err)).await.map_err(err)?
 }

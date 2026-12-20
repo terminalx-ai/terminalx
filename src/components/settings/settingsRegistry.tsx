@@ -723,7 +723,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "experimental.jira", section: "experimental", title: "Jira",
-    description: "List a Jira Cloud project's issues on the Issues page and start a session from one. Connect your site in Settings → Integrations. TerminalX reads issues only and never changes them.",
+    description: "Manage Jira Cloud issues on the Issues page — create, edit, comment, transition status, and start sessions. Connect your site in Settings → Integrations.",
     searchTerms: ["experimental", "jira", "atlassian", "issues", "tracker"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.jira" },
   }),

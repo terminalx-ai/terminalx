@@ -33,7 +33,7 @@ describe("Connect Jira", () => {
 
   it("says what is wrong and sends nothing until the form is right", async () => {
     render(<ConnectJira onConnected={vi.fn()} />);
-    expect(screen.getByText("Start sessions from your Jira issues. TerminalX reads issues only.")).toBeTruthy();
+    expect(screen.getByText("View, create, edit, and start sessions from your Jira Cloud issues.")).toBeTruthy();
     fill("http://acme.atlassian.net", "kim@example.com", "token");
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect((await screen.findByRole("alert")).textContent).toBe("The Jira site must start with https://.");

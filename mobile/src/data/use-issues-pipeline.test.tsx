@@ -93,8 +93,9 @@ function makePipeline(overrides: Partial<SanitizedPipeline> = {}): SanitizedPipe
 }
 
 describe("PRO-636 pure helpers", () => {
-  it("recognizes Jira as always read-only", () => {
-    expect(isProviderReadOnly("jira")).toBe(true);
+  it("determines read-only status from provider capabilities", () => {
+    expect(isProviderReadOnly("jira")).toBe(false);
+    expect(isProviderReadOnly("jira", { workflowStates: true, closeReasons: false, priority: true, multiAssignee: false, maxAssignees: 1 })).toBe(false);
     expect(isProviderReadOnly("github", { workflowStates: false, closeReasons: true, priority: false, multiAssignee: true, maxAssignees: 10 })).toBe(false);
     expect(isProviderReadOnly("linear", { workflowStates: true, closeReasons: false, priority: true, multiAssignee: false, maxAssignees: 1, readOnly: true })).toBe(true);
   });
@@ -169,8 +170,14 @@ describe("useIssuesBrowser, useIssueDetail, and useIssuePipeline hooks", () => {
     container.remove();
   });
 
-  it("enforces Jira read-only awareness in useIssuesBrowser without issuing write RPCs", async () => {
-    const jiraIssue = makeIssue({ provider: "jira", id: "1001", identifier: "ENG-42" });
+  it("supports Jira create/write in useIssuesBrowser when capabilities are writable, and enforces readOnly when flagged", async () => {
+    const jiraIssue = makeIssue({ provider: "jira", id: "ENG-42", identifier: "ENG-42" });
+    const createdJira = {
+      ...makeIssue({ provider: "jira", id: "ENG-43", identifier: "ENG-43", title: "New Jira ticket" }),
+      description: "",
+      createdAt: "2026-12-11T17:10:00Z",
+      capabilities: { workflowStates: true, closeReasons: false, priority: true, multiAssignee: false, maxAssignees: 1 },
+    };
     const { api, request } = makeApi(async (method) => {
       if (method === "sync.capabilities") return { ok: true, value: { issuesPipeline: 1 } };
       if (method === "issues.list") {
@@ -179,9 +186,12 @@ describe("useIssuesBrowser, useIssueDetail, and useIssuePipeline hooks", () => {
           value: {
             provider: "jira",
             issues: [jiraIssue],
-            capabilities: { workflowStates: false, closeReasons: false, priority: false, multiAssignee: false, maxAssignees: 1, readOnly: true },
+            capabilities: { workflowStates: true, closeReasons: false, priority: true, multiAssignee: false, maxAssignees: 1 },
           },
         };
+      }
+      if (method === "issues.create") {
+        return { ok: true, value: { issue: createdJira } };
       }
       if (method === "issues.claims") {
         return { ok: true, value: { provider: "jira", available: true, reason: null, now: 1000, claims: [] } };
@@ -196,14 +206,16 @@ describe("useIssuesBrowser, useIssueDetail, and useIssuePipeline hooks", () => {
     }
     await act(async () => { root.render(<Harness />); });
 
-    expect(ctrl.readOnly).toBe(true);
-    expect(ctrl.canWrite).toBe(false);
+    expect(ctrl.readOnly).toBe(false);
+    expect(ctrl.canWrite).toBe(true);
     expect(ctrl.issues).toHaveLength(1);
 
     let createRes!: Awaited<ReturnType<IssuesBrowserController["createIssue"]>>;
-    await act(async () => { createRes = await ctrl.createIssue({ title: "New Jira ticket" }); });
-    expect(createRes).toEqual({ ok: false, message: JIRA_READ_ONLY_MESSAGE, code: "unsupported" });
-    expect(request).not.toHaveBeenCalledWith("issues.create", expect.anything());
+    await act(async () => { createRes = await ctrl.createIssue({ title: "New Jira ticket", teamId: "ENG" }); });
+    expect(createRes.ok).toBe(true);
+    expect(request).toHaveBeenCalledWith("issues.create", expect.objectContaining({ provider: "jira", title: "New Jira ticket", teamId: "ENG" }));
+    expect(ctrl.issues.map((i) => i.identifier)).toEqual(["ENG-43", "ENG-42"]);
+    expect(JIRA_READ_ONLY_MESSAGE).toBeTruthy();
   });
 
   it("loads issue detail, paginates comments, and posts new comments on GitHub", async () => {

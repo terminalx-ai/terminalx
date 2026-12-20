@@ -915,7 +915,7 @@ function issueOf(params: Params): RuntimeIssueRef | null {
   const issue = params.issue;
   if (!issue || typeof issue !== "object") return null;
   const { provider, id, identifier, title, url } = issue as Record<string, unknown>;
-  if ((provider !== "github" && provider !== "linear") || typeof id !== "string" || typeof identifier !== "string" || typeof title !== "string" || typeof url !== "string") {
+  if ((provider !== "github" && provider !== "linear" && provider !== "jira") || typeof id !== "string" || typeof identifier !== "string" || typeof title !== "string" || typeof url !== "string") {
     throw invalid("The issue could not be read.");
   }
   return { provider, id, identifier, title, url };

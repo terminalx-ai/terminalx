@@ -1676,6 +1676,7 @@ pub fn run() {
             commands::jira_status,
             commands::jira_set_credentials,
             commands::jira_clear,
+            commands::jira_projects,
             commands::github_repo,
             commands::github_identity,
             commands::github_account_identity,

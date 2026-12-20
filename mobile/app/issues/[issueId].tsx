@@ -31,6 +31,8 @@ import {
 import type {
   DeviceScope,
   IssueDetails,
+  IssueOptions,
+  IssueUpdateState,
   NewSessionOptions,
   PipelineSessionRef,
   SanitizedPipeline,
@@ -144,6 +146,8 @@ export default function IssueDetailScreen() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(params.projectId);
   const [commentDraft, setCommentDraft] = useState("");
   const [postingComment, setPostingComment] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState("");
   const [startingSession, setStartingSession] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [collisionOpen, setCollisionOpen] = useState(false);
@@ -801,7 +805,78 @@ export default function IssueDetailScreen() {
                           {formatRelativeTime(comment.createdAt)}
                         </Text>
                       </View>
-                      <Markdown text={comment.body} />
+                      {editingCommentId === comment.id ? (
+                        <View style={{ gap: 8, marginTop: 6 }}>
+                          <TextInput
+                            accessibilityLabel="Edit comment"
+                            testID={`edit-comment-input-${comment.id}`}
+                            value={editingCommentBody}
+                            onChangeText={setEditingCommentBody}
+                            multiline
+                            style={[
+                              styles.textArea,
+                              { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink, minHeight: 72 },
+                            ]}
+                          />
+                          <View style={{ flexDirection: "row", gap: 8 }}>
+                            <Button
+                              label="Save"
+                              size="small"
+                              disabled={!editingCommentBody.trim() || detail.busy}
+                              onPress={async () => {
+                                const res = await detail.editComment(comment.id, editingCommentBody.trim());
+                                if (res.ok) {
+                                  setEditingCommentId(null);
+                                  setEditingCommentBody("");
+                                }
+                              }}
+                            />
+                            <Button
+                              label="Cancel"
+                              kind="secondary"
+                              size="small"
+                              disabled={detail.busy}
+                              onPress={() => {
+                                setEditingCommentId(null);
+                                setEditingCommentBody("");
+                              }}
+                            />
+                          </View>
+                        </View>
+                      ) : (
+                        <>
+                          <Markdown text={comment.body} />
+                          {detail.canWrite && (comment.viewerCanEdit || comment.viewerCanDelete) ? (
+                            <View style={{ flexDirection: "row", gap: 14, marginTop: 6 }}>
+                              {comment.viewerCanEdit ? (
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel="Edit comment"
+                                  testID={`edit-comment-button-${comment.id}`}
+                                  disabled={detail.busy}
+                                  onPress={() => {
+                                    setEditingCommentId(comment.id);
+                                    setEditingCommentBody(comment.body);
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 12, fontWeight: "500", color: palette.accent }}>Edit</Text>
+                                </Pressable>
+                              ) : null}
+                              {comment.viewerCanDelete ? (
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel="Delete comment"
+                                  testID={`delete-comment-button-${comment.id}`}
+                                  disabled={detail.busy}
+                                  onPress={() => void detail.deleteComment(comment.id)}
+                                >
+                                  <Text style={{ fontSize: 12, fontWeight: "500", color: palette.danger }}>Delete</Text>
+                                </Pressable>
+                              ) : null}
+                            </View>
+                          ) : null}
+                        </>
+                      )}
                     </View>
                   ))
                 )}
@@ -978,11 +1053,12 @@ export default function IssueDetailScreen() {
         onJumpToSession={handleJumpToSession}
       />
 
-      {/* Inline Edit Issue Sheet (GitHub / Linear, Driver only) */}
+      {/* Inline Edit Issue Sheet (GitHub / Linear / Jira, Driver only) */}
       {issue && detail.canWrite ? (
         <EditIssueSheet
           visible={editOpen}
           issue={issue}
+          options={detail.options}
           busy={detail.busy}
           error={detail.error}
           onClose={() => setEditOpen(false)}
@@ -999,6 +1075,7 @@ export default function IssueDetailScreen() {
 function EditIssueSheet({
   visible,
   issue,
+  options,
   busy,
   error,
   onClose,
@@ -1006,6 +1083,7 @@ function EditIssueSheet({
 }: {
   visible: boolean;
   issue: IssueDetails;
+  options: IssueOptions | null;
   busy: boolean;
   error: string | null;
   onClose(): void;
@@ -1015,7 +1093,8 @@ function EditIssueSheet({
     expectedUpdatedAt?: string;
     labels?: string[];
     priority?: number;
-    state?: { kind: "close"; reason: "completed" | "not_planned" } | { kind: "reopen" };
+    assignees?: string[];
+    state?: IssueUpdateState;
   }): Promise<void>;
 }) {
   const { palette } = useTheme();
@@ -1024,6 +1103,8 @@ function EditIssueSheet({
   const [description, setDescription] = useState(issue.description);
   const [labelsInput, setLabelsInput] = useState(issue.labels.map((l) => l.name).join(", "));
   const [priority, setPriority] = useState<number>(issue.priority ?? 0);
+  const [selectedStateId, setSelectedStateId] = useState<string | null>(issue.stateId ?? null);
+  const [selectedAssigneeId, setSelectedAssigneeId] = useState<string | null>(issue.assignees[0]?.id ?? null);
 
   useEffect(() => {
     if (!visible) return;
@@ -1031,6 +1112,8 @@ function EditIssueSheet({
     setDescription(issue.description);
     setLabelsInput(issue.labels.map((l) => l.name).join(", "));
     setPriority(issue.priority ?? 0);
+    setSelectedStateId(issue.stateId ?? null);
+    setSelectedAssigneeId(issue.assignees[0]?.id ?? null);
   }, [issue, visible]);
 
   const isClosed = issue.stateType === "completed" || issue.state.toLowerCase() === "closed";
@@ -1159,6 +1242,98 @@ function EditIssueSheet({
                 </View>
               ) : null}
 
+              {issue.capabilities.workflowStates && options && options.states.length > 0 ? (
+                <View style={styles.fieldGroup}>
+                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>STATUS</Text>
+                  <View style={styles.priorityRow}>
+                    {options.states.map((st) => {
+                      const active = selectedStateId === st.id || (!selectedStateId && st.name === issue.state);
+                      return (
+                        <Pressable
+                          key={st.id}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          testID={`edit-issue-state-${st.id}`}
+                          onPress={() => setSelectedStateId(st.id)}
+                          style={[
+                            styles.priorityChip,
+                            {
+                              backgroundColor: active ? accentSoft : palette.raised,
+                              borderColor: active ? accentBorder : palette.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.priorityChipText,
+                              { color: active ? palette.accent : palette.muted },
+                            ]}
+                          >
+                            {st.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
+              {options && options.members.length > 0 ? (
+                <View style={styles.fieldGroup}>
+                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>ASSIGNEE</Text>
+                  <View style={styles.priorityRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: selectedAssigneeId === null }}
+                      onPress={() => setSelectedAssigneeId(null)}
+                      style={[
+                        styles.priorityChip,
+                        {
+                          backgroundColor: selectedAssigneeId === null ? accentSoft : palette.raised,
+                          borderColor: selectedAssigneeId === null ? accentBorder : palette.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.priorityChipText,
+                          { color: selectedAssigneeId === null ? palette.accent : palette.muted },
+                        ]}
+                      >
+                        Unassigned
+                      </Text>
+                    </Pressable>
+                    {options.members.slice(0, 12).map((member) => {
+                      const active = selectedAssigneeId === member.id;
+                      return (
+                        <Pressable
+                          key={member.id}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setSelectedAssigneeId(member.id)}
+                          style={[
+                            styles.priorityChip,
+                            {
+                              backgroundColor: active ? accentSoft : palette.raised,
+                              borderColor: active ? accentBorder : palette.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.priorityChipText,
+                              { color: active ? palette.accent : palette.muted },
+                            ]}
+                          >
+                            {member.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
               {issue.capabilities.closeReasons ? (
                 <View style={styles.stateToggleRow}>
                   <Button
@@ -1194,6 +1369,12 @@ function EditIssueSheet({
                     description,
                     labels: parseCommaTags(labelsInput),
                     ...(issue.capabilities.priority ? { priority } : {}),
+                    ...(issue.capabilities.workflowStates && selectedStateId && selectedStateId !== issue.stateId
+                      ? { state: { kind: "workflow_state", stateId: selectedStateId } }
+                      : {}),
+                    ...(options && options.members.length > 0 && selectedAssigneeId !== (issue.assignees[0]?.id ?? null)
+                      ? { assignees: selectedAssigneeId ? [selectedAssigneeId] : [] }
+                      : {}),
                     expectedUpdatedAt: issue.updatedAt,
                   })
                 }

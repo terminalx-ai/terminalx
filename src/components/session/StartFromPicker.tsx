@@ -1,13 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover, Tabs } from "radix-ui";
-import { ChevronDown, Circle, CircleCheck, CircleDashed, CircleDot, CircleX, GitBranch, GitBranchPlus, Github, GitPullRequest, GitPullRequestArrow, LogoLinear, Search } from "@/icons";
+import { ChevronDown, Circle, CircleCheck, CircleDashed, CircleDot, CircleX, GitBranch, GitBranchPlus, Github, GitPullRequest, GitPullRequestArrow, LogoJira, LogoLinear, Search } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { PrStateIcon } from "@/components/chat/PrStateIcon";
 import { Avatar } from "@/components/issues/People";
-import { api, errorMessage, issues, type Issue, type PullRequest } from "@/lib/api";
+import { api, errorMessage, issues, type Issue, type IssueTeam, type PullRequest } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { initials } from "@/lib/cloudPeople";
+import { issueFilterKey } from "@/lib/issueListFilter";
 import { prChecksLine, prRowState } from "@/lib/prRow";
 import { prErrorKind } from "@/lib/prErrors";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -15,6 +16,7 @@ import { refreshWorkspaces, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import { usePrSearch } from "@/lib/usePrSearch";
 import type { BranchInfo } from "@/types/session";
+import { ConnectJira } from "./ConnectJira";
 import { ConnectLinear } from "./ConnectLinear";
 
 export type BranchTarget = { kind: "new" } | { kind: "open"; cwd: string } | { kind: "existing"; branch: string };
@@ -125,12 +127,16 @@ export function StartFromPicker({
   const prefs = usePrefs();
   const [tab, setTab] = useState<StartFromTab>(initialTab);
   const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState<"github" | "linear">(prefs.issueProvider === "linear" ? "linear" : "github");
+  const [provider, setProvider] = useState<"github" | "linear" | "jira">(prefs.issueProvider === "linear" || prefs.issueProvider === "jira" ? prefs.issueProvider : "github");
   const [branches, setBranches] = useState<BranchInfo[]>([]);
   const [issueResult, setIssueResult] = useState<{ key: string; items: Issue[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [linearConnected, setLinearConnected] = useState<boolean | null>(null);
+  const [jiraConnected, setJiraConnected] = useState<boolean | null>(null);
+  const [jiraProjects, setJiraProjects] = useState<IssueTeam[]>([]);
+  const savedJiraKey = prefs.issueFilters?.[issueFilterKey(projectPath, "jira")]?.teamId ?? "";
+  const [jiraProjectKey, setJiraProjectKey] = useState(savedJiraKey);
   const [highlight, setHighlight] = useState(0);
   /** Bumped by "Try again": reads the open list once more. */
   const [attempt, setAttempt] = useState(0);
@@ -139,8 +145,10 @@ export function StartFromPicker({
   const id = useId();
   const prs = usePrSearch(open && tab === "prs" ? projectPath : null, query, attempt);
   const searchQuery = tab === "branches" ? "" : query;
-  const issueKey = JSON.stringify([projectPath, provider, searchQuery]);
+  const issueKey = JSON.stringify([projectPath, provider, provider === "jira" ? jiraProjectKey : "", searchQuery]);
   const needsLinear = provider === "linear" && linearConnected === false;
+  const needsJira = provider === "jira" && jiraConnected === false;
+  const needsJiraProject = provider === "jira" && jiraConnected === true && !jiraProjectKey.trim();
 
   useEffect(() => {
     if (!open) return;
@@ -170,7 +178,33 @@ export function StartFromPicker({
     };
   }, [open, tab, provider]);
   useEffect(() => {
-    if (!open || tab === "prs" || (tab === "issues" && needsLinear)) return;
+    if (!open || tab !== "issues" || provider !== "jira") return;
+    let live = true;
+    issues
+      .jiraStatus()
+      .then((status) => {
+        if (!live) return;
+        setJiraConnected(status.connected);
+        if (status.connected) {
+          issues
+            .jiraProjects()
+            .then((projects) => {
+              if (!live || !Array.isArray(projects)) return;
+              setJiraProjects(projects);
+              if (projects.length > 0 && !jiraProjectKey.trim()) {
+                setJiraProjectKey(projects[0].key || projects[0].id);
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .catch((e) => live && setError(errorMessage(e)));
+    return () => {
+      live = false;
+    };
+  }, [open, tab, provider]);
+  useEffect(() => {
+    if (!open || tab === "prs" || (tab === "issues" && (needsLinear || needsJira || needsJiraProject))) return;
     let live = true;
     setError(null);
     setLoading(true);
@@ -183,7 +217,7 @@ export function StartFromPicker({
             ? api.listBranches(projectPath).then((items) => {
                 if (live) setBranches(items);
               })
-            : issues.list(projectPath, provider, { search: searchQuery }).then((items) => {
+            : issues.list(projectPath, provider, { search: searchQuery, ...(provider === "jira" ? { teamId: jiraProjectKey.trim().toUpperCase() } : {}) }).then((items) => {
                 if (live) setIssueResult({ key: issueKey, items });
               });
         request.catch((e) => live && setError(errorMessage(e))).finally(() => live && setLoading(false));
@@ -194,7 +228,7 @@ export function StartFromPicker({
       live = false;
       window.clearTimeout(timer);
     };
-  }, [open, tab, projectPath, provider, searchQuery, needsLinear, issueKey, attempt]);
+  }, [open, tab, projectPath, provider, searchQuery, needsLinear, needsJira, needsJiraProject, jiraProjectKey, issueKey, attempt]);
 
   const rows = useMemo<Row[]>(() => {
     const workspaces = store.workspaces[projectPath] ?? [];
@@ -235,7 +269,7 @@ export function StartFromPicker({
       });
 
     if (tab === "issues")
-      return needsLinear || issueResult?.key !== issueKey
+      return needsLinear || needsJira || needsJiraProject || issueResult?.key !== issueKey
         ? []
         : issueResult.items.map((issue) => ({
             id: issue.id,
@@ -320,6 +354,8 @@ export function StartFromPicker({
     tab,
     prs.items,
     needsLinear,
+    needsJira,
+    needsJiraProject,
     issueResult,
     issueKey,
     query,
@@ -338,7 +374,7 @@ export function StartFromPicker({
     row.pick();
     onOpenChange(false);
   };
-  const chooseProvider = (next: "github" | "linear") => {
+  const chooseProvider = (next: "github" | "linear" | "jira") => {
     setProvider(next);
     setPrefs({ issueProvider: next });
     setTab("issues");
@@ -348,7 +384,7 @@ export function StartFromPicker({
   const failure = tab === "prs" ? prs.error : error;
   const asked = query.trim();
   const retry = { label: "Try again", run: () => setAttempt((n) => n + 1) };
-  const tracker = provider === "linear" ? "Linear" : "GitHub";
+  const tracker = provider === "linear" ? "Linear" : provider === "jira" ? "Jira" : "GitHub";
   const state = waiting ? null : failure ? (
     tab === "prs" ? (
       prErrorKind(failure) === "access" ? (
@@ -359,6 +395,8 @@ export function StartFromPicker({
     ) : tab === "issues" ? (
       provider === "linear" ? (
         <StateCard role="alert" icon={<LogoLinear />} title="Linear couldn’t load" text={failure} action={{ label: "Set up Linear", run: () => setLinearConnected(false) }} />
+      ) : provider === "jira" ? (
+        <StateCard role="alert" icon={<LogoJira />} title="Jira couldn’t load" text={failure} action={{ label: "Set up Jira", run: () => setJiraConnected(false) }} />
       ) : (
         <StateCard role="alert" icon={<Github />} title="GitHub issues couldn’t load" text={failure} action={retry} />
       )
@@ -425,6 +463,7 @@ export function StartFromPicker({
                   [
                     ["linear", "Linear", LogoLinear],
                     ["github", "GitHub", Github],
+                    ["jira", "Jira", LogoJira],
                   ] as const
                 ).map(([value, title, Icon]) => (
                   <button
@@ -465,16 +504,43 @@ export function StartFromPicker({
                       if (rows[active]) choose(rows[active]);
                     }
                     // Tab cycles lists only when no interactive panel (like ConnectLinear or a retry action) sits below the input.
-                    if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !(tab === "issues" && needsLinear) && !state) {
+                    if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !(tab === "issues" && (needsLinear || needsJira)) && !state) {
                       e.preventDefault();
                       setTab(TABS[(TABS.findIndex(([value]) => value === tab) + 1) % TABS.length][0]);
                     }
                   }}
                   className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
                 />
+                {tab === "issues" && provider === "jira" && jiraConnected && (
+                  jiraProjects.length > 0 ? (
+                    <select
+                      aria-label="Jira project"
+                      value={jiraProjectKey}
+                      onChange={(e) => setJiraProjectKey(e.target.value)}
+                      className="h-6 rounded bg-well px-1.5 font-mono text-2xs text-foreground outline-none"
+                    >
+                      {jiraProjects.map((p) => (
+                        <option key={p.id} value={p.key || p.id}>
+                          {p.key}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      aria-label="Jira project key"
+                      value={jiraProjectKey}
+                      onChange={(e) => setJiraProjectKey(e.target.value.toUpperCase())}
+                      placeholder="ENG"
+                      spellCheck={false}
+                      className="h-6 w-16 rounded bg-well px-1.5 font-mono text-2xs text-foreground outline-none placeholder:text-faint"
+                    />
+                  )
+                )}
               </div>
               {tab === "issues" && needsLinear ? (
                 <ConnectLinear onConnected={() => setLinearConnected(true)} />
+              ) : tab === "issues" && needsJira ? (
+                <ConnectJira onConnected={() => setJiraConnected(true)} />
               ) : (
                 <>
                   <div ref={list} id={`${id}-list`} role="listbox" aria-label={LIST_NAME[tab]} className={cn("min-h-0 flex-1 max-h-[min(22rem,50dvh)] overflow-y-auto overscroll-contain scrollbar-thin", rows.length > 0 && "p-1")}>
