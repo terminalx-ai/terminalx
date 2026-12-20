@@ -904,10 +904,12 @@ pub fn security_profiles_settings() -> SecurityProfilesSettings {
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn set_security_profiles_settings(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     mut settings: SecurityProfilesSettings,
 ) -> Result<SecurityProfilesSettings, String> {
     use tauri::Emitter;
+    crate::commands::require_main_window(&window)?;
     for custom in &mut settings.profiles {
         custom.builtin = false;
     }

@@ -32,6 +32,7 @@ export default function App() {
       ) : (
         <>
           <AppShell />
+          <McpGatewayApprovalHost />
           <Suspense fallback={null}>
             <IssueConfirmation />
             <SupportReportDialog />
@@ -42,7 +43,6 @@ export default function App() {
       <LocalRuntimeNotice />
       <StartupDiagnostics />
       <ConfirmDialogHost />
-      <McpGatewayApprovalHost />
       <TransferProjectDialogHost />
     </TooltipProvider>
   );

@@ -572,18 +572,22 @@ pub fn register_workspace_rpc_handlers(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn mcp_gateway_loopback_status(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<LoopbackGatewayStatus, String> {
+    crate::commands::require_main_window(&window)?;
     Ok(state.mcp_gateway.status())
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn mcp_gateway_issue_session_token(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
     session_id: String,
     ttl_ms: Option<u64>,
 ) -> Result<IssuedSessionToken, String> {
+    crate::commands::require_main_window(&window)?;
     let gw = Arc::clone(&state.mcp_gateway);
     let _ = gw.start().await.map_err(|e| format!("{e:#}"))?;
     gw.issue_session_token(&session_id, ttl_ms)
@@ -593,9 +597,11 @@ pub async fn mcp_gateway_issue_session_token(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn mcp_gateway_revoke_session_token(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
     session_id: String,
 ) -> Result<Value, String> {
+    crate::commands::require_main_window(&window)?;
     let (revoked_tokens, released_leases) = state.mcp_gateway.revoke_session(&session_id);
     Ok(json!({
         "sessionId": session_id,
@@ -607,9 +613,11 @@ pub async fn mcp_gateway_revoke_session_token(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn mcp_gateway_propose_addition(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
     proposal: PendingAdditionProposal,
 ) -> Result<PendingAdditionView, String> {
+    crate::commands::require_main_window(&window)?;
     state
         .mcp_gateway
         .propose_addition(proposal)
@@ -619,18 +627,22 @@ pub async fn mcp_gateway_propose_addition(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn mcp_gateway_list_pending_additions(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<PendingAdditionView>, String> {
+    crate::commands::require_main_window(&window)?;
     Ok(state.mcp_gateway.list_pending_additions())
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn mcp_gateway_decide_addition(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
     approval_id: String,
     decision: AdditionDecision,
 ) -> Result<PendingAdditionView, String> {
+    crate::commands::require_main_window(&window)?;
     state
         .mcp_gateway
         .decide_addition(&approval_id, decision)
