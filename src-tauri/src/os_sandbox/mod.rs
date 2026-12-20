@@ -30,7 +30,7 @@ pub use policy::{
 #[cfg(feature = "desktop")]
 pub use policy::{
     list_security_profiles, os_sandbox_status, preview_security_profile_command,
-    validate_security_profile,
+    security_profiles_settings, set_security_profiles_settings, validate_security_profile,
 };
 pub use profile::{
     NetworkMode, SandboxBackend, SandboxEnforcement, SandboxError, SecurityProfile,

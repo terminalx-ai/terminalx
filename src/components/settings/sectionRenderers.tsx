@@ -19,6 +19,7 @@ const ShortcutsTab = lazy(() => import("./ShortcutsTab").then((m) => ({ default:
 const AdvancedTab = lazy(() => import("./AdvancedSettings").then((m) => ({ default: m.AdvancedTab })));
 const GitSettingsTab = lazy(() => import("./GitSettingsTab").then((m) => ({ default: m.GitSettingsTab })));
 const EnvironmentSettings = lazy(() => import("./EnvironmentSettings").then((m) => ({ default: m.EnvironmentSettings })));
+const SecuritySandboxSettings = lazy(() => import("./SecuritySandboxSettings").then((m) => ({ default: m.SecuritySandboxSettings })));
 const McpSettings = lazy(() => import("./McpSettings").then((m) => ({ default: m.McpSettings })));
 const EnvironmentsTab = lazy(() => import("@/components/localVm/EnvironmentsTab").then((m) => ({ default: m.EnvironmentsTab })));
 const ProjectTemplatesSettings = lazy(() => import("./ProjectTemplatesSettings").then((m) => ({ default: m.ProjectTemplatesSettings })));
@@ -57,6 +58,7 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   swarm: () => <SwarmTab />,
   orchestrator: () => <OrchestratorTab />,
   environment: () => <EnvironmentSettings />,
+  securitySandbox: () => <SecuritySandboxSettings />,
   mcp: () => <McpSettings />,
   localVms: () => <RegisteredSetting setting="localVms.tasks"><section><EnvironmentsTab /></section></RegisteredSetting>,
   transcription: () => <TranscriptionTab />,

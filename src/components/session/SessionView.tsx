@@ -102,6 +102,13 @@ import { ZenModeBar } from "@/components/layout/ZenModeHint";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { registerProjectSearch } from "@/lib/projectSearch";
 import { isOptimisticSessionId } from "@/lib/optimisticSession";
+import { openSettingRow } from "@/lib/settingsLinks";
+import {
+  compactSandboxLabel,
+  isActiveSandboxProfile,
+  resolveActiveSecurityProfileForWorkspace,
+  useSecurityProfilesSettings,
+} from "@/lib/osSandbox";
 import type { FileSource } from "@/lib/workspaceFiles";
 
 const RunView = lazy(() => import("@/components/orchestration/RunView").then((m) => ({ default: m.RunView })));
@@ -1170,6 +1177,15 @@ export const SessionView = memo(function SessionView({
       read: cloud.client?.hasCapability("machine/8") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
     }} />
     : null;
+  const securityProfilesSettings = useSecurityProfilesSettings(local && !cloud && !compact && !optimistic);
+  const activeSandboxProfile = useMemo(() => {
+    if (!local || cloud || compact || optimistic || !securityProfilesSettings) return null;
+    const resolved = resolveActiveSecurityProfileForWorkspace(
+      securityProfilesSettings,
+      session.cwd || session.projectPath,
+    );
+    return isActiveSandboxProfile(resolved) ? resolved : null;
+  }, [local, cloud, compact, optimistic, securityProfilesSettings, session.cwd, session.projectPath]);
   return (
     <TerminalChatProvider session={local && !cloud ? session : undefined}>
     <div className="relative flex h-full min-h-0 min-w-0 flex-1">
@@ -1430,6 +1446,35 @@ export const SessionView = memo(function SessionView({
             {runOffered && <RunPill run={run} onOpen={() => showRunView(session.id, true)} />}
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
             {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
+            {/* Subtle compact OS sandbox pill: rendered ONLY when a non-unrestricted profile is active with enforcement != off. */}
+            {activeSandboxProfile && (
+              <WithTooltip
+                label={`Security profile: ${activeSandboxProfile.name} (${activeSandboxProfile.enforcement}) — click to adjust in Settings`}
+              >
+                <button
+                  type="button"
+                  data-testid="session-sandbox-pill"
+                  aria-label={`Sandbox: ${compactSandboxLabel(activeSandboxProfile)}`}
+                  onClick={() => openSettingRow("securitySandbox.profile")}
+                  className={cn(
+                    "mr-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1.5 rounded-full border border-hairline-strong bg-card px-2.5 text-2xs text-secondary-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+                    HEADER_TIGHT,
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      activeSandboxProfile.enforcement === "warn" ? "bg-warning" : "bg-add",
+                    )}
+                  />
+                  <span className="shrink-0 text-faint">Sandbox:</span>
+                  <span className="truncate font-medium text-foreground">
+                    {compactSandboxLabel(activeSandboxProfile)}
+                  </span>
+                </button>
+              </WithTooltip>
+            )}
             {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal (tucked behind showLegacyHeaderActions). */}
             {/* The calm header keeps Open In as one quiet icon, so ⇧⌘O still has its menu to open. */}
             {local && !cloud && !compact && !session.worktreeRemoved && (

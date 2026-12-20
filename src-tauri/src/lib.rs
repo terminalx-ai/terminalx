@@ -1855,6 +1855,8 @@ pub fn run() {
             os_sandbox::policy::list_security_profiles,
             os_sandbox::policy::validate_security_profile,
             os_sandbox::policy::preview_security_profile_command,
+            os_sandbox::policy::security_profiles_settings,
+            os_sandbox::policy::set_security_profiles_settings,
             release_hardening::commands::evaluate_release_rollout,
             release_hardening::commands::plan_remote_update,
             transfer::commands::transfer_pack_local,
@@ -2109,6 +2111,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_revoke_session_token"
             | "mcp_gateway_propose_addition"
             | "mcp_gateway_decide_addition"
+            | "set_security_profiles_settings"
             | "skills_lock_sync"
     )
 }
@@ -2192,6 +2195,7 @@ mod navigation_guard_tests {
             "mcp_gateway_revoke_session_token",
             "mcp_gateway_propose_addition",
             "mcp_gateway_decide_addition",
+            "set_security_profiles_settings",
             "skills_lock_sync",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");

@@ -1,0 +1,297 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  BUILTIN_SECURITY_PROFILES,
+  PRESET_UNRESTRICTED,
+  PRESET_WORKSPACE_NETWORK,
+  PRESET_WORKSPACE_STRICT,
+  type OsSandboxStatus,
+  type SecurityProfile,
+  type SecurityProfileCommandPreview,
+  type SecurityProfileValidationResult,
+  type SecurityProfilesSettings,
+} from "@/lib/osSandbox";
+import type { Project } from "@/types/session";
+
+const mocks = vi.hoisted(() => ({
+  status: vi.fn<() => Promise<OsSandboxStatus>>(),
+  listProfiles: vi.fn<() => Promise<SecurityProfile[]>>(),
+  validateProfile: vi.fn<(profile: SecurityProfile) => Promise<SecurityProfileValidationResult>>(),
+  previewCommand: vi.fn<() => Promise<SecurityProfileCommandPreview>>(),
+  getSettings: vi.fn<() => Promise<SecurityProfilesSettings>>(),
+  saveSettings: vi.fn<(settings: SecurityProfilesSettings) => Promise<SecurityProfilesSettings>>(),
+  projects: [] as Project[],
+}));
+
+vi.mock("@/lib/osSandbox", async (original) => {
+  const actual = await original<typeof import("@/lib/osSandbox")>();
+  return {
+    ...actual,
+    osSandbox: {
+      status: mocks.status,
+      listProfiles: mocks.listProfiles,
+      validateProfile: mocks.validateProfile,
+      previewCommand: mocks.previewCommand,
+      getSettings: mocks.getSettings,
+      saveSettings: mocks.saveSettings,
+    },
+  };
+});
+
+vi.mock("@/lib/settingsFile", () => ({
+  useSettingsFile: () => ({ error: null, file: null, revision: 0, saveFailure: null }),
+  createSettingsFile: vi.fn(async () => {}),
+}));
+
+vi.mock("@/lib/sessions", async (original) => {
+  const actual = await original<typeof import("@/lib/sessions")>();
+  return {
+    ...actual,
+    useSessionStore: () => ({ ...actual.useSessionStore(), projects: mocks.projects }),
+  };
+});
+
+vi.mock("@/icons", () =>
+  new Proxy(
+    {},
+    {
+      has: () => true,
+      get: (_, prop) =>
+        prop === "then" || typeof prop === "symbol"
+          ? undefined
+          : prop === "__esModule"
+            ? true
+            : (props: Record<string, unknown>) => <svg {...props} />,
+    },
+  ),
+);
+
+const { SecuritySandboxSettings } = await import("./SecuritySandboxSettings");
+
+const readySeatbeltStatus: OsSandboxStatus = {
+  platform: "macos",
+  backend: "seatbelt",
+  available: true,
+  binaryPath: "/usr/bin/sandbox-exec",
+  version: null,
+  supportsNetworkIsolation: true,
+  supportsFilesystemIsolation: true,
+  supportsSeccomp: false,
+  diagnostics: [],
+};
+
+const defaultSettings: SecurityProfilesSettings = {
+  defaultProfile: PRESET_WORKSPACE_NETWORK,
+  enforcementOverride: null,
+  profiles: [],
+  projectProfiles: {},
+};
+
+beforeEach(() => {
+  mocks.projects = [
+    { path: "/repos/payments-api", name: "payments-api", kind: "git" },
+    { path: "/repos/console-web", name: "console-web", kind: "git" },
+  ];
+  mocks.status.mockReset().mockResolvedValue(readySeatbeltStatus);
+  mocks.listProfiles.mockReset().mockResolvedValue([...BUILTIN_SECURITY_PROFILES]);
+  mocks.validateProfile.mockReset().mockResolvedValue({
+    valid: true,
+    errors: [],
+    warnings: [],
+  });
+  mocks.previewCommand.mockReset().mockResolvedValue({
+    profileId: PRESET_WORKSPACE_NETWORK,
+    enforcement: "enforce",
+    backend: "seatbelt",
+    sandboxApplied: true,
+    program: "/usr/bin/sandbox-exec",
+    args: ["-f", "<scoped-0600-profile.sb>", "--", "git", "status"],
+    warnings: [],
+  });
+  mocks.getSettings.mockReset().mockResolvedValue(structuredClone(defaultSettings));
+  mocks.saveSettings.mockReset().mockImplementation(async (next) => structuredClone(next));
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("SecuritySandboxSettings", () => {
+  it("renders runtime status strip, 3 preset cards, enforcement control, and zero native <select>", async () => {
+    const { container } = render(<SecuritySandboxSettings />);
+
+    await screen.findByText("macOS Seatbelt · Ready");
+    expect(screen.getByText("Active Kernel Hook")).toBeTruthy();
+
+    // Zero native <select> elements anywhere in the panel (uses OnyxSelect).
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+
+    // 3 selectable built-in preset cards.
+    const strictCard = screen.getByTestId(`sandbox-preset-${PRESET_WORKSPACE_STRICT}`);
+    const networkCard = screen.getByTestId(`sandbox-preset-${PRESET_WORKSPACE_NETWORK}`);
+    const unrestrictedCard = screen.getByTestId(`sandbox-preset-${PRESET_UNRESTRICTED}`);
+    expect(strictCard.getAttribute("aria-checked")).toBe("false");
+    expect(networkCard.getAttribute("aria-checked")).toBe("true");
+    expect(unrestrictedCard.getAttribute("aria-checked")).toBe("false");
+
+    // Enforcement segmented control reflects active profile enforcement.
+    const enforcementGroup = screen.getByRole("radiogroup", { name: "Enforcement mode" });
+    expect(within(enforcementGroup).getByRole("radio", { name: "Enforce" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("renders unavailable runtime diagnostic explanation when host backend is missing", async () => {
+    mocks.status.mockResolvedValueOnce({
+      platform: "linux",
+      backend: "bwrap",
+      available: false,
+      binaryPath: null,
+      version: null,
+      supportsNetworkIsolation: false,
+      supportsFilesystemIsolation: false,
+      supportsSeccomp: false,
+      diagnostics: ["Install bubblewrap (`bwrap`) to enable Linux OS sandboxing."],
+    });
+
+    render(<SecuritySandboxSettings />);
+
+    await screen.findByText("Linux bwrap · Unavailable");
+    expect(screen.getByText("Unavailable")).toBeTruthy();
+    expect(
+      screen.getByText("Install bubblewrap (`bwrap`) to enable Linux OS sandboxing."),
+    ).toBeTruthy();
+  });
+
+  it("verifies runtime and shows dry-run command preview on clicking Verify Runtime", async () => {
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("macOS Seatbelt · Ready");
+
+    fireEvent.click(screen.getByRole("button", { name: "Verify Runtime" }));
+
+    const preview = await screen.findByTestId("sandbox-runtime-preview");
+    expect(preview.textContent).toContain("wrapped with seatbelt");
+    expect(preview.textContent).toContain("/usr/bin/sandbox-exec");
+    expect(mocks.previewCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches presets and enforcement mode and persists via set_security_profiles_settings", async () => {
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("macOS Seatbelt · Ready");
+
+    fireEvent.click(screen.getByTestId(`sandbox-preset-${PRESET_WORKSPACE_STRICT}`));
+    await waitFor(() =>
+      expect(mocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ defaultProfile: PRESET_WORKSPACE_STRICT }),
+      ),
+    );
+    expect(
+      screen.getByTestId(`sandbox-preset-${PRESET_WORKSPACE_STRICT}`).getAttribute("aria-checked"),
+    ).toBe("true");
+
+    const enforcementGroup = screen.getByRole("radiogroup", { name: "Enforcement mode" });
+    fireEvent.click(within(enforcementGroup).getByRole("radio", { name: "Warn" }));
+    await waitFor(() =>
+      expect(mocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          defaultProfile: PRESET_WORKSPACE_STRICT,
+          enforcementOverride: "warn",
+        }),
+      ),
+    );
+  });
+
+  it("adds and removes writable paths, denied paths, network domains, and toggles guards with validation", async () => {
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("macOS Seatbelt · Ready");
+
+    // Add a writable path chip
+    fireEvent.click(screen.getByRole("button", { name: "Add path" }));
+    const writableInput = screen.getByRole("textbox", { name: "Add writable path" });
+    fireEvent.change(writableInput, { target: { value: "~/.cache/cargo" } });
+    fireEvent.keyDown(writableInput, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(mocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultProfile: "workspace-network-custom",
+          profiles: [
+            expect.objectContaining({
+              id: "workspace-network-custom",
+              writablePaths: expect.arrayContaining(["~/.cache/cargo"]),
+            }),
+          ],
+        }),
+      ),
+    );
+    expect(screen.getByText("~/.cache/cargo")).toBeTruthy();
+
+    // Add a denied sensitive path
+    fireEvent.click(screen.getByRole("button", { name: "Deny path" }));
+    const denyPathInput = screen.getByRole("textbox", { name: "Add denied sensitive path" });
+    fireEvent.change(denyPathInput, { target: { value: "~/.ssh" } });
+    fireEvent.keyDown(denyPathInput, { key: "Enter" });
+    await waitFor(() => expect(screen.getByText("~/.ssh")).toBeTruthy());
+
+    // Switch network mode to Allowlist and add an allowed domain
+    const networkGroup = screen.getByRole("radiogroup", { name: "Network mode" });
+    fireEvent.click(within(networkGroup).getByRole("radio", { name: "Allowlist" }));
+    await waitFor(() =>
+      expect(mocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          profiles: [
+            expect.objectContaining({ networkMode: "allowlist" }),
+          ],
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow domain" }));
+    const domainInput = screen.getByRole("textbox", { name: "Add allowed domain" });
+    fireEvent.change(domainInput, { target: { value: "crates.io" } });
+    fireEvent.keyDown(domainInput, { key: "Enter" });
+    await waitFor(() => expect(screen.getByText("crates.io")).toBeTruthy());
+
+    // Toggle Git Push Guard and MCP Server Allowlist
+    fireEvent.click(screen.getByRole("switch", { name: "Git Push Guard" }));
+    await waitFor(() =>
+      expect(mocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          profiles: [expect.objectContaining({ blockGitPush: true })],
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("switch", { name: "MCP Server Allowlist" }));
+    await screen.findByRole("button", { name: "Allow server" });
+
+    // Reset to preset defaults
+    fireEvent.click(screen.getByRole("button", { name: "Reset to preset defaults" }));
+    await waitFor(() =>
+      expect(mocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          defaultProfile: PRESET_WORKSPACE_NETWORK,
+          profiles: [],
+        }),
+      ),
+    );
+  });
+
+  it("surfaces live validate_security_profile errors and blocks invalid persistence", async () => {
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("macOS Seatbelt · Ready");
+
+    mocks.validateProfile.mockResolvedValueOnce({
+      valid: false,
+      errors: ["writablePaths[2]: path entry must not contain `..` traversal segments"],
+      warnings: [],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add path" }));
+    const input = screen.getByRole("textbox", { name: "Add writable path" });
+    fireEvent.change(input, { target: { value: "../etc" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    const errorBanner = await screen.findByTestId("sandbox-error-banner");
+    expect(errorBanner.textContent).toContain("traversal segments");
+    expect(mocks.saveSettings).not.toHaveBeenCalled();
+  });
+});

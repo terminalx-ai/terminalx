@@ -855,3 +855,66 @@ pub fn preview_security_profile_command(
     let workspace_path = PathBuf::from(&workspace_dir);
     preview_command(&profile, &workspace_path, &program, &args)
 }
+
+/// Validates a full [`SecurityProfilesSettings`] document before persisting.
+pub fn validate_security_profiles_settings(
+    settings: &SecurityProfilesSettings,
+) -> Result<(), String> {
+    let mut seen_custom = std::collections::BTreeSet::new();
+    for custom in &settings.profiles {
+        if !seen_custom.insert(custom.id.clone()) {
+            return Err(format!("duplicate custom security profile id `{}`", custom.id));
+        }
+        let result = custom.validate_custom();
+        if !result.valid {
+            return Err(format!(
+                "invalid security profile `{}`: {}",
+                custom.id,
+                result.errors.join("; ")
+            ));
+        }
+    }
+    if settings.resolve_by_id(&settings.default_profile).is_none() {
+        return Err(format!(
+            "default security profile `{}` was not found",
+            settings.default_profile
+        ));
+    }
+    for (project_path, profile_id) in &settings.project_profiles {
+        if project_path.trim().is_empty() {
+            return Err("project profile path must not be empty".to_owned());
+        }
+        if settings.resolve_by_id(profile_id).is_none() {
+            return Err(format!(
+                "project `{project_path}` references unknown security profile `{profile_id}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the persisted `securityProfiles` settings section.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn security_profiles_settings() -> SecurityProfilesSettings {
+    crate::store::settings::load().security_profiles
+}
+
+/// Validates and persists the `securityProfiles` settings section to `settings.json`.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn set_security_profiles_settings(
+    app: tauri::AppHandle,
+    mut settings: SecurityProfilesSettings,
+) -> Result<SecurityProfilesSettings, String> {
+    use tauri::Emitter;
+    for custom in &mut settings.profiles {
+        custom.builtin = false;
+    }
+    validate_security_profiles_settings(&settings)?;
+    let mut all = crate::store::settings::load();
+    all.security_profiles = settings;
+    crate::store::settings::save(&all).map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("security_profiles_changed", &all.security_profiles);
+    Ok(all.security_profiles)
+}
