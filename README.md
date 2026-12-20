@@ -45,6 +45,27 @@ TerminalX runs Claude Code, Codex, and 22 other agent CLIs on your own subscript
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
+## Where your agents run
+
+Use the coding agents and subscriptions you already have. Choose where each session runs and follow its progress from your desktop or phone:
+
+| Run on | How it works |
+| --- | --- |
+| **Your computer** | Run installed agent CLIs across isolated git worktrees or your shared checkout, review diffs, and use the in-app browser, simulators, and computer-use tools. Local features work without a TerminalX account. |
+| **Your server (SSH)** | Connect a supported Linux or Apple Silicon Mac host over SSH. TerminalX installs the background runtime, pairs the machine with automatic multi-route failover, and supports bidirectional project transfer. |
+| **TerminalX Cloud** | Start a managed cloud workspace with an interactive Linux desktop, end-to-end encrypted remote connections, encrypted command queues, and transcript checkpoints. Compute availability depends on your organization and plan. |
+| **Your phone** | Review diffs, monitor swarms, answer questions, and approve agent requests from the iOS or Android companion (development build) while sessions keep running on the connected host. |
+
+### Desktop availability
+
+| Platform | Installation |
+| --- | --- |
+| **macOS (Apple Silicon)** | [Download the signed and notarized app](https://github.com/terminalx-ai/terminalx/releases/latest) |
+| **Windows** | [Build from source](#windows--linux) |
+| **Linux** | [Build from source](#windows--linux) |
+
+See [Machines](docs/MACHINES-GUIDE.md), [Headless server](docs/HEADLESS-SERVER.md), [Phone companion](mobile/README.md), and [Privacy](docs/PRIVACY.md) for setup and security details.
+
 ## Supported agents
 
 24 agents are built in with readiness checks and install hints:
