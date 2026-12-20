@@ -39,6 +39,23 @@ export interface McpGatewayTestResult {
 
 export const DEFAULT_MCP_GATEWAY_ENDPOINT_URL = "http://127.0.0.1:4788/mcp";
 export const DEFAULT_MCP_GATEWAY_SERVER_NAME = "executor";
+export const DEFAULT_MCP_GATEWAY_MIN_ARM_MS = 400;
+
+export function hasTauriMcpGatewayRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
+  );
+}
+
+export function isMcpGatewayNotArmedError(err: unknown): boolean {
+  const text = (err instanceof Error ? err.message : typeof err === "string" ? err : String(err)).toLowerCase();
+  return (
+    text.includes("not_armed_yet") ||
+    text.includes("arming_delay_not_elapsed") ||
+    text.includes("arming delay")
+  );
+}
 
 export const MCP_GATEWAY_MODE_OPTIONS: readonly { value: McpGatewayMode; label: string }[] = [
   { value: "local", label: "Local" },
@@ -163,6 +180,39 @@ export const mcpGateway = {
     invoke<PendingMcpAdditionView>("mcp_gateway_decide_addition", { approvalId, decision }),
 };
 
+export function decideMcpGatewayAddition(
+  approvalId: string,
+  decision: "approve" | "reject",
+): Promise<PendingMcpAdditionView> {
+  return mcpGateway.decideAddition(approvalId, decision);
+}
+
+export function isLoopbackMcpGatewayStatus(value: unknown): value is LoopbackMcpGatewayStatus {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<LoopbackMcpGatewayStatus>;
+  return (
+    typeof candidate.running === "boolean" &&
+    typeof candidate.activeTokens === "number" &&
+    typeof candidate.pendingAdditions === "number" &&
+    typeof candidate.minArmMs === "number" &&
+    Boolean(candidate.poolStats && typeof candidate.poolStats === "object") &&
+    Array.isArray(candidate.upstreams)
+  );
+}
+
+export function isPendingMcpAdditionList(value: unknown): value is PendingMcpAdditionView[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as Partial<PendingMcpAdditionView>).approvalId === "string" &&
+        typeof (item as Partial<PendingMcpAdditionView>).name === "string",
+    )
+  );
+}
+
 export interface PooledUpstreamSummary {
   serverId: string;
   name: string;
@@ -208,6 +258,7 @@ export interface PendingMcpAdditionProposal {
   target: string;
   requestedBySession?: string | null;
   source?: string | null;
+  requestedScopes?: string[] | null;
 }
 
 export interface PendingMcpAdditionView {
@@ -217,6 +268,7 @@ export interface PendingMcpAdditionView {
   target: string;
   requestedBySession?: string | null;
   source?: string | null;
+  requestedScopes?: string[] | null;
   status: "pending" | "approved" | "rejected" | "expired";
   createdAtMs: number;
   armedAtMs: number;
