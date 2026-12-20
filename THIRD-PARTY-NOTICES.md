@@ -43,8 +43,8 @@ Settings → Transcription and linked to its Hugging Face model card.
 The desktop source `resources/icon-source/legacy.icns`, the mark's drawing
 `resources/icon-source/logo.svg` and mobile sources
 `mobile/assets/icon.png` and `mobile/assets/adaptive-icon.png` are copied from
-[dudhatparesh/terminalx-app-v3](https://github.com/dudhatparesh/terminalx-app-v3/tree/6e07f4ba0ab39dd61ae7cfc69cb53380ad38a47a),
-commit `6e07f4ba0ab39dd61ae7cfc69cb53380ad38a47a`. Generated derivatives live in
+TerminalX Legacy (`dudhatparesh/terminalx-app-v3`, commit
+`6e07f4ba0ab39dd61ae7cfc69cb53380ad38a47a`). Generated derivatives live in
 `src-tauri/icons`, `src-tauri/icons-dev`, `mobile/assets/*-dev.png`, and the mobile
 Xcode icon catalog. The development badge follows Legacy's `resources/icon-dev.png`.
 The complete upstream licence is also kept in `resources/icon-source/LICENSE`.

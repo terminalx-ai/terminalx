@@ -9,8 +9,7 @@
 <p align="center">
   <a href="https://github.com/terminalx-ai/terminalx/releases/latest"><img src="https://img.shields.io/github/v/release/terminalx-ai/terminalx?style=flat&label=release" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/macOS-download-black?style=flat&logo=apple" alt="macOS download" />
-  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-build%20from%20source-555?style=flat" alt="Windows and Linux: build from source" />
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-download-black?style=flat" alt="macOS, Windows, and Linux downloads" />
   <a href="https://github.com/terminalx-ai/terminalx/stargazers"><img src="https://img.shields.io/github/stars/terminalx-ai/terminalx?style=flat&logo=github" alt="GitHub stars" /></a>
 </p>
 
@@ -54,15 +53,15 @@ Use the coding agents and subscriptions you already have. Choose where each sess
 | **Your computer** | Run installed agent CLIs across isolated git worktrees or your shared checkout, review diffs, and use the in-app browser, simulators, and computer-use tools. Local features work without a TerminalX account. |
 | **Your server (SSH)** | Connect a supported Linux or Apple Silicon Mac host over SSH. TerminalX installs the background runtime, pairs the machine with automatic multi-route failover, and supports bidirectional project transfer. |
 | **TerminalX Cloud** | Start a managed cloud workspace with an interactive Linux desktop, end-to-end encrypted remote connections, encrypted command queues, and transcript checkpoints. Compute availability depends on your organization and plan. |
-| **Your phone** | Review diffs, monitor swarms, answer questions, and approve agent requests from the iOS or Android companion (development build) while sessions keep running on the connected host. |
+| **Your phone** | Review diffs, monitor swarms, answer questions, and approve agent requests from the iOS (TestFlight) or Android companion while sessions keep running on the connected host. |
 
 ### Desktop availability
 
-| Platform | Installation |
+| Platform | Download |
 | --- | --- |
-| **macOS (Apple Silicon)** | [Download the signed and notarized app](https://github.com/terminalx-ai/terminalx/releases/latest) |
-| **Windows** | [Build from source](#windows--linux) |
-| **Linux** | [Build from source](#windows--linux) |
+| **macOS (Apple Silicon)** | [`TerminalX-latest-aarch64.dmg`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-aarch64.dmg) (signed & notarized) |
+| **Windows (x64)** | [`TerminalX-latest-x64-setup.exe`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-x64-setup.exe) |
+| **Linux (Ubuntu / Debian)** | [`TerminalX-latest-amd64.deb`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-amd64.deb) · [`AppImage`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-amd64.AppImage) · [`rpm`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-x86_64.rpm) |
 
 See [Machines](docs/MACHINES-GUIDE.md), [Headless server](docs/HEADLESS-SERVER.md), [Phone companion](mobile/README.md), and [Privacy](docs/PRIVACY.md) for setup and security details.
 
@@ -112,7 +111,11 @@ See [docs/HEADLESS-SERVER.md](docs/HEADLESS-SERVER.md) for requirements and pair
 
 ### Windows & Linux
 
-Prebuilt binaries are not published yet; build from source below.
+Prebuilt installers and packages are published on [Releases](https://github.com/terminalx-ai/terminalx/releases) with `SHA256SUMS` and updater signatures:
+
+- **Windows (x64):** [Download `TerminalX-latest-x64-setup.exe`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-x64-setup.exe)
+- **Ubuntu / Debian (amd64):** [Download `TerminalX-latest-amd64.deb`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-amd64.deb)
+- **Linux portable / Fedora / RHEL:** [Download `TerminalX-latest-amd64.AppImage`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-amd64.AppImage) or [`TerminalX-latest-x86_64.rpm`](https://github.com/terminalx-ai/terminalx/releases/latest/download/TerminalX-latest-x86_64.rpm)
 
 <details>
 <summary>Build from source (Windows & Linux)</summary>
