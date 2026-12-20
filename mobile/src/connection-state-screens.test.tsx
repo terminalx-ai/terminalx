@@ -131,9 +131,9 @@ describe("the Sessions header and the machine's row say the same (#983)", () => 
     }
   });
 
-  it("puts New session on the Sessions header on Android, whose tab bar has no room for it", async () => {
+  it("shows the New session + button on the Sessions header on both iOS and Android", async () => {
     await show(<SessionsScreen />);
-    expect(container.querySelector("[aria-label=\"New session\"]")).toBeNull();
+    expect(container.querySelector("[aria-label=\"New session\"]")).not.toBeNull();
     mocks.os = "android";
     try {
       await show(<SessionsScreen />);
