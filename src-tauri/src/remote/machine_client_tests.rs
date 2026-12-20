@@ -173,6 +173,8 @@ struct Script {
     /// Frames each link was sent, other than the supervisor's describes.
     sent: Mutex<Vec<(u64, Value)>>,
     provisions: AtomicUsize,
+    /// Counts how many mock SSH tunnel leases attached by this script have been dropped.
+    leases_dropped: Arc<AtomicUsize>,
     /// Itself, for the futures it hands out.
     me: std::sync::Weak<Script>,
 }
@@ -198,7 +200,12 @@ impl Script {
             links: Mutex::new(HashMap::new()),
             sent: Mutex::new(Vec::new()),
             provisions: AtomicUsize::new(0),
+            leases_dropped: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    fn leases_dropped(&self) -> usize {
+        self.leases_dropped.load(Ordering::SeqCst)
     }
 
     fn answer(&self, route: &str, answer: Answer) {
@@ -272,7 +279,16 @@ impl Dialer for Script {
                         }
                         let _ = events.send((link, LinkEvent::Closed(Closed { code: None, reason: "stopped".into() })));
                     });
-                    Ok(Established { hello: hello(), described: json!({ "machineId": MACHINE }), rtt_ms: Some(4), frames, relay_access: None, rotated_token: None })
+                    let tunnel_lease = match &route {
+                        Route::SshTunnel(ssh) => {
+                            let counter = script.leases_dropped.clone();
+                            Some(SshTunnelLease::from_on_drop(ssh.endpoint_uri(), link, move || {
+                                counter.fetch_add(1, Ordering::SeqCst);
+                            }))
+                        }
+                        _ => None,
+                    };
+                    Ok(Established { hello: hello(), described: json!({ "machineId": MACHINE }), rtt_ms: Some(4), frames, relay_access: None, rotated_token: None, tunnel_lease })
                 }
             }
         })
@@ -1094,4 +1110,138 @@ async fn active_primary_flap_fails_over_enforces_cooldown_then_promotes_back_sea
         "promotion back to LAN must not emit Reconnecting/Offline states: {promoted:#?}"
     );
     supervisor.stop();
+}
+
+#[tokio::test]
+async fn flapping_endpoint_does_not_hot_loop_and_escalates_backoff() {
+    let script = Script::new(Duration::from_millis(1), &[(LAN, Answer::Connect)]);
+    let env = Env::new(target(&[LAN], MachineRoute::ThisNetwork, None, None), None);
+
+    let (events, client) = mpsc::unbounded_channel();
+    let (states, machine) = mpsc::unbounded_channel();
+    let on_state: OnState = Arc::new(move |view: &MachineConnectionView| {
+        let _ = states.send(view.state.clone());
+    });
+    let fast_failover = FailoverConfig {
+        base_backoff_ms: 80,
+        max_backoff_ms: 800,
+        flap_window_ms: 2_000,
+        stable_hold_ms: 2_000,
+        promotion_cooldown_ms: 200,
+        max_promotion_cooldown_ms: 1_000,
+        min_promotion_interval_ms: 50,
+    };
+    let supervisor = MachineSupervisor::start_with_failover(MACHINE, env, script.clone(), events, on_state, fast_failover);
+    let mut watch = Watch { client, machine };
+
+    // Flap #1: connects, then immediately drops (< stable_hold_ms).
+    watch.until("connect #1", |said| machine_state(said, |s| matches!(s, MachineConnectionState::Direct { .. }))).await;
+    script.close(script.link_of(&direct(LAN)));
+    let recon1 = watch.until("reconnecting #1", |said| machine_state(said, |s| matches!(s, MachineConnectionState::Reconnecting { .. }))).await;
+    let attempt1 = recon1.iter().rev().find_map(|s| match s {
+        Said::Machine(MachineConnectionState::Reconnecting { attempt, .. }) => Some(*attempt),
+        _ => None,
+    }).unwrap();
+    assert_eq!(attempt1, 1);
+
+    // Flap #2: after backoff wait, reconnects and immediately drops again.
+    watch.until("connect #2", |said| machine_state(said, |s| matches!(s, MachineConnectionState::Direct { .. }))).await;
+    let t_before_flap2 = Instant::now();
+    script.close(script.link_of(&direct(LAN)));
+    let recon2 = watch.until("reconnecting #2", |said| machine_state(said, |s| matches!(s, MachineConnectionState::Reconnecting { .. }))).await;
+    let (attempt2, retry_in_ms2) = recon2.iter().rev().find_map(|s| match s {
+        Said::Machine(MachineConnectionState::Reconnecting { attempt, retry_in_ms, .. }) => Some((*attempt, *retry_in_ms)),
+        _ => None,
+    }).unwrap();
+    assert!(attempt2 >= 2, "attempt counter must not reset on an unstable flap: got {attempt2}");
+    assert!(retry_in_ms2 >= 160, "escalated backoff must wait >= 160ms on second flap, got {retry_in_ms2}ms");
+
+    // During the backoff sleep window, no hot-loop dials occur.
+    let dials_at_flap2 = script.dialed().len();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        script.dialed().len(),
+        dials_at_flap2,
+        "must sleep until backoff deadline instead of hot-looping (elapsed {:?})",
+        t_before_flap2.elapsed()
+    );
+
+    supervisor.stop();
+}
+
+#[tokio::test]
+async fn ssh_tunnel_lease_is_released_on_disconnect_promotion_and_shutdown() {
+    let ssh = SshRouteConfig {
+        target: "ubuntu@lease-vm".into(),
+        ssh_port: Some(22),
+        identity_file: None,
+        config_path: None,
+        remote_port: 6768,
+    };
+    let ssh_uri = ssh.endpoint_uri();
+
+    // Start with LAN down and SSH tunnel healthy.
+    let script = Script::new(Duration::from_millis(1), &[(ssh_uri.as_str(), Answer::Connect)]);
+    let mut t = target(&[LAN], MachineRoute::ThisNetwork, None, None);
+    t.ssh = Some(ssh.clone());
+    let env = Env::new(t, None);
+
+    let (events, client) = mpsc::unbounded_channel();
+    let (states, machine) = mpsc::unbounded_channel();
+    let on_state: OnState = Arc::new(move |view: &MachineConnectionView| {
+        let _ = states.send(view.state.clone());
+    });
+    let fast_failover = FailoverConfig {
+        base_backoff_ms: 40,
+        max_backoff_ms: 200,
+        flap_window_ms: 20,
+        stable_hold_ms: 40,
+        promotion_cooldown_ms: 40,
+        max_promotion_cooldown_ms: 200,
+        min_promotion_interval_ms: 20,
+    };
+    let supervisor = MachineSupervisor::start_with_failover(MACHINE, env, script.clone(), events, on_state, fast_failover);
+    let mut watch = Watch { client, machine };
+
+    // 1. Connects over SSH tunnel -> lease #1 held.
+    watch.until("ssh connect #1", |said| {
+        machine_state(said, |s| matches!(s, MachineConnectionState::Direct { route: RouteUsed { kind: RouteKind::SshTunnel, .. }, .. }))
+    }).await;
+    assert_eq!(script.leases_dropped(), 0, "lease #1 must remain held while connected");
+
+    // Disconnect releases lease #1 immediately.
+    let ssh_link_1 = script.link_of(&Route::SshTunnel(ssh.clone()));
+    script.close(ssh_link_1);
+    watch.until("reconnecting after ssh drop", |said| machine_state(said, |s| matches!(s, MachineConnectionState::Reconnecting { .. }))).await;
+    assert_eq!(script.leases_dropped(), 1, "lease #1 must be released on disconnect");
+
+    // 2. Reconnects over SSH tunnel -> lease #2 held, then promotes seamlessly to LAN.
+    watch.until("ssh connect #2", |said| {
+        machine_state(said, |s| matches!(s, MachineConnectionState::Direct { route: RouteUsed { kind: RouteKind::SshTunnel, .. }, .. }))
+    }).await;
+    let ssh_link_2 = script.link_of(&Route::SshTunnel(ssh.clone()));
+    assert_eq!(script.leases_dropped(), 1, "lease #2 held while connected");
+
+    script.answer(LAN, Answer::Connect);
+    supervisor.nudge();
+    watch.until("promoted to LAN", |said| {
+        machine_state(said, |s| matches!(s, MachineConnectionState::Direct { route: RouteUsed { kind: RouteKind::Lan, .. }, .. }))
+    }).await;
+    // When the draining SSH link closes, lease #2 is released immediately.
+    script.close(ssh_link_2);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(script.leases_dropped(), 2, "lease #2 must be released once draining SSH link ends after promotion");
+
+    // 3. Fail back to SSH tunnel (lease #3) and verify shutdown releases it immediately.
+    let lan_link = script.link_of(&direct(LAN));
+    script.answer(LAN, Answer::Fail(DialFailure::unreachable("lan down")));
+    script.close(lan_link);
+    watch.until("ssh connect #3", |said| {
+        machine_state(said, |s| matches!(s, MachineConnectionState::Direct { route: RouteUsed { kind: RouteKind::SshTunnel, .. }, .. }))
+    }).await;
+    assert_eq!(script.leases_dropped(), 2, "lease #3 held while connected");
+
+    supervisor.stop();
+    watch.until("idle on shutdown", |said| machine_state(said, |s| *s == MachineConnectionState::Idle)).await;
+    assert_eq!(script.leases_dropped(), 3, "lease #3 must be released on supervisor shutdown");
 }

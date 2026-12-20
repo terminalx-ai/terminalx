@@ -27,6 +27,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::net::Ipv4Addr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -45,9 +46,10 @@ use super::host::{jitter, now_ms, websocket_config};
 use super::protocol::{self, CAPABILITIES, PROTOCOL};
 use crate::relay_e2ee::E2eeClientHandshake;
 use crate::ssh_fleet::federation::{
-    self, FailoverConfig, MachineRouteCandidate, RouteFailoverStatus, RouteFailoverTracker,
-    RouteKind as FederationRouteKind,
+    self, DialPlan, FailoverConfig, MachineRouteCandidate, RouteFailoverStatus,
+    RouteFailoverTracker, RouteKind as FederationRouteKind,
 };
+use crate::ssh_fleet::tunnel::SshTunnelLease;
 
 /// A direct endpoint gets this long to connect and finish the handshake.
 pub const DIRECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -677,6 +679,8 @@ pub struct Established {
     /// A fresh device token (`machine/5`, PRO-357), which the supervisor
     /// keeps in place of the one it connected with.
     pub rotated_token: Option<Zeroizing<String>>,
+    /// Generation-specific RAII lease for an SSH tunnel backing this link, if any.
+    pub tunnel_lease: Option<SshTunnelLease>,
 }
 
 /// What a link sends its supervisor.
@@ -707,13 +711,14 @@ pub struct NetDialer;
 impl Dialer for NetDialer {
     fn dial(&self, target: Arc<Target>, route: Route, relay_access: bool, link: u64, events: LinkEvents) -> BoxFuture<Result<Established, DialFailure>> {
         Box::pin(async move {
-            let mut connection = match &route {
-                Route::Direct { endpoint, .. } => open_direct(&target, endpoint).await?,
+            let (mut connection, tunnel_lease) = match &route {
+                Route::Direct { endpoint, .. } => (open_direct(&target, endpoint).await?, None),
                 Route::SshTunnel(ssh) => open_ssh_tunnel(&target, ssh).await?,
-                Route::Relay => open_relay(&target).await?,
+                Route::Relay => (open_relay(&target).await?, None),
             };
             let mut established = establish(&mut connection, &target, relay_access).await?;
             established.frames = spawn_pump(connection, link, events);
+            established.tunnel_lease = tunnel_lease;
             Ok(established)
         })
     }
@@ -723,7 +728,32 @@ impl Dialer for NetDialer {
     }
 }
 
-async fn open_ssh_tunnel(target: &Target, ssh: &SshRouteConfig) -> Result<Connection, DialFailure> {
+/// Signals cancellation to an in-flight blocking SSH tunnel start if the owning async
+/// future times out or is dropped/aborted.
+struct CancelOnDrop {
+    flag: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl CancelOnDrop {
+    fn new(flag: Arc<AtomicBool>) -> Self {
+        Self { flag, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+async fn open_ssh_tunnel(target: &Target, ssh: &SshRouteConfig) -> Result<(Connection, Option<SshTunnelLease>), DialFailure> {
     let req = crate::ssh_fleet::tunnel::StartSshTunnelRequest {
         target: ssh.target.clone(),
         ssh_port: ssh.ssh_port,
@@ -732,20 +762,18 @@ async fn open_ssh_tunnel(target: &Target, ssh: &SshRouteConfig) -> Result<Connec
         remote_port: ssh.remote_port,
         local_port: None,
     };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut cancel_guard = CancelOnDrop::new(cancel.clone());
+    let cancel_worker = cancel.clone();
     let started = tokio::time::timeout(
         SSH_TUNNEL_TIMEOUT,
-        tokio::task::spawn_blocking(move || crate::ssh_fleet::tunnel::start_ssh_tunnel(&req)),
+        tokio::task::spawn_blocking(move || crate::ssh_fleet::tunnel::start_ssh_tunnel_leased(&req, &cancel_worker)),
     )
     .await;
-    let tunnel = match started {
+    let (tunnel, lease) = match started {
         Err(_) => {
-            let ssh_target = ssh.target.clone();
-            let ssh_port = ssh.ssh_port;
-            let remote_port = ssh.remote_port;
-            let _ = tokio::task::spawn_blocking(move || {
-                crate::ssh_fleet::tunnel::stop_ssh_tunnel_for_transport(&ssh_target, ssh_port, remote_port)
-            })
-            .await;
+            // `cancel_guard` signals cancellation on drop; late-completing blocking start
+            // immediately reaps the child under the registry lock instead of registering it.
             return Err(DialFailure::unreachable("SSH tunnel timed out"));
         }
         Ok(Err(join_err)) => return Err(DialFailure::unreachable(format!("SSH tunnel task failed: {join_err}"))),
@@ -753,24 +781,16 @@ async fn open_ssh_tunnel(target: &Target, ssh: &SshRouteConfig) -> Result<Connec
             let redacted = crate::ssh_fleet::deploy::redact_ssh_output(&err);
             return Err(DialFailure::unreachable(format!("SSH tunnel unavailable: {redacted}")));
         }
-        Ok(Ok(Ok(tunnel))) => tunnel,
+        Ok(Ok(Ok((tunnel, lease)))) => {
+            cancel_guard.disarm();
+            (tunnel, lease)
+        }
     };
 
-    match open_direct(target, &tunnel.endpoint).await {
-        Ok(connection) => Ok(connection),
-        Err(failure) => {
-            if matches!(failure, DialFailure::Unreachable { .. }) {
-                let ssh_target = ssh.target.clone();
-                let ssh_port = ssh.ssh_port;
-                let remote_port = ssh.remote_port;
-                let _ = tokio::task::spawn_blocking(move || {
-                    crate::ssh_fleet::tunnel::stop_ssh_tunnel_for_transport(&ssh_target, ssh_port, remote_port)
-                })
-                .await;
-            }
-            Err(failure)
-        }
-    }
+    // If `open_direct` fails (or is cancelled), `lease` drops immediately and tears down
+    // this tunnel generation without affecting any newer generation.
+    let connection = open_direct(target, &tunnel.endpoint).await?;
+    Ok((connection, Some(lease)))
 }
 
 fn auth_fields(target: &Target) -> Value {
@@ -1001,7 +1021,7 @@ async fn establish(connection: &mut Connection, target: &Target, want_relay_acce
         None
     };
     let (frames, _) = mpsc::unbounded_channel();
-    Ok(Established { hello, described, rtt_ms, frames, relay_access, rotated_token })
+    Ok(Established { hello, described, rtt_ms, frames, relay_access, rotated_token, tunnel_lease: None })
 }
 
 /// Frames both ways on `connection`, as link `link`, until it ends.
@@ -1306,13 +1326,16 @@ struct Live {
     rtt_ms: Option<u64>,
     /// The web view's `connected` state for this link.
     connected: ClientState,
+    /// RAII SSH tunnel lease released automatically when this link drops (disconnect,
+    /// promotion drain completion, or supervisor shutdown).
+    _tunnel_lease: Option<SshTunnelLease>,
 }
 
 /// What a background attempt (a higher-priority route probe, or using a
 /// relay invite) came back with. At most one runs, and never beside a round.
 enum Background {
     Probe {
-        found: Option<(Route, u64, Established)>,
+        found: Option<Box<(Route, u64, Established)>>,
         failed: Vec<(String, RouteKind, String)>,
     },
     Provision(Result<RelayCredential>),
@@ -1350,6 +1373,8 @@ impl Drop for BackgroundTask {
 enum RoundEnd {
     Connected(Route, u64, Box<Established>),
     Failed,
+    /// All candidate routes are currently backed off; wait until the earliest backoff expiry.
+    BackoffWait(Duration),
     AccessRemoved,
     Disconnected,
     NeedsUpdate(Option<String>, Vec<String>),
@@ -1480,7 +1505,7 @@ impl Run {
                             self.failover.record_failure(&route_id, kind.into(), reason, now);
                         }
                         if let Some(found) = found {
-                            ready = Some(found);
+                            ready = Some(*found);
                         }
                     }
                     Ok(Background::Provision(result)) => self.keep_credential(result).await,
@@ -1543,9 +1568,13 @@ impl Run {
                         }
                     }
                 }
-                RoundEnd::Failed => {
+                RoundEnd::Failed | RoundEnd::BackoffWait(_) => {
                     self.attempt += 1;
-                    let delay = protocol::backoff(self.attempt, jitter());
+                    let min_delay = match end {
+                        RoundEnd::BackoffWait(wait) => wait,
+                        _ => Duration::ZERO,
+                    };
+                    let delay = protocol::backoff(self.attempt, jitter()).max(min_delay);
                     self.waiting(delay, self.trying.clone());
                     let mut deadline = tokio::time::Instant::now() + delay;
                     loop {
@@ -1624,7 +1653,18 @@ impl Run {
         let signed_in = self.env.signed_in_user();
         let built = build_route_candidates(&target, signed_in.as_deref());
         self.last_candidates = built.iter().map(|(_, c)| c.clone()).collect();
-        let routes = plan_routes_with_failover(&target, signed_in.as_deref(), &self.failover, Self::now_u64());
+        let preferred = preferred_last_route_id(&target);
+        let routes = match self.failover.plan_dial(&self.last_candidates, preferred.as_deref(), Self::now_u64()) {
+            DialPlan::Empty => Vec::new(),
+            DialPlan::BackoffWait { wait_ms, trying } => {
+                self.trying = trying.into_iter().map(Into::into).collect();
+                return RoundEnd::BackoffWait(Duration::from_millis(wait_ms));
+            }
+            DialPlan::Ready(ranked) => {
+                let mut by_id: HashMap<String, Route> = built.into_iter().map(|(route, candidate)| (candidate.route_id, route)).collect();
+                ranked.into_iter().filter_map(|entry| by_id.remove(&entry.route_id)).collect()
+            }
+        };
         self.local_network_denied = false;
         self.trying = kinds(&routes);
         self.waiting(Duration::ZERO, self.trying.clone());
@@ -1698,8 +1738,18 @@ impl Run {
         let now_u64 = Self::now_u64();
         self.failover.record_success(&route.route_id(), route.kind().into(), established.rtt_ms, is_promotion, now_u64);
         *self.shared.outbound.lock().unwrap() = Some(established.frames.clone());
-        let live = Live { id: link, route, frames: established.frames, since: now_ms(), rtt_ms: established.rtt_ms, connected };
-        self.attempt = 0;
+        let live = Live {
+            id: link,
+            route,
+            frames: established.frames,
+            since: now_ms(),
+            rtt_ms: established.rtt_ms,
+            connected,
+            _tunnel_lease: established.tunnel_lease,
+        };
+        if self.failover.config().stable_hold_ms == 0 {
+            self.attempt = 0;
+        }
         self.lost_at = None;
         self.lost_instant = None;
         // The machine answers again: an update it was handing over is done.
@@ -1785,7 +1835,7 @@ impl Run {
                 let limit = route.timeout() + CALL_TIMEOUT * 3;
                 match tokio::time::timeout(limit, dialer.dial(target.clone(), route.clone(), false, link, links.clone())).await {
                     Ok(Ok(established)) => {
-                        found = Some((route, link, established));
+                        found = Some(Box::new((route, link, established)));
                         break;
                     }
                     Ok(Err(DialFailure::Unreachable { reason, .. })) => {
@@ -1816,12 +1866,16 @@ impl Run {
         let mut draining: Option<(Live, tokio::time::Instant)> = None;
         // The describe in flight: its id, when sent, and when it must have answered.
         let mut check: Option<(String, Instant, tokio::time::Instant)> = None;
+        // Stability timer: only reset reconnect attempt / flap counters once the link holds past `stable_hold_ms`.
+        let stable_hold = Duration::from_millis(self.failover.config().stable_hold_ms);
+        let mut stable_deadline = (!stable_hold.is_zero()).then(|| tokio::time::Instant::now() + stable_hold);
         let mut every = tokio::time::interval_at(tokio::time::Instant::now() + CHECK_INTERVAL, CHECK_INTERVAL);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let far = || tokio::time::Instant::now() + Duration::from_secs(86_400);
         loop {
             let check_deadline = check.as_ref().map(|(_, _, deadline)| *deadline).unwrap_or_else(far);
             let drain_deadline = draining.as_ref().map(|(_, deadline)| *deadline).unwrap_or_else(far);
+            let stability_at = stable_deadline.unwrap_or_else(far);
             let lost: Option<(Closed, bool)> = tokio::select! {
                 _ = self.stopped.changed() => return false,
                 event = self.links.recv() => {
@@ -1842,7 +1896,10 @@ impl Run {
                                     if message["ok"] == true {
                                         live.rtt_ms = Some(sent.elapsed().as_millis() as u64);
                                         self.last_seen_at = Some(now_ms());
-                                        self.failover.record_heartbeat_ok(&live.route.route_id(), live.rtt_ms, Self::now_u64());
+                                        if self.failover.record_heartbeat_ok(&live.route.route_id(), live.rtt_ms, Self::now_u64()) {
+                                            self.attempt = 0;
+                                            stable_deadline = None;
+                                        }
                                         self.set_state(self.connected_state(&live));
                                         self.record(&message["result"], &live.route).await;
                                     }
@@ -1899,7 +1956,9 @@ impl Run {
                             let user = self.env.signed_in_user();
                             let still = self.target().await.map(|target| relay_allowed(target.route, target.relay.as_ref().map(|relay| &relay.info), user.as_deref())).unwrap_or(false);
                             if live.route == Route::Relay && !still {
-                                // Signing out closes relay links (docs/MACHINES.md).
+                                // Signing out or restricting to local network closes relay links immediately;
+                                // clear stale dial backoffs so remaining routes are tried right away.
+                                self.failover.clear_backoffs();
                                 Some((Closed { code: None, reason: "signed out of the account".into() }, false))
                             } else {
                                 None
@@ -1917,9 +1976,17 @@ impl Run {
                     }
                     None
                 }
+                _ = tokio::time::sleep_until(stability_at), if stable_deadline.is_some() => {
+                    stable_deadline = None;
+                    if self.failover.mark_stable_if_held(&live.route.route_id(), Self::now_u64()) {
+                        self.attempt = 0;
+                        self.set_state(self.connected_state(&live));
+                    }
+                    None
+                }
                 _ = tokio::time::sleep_until(check_deadline) => Some((Closed { code: None, reason: "the machine did not answer".into() }, true)),
                 _ = tokio::time::sleep_until(drain_deadline) => {
-                    // Dropping its frames closes it.
+                    // Dropping its frames and tunnel lease closes and reaps it.
                     draining = None;
                     None
                 }
@@ -1930,11 +1997,13 @@ impl Run {
                             for (route_id, kind, reason) in failed {
                                 self.failover.record_failure(&route_id, kind.into(), reason, now);
                             }
-                            if let Some((route, link, established)) = found {
+                            if let Some(found) = found {
+                                let (route, link, established) = *found;
                                 if route.kind().rank() < live.route.kind().rank() {
                                     // The higher-priority route is the link from now on; the previous link drains.
                                     let old = std::mem::replace(&mut live, self.install(route, link, established, true).await);
                                     check = None;
+                                    stable_deadline = (!stable_hold.is_zero()).then(|| tokio::time::Instant::now() + stable_hold);
                                     draining = Some((old, tokio::time::Instant::now() + DRAIN));
                                 }
                             } else {

@@ -2,6 +2,7 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildMachineRouteCandidates,
+  classifyEndpointRouteKind,
   deployRemoteServe,
   discoverSshHosts,
   formatRouteKind,
@@ -286,5 +287,49 @@ describe("sshFleet client wrappers", () => {
     // Signed out or different user excludes relay while preserving direct + SSH routes.
     const withoutRelay = buildMachineRouteCandidates(machine, { signedInUserId: "other-user" });
     expect(withoutRelay.map((c) => c.kind)).toEqual(["lan", "tailscale", "ssh-tunnel"]);
+  });
+
+  it("classifyEndpointRouteKind matches Rust federation IPv4 and IPv6 classification rules", () => {
+    const fixtures: [string, ReturnType<typeof classifyEndpointRouteKind>][] = [
+      ["http://127.0.0.1:6768", "local"],
+      ["ws://[::1]:6768/machine/1", "local"],
+      ["https://203.0.113.10:6768", "direct"],
+      ["ws://[2001:db8::1]:6768/machine/1", "direct"],
+      ["http://192.168.1.50:6768", "lan"],
+      ["ws://mac-mini.local:6768/machine/1", "lan"],
+      ["ws://[fd12:3456::1]:6768/machine/1", "lan"],
+      ["ws://[fd7a:115c:beef::1]:6768/machine/1", "lan"],
+      ["ws://[fe80::1]:6768/machine/1", "lan"],
+      ["ws://[::ffff:192.168.1.5]:6768/machine/1", "lan"],
+      ["http://100.101.102.103:6768", "tailscale"],
+      ["https://gpu.tail123.ts.net", "tailscale"],
+      ["ws://[fd7a:115c:a1e0::1]:6768/machine/1", "tailscale"],
+      ["ws://[::ffff:100.64.0.2]:6768/machine/1", "tailscale"],
+      ["ssh://gpu-a100", "ssh-tunnel"],
+      ["relay://e2ee-us-east", "relay"],
+    ];
+
+    for (const [endpoint, expected] of fixtures) {
+      expect(classifyEndpointRouteKind(endpoint), endpoint).toBe(expected);
+    }
+
+    const ipv6TailscaleMachine: PairedMachine = {
+      machineId: "m-v6",
+      name: "IPv6 Box",
+      os: { family: "linux", version: "24.04" },
+      version: "0.2.74",
+      publicKeyB64: "AAAA",
+      directEndpoints: [
+        "ws://[fd7a:115c:a1e0::42]:6768/machine/1",
+        "ws://[fd12:3456::9]:6768/machine/1",
+      ],
+      route: "thisNetwork",
+      pairedAt: 1,
+      lastSeenAt: null,
+    };
+    expect(buildMachineRouteCandidates(ipv6TailscaleMachine).map((c) => c.kind)).toEqual([
+      "tailscale",
+      "lan",
+    ]);
   });
 });
