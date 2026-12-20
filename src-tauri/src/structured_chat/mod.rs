@@ -63,17 +63,13 @@ pub fn tab_key(session_id: &str, tab_id: &str) -> String {
     format!("{session_id}:{tab_id}")
 }
 
-/// Compute the [`ClaudePrewarmKey`] for a Claude launch configuration,
-/// excluding per-tab ephemeral identity/control-token environment variables
-/// (`RACCOON_SESSION_ID`, `RACCOON_TAB_ID`, hook/control tokens) that do not
-/// exist while typing in an empty new-chat composer draft.
+/// Compute the [`ClaudePrewarmKey`] for a Claude launch configuration.
+///
+/// Preserves the full launch environment (including per-tab identity and
+/// hook/control tokens) so a standby process spawned without a tab's required
+/// credentials is never claimed by a launch that needs them.
 pub fn claude_prewarm_key_for_config(config: &StructuredSessionConfig) -> ClaudePrewarmKey {
-    let mut normalized = config.clone();
-    normalized.env.remove("RACCOON_SESSION_ID");
-    normalized.env.remove("RACCOON_TAB_ID");
-    normalized.env.remove(crate::hooks::TOKEN_ENV);
-    normalized.env.remove(crate::hooks::CONTROL_TOKEN_ENV);
-    ClaudePrewarmKey::from_config(&normalized)
+    ClaudePrewarmKey::from_config(config)
 }
 
 /// Whether a new Chat tab should run on the structured stdio engine by default.
@@ -1696,6 +1692,24 @@ impl StructuredChatEngine {
             Ok((stdin?, stdout?, stderr?))
         };
 
+        let reap_abandoned_pid = |pid: u32| {
+            if pid == 0 {
+                return;
+            }
+            let pid_i32 = pid as libc::pid_t;
+            unsafe {
+                let _ = libc::kill(pid_i32, libc::SIGKILL);
+                let mut status: libc::c_int = 0;
+                for _ in 0..20 {
+                    let res = libc::waitpid(pid_i32, &mut status, libc::WNOHANG);
+                    if res != 0 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+
         for srv_env in servers {
             let pid = srv_env.pipes.pid;
             let (stdin, stdout, stderr) = match take_pipe_triple(&mut take_fd, &srv_env.pipes) {
@@ -1706,6 +1720,7 @@ impl StructuredChatEngine {
                         srv_env.server_id,
                         pid
                     );
+                    reap_abandoned_pid(pid);
                     continue;
                 }
             };
@@ -1832,6 +1847,7 @@ impl StructuredChatEngine {
                                     log::error!(
                                         "handover_agent_drain_fd_failed pid={pid}: {err:#}"
                                     );
+                                    reap_abandoned_pid(pid);
                                 }
                             }
                         }
@@ -2009,6 +2025,9 @@ impl StructuredChatEngine {
                             log::error!(
                                 "handover_adopt_session_failed provider={provider_name} pid={envelope_pid:?}: {err:#}"
                             );
+                            if let Some(pid) = envelope_pid {
+                                reap_abandoned_pid(pid);
+                            }
                         }
                     }
                 }

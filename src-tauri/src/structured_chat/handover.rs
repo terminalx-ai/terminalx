@@ -125,7 +125,7 @@ impl HandoverSessionConfig {
             permission_mode: cfg.permission_mode.clone(),
             provider_session_id: cfg.provider_session_id.clone(),
             account_key: cfg.account_key.clone(),
-            extra_args: cfg.extra_args.clone(),
+            extra_args: Vec::new(),
             auth_method: cfg.auth_method.clone(),
             gcp_project: cfg.gcp_project.clone(),
             gcp_location: cfg.gcp_location.clone(),

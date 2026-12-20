@@ -1866,16 +1866,58 @@ export class TailFirstTranscriptSync {
     };
   }
 
+  /**
+   * Seed the synchronizer from a locally cached replica transcript so cached
+   * opens still support lazy backward pagination (`loadOlder`) without forcing
+   * an extra eager tail round-trip before subscribing.
+   */
+  seedFromCache(
+    items: readonly StructuredChatTranscriptItem[],
+    lastSeq: number,
+  ): TailFirstTranscriptSyncState {
+    const sorted = [...items].sort((a, b) => a.seq - b.seq);
+    this.items = sorted;
+    this.events = [];
+    this.lastSeq = Math.max(lastSeq, sorted.length > 0 ? sorted[sorted.length - 1].seq : 0);
+    const oldestSeq = sorted.length > 0 ? sorted[0].seq : null;
+    this.hasMore = oldestSeq !== null && oldestSeq > 1;
+    this.beforeSeq = this.hasMore ? oldestSeq : null;
+    this.historyGap = false;
+    this.oversizedItem = false;
+    this.truncatedByBytes = false;
+    this.prefixHash = null;
+    this.tailHash = null;
+    this.divergenceDetected = false;
+    return this.getState();
+  }
+
   /** Hydrate only the newest bounded tail slice so giant sessions open instantaneously. */
   async hydrateTail(): Promise<TailFirstTranscriptSyncState> {
     this.loading = true;
     try {
-      const page = await this.client.structuredChat.getTranscriptTail({
+      let page = await this.client.structuredChat.getTranscriptTail({
         sessionId: this.options.sessionId,
         ...(this.options.tabId !== undefined ? { tabId: this.options.tabId } : {}),
         tailLimit: this.tailLimit,
         tailMaxBytes: this.tailMaxBytes,
       });
+      if (page.oversizedItem && page.items.length === 0) {
+        const expandedBytes = Math.max(this.tailMaxBytes * 8, 512 * 1024);
+        if (expandedBytes > this.tailMaxBytes) {
+          page = await this.client.structuredChat.getTranscriptTail({
+            sessionId: this.options.sessionId,
+            ...(this.options.tabId !== undefined ? { tabId: this.options.tabId } : {}),
+            tailLimit: 1,
+            tailMaxBytes: expandedBytes,
+          });
+        }
+        if (page.oversizedItem && page.items.length === 0) {
+          page = await this.client.structuredChat.getTranscript({
+            sessionId: this.options.sessionId,
+            ...(this.options.tabId !== undefined ? { tabId: this.options.tabId } : {}),
+          });
+        }
+      }
       this.applyFreshTail(page);
     } finally {
       this.loading = false;

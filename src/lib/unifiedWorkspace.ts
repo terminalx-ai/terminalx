@@ -987,6 +987,11 @@ export function useUnifiedSessionStream<TPayload = unknown>(
           setIsStale(true);
           startCursor = Math.max(startCursor, transcript.lastSeq, snapshot?.lastSeq ?? 0);
           setCursor(startCursor);
+          if (tailSync) {
+            const seeded = tailSync.seedFromCache(transcript.items, startCursor);
+            setHasMoreHistory(seeded.hasMore);
+            setHistoryGap(seeded.historyGap);
+          }
         } else if (snapshot) {
           setIsStale(true);
           startCursor = Math.max(startCursor, snapshot.lastSeq);
@@ -1000,10 +1005,15 @@ export function useUnifiedSessionStream<TPayload = unknown>(
         try {
           const tailState = await tailSync.hydrateTail();
           if (cancelled) return;
-          if (tailState.items.length > 0 || tailState.lastSeq > 0) {
+          const hasRecoveredEvents =
+            tailState.items.length > 0 || (tailState.lastSeq > 0 && !tailState.oversizedItem);
+          if (hasRecoveredEvents) {
             applyTailSyncState(tailState, workspaceKey, transcriptKey, sessionId, tabId);
             startCursor = Math.max(startCursor, tailState.lastSeq);
             setCursor(startCursor);
+          } else if (tailState.oversizedItem && tailState.items.length === 0) {
+            // Preserve the pre-event cursor so live/resync recovery does not skip the oversized event.
+            applyTailSyncState(tailState, workspaceKey, transcriptKey, sessionId, tabId);
           }
         } catch {
           // Graceful fallback: live subscription still proceeds if tail RPC is unavailable.

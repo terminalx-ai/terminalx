@@ -1584,10 +1584,22 @@ done
         assert_eq!(prewarm_cfg.binary, launch_cfg.binary);
         assert_eq!(prewarm_cfg.permission_mode, launch_cfg.permission_mode);
         assert_eq!(prewarm_cfg.account_key, launch_cfg.account_key);
-        assert_eq!(
+        // Because `launch_cfg` carries per-tab control/hook tokens that an
+        // identity-less standby process does not have in its OS environment,
+        // `claude_prewarm_key_for_config` must NOT match them (preventing a
+        // tab from claiming a standby process missing its control credentials).
+        assert_ne!(
             crate::structured_chat::claude_prewarm_key_for_config(&prewarm_cfg),
             crate::structured_chat::claude_prewarm_key_for_config(&launch_cfg),
-            "composer prewarm key must match real SessionManager Claude launch key"
+            "identity-less standby must not match a launch requiring per-tab control credentials"
+        );
+
+        // When a launch shares the exact same environment as the prewarm config,
+        // the keys match and claim hits instantaneously.
+        let matching_launch_cfg = prewarm_cfg.clone();
+        assert_eq!(
+            crate::structured_chat::claude_prewarm_key_for_config(&prewarm_cfg),
+            crate::structured_chat::claude_prewarm_key_for_config(&matching_launch_cfg),
         );
 
         let (outcome, stats_before) = manager
@@ -1605,13 +1617,29 @@ done
         );
         assert_eq!(stats_before.active_standby, 1);
 
-        // Real launch through SessionManager's owning StructuredChatEngine claims the standby!
+        // A launch requiring per-tab control credentials must NOT claim the
+        // identity-less standby process; it spawns fresh with its real env.
         manager
             .structured_chat
             .start_session(launch_cfg, None)
-            .expect("start claude session claiming standby");
+            .expect("start claude session with tab credentials");
+        let stats_mid = manager.structured_chat.claude_prewarm_stats();
+        assert_eq!(
+            stats_mid.claims, 0,
+            "launch with distinct per-tab control credentials must not claim identity-less standby"
+        );
+        assert_eq!(stats_mid.active_standby, 1);
+
+        // A launch whose environment matches the standby claims it instantaneously.
+        let mut claim_cfg = matching_launch_cfg;
+        claim_cfg.session_id = "s-match".into();
+        claim_cfg.tab_id = "t-match".into();
+        manager
+            .structured_chat
+            .start_session(claim_cfg, None)
+            .expect("start claude session claiming matching standby");
         let stats_after = manager.structured_chat.claude_prewarm_stats();
-        assert_eq!(stats_after.claims, 1, "real launch must claim pre-warmed standby process");
+        assert_eq!(stats_after.claims, 1, "matching launch must claim pre-warmed standby process");
         assert_eq!(stats_after.active_standby, 0);
 
         manager.structured_chat.shutdown_all();

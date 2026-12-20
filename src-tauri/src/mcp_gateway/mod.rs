@@ -333,8 +333,20 @@ impl LoopbackMcpGateway {
         session_id: &str,
         ttl_ms: Option<u64>,
     ) -> Result<IssuedSessionToken> {
-        self.authority.issue_session_token(
+        self.issue_session_token_for_workspace(session_id, None, ttl_ms)
+    }
+
+    /// Issue a per-session HMAC-SHA256 bearer token scoped to `workspace_dir`
+    /// so per-project MCP security profile allowlists are enforced on dispatch.
+    pub fn issue_session_token_for_workspace(
+        &self,
+        session_id: &str,
+        workspace_dir: Option<std::path::PathBuf>,
+        ttl_ms: Option<u64>,
+    ) -> Result<IssuedSessionToken> {
+        self.authority.issue_session_token_for_workspace(
             session_id,
+            workspace_dir,
             ttl_ms.unwrap_or(DEFAULT_SESSION_TOKEN_TTL_MS),
             now_epoch_ms(),
         )
@@ -662,8 +674,15 @@ async fn handle_mcp_rpc(
 
     let pool = Arc::clone(&state.pool);
     let sid = verified.session_id;
+    let session_workspace = verified.workspace_dir;
     let res = tokio::task::spawn_blocking(move || {
-        pool.forward_json_rpc(&server_id, &sid, payload, Instant::now())
+        pool.forward_json_rpc_for_workspace(
+            &server_id,
+            &sid,
+            session_workspace.as_deref(),
+            payload,
+            Instant::now(),
+        )
     })
     .await;
 
@@ -752,9 +771,15 @@ pub fn register_workspace_rpc_handlers(
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            let workspace_dir = params
+                .get("workspaceDir")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
             let ttl_ms = params.get("ttlMs").and_then(Value::as_u64);
             let issued = gw
-                .issue_session_token(session_id, ttl_ms)
+                .issue_session_token_for_workspace(session_id, workspace_dir, ttl_ms)
                 .map_err(|e| RpcErrorData::new("invalid_request", e.to_string()))?;
             serde_json::to_value(issued)
                 .map_err(|e| RpcErrorData::new("internal_error", e.to_string()))
@@ -847,11 +872,17 @@ pub async fn mcp_gateway_issue_session_token(
     state: tauri::State<'_, crate::AppState>,
     session_id: String,
     ttl_ms: Option<u64>,
+    workspace_dir: Option<String>,
 ) -> Result<IssuedSessionToken, String> {
     crate::commands::require_main_window(&window)?;
     let gw = Arc::clone(&state.mcp_gateway);
     let _ = gw.start().await.map_err(|e| format!("{e:#}"))?;
-    gw.issue_session_token(&session_id, ttl_ms)
+    let ws = workspace_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    gw.issue_session_token_for_workspace(&session_id, ws, ttl_ms)
         .map_err(|e| format!("{e:#}"))
 }
 

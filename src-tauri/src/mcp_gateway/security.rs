@@ -136,6 +136,7 @@ struct TokenClaims {
 #[derive(Debug, Clone)]
 struct ActiveTokenRecord {
     session_id: String,
+    workspace_dir: Option<std::path::PathBuf>,
     expires_at_ms: u64,
 }
 
@@ -155,6 +156,7 @@ pub struct IssuedSessionToken {
 pub struct VerifiedSessionToken {
     pub token_id: String,
     pub session_id: String,
+    pub workspace_dir: Option<std::path::PathBuf>,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
 }
@@ -198,6 +200,19 @@ impl SessionTokenAuthority {
         ttl_ms: u64,
         now_ms: u64,
     ) -> anyhow::Result<IssuedSessionToken> {
+        self.issue_session_token_for_workspace(session_id, None, ttl_ms, now_ms)
+    }
+
+    /// Issue a new per-session HMAC-SHA256 bearer token optionally bound to the
+    /// calling session's workspace directory for per-project security policy
+    /// enforcement.
+    pub fn issue_session_token_for_workspace(
+        &self,
+        session_id: &str,
+        workspace_dir: Option<std::path::PathBuf>,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> anyhow::Result<IssuedSessionToken> {
         let sid = session_id.trim();
         anyhow::ensure!(!sid.is_empty(), "session_id cannot be empty");
         anyhow::ensure!(ttl_ms > 0, "token ttl_ms must be positive");
@@ -227,6 +242,7 @@ impl SessionTokenAuthority {
                 token_id.clone(),
                 ActiveTokenRecord {
                     session_id: sid.to_string(),
+                    workspace_dir,
                     expires_at_ms,
                 },
             );
@@ -309,6 +325,7 @@ impl SessionTokenAuthority {
         Ok(VerifiedSessionToken {
             token_id: claims.jti,
             session_id: claims.sid,
+            workspace_dir: record.workspace_dir.clone(),
             issued_at_ms: claims.iat,
             expires_at_ms: claims.exp,
         })

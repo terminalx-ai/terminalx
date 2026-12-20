@@ -605,6 +605,9 @@ pub fn has_explicit_credential_config(config: &StructuredSessionConfig) -> bool 
     {
         return true;
     }
+    if !config.extra_args.is_empty() {
+        return true;
+    }
     false
 }
 
@@ -1717,7 +1720,7 @@ impl StdioChild {
 
     fn spawn_inner<F, E>(
         command: &mut Command,
-        sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
+        mut sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
         start_paused: bool,
         on_line: F,
         on_exit: E,
@@ -1751,6 +1754,9 @@ impl StdioChild {
 
         let mut child = spawn_command_resilient(command)
             .with_context(|| format!("spawn {}", command.get_program().to_string_lossy()))?;
+        if let Some(ref mut guard) = sandbox_guard {
+            guard.on_child_spawned();
+        }
         let pid = child.id();
         let (raw_stdin, raw_stdout, raw_stderr) =
             match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {

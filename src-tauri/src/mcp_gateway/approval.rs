@@ -299,14 +299,32 @@ fn validate_and_build_upstream_spec(
             ));
         }
         let validated_transport = match (&explicit.transport, transport_kind.as_str()) {
-            (UpstreamTransport::Http { url, headers }, "http") => UpstreamTransport::Http {
-                url: validate_http_url(url)?,
-                headers: headers.clone(),
-            },
-            (UpstreamTransport::Sse { url, headers }, "sse") => UpstreamTransport::Sse {
-                url: validate_http_url(url)?,
-                headers: headers.clone(),
-            },
+            (UpstreamTransport::Http { url, headers }, "http") => {
+                let spec_url = validate_http_url(url)?;
+                let displayed_url = validate_http_url(target)?;
+                if spec_url != displayed_url {
+                    return Err(ApprovalError::InvalidProposal(
+                        "upstream_spec.transport url must match proposal.target".into(),
+                    ));
+                }
+                UpstreamTransport::Http {
+                    url: spec_url,
+                    headers: headers.clone(),
+                }
+            }
+            (UpstreamTransport::Sse { url, headers }, "sse") => {
+                let spec_url = validate_http_url(url)?;
+                let displayed_url = validate_http_url(target)?;
+                if spec_url != displayed_url {
+                    return Err(ApprovalError::InvalidProposal(
+                        "upstream_spec.transport url must match proposal.target".into(),
+                    ));
+                }
+                UpstreamTransport::Sse {
+                    url: spec_url,
+                    headers: headers.clone(),
+                }
+            }
             (
                 UpstreamTransport::Stdio {
                     command,
@@ -320,6 +338,24 @@ fn validate_and_build_upstream_spec(
                 if cmd.is_empty() || cmd.chars().any(char::is_control) {
                     return Err(ApprovalError::InvalidProposal(
                         "stdio command cannot be empty or contain control characters".into(),
+                    ));
+                }
+                let (displayed_cmd, displayed_args) = if let Some(explicit_args) = &proposal.args {
+                    (target.to_string(), explicit_args.clone())
+                } else {
+                    let mut words = split_command_words(target)?;
+                    if words.is_empty() {
+                        return Err(ApprovalError::InvalidProposal(
+                            "stdio target command cannot be empty".into(),
+                        ));
+                    }
+                    let c = words.remove(0);
+                    (c, words)
+                };
+                if displayed_cmd.trim() != cmd || displayed_args != *args {
+                    return Err(ApprovalError::InvalidProposal(
+                        "upstream_spec.transport stdio command/args must match proposal.target"
+                            .into(),
                     ));
                 }
                 UpstreamTransport::Stdio {
@@ -429,12 +465,24 @@ impl StoredAddition {
         } else {
             0
         };
+        let (spec_transport_kind, spec_target) = match &self.upstream_spec.transport {
+            UpstreamTransport::Http { url, .. } => ("http".to_string(), url.clone()),
+            UpstreamTransport::Sse { url, .. } => ("sse".to_string(), url.clone()),
+            UpstreamTransport::Stdio { command, args, .. } => {
+                let rendered = if args.is_empty() {
+                    command.clone()
+                } else {
+                    format!("{command} {}", args.join(" "))
+                };
+                ("stdio".to_string(), rendered)
+            }
+        };
         PendingAdditionView {
             approval_id: self.approval_id.clone(),
             server_id: self.upstream_spec.server_id.clone(),
-            name: self.proposal.name.clone(),
-            transport_kind: self.proposal.transport_kind.clone(),
-            target: self.proposal.target.clone(),
+            name: self.upstream_spec.name.clone(),
+            transport_kind: spec_transport_kind,
+            target: spec_target,
             requested_scopes: self.proposal.requested_scopes.clone(),
             requested_by_session: self.proposal.requested_by_session.clone(),
             source: self.proposal.source.clone(),

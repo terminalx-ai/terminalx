@@ -435,6 +435,11 @@ impl ClaudeStandbyProcess {
             },
         )?;
 
+        if let Some(ref mut guard) = *sandbox_guard_holder.lock().unwrap_or_else(|e| e.into_inner())
+        {
+            guard.on_child_spawned();
+        }
+
         let init_frame = build_initialize_control_request(&init_request_id);
         if let Err(err) = child.stdin.write_json(&init_frame) {
             child.retire_sync(Duration::from_millis(200));
@@ -627,6 +632,10 @@ struct PendingSlot {
 struct PoolInner<T> {
     entries: HashMap<ClaudePrewarmKey, StandbyEntry<T>>,
     pending: HashMap<ClaudePrewarmKey, PendingSlot>,
+    /// Count of in-flight spawns (including cancelled ones still finishing
+    /// initialization/retirement) so repeated cancellations can never exceed
+    /// `max_slots` concurrent processes.
+    in_flight_spawns: usize,
     next_reservation_id: u64,
     global_cancel_gen: u64,
     key_cancel_gens: HashMap<ClaudePrewarmKey, u64>,
@@ -660,14 +669,15 @@ impl<T: StandbyProcess> Drop for PendingReservationGuard<'_, T> {
         }
         let (lock, cvar) = &**self.state;
         let mut inner = lock.lock().unwrap_or_else(|e| e.into_inner());
+        inner.in_flight_spawns = inner.in_flight_spawns.saturating_sub(1);
         let matches = inner
             .pending
             .get(&self.key)
             .is_some_and(|slot| slot.reservation_id == self.reservation_id);
         if matches {
             inner.pending.remove(&self.key);
-            cvar.notify_all();
         }
+        cvar.notify_all();
     }
 }
 
@@ -693,6 +703,7 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
                 Mutex::new(PoolInner {
                     entries: HashMap::new(),
                     pending: HashMap::new(),
+                    in_flight_spawns: 0,
                     next_reservation_id: 0,
                     global_cancel_gen: 0,
                     key_cancel_gens: HashMap::new(),
@@ -771,10 +782,11 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
                 return Ok(PrewarmOutcome::AlreadyWarm);
             }
 
-            // Enforce `ready + pending < max_slots` BEFORE spawning by evicting
-            // oldest ready entries first. If all slots are already reserved by
-            // in-flight spawns, refuse to exceed `max_slots`.
-            while inner.entries.len() + inner.pending.len() >= self.max_slots {
+            // Enforce `ready + in_flight_spawns < max_slots` BEFORE spawning by
+            // evicting oldest ready entries first. If all slots are already
+            // reserved by in-flight spawns (including cancelled spawns still
+            // retiring), refuse to exceed `max_slots`.
+            while inner.entries.len() + inner.in_flight_spawns >= self.max_slots {
                 let oldest_key = inner
                     .entries
                     .iter()
@@ -800,6 +812,7 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
                 key_gen: *inner.key_cancel_gens.get(&key).unwrap_or(&0),
                 last_touched: now,
             };
+            inner.in_flight_spawns += 1;
             inner.pending.insert(key.clone(), slot);
             cvar.notify_all();
             (slot, retired)
@@ -809,7 +822,8 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
             p.retire();
         }
 
-        // Ensure the pending reservation is released if `spawn()` fails or panics.
+        // Ensure `in_flight_spawns` and the pending reservation stay held until
+        // after any spawn error, cancellation, or retirement finishes.
         let mut reservation_guard = PendingReservationGuard {
             state: &self.state,
             key: key.clone(),
@@ -820,8 +834,8 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
         // Spawn & complete handshake outside the pool lock so claim/cancel never block.
         let process = spawn()?;
         if !process.is_alive() || !process.is_initialized() {
-            drop(reservation_guard);
             process.retire_sync(Duration::from_millis(200));
+            drop(reservation_guard);
             anyhow::bail!("standby Claude process was not alive and initialized after spawn");
         }
 
@@ -830,15 +844,11 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
         let outcome = {
             let (lock, cvar) = &*self.state;
             let mut inner = lock.lock().unwrap_or_else(|e| e.into_inner());
-            reservation_guard.disarm();
 
             let reservation_still_valid = inner
                 .pending
                 .get(&key)
                 .is_some_and(|slot| slot.reservation_id == reservation.reservation_id);
-            if reservation_still_valid {
-                inner.pending.remove(&key);
-            }
 
             let key_gen_now = *inner.key_cancel_gens.get(&key).unwrap_or(&0);
             let invalidated = inner.shutting_down
@@ -852,17 +862,30 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
                 } else {
                     PrewarmOutcome::Cancelled
                 };
+                if reservation_still_valid {
+                    inner.pending.remove(&key);
+                }
                 cvar.notify_all();
                 drop(inner);
+                // Keep `reservation_guard` armed until `retire_sync` finishes so
+                // `in_flight_spawns` holds capacity until process cleanup completes.
                 process.retire_sync(Duration::from_millis(200));
+                drop(reservation_guard);
                 return Ok(outcome);
             }
+
+            if reservation_still_valid {
+                inner.pending.remove(&key);
+            }
+            let other_in_flight = inner.in_flight_spawns.saturating_sub(1);
 
             to_retire_async.extend(Self::collect_expired(&mut inner, now, self.idle_ttl));
 
             if let Some(existing) = inner.entries.get_mut(&key) {
                 if existing.process.is_alive() && existing.process.is_initialized() {
                     existing.last_touched = now;
+                    inner.in_flight_spawns = other_in_flight;
+                    reservation_guard.disarm();
                     to_retire_async.push(process);
                     cvar.notify_all();
                     PrewarmOutcome::AlreadyWarm
@@ -877,6 +900,8 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
                             last_touched: now,
                         },
                     );
+                    inner.in_flight_spawns = other_in_flight;
+                    reservation_guard.disarm();
                     inner.spawned += 1;
                     if self.auto_reap && !inner.reaper_running {
                         inner.reaper_running = true;
@@ -886,7 +911,7 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
                     PrewarmOutcome::Spawned
                 }
             } else {
-                while inner.entries.len() + inner.pending.len() >= self.max_slots {
+                while inner.entries.len() + other_in_flight >= self.max_slots {
                     let oldest_key = inner
                         .entries
                         .iter()
@@ -900,10 +925,11 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
                         to_retire_async.push(old.process);
                     }
                 }
-                if inner.entries.len() + inner.pending.len() >= self.max_slots {
+                if inner.entries.len() + other_in_flight >= self.max_slots {
                     cvar.notify_all();
                     drop(inner);
                     process.retire_sync(Duration::from_millis(200));
+                    drop(reservation_guard);
                     for p in to_retire_async {
                         p.retire();
                     }
@@ -916,6 +942,8 @@ impl<T: StandbyProcess> ClaudePrewarmPool<T> {
                         last_touched: now,
                     },
                 );
+                inner.in_flight_spawns = other_in_flight;
+                reservation_guard.disarm();
                 inner.spawned += 1;
                 if self.auto_reap && !inner.reaper_running {
                     inner.reaper_running = true;

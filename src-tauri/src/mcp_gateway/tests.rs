@@ -209,7 +209,12 @@ struct MockOAuth {
 }
 
 impl OAuthTokenProvider for MockOAuth {
-    fn resolve_token(&self, _server_key: &str, force_refresh: bool) -> Result<Option<String>> {
+    fn resolve_token(
+        &self,
+        _registry_id: &str,
+        _destination_url: &str,
+        force_refresh: bool,
+    ) -> Result<Option<String>> {
         let mut guard = self.tokens.lock().unwrap();
         if force_refresh {
             self.force_refreshes.fetch_add(1, Ordering::SeqCst);

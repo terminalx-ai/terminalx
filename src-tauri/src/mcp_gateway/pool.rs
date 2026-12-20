@@ -184,22 +184,39 @@ pub struct UpstreamServerSpec {
 }
 
 /// Centralized OAuth PKCE bearer-token provider hook.
+///
+/// Implementations MUST verify that `destination_url` matches the registered
+/// endpoint for `registry_id` before resolving or refreshing bearer credentials.
 pub trait OAuthTokenProvider: Send + Sync {
-    fn resolve_token(&self, registry_id: &str, force_refresh: bool) -> Result<Option<String>>;
+    fn resolve_token(
+        &self,
+        registry_id: &str,
+        destination_url: &str,
+        force_refresh: bool,
+    ) -> Result<Option<String>>;
 }
 
 /// Production OAuth provider delegating directly to `crate::mcp_servers`.
 pub struct McpServersOAuthProvider;
 
 impl OAuthTokenProvider for McpServersOAuthProvider {
-    fn resolve_token(&self, registry_id: &str, force_refresh: bool) -> Result<Option<String>> {
+    fn resolve_token(
+        &self,
+        registry_id: &str,
+        destination_url: &str,
+        force_refresh: bool,
+    ) -> Result<Option<String>> {
         #[cfg(feature = "desktop")]
         {
-            crate::mcp_servers::resolve_gateway_bearer_token(registry_id, force_refresh)
+            crate::mcp_servers::resolve_gateway_bearer_token(
+                registry_id,
+                destination_url,
+                force_refresh,
+            )
         }
         #[cfg(not(feature = "desktop"))]
         {
-            let _ = (registry_id, force_refresh);
+            let _ = (registry_id, destination_url, force_refresh);
             Ok(None)
         }
     }
@@ -706,11 +723,16 @@ impl UpstreamMcpPool {
             .contains_key(server_id)
     }
 
-    fn enforce_spec_policy(&self, spec: &UpstreamServerSpec, action_label: &str) -> Result<()> {
-        let workspace_dir = match &spec.transport {
+    fn enforce_spec_policy(
+        &self,
+        spec: &UpstreamServerSpec,
+        session_workspace: Option<&Path>,
+        action_label: &str,
+    ) -> Result<()> {
+        let workspace_dir = session_workspace.or(match &spec.transport {
             UpstreamTransport::Stdio { cwd, .. } => cwd.as_deref(),
             UpstreamTransport::Http { .. } | UpstreamTransport::Sse { .. } => None,
-        };
+        });
         let profile = (self.security_profile_resolver)(workspace_dir);
         enforce_mcp_server_policy(&profile, &spec.name, Some(&spec.server_id), action_label)
             .map_err(anyhow::Error::new)
@@ -721,7 +743,7 @@ impl UpstreamMcpPool {
     pub fn register_server(&self, spec: UpstreamServerSpec) -> Result<()> {
         let server_id = spec.server_id.trim();
         anyhow::ensure!(!server_id.is_empty(), "upstream server_id cannot be empty");
-        self.enforce_spec_policy(&spec, "register_upstream")?;
+        self.enforce_spec_policy(&spec, None, "register_upstream")?;
         let old_stdio = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = inner.entries.get_mut(server_id) {
@@ -929,13 +951,25 @@ impl UpstreamMcpPool {
     }
 
     /// Forward one JSON-RPC payload for `session_id` through the pooled upstream
-    /// `server_id`, enforcing the active security profile's MCP allowlist,
-    /// multiplexing stdio or HTTP/SSE with session-isolated cancellation, and
-    /// refreshing OAuth tokens centrally when needed.
+    /// `server_id`, enforcing the active security profile's MCP allowlist.
     pub fn forward_json_rpc(
         &self,
         server_id: &str,
         session_id: &str,
+        payload: Value,
+        now: Instant,
+    ) -> Result<Value> {
+        self.forward_json_rpc_for_workspace(server_id, session_id, None, payload, now)
+    }
+
+    /// Forward one JSON-RPC payload for `session_id` with explicit session
+    /// workspace scoping so per-project MCP allowlists are enforced on every
+    /// dispatch regardless of the upstream's own `cwd`.
+    pub fn forward_json_rpc_for_workspace(
+        &self,
+        server_id: &str,
+        session_id: &str,
+        session_workspace: Option<&Path>,
         payload: Value,
         now: Instant,
     ) -> Result<Value> {
@@ -947,7 +981,7 @@ impl UpstreamMcpPool {
                 .map(|e| e.spec.clone())
                 .ok_or_else(|| anyhow!("unknown MCP upstream server '{server_id}'"))?
         };
-        self.enforce_spec_policy(&spec_for_policy, "upstream_dispatch")?;
+        self.enforce_spec_policy(&spec_for_policy, session_workspace, "upstream_dispatch")?;
 
         let (_, newly_acquired) = self.acquire_with_lease_flag(server_id, session_id, now)?;
 
@@ -1069,7 +1103,7 @@ impl UpstreamMcpPool {
         };
 
         let initial_token = match registry_server_id {
-            Some(id) => self.oauth_provider.resolve_token(id, false)?,
+            Some(id) => self.oauth_provider.resolve_token(id, url, false)?,
             None => None,
         };
         let mut resp = self
@@ -1083,7 +1117,7 @@ impl UpstreamMcpPool {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .oauth_refresh_retries += 1;
-                if let Some(refreshed) = self.oauth_provider.resolve_token(id, true)? {
+                if let Some(refreshed) = self.oauth_provider.resolve_token(id, url, true)? {
                     resp = self
                         .http_client
                         .post_json(url, &build_headers(Some(refreshed)), &body)?;
