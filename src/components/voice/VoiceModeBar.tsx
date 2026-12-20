@@ -304,7 +304,9 @@ export function VoiceModeBar({
             onKeyDown={(event) => {
               if (event.key === " " || event.key === "Enter") {
                 event.preventDefault();
-                onPushToTalkDown?.();
+                if (!event.repeat) {
+                  onPushToTalkDown?.();
+                }
               }
             }}
             onKeyUp={(event) => {

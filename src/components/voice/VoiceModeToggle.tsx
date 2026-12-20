@@ -152,16 +152,22 @@ export function useVoiceModeSession({
   createMicCaptureRef.current = createMicCapture;
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const micCaptureRef = useRef<DesktopVoiceCapture | null>(null);
-  const micCaptureGenRef = useRef(0);
+  const captureGenRef = useRef(0);
+  const transcribeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const transcribePcmChunkRef = useRef<
-    ((audioBase64: string, sampleRateHz?: number) => Promise<VoiceUtteranceBridgeResult | null>) | null
+    ((
+      audioBase64: string,
+      sampleRateHz?: number,
+      captureGen?: number,
+    ) => Promise<VoiceUtteranceBridgeResult | null>) | null
   >(null);
   const playbackCounterRef = useRef(0);
   const lastSpokenReplyKeyRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
   const stopLocalMicCapture = useCallback(() => {
-    micCaptureGenRef.current += 1;
+    captureGenRef.current += 1;
+    transcribeQueueRef.current = Promise.resolve();
     const capture = micCaptureRef.current;
     micCaptureRef.current = null;
     if (!capture) return;
@@ -284,7 +290,7 @@ export function useVoiceModeSession({
 
     stopRecognition();
     stopLocalMicCapture();
-    const gen = ++micCaptureGenRef.current;
+    const gen = ++captureGenRef.current;
 
     const capture = createMicCaptureRef.current({
       inputMode: current.inputMode,
@@ -292,24 +298,28 @@ export function useVoiceModeSession({
       agentSpeaking: current.phase === "speaking",
       muted: current.isMuted,
       onLevel: (level) => {
-        if (!mountedRef.current || micCaptureGenRef.current !== gen) return;
+        if (!mountedRef.current || captureGenRef.current !== gen) return;
         controller.dispatch({ type: "INPUT_LEVEL", level });
       },
       onSpeechOnset: () => {
-        if (!mountedRef.current || micCaptureGenRef.current !== gen) return;
+        if (!mountedRef.current || captureGenRef.current !== gen) return;
         const latest = controller.getState();
         if (!latest.enabled || latest.isMuted) return;
         controller.handleUserSpeechOnset(1);
       },
       onUtterance: (utterance) => {
-        if (!mountedRef.current || micCaptureGenRef.current !== gen) return;
-        void transcribePcmChunkRef.current?.(utterance.audioBase64, utterance.sampleRateHz);
+        if (!mountedRef.current || captureGenRef.current !== gen) return;
+        void transcribePcmChunkRef.current?.(
+          utterance.audioBase64,
+          utterance.sampleRateHz,
+          gen,
+        );
       },
     });
 
     micCaptureRef.current = capture;
     void capture.start().catch((err) => {
-      if (!mountedRef.current || micCaptureGenRef.current !== gen) {
+      if (!mountedRef.current || captureGenRef.current !== gen) {
         try {
           capture.stop();
         } catch {
@@ -511,53 +521,74 @@ export function useVoiceModeSession({
   }, [controller, modelsDir]);
 
   const transcribePcmChunk = useCallback(
-    async (
+    (
       audioBase64: string,
       sampleRateHz = 16_000,
+      captureGen?: number,
     ): Promise<VoiceUtteranceBridgeResult | null> => {
-      const current = controller.getState();
-      if (!current.enabled || current.isMuted) return null;
-      try {
-        const result = await invokeTranscribeVoiceUtterance({
-          audioBase64,
-          sampleRateHz,
-          agentSpeaking: current.phase === "speaking",
-          modelsDir,
-        });
-        if (!mountedRef.current || !result || typeof result !== "object") return null;
+      const requestGen = captureGen ?? captureGenRef.current;
+      const run = async (): Promise<VoiceUtteranceBridgeResult | null> => {
+        if (!mountedRef.current || captureGenRef.current !== requestGen) return null;
+        const current = controller.getState();
+        if (!current.enabled || current.isMuted) return null;
+        try {
+          const result = await invokeTranscribeVoiceUtterance({
+            audioBase64,
+            sampleRateHz,
+            agentSpeaking: current.phase === "speaking",
+            modelsDir,
+          });
+          if (!mountedRef.current || captureGenRef.current !== requestGen) return null;
+          const afterState = controller.getState();
+          if (!afterState.enabled || afterState.isMuted) return null;
+          if (!result || typeof result !== "object") return null;
 
-        controller.dispatch({ type: "INPUT_LEVEL", level: result.rmsLevel });
+          controller.dispatch({ type: "INPUT_LEVEL", level: result.rmsLevel });
 
-        if (result.bargeInDetected) {
-          controller.handleUserSpeechOnset(1);
-        }
-
-        if (result.fallbackToBrowser) {
-          stopLocalMicCapture();
-          controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
-          if (result.fallbackReason) {
-            setSetupNote(result.fallbackReason);
+          if (result.bargeInDetected) {
+            controller.handleUserSpeechOnset(1);
           }
-          if (!recognitionRef.current && controller.getState().enabled && !controller.getState().isMuted) {
-            startRecognition();
+
+          if (result.fallbackToBrowser) {
+            stopLocalMicCapture();
+            controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
+            if (result.fallbackReason) {
+              setSetupNote(result.fallbackReason);
+            }
+            if (
+              !recognitionRef.current &&
+              controller.getState().enabled &&
+              !controller.getState().isMuted
+            ) {
+              startRecognition();
+            }
+            return result;
+          }
+
+          if (result.transcript?.trim()) {
+            controller.dispatch({ type: "SET_ENGINE", engine: "local-onnx" });
+            controller.handleFinalTranscript(result.transcript.trim());
           }
           return result;
+        } catch {
+          if (!mountedRef.current || captureGenRef.current !== requestGen) return null;
+          // Keep browser SpeechRecognition fallback active if local audio bridge fails.
+          stopLocalMicCapture();
+          controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
+          if (
+            !recognitionRef.current &&
+            controller.getState().enabled &&
+            !controller.getState().isMuted
+          ) {
+            startRecognition();
+          }
+          return null;
         }
+      };
 
-        if (result.transcript?.trim()) {
-          controller.dispatch({ type: "SET_ENGINE", engine: "local-onnx" });
-          controller.handleFinalTranscript(result.transcript.trim());
-        }
-        return result;
-      } catch {
-        // Keep browser SpeechRecognition fallback active if local audio bridge fails.
-        stopLocalMicCapture();
-        controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
-        if (!recognitionRef.current && controller.getState().enabled && !controller.getState().isMuted) {
-          startRecognition();
-        }
-        return null;
-      }
+      const chained = transcribeQueueRef.current.then(run, run);
+      transcribeQueueRef.current = chained.catch(() => null);
+      return chained;
     },
     [controller, modelsDir, startRecognition, stopLocalMicCapture],
   );

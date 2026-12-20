@@ -277,6 +277,7 @@ export class VoiceUtteranceCollector {
   }
 
   setPushToTalkActive(active: boolean): void {
+    if (this.pushToTalkActive === active) return;
     this.pushToTalkActive = active;
     if (active && this.mode === "push-to-talk") {
       this.clearUtteranceBuffer();
@@ -656,6 +657,7 @@ export function createDesktopMicCapture(
 
   async function start(): Promise<void> {
     if (active) return;
+    cleanupNodes();
     const startGen = ++generation;
 
     const mediaDevices =
@@ -681,6 +683,9 @@ export function createDesktopMicCapture(
         video: false,
       });
     } catch (err) {
+      if (startGen !== generation) {
+        return;
+      }
       const detail = err instanceof Error ? err.message : String(err);
       const msg = `Microphone capture could not start (${detail}) — using OS speech fallback.`;
       options.onError?.(msg);
@@ -698,6 +703,9 @@ export function createDesktopMicCapture(
       return;
     }
 
+    // Register stream immediately so stop()/unmount during subsequent awaits can release it.
+    stream = acquiredStream;
+
     let ctx: AudioContext;
     try {
       try {
@@ -705,16 +713,16 @@ export function createDesktopMicCapture(
       } catch {
         ctx = new AudioCtxCtor();
       }
+      // Register AudioContext before awaiting resume() so stop() can close it immediately
+      // and any resume() rejection closes the context instead of leaking it.
+      audioCtx = ctx;
       if (ctx.state === "suspended" && typeof ctx.resume === "function") {
         await ctx.resume();
       }
     } catch (err) {
-      for (const track of acquiredStream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // Ignore cleanup errors.
-        }
+      cleanupNodes();
+      if (startGen !== generation) {
+        return;
       }
       const detail = err instanceof Error ? err.message : String(err);
       const msg = `Audio context could not start (${detail}) — using OS speech fallback.`;
@@ -723,34 +731,32 @@ export function createDesktopMicCapture(
     }
 
     if (startGen !== generation) {
-      for (const track of acquiredStream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // Ignore late cancellation cleanup errors.
-        }
-      }
-      try {
-        void ctx.close();
-      } catch {
-        // Ignore close errors.
-      }
+      cleanupNodes();
       return;
     }
 
-    stream = acquiredStream;
-    audioCtx = ctx;
     resampler = new LinearResampler(
       ctx.sampleRate || VOICE_CAPTURE_SAMPLE_RATE_HZ,
       VOICE_CAPTURE_SAMPLE_RATE_HZ,
     );
     collector.reset();
 
-    sourceNode = ctx.createMediaStreamSource(acquiredStream);
-    // Keep the audio graph active without ever echoing microphone input to speakers.
-    silentSink = ctx.createGain();
-    silentSink.gain.value = 0;
-    silentSink.connect(ctx.destination);
+    try {
+      sourceNode = ctx.createMediaStreamSource(acquiredStream);
+      // Keep the audio graph active without ever echoing microphone input to speakers.
+      silentSink = ctx.createGain();
+      silentSink.gain.value = 0;
+      silentSink.connect(ctx.destination);
+    } catch (err) {
+      cleanupNodes();
+      if (startGen !== generation) {
+        return;
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      const msg = `Audio capture graph could not start (${detail}) — using OS speech fallback.`;
+      options.onError?.(msg);
+      throw new Error(msg);
+    }
 
     let attachedWorklet = false;
     const WorkletNodeCtor =
@@ -783,8 +789,17 @@ export function createDesktopMicCapture(
         workletNode = node;
         attachedWorklet = true;
       } catch {
+        if (startGen !== generation) {
+          cleanupNodes();
+          return;
+        }
         // Fall back cleanly to ScriptProcessorNode if AudioWorklet is unavailable.
       }
+    }
+
+    if (startGen !== generation) {
+      cleanupNodes();
+      return;
     }
 
     if (!attachedWorklet) {

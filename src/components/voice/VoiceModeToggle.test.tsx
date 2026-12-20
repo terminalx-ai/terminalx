@@ -624,4 +624,157 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     expect(synthCancel).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Interrupted");
   });
+
+  it("discards stale transcription completions/failures from superseded capture generations and serializes utterances", async () => {
+    type DeferredResult = {
+      resolve: (value: unknown) => void;
+      reject: (err: Error) => void;
+    };
+    const pendingTranscriptions: DeferredResult[] = [];
+
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "voice_model_status") {
+        return Promise.resolve({
+          modelsRoot: "/tmp/models",
+          localOnnxReady: true,
+          vadReady: true,
+          sttReady: true,
+          ttsReady: false,
+          runnerAvailable: true,
+          activeVadModelId: "silero-vad-v5",
+          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+          activeTtsModelId: null,
+          models: [],
+        });
+      }
+      if (cmd === "transcribe_voice_utterance") {
+        return new Promise((resolve, reject) => {
+          pendingTranscriptions.push({ resolve, reject });
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const onSubmit = vi.fn();
+    render(<VoiceHarness onSubmitTranscript={onSubmit} />);
+
+    // Start session gen 1.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+    });
+    const gen1Capture = FakeDesktopMicCapture.lastInstance!;
+    expect(gen1Capture.active).toBe(true);
+
+    // Emit an utterance in gen 1 (in-flight IPC).
+    await act(async () => {
+      gen1Capture.emitUtterance({
+        pcm16: new Int16Array([1000, -1000]),
+        audioBase64: "GEN1_FAIL",
+        sampleRateHz: 16_000,
+        durationMs: 300,
+        rmsLevel: 0.3,
+        agentSpeaking: false,
+      });
+    });
+    await waitFor(() => {
+      expect(pendingTranscriptions).toHaveLength(1);
+    });
+
+    // Mute and unmute -> starts a fresh gen 2 capture while gen 1's IPC is still pending.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Unmute microphone" }));
+    });
+    const gen2Capture = FakeDesktopMicCapture.lastInstance!;
+    expect(gen2Capture).not.toBe(gen1Capture);
+    expect(gen2Capture.active).toBe(true);
+
+    // Stale gen 1 failure must NOT tear down gen 2 capture or fall back to OS speech.
+    await act(async () => {
+      pendingTranscriptions[0].reject(new Error("stale runner failure"));
+      await Promise.resolve();
+    });
+    expect(gen2Capture.active).toBe(true);
+    expect(gen2Capture.stopped).toBe(false);
+    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+    expect(FakeSpeechRecognition.lastInstance?.started).toBe(false);
+
+    // Emit two back-to-back utterances in gen 2 -> must execute strictly in FIFO serial order.
+    await act(async () => {
+      gen2Capture.emitUtterance({
+        pcm16: new Int16Array([1000, -1000]),
+        audioBase64: "GEN2_FIRST",
+        sampleRateHz: 16_000,
+        durationMs: 300,
+        rmsLevel: 0.3,
+        agentSpeaking: false,
+      });
+      gen2Capture.emitUtterance({
+        pcm16: new Int16Array([1000, -1000]),
+        audioBase64: "GEN2_SECOND",
+        sampleRateHz: 16_000,
+        durationMs: 300,
+        rmsLevel: 0.3,
+        agentSpeaking: false,
+      });
+    });
+
+    // Only the first gen 2 utterance is in flight while the second waits in the serial queue.
+    await waitFor(() => {
+      expect(pendingTranscriptions).toHaveLength(2);
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      "transcribe_voice_utterance",
+      expect.objectContaining({ audioBase64: "GEN2_FIRST" }),
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "transcribe_voice_utterance",
+      expect.objectContaining({ audioBase64: "GEN2_SECOND" }),
+    );
+
+    // Resolve first gen 2 utterance -> submits first transcript, then starts second utterance.
+    await act(async () => {
+      pendingTranscriptions[1].resolve({
+        engine: "local-onnx",
+        transcript: "First utterance",
+        fallbackToBrowser: false,
+        fallbackReason: null,
+        speechDetected: true,
+        bargeInDetected: false,
+        rmsLevel: 0.3,
+        durationMs: 300,
+        activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+      });
+    });
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith("First utterance");
+      expect(pendingTranscriptions).toHaveLength(3);
+    });
+
+    // Now mute before the second utterance resolves -> stale success must be discarded.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+    });
+    await act(async () => {
+      pendingTranscriptions[2].resolve({
+        engine: "local-onnx",
+        transcript: "Stale second utterance",
+        fallbackToBrowser: false,
+        fallbackReason: null,
+        speechDetected: true,
+        bargeInDetected: false,
+        rmsLevel: 0.3,
+        durationMs: 300,
+        activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+      });
+      await Promise.resolve();
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalledWith("Stale second utterance");
+  });
 });

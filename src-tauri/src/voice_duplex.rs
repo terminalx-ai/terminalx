@@ -57,6 +57,8 @@ pub const DEFAULT_MAX_SPEECH_TOTAL_CHARS: usize = 1_200;
 /// Optional manifest file inside the local voice models directory mapping
 /// `modelId -> { relativeFilePath -> expectedSha256Hex }`.
 pub const VOICE_MANIFEST_FILENAME: &str = "manifest.json";
+/// Hard upper bound on `manifest.json` size (1 MiB) to prevent unbounded reads.
+pub const MAX_VOICE_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // 1. Local ONNX Model Catalog & SHA-256 Manifest Verifier
@@ -580,10 +582,54 @@ pub fn is_valid_sha256_hex(digest: &str) -> bool {
     trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Loads `manifest.json` from `models_root` if present and valid.
+/// Loads `manifest.json` from `models_root` if present, confined inside `models_root`,
+/// not a symlink, regular file within [`MAX_VOICE_MANIFEST_BYTES`], and valid JSON.
 pub fn load_voice_manifest(models_root: &Path) -> Option<VoiceModelManifest> {
-    let path = models_root.join(VOICE_MANIFEST_FILENAME);
-    let raw = std::fs::read_to_string(path).ok()?;
+    if !models_root.exists() {
+        return None;
+    }
+    let raw_path = models_root.join(VOICE_MANIFEST_FILENAME);
+    let symlink_meta = std::fs::symlink_metadata(&raw_path).ok()?;
+    if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
+        return None;
+    }
+    if symlink_meta.len() > MAX_VOICE_MANIFEST_BYTES {
+        return None;
+    }
+
+    let confined = resolve_safe_model_path(models_root, VOICE_MANIFEST_FILENAME).ok()?;
+
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(&confined)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = File::open(&confined).ok()?;
+
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_VOICE_MANIFEST_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != symlink_meta.dev() || meta.ino() != symlink_meta.ino() {
+            return None;
+        }
+    }
+
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+    let mut reader = file.take(MAX_VOICE_MANIFEST_BYTES.saturating_add(1));
+    reader.read_to_end(&mut bytes).ok()?;
+    if (bytes.len() as u64) > MAX_VOICE_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8(bytes).ok()?;
     serde_json::from_str::<VoiceModelManifest>(&raw).ok()
 }
 
@@ -3804,5 +3850,83 @@ See details at [the release notes](https://example.com/docs/release) or https://
                 Some("parakeet-tdt-0.6b-v2-int8")
             );
         }
+    }
+
+    #[test]
+    fn load_voice_manifest_rejects_symlinks_and_oversized_files() {
+        let models_root = TempDir::new().unwrap();
+        let outside_dir = TempDir::new().unwrap();
+        let catalog = default_voice_model_catalog();
+
+        let payload = vec![0x77u8; 2_048];
+        let payload_sha = sha256_bytes(&payload);
+        let mut outside_manifest = VoiceModelManifest {
+            version: 1,
+            checksums: BTreeMap::new(),
+        };
+        outside_manifest
+            .checksums
+            .entry("silero-vad-v5".into())
+            .or_default()
+            .insert("silero_vad.onnx".into(), payload_sha.clone());
+        let outside_manifest_path = outside_dir.path().join("external-manifest.json");
+        fs::write(
+            &outside_manifest_path,
+            serde_json::to_string_pretty(&outside_manifest).unwrap(),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            // 1. Symlinked manifest.json pointing outside models_root must be rejected.
+            let manifest_link = models_root.path().join(VOICE_MANIFEST_FILENAME);
+            symlink(&outside_manifest_path, &manifest_link).unwrap();
+            assert!(
+                load_voice_manifest(models_root.path()).is_none(),
+                "symlinked manifest.json escaping models_root must not be loaded"
+            );
+
+            // Download must NOT accept hashes from a symlinked manifest.json.
+            let err = download_and_verify_model_asset(
+                models_root.path(),
+                &catalog,
+                "silero-vad-v5",
+                "silero_vad.onnx",
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1/silero_vad.onnx",
+                None,
+                |_| {},
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("SHA-256 checksum"),
+                "expected missing pinned checksum error when manifest.json is a symlink, got: {err}"
+            );
+
+            // 2. Intra-root symlinked manifest.json is also rejected.
+            fs::remove_file(&manifest_link).unwrap();
+            let sibling = models_root.path().join("other-manifest.json");
+            fs::write(
+                &sibling,
+                serde_json::to_string_pretty(&outside_manifest).unwrap(),
+            )
+            .unwrap();
+            symlink(&sibling, &manifest_link).unwrap();
+            assert!(
+                load_voice_manifest(models_root.path()).is_none(),
+                "intra-root symlinked manifest.json must not be loaded"
+            );
+            fs::remove_file(&manifest_link).unwrap();
+        }
+
+        // 3. Regular manifest.json exceeding MAX_VOICE_MANIFEST_BYTES must be rejected.
+        let oversized_path = models_root.path().join(VOICE_MANIFEST_FILENAME);
+        let pad = " ".repeat((MAX_VOICE_MANIFEST_BYTES as usize) + 64);
+        fs::write(&oversized_path, format!("{{\"version\":1,\"checksums\":{{}}}}{pad}")).unwrap();
+        assert!(
+            load_voice_manifest(models_root.path()).is_none(),
+            "oversized manifest.json exceeding MAX_VOICE_MANIFEST_BYTES must be rejected"
+        );
     }
 }

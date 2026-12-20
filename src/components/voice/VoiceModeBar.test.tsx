@@ -125,6 +125,16 @@ describe("VoiceModeBar", () => {
     fireEvent.pointerUp(pttBtn);
     expect(onPushToTalkDown).toHaveBeenCalledTimes(1);
     expect(onPushToTalkUp).toHaveBeenCalledTimes(1);
+
+    // Keyboard auto-repeat while holding Space/Enter must not re-fire onPushToTalkDown.
+    onPushToTalkDown.mockClear();
+    onPushToTalkUp.mockClear();
+    fireEvent.keyDown(pttBtn, { key: " ", repeat: false });
+    fireEvent.keyDown(pttBtn, { key: " ", repeat: true });
+    fireEvent.keyDown(pttBtn, { key: " ", repeat: true });
+    fireEvent.keyUp(pttBtn, { key: " " });
+    expect(onPushToTalkDown).toHaveBeenCalledTimes(1);
+    expect(onPushToTalkUp).toHaveBeenCalledTimes(1);
   });
 
   it("renders a dismiss control only when onClose is provided", () => {

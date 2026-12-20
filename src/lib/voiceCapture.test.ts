@@ -142,6 +142,26 @@ describe("VoiceUtteranceCollector", () => {
     expect(flushed!.sampleRateHz).toBe(16_000);
     expect(collector.flush()).toBeNull();
   });
+
+  it("keeps buffered push-to-talk audio intact when setPushToTalkActive(true) repeats (keyboard auto-repeat)", () => {
+    const collector = new VoiceUtteranceCollector();
+    collector.setMode("push-to-talk");
+    collector.setPushToTalkActive(true);
+
+    // Simulate 1,032 ms of speech (32 ms chunks + repeat activations as key auto-repeats).
+    const chunkSamples = 512; // 32 ms at 16 kHz
+    const totalChunks = 33; // 1,056 ms
+    for (let i = 0; i < totalChunks; i += 1) {
+      collector.pushPcm16(makeTonePcm16(chunkSamples, 10_000));
+      collector.setPushToTalkActive(true); // idempotent repeat must NOT erase buffer
+    }
+
+    collector.setPushToTalkActive(false);
+    const flushed = collector.flush();
+    expect(flushed).not.toBeNull();
+    expect(flushed!.pcm16.length).toBe(chunkSamples * totalChunks);
+    expect(flushed!.durationMs).toBeGreaterThanOrEqual(1_032);
+  });
 });
 
 describe("createDesktopMicCapture Web Audio pipeline", () => {
@@ -333,5 +353,114 @@ describe("createDesktopMicCapture Web Audio pipeline", () => {
     expect(onUtterance.mock.calls[0][0].pcm16.length).toBe(3_200);
     capture.stop();
     expect(trackStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops media tracks and closes AudioContext immediately when stop() is called while resume() is pending", async () => {
+    const trackStop = vi.fn();
+    const ctxClose = vi.fn().mockResolvedValue(undefined);
+    const createMediaStreamSource = vi.fn(() => ({
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    }));
+    let resolveResume!: () => void;
+    const resumePromise = new Promise<void>((resolve) => {
+      resolveResume = resolve;
+    });
+
+    class FakeSuspendedAudioContext {
+      sampleRate = 16_000;
+      state = "suspended";
+      destination = {};
+      resume = vi.fn(() => resumePromise);
+      createMediaStreamSource = createMediaStreamSource;
+      createGain = vi.fn(() => ({
+        gain: { value: 1 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      createScriptProcessor = vi.fn(() => ({
+        onaudioprocess: null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      close = ctxClose;
+    }
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      writable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: trackStop }],
+        }),
+      },
+    });
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      writable: true,
+      value: FakeSuspendedAudioContext,
+    });
+    Object.defineProperty(window, "AudioWorkletNode", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    const capture = createDesktopMicCapture();
+    const startPromise = capture.start();
+
+    // Wait a microtask tick so getUserMedia resolves and start() is awaiting ctx.resume().
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Stop while resume() is still pending -> tracks and AudioContext must be released immediately.
+    capture.stop();
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(ctxClose).toHaveBeenCalledTimes(1);
+    expect(capture.isActive()).toBe(false);
+
+    // Late resolution of resume() must not activate capture or connect audio nodes.
+    resolveResume();
+    await startPromise;
+    expect(capture.isActive()).toBe(false);
+    expect(createMediaStreamSource).not.toHaveBeenCalled();
+  });
+
+  it("closes AudioContext and stops tracks when ctx.resume() rejects", async () => {
+    const trackStop = vi.fn();
+    const ctxClose = vi.fn().mockResolvedValue(undefined);
+    const onError = vi.fn();
+
+    class FakeFailingResumeAudioContext {
+      sampleRate = 16_000;
+      state = "suspended";
+      destination = {};
+      resume = vi.fn().mockRejectedValue(new Error("Autoplay blocked"));
+      createMediaStreamSource = vi.fn();
+      createGain = vi.fn();
+      close = ctxClose;
+    }
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      writable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: trackStop }],
+        }),
+      },
+    });
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      writable: true,
+      value: FakeFailingResumeAudioContext,
+    });
+
+    const capture = createDesktopMicCapture({ onError });
+    await expect(capture.start()).rejects.toThrow("Autoplay blocked");
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(ctxClose).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("Autoplay blocked"));
+    expect(capture.isActive()).toBe(false);
   });
 });
