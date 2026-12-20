@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ os: "android", bots: false, tabs: undefined as any }));
 vi.mock("react-native", () => ({ Platform: { get OS() { return mocks.os; } } }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 48, left: 0, right: 0 }) }));
-vi.mock("expo-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: { ink: "#ink", muted: "#muted", card: "#card", selected: "#selected" } }) }));
 vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => ({ api: {}, activeHost: { id: "h" } }) }));
 vi.mock("@mobile/state/bots", () => ({ useBotsOffered: () => mocks.bots }));
