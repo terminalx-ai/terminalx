@@ -1,14 +1,30 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PRESET_UNRESTRICTED,
   PRESET_WORKSPACE_NETWORK,
   PRESET_WORKSPACE_STRICT,
+  builtinProfileById,
+  noteOsSandboxStatus,
   noteSecurityProfilesSettings,
   resetSecurityProfilesStoreForTests,
+  type OsSandboxStatus,
 } from "@/lib/osSandbox";
 
 const openRowMock = vi.hoisted(() => vi.fn());
+const mockSandboxStatus = vi.hoisted(() => ({
+  current: {
+    platform: "macos",
+    backend: "seatbelt",
+    available: true,
+    binaryPath: "/usr/bin/sandbox-exec",
+    version: null,
+    supportsNetworkIsolation: true,
+    supportsFilesystemIsolation: true,
+    supportsSeccomp: false,
+    diagnostics: [],
+  } as OsSandboxStatus,
+}));
 
 vi.mock("@/lib/settingsLinks", async (original) => ({
   ...(await original<typeof import("@/lib/settingsLinks")>()),
@@ -25,6 +41,7 @@ vi.mock("@tauri-apps/api/core", async () => {
       if (command === "work_status") return { isRepo: true, dirty: false, branch: "main", upstream: null, ahead: 0, behind: 0, defaultBranch: "origin/main", aheadOfBase: 0, head: "abc" };
       if (command === "branch_step_refresh") return null;
       if (command === "external_apps_list") return [];
+      if (command === "os_sandbox_status") return mockSandboxStatus.current;
       if (command === "security_profiles_settings") {
         return {
           defaultProfile: PRESET_UNRESTRICTED,
@@ -92,6 +109,17 @@ beforeEach(() => {
   backend.reset();
   backend.pages = [];
   openRowMock.mockReset();
+  mockSandboxStatus.current = {
+    platform: "macos",
+    backend: "seatbelt",
+    available: true,
+    binaryPath: "/usr/bin/sandbox-exec",
+    version: null,
+    supportsNetworkIsolation: true,
+    supportsFilesystemIsolation: true,
+    supportsSeccomp: false,
+    diagnostics: [],
+  };
   resetSecurityProfilesStoreForTests();
   noteExperimentalSettings({ nativeCodex: false });
   setPrefs({ tabStrip: false, panelOpen: false, zenMode: false, shortcuts: {} });
@@ -122,11 +150,104 @@ describe("SessionView compact Sandbox pill", () => {
     });
 
     const pill = await screen.findByTestId("session-sandbox-pill");
+    await waitFor(() =>
+      expect(pill.getAttribute("data-sandbox-state")).toBe("enforced"),
+    );
     expect(pill.textContent).toContain("Sandbox:");
     expect(pill.textContent).toContain("Workspace Strict");
+    expect(screen.queryByTestId("session-sandbox-pill-status")).toBeNull();
 
     fireEvent.click(pill);
     expect(openRowMock).toHaveBeenCalledWith("securitySandbox.profile");
+  });
+
+  it("indicates unavailable/blocked state honestly when enforcement is enforce and host backend is unavailable", async () => {
+    mockSandboxStatus.current = {
+      platform: "linux",
+      backend: "bwrap",
+      available: false,
+      binaryPath: null,
+      version: null,
+      supportsNetworkIsolation: false,
+      supportsFilesystemIsolation: false,
+      supportsSeccomp: false,
+      diagnostics: ["bubblewrap (`bwrap`) binary was not found"],
+    };
+    await renderLocalSession();
+
+    act(() => {
+      noteSecurityProfilesSettings({
+        defaultProfile: PRESET_WORKSPACE_STRICT,
+        enforcementOverride: null,
+        profiles: [],
+        projectProfiles: {},
+      });
+    });
+
+    const pill = await screen.findByTestId("session-sandbox-pill");
+    await waitFor(() =>
+      expect(pill.getAttribute("data-sandbox-state")).toBe("unavailable-blocked"),
+    );
+    expect(pill.getAttribute("aria-label")).toContain("Unavailable");
+    expect(screen.getByTestId("session-sandbox-pill-status").textContent).toContain("Unavailable");
+  });
+
+  it("indicates unavailable warn state when enforcement is warn and host backend is unavailable", async () => {
+    await renderLocalSession();
+
+    act(() => {
+      noteOsSandboxStatus({
+        platform: "windows",
+        backend: "none",
+        available: false,
+        binaryPath: null,
+        version: null,
+        supportsNetworkIsolation: false,
+        supportsFilesystemIsolation: false,
+        supportsSeccomp: false,
+        diagnostics: ["local OS sandboxing is not implemented on `windows`"],
+      });
+      noteSecurityProfilesSettings({
+        defaultProfile: PRESET_WORKSPACE_STRICT,
+        enforcementOverride: "warn",
+        profiles: [],
+        projectProfiles: {},
+      });
+    });
+
+    const pill = await screen.findByTestId("session-sandbox-pill");
+    await waitFor(() =>
+      expect(pill.getAttribute("data-sandbox-state")).toBe("unavailable-warn"),
+    );
+    expect(screen.getByTestId("session-sandbox-pill-status").textContent).toContain("Unavailable");
+  });
+
+  it("indicates blocked state when enforce mode uses networkMode allowlist", async () => {
+    await renderLocalSession();
+
+    act(() => {
+      noteSecurityProfilesSettings({
+        defaultProfile: "allowlist-custom",
+        enforcementOverride: "enforce",
+        profiles: [
+          {
+            ...builtinProfileById(PRESET_WORKSPACE_NETWORK)!,
+            id: "allowlist-custom",
+            name: "Allowlist Custom",
+            builtin: false,
+            networkMode: "allowlist",
+            allowedDomains: ["crates.io"],
+          },
+        ],
+        projectProfiles: {},
+      });
+    });
+
+    const pill = await screen.findByTestId("session-sandbox-pill");
+    await waitFor(() =>
+      expect(pill.getAttribute("data-sandbox-state")).toBe("blocked"),
+    );
+    expect(screen.getByTestId("session-sandbox-pill-status").textContent).toContain("Blocked");
   });
 
   it("hides the Sandbox pill when enforcement override is set to off", async () => {

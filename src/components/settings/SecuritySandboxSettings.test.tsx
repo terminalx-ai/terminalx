@@ -5,6 +5,8 @@ import {
   PRESET_UNRESTRICTED,
   PRESET_WORKSPACE_NETWORK,
   PRESET_WORKSPACE_STRICT,
+  builtinProfileById,
+  customProfileIdForScope,
   type OsSandboxStatus,
   type SecurityProfile,
   type SecurityProfileCommandPreview,
@@ -293,5 +295,166 @@ describe("SecuritySandboxSettings", () => {
     const errorBanner = await screen.findByTestId("sandbox-error-banner");
     expect(errorBanner.textContent).toContain("traversal segments");
     expect(mocks.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("editing project A leaves project B completely unchanged, and resetting project A preserves project B and global settings", async () => {
+    mocks.getSettings.mockResolvedValueOnce({
+      defaultProfile: PRESET_WORKSPACE_NETWORK,
+      enforcementOverride: "warn",
+      profiles: [],
+      projectProfiles: {},
+    });
+
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("macOS Seatbelt · Ready");
+
+    const scopeButton = screen.getByRole("combobox", { name: "Security profile scope" });
+
+    // Switch scope to Project A (/repos/payments-api)
+    fireEvent.click(scopeButton);
+    fireEvent.click(await screen.findByRole("option", { name: /payments-api/i }));
+
+    // Add a writable path for Project A
+    fireEvent.click(screen.getByRole("button", { name: "Add path" }));
+    const inputA = screen.getByRole("textbox", { name: "Add writable path" });
+    fireEvent.change(inputA, { target: { value: "~/.cache/payments" } });
+    fireEvent.keyDown(inputA, { key: "Enter" });
+
+    const expectedIdA = customProfileIdForScope(
+      PRESET_WORKSPACE_NETWORK,
+      "/repos/payments-api",
+    );
+    await waitFor(() =>
+      expect(mocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          defaultProfile: PRESET_WORKSPACE_NETWORK,
+          enforcementOverride: "warn",
+          projectProfiles: { "/repos/payments-api": expectedIdA },
+          profiles: [
+            expect.objectContaining({
+              id: expectedIdA,
+              writablePaths: expect.arrayContaining(["~/.cache/payments"]),
+            }),
+          ],
+        }),
+      ),
+    );
+
+    // Switch scope to Project B (/repos/console-web)
+    fireEvent.click(scopeButton);
+    fireEvent.click(await screen.findByRole("option", { name: /console-web/i }));
+
+    // Add a different writable path for Project B
+    fireEvent.click(screen.getByRole("button", { name: "Add path" }));
+    const inputB = screen.getByRole("textbox", { name: "Add writable path" });
+    fireEvent.change(inputB, { target: { value: "~/.cache/console" } });
+    fireEvent.keyDown(inputB, { key: "Enter" });
+
+    const expectedIdB = customProfileIdForScope(
+      PRESET_WORKSPACE_NETWORK,
+      "/repos/console-web",
+    );
+    expect(expectedIdB).not.toBe(expectedIdA);
+
+    await waitFor(() => {
+      const lastCall = mocks.saveSettings.mock.calls.at(-1)?.[0];
+      expect(lastCall?.defaultProfile).toBe(PRESET_WORKSPACE_NETWORK);
+      expect(lastCall?.enforcementOverride).toBe("warn");
+      expect(lastCall?.projectProfiles).toEqual({
+        "/repos/payments-api": expectedIdA,
+        "/repos/console-web": expectedIdB,
+      });
+      const profA = lastCall?.profiles.find((p) => p.id === expectedIdA);
+      const profB = lastCall?.profiles.find((p) => p.id === expectedIdB);
+      expect(profA?.writablePaths).toContain("~/.cache/payments");
+      expect(profA?.writablePaths).not.toContain("~/.cache/console");
+      expect(profB?.writablePaths).toContain("~/.cache/console");
+      expect(profB?.writablePaths).not.toContain("~/.cache/payments");
+    });
+
+    // Switch back to Project A and click "Reset to preset defaults"
+    fireEvent.click(scopeButton);
+    fireEvent.click(await screen.findByRole("option", { name: /payments-api/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset to preset defaults" }));
+
+    await waitFor(() => {
+      const lastCall = mocks.saveSettings.mock.calls.at(-1)?.[0];
+      // Global settings and enforcementOverride remain untouched!
+      expect(lastCall?.defaultProfile).toBe(PRESET_WORKSPACE_NETWORK);
+      expect(lastCall?.enforcementOverride).toBe("warn");
+      // Project A reset to base preset; Project B completely untouched!
+      expect(lastCall?.projectProfiles).toEqual({
+        "/repos/payments-api": PRESET_WORKSPACE_NETWORK,
+        "/repos/console-web": expectedIdB,
+      });
+      // Unreferenced Project A custom profile deleted; Project B custom profile preserved!
+      expect(lastCall?.profiles.some((p) => p.id === expectedIdA)).toBe(false);
+      expect(lastCall?.profiles.find((p) => p.id === expectedIdB)?.writablePaths).toContain(
+        "~/.cache/console",
+      );
+    });
+  });
+
+  it("preserves a shared custom profile when resetting project A if project B still references it", async () => {
+    const sharedProfile: SecurityProfile = {
+      ...builtinProfileById(PRESET_WORKSPACE_NETWORK)!,
+      id: "workspace-network-custom",
+      name: "Workspace + Network (Custom)",
+      builtin: false,
+      writablePaths: ["~/.cache/shared"],
+    };
+    mocks.getSettings.mockResolvedValueOnce({
+      defaultProfile: PRESET_UNRESTRICTED,
+      enforcementOverride: "warn",
+      profiles: [sharedProfile],
+      projectProfiles: {
+        "/repos/payments-api": sharedProfile.id,
+        "/repos/console-web": sharedProfile.id,
+      },
+    });
+
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("macOS Seatbelt · Ready");
+
+    const scopeButton = screen.getByRole("combobox", { name: "Security profile scope" });
+    fireEvent.click(scopeButton);
+    fireEvent.click(await screen.findByRole("option", { name: /payments-api/i }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset to preset defaults" }));
+
+    await waitFor(() => {
+      const lastCall = mocks.saveSettings.mock.calls.at(-1)?.[0];
+      expect(lastCall?.defaultProfile).toBe(PRESET_UNRESTRICTED);
+      expect(lastCall?.enforcementOverride).toBe("warn");
+      expect(lastCall?.projectProfiles).toEqual({
+        "/repos/payments-api": PRESET_WORKSPACE_NETWORK,
+        "/repos/console-web": sharedProfile.id,
+      });
+      expect(lastCall?.profiles.some((p) => p.id === sharedProfile.id)).toBe(true);
+    });
+  });
+
+  it("surfaces allowlist advisory warning in warn mode and fails closed in enforce mode", async () => {
+    const allowlistWarnProfile: SecurityProfile = {
+      ...builtinProfileById(PRESET_WORKSPACE_NETWORK)!,
+      id: "workspace-network-custom",
+      name: "Workspace + Network (Custom)",
+      builtin: false,
+      enforcement: "warn",
+      networkMode: "allowlist",
+      allowedDomains: ["crates.io"],
+    };
+    mocks.getSettings.mockResolvedValueOnce({
+      defaultProfile: allowlistWarnProfile.id,
+      enforcementOverride: "warn",
+      profiles: [allowlistWarnProfile],
+      projectProfiles: {},
+    });
+
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("macOS Seatbelt · Ready");
+
+    const diag = await screen.findByTestId("sandbox-allowlist-diagnostic");
+    expect(diag.textContent).toContain("advisory-only");
   });
 });

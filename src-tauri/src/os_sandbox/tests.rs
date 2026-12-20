@@ -6,12 +6,13 @@ use super::bwrap::{
 use super::policy::{
     domain_matches_pattern, evaluate_git_command, evaluate_mcp_server, evaluate_network_domain,
     extract_git_subcommand, get_os_sandbox_status, normalize_domain_target, preview_command,
-    PolicyAction,
+    validate_security_profiles_settings, PolicyAction,
 };
 use super::profile::{
     canonicalize_best_effort, is_valid_profile_id, validate_configured_path_entry,
     validate_domain_pattern, NetworkMode, SandboxBackend, SandboxEnforcement, SandboxError,
-    SecurityProfile, SecurityProfilesSettings, PRESET_UNRESTRICTED, PRESET_WORKSPACE_NETWORK,
+    SecurityProfile, SecurityProfilesSettings, ALLOWLIST_ENFORCE_UNSUPPORTED_REASON,
+    ALLOWLIST_WARN_ADVISORY_WARNING, PRESET_UNRESTRICTED, PRESET_WORKSPACE_NETWORK,
     PRESET_WORKSPACE_STRICT,
 };
 use super::seatbelt::{
@@ -113,12 +114,34 @@ fn profile_validation_rejects_bad_ids_traversal_and_sbpl_injection() {
     assert!(validate_domain_pattern("api.*.github.com").is_err());
     assert!(validate_domain_pattern("github.com:443").is_err());
 
-    let custom = SecurityProfile {
+    let custom_enforce_allowlist = SecurityProfile {
+        id: "allowlist-enforce".to_owned(),
+        name: "Allowlist Enforce".to_owned(),
+        description: "Test enforce-mode allowlist fail-closed".to_owned(),
+        builtin: false,
+        enforcement: SandboxEnforcement::Enforce,
+        confine_writes_to_workspace: true,
+        writable_paths: vec![],
+        denied_read_paths: vec![],
+        network_mode: NetworkMode::Allowlist,
+        allowed_domains: vec!["crates.io".to_owned()],
+        denied_domains: vec![],
+        block_git_push: false,
+        allowed_mcp_servers: Some(vec!["terminalx".to_owned()]),
+    };
+    let enforce_val = custom_enforce_allowlist.validate_custom();
+    assert!(!enforce_val.valid);
+    assert!(enforce_val
+        .errors
+        .iter()
+        .any(|e| e == ALLOWLIST_ENFORCE_UNSUPPORTED_REASON));
+
+    let custom_warn_empty = SecurityProfile {
         id: "allowlist-empty".to_owned(),
         name: "Allowlist Empty".to_owned(),
         description: "Test warnings".to_owned(),
         builtin: false,
-        enforcement: SandboxEnforcement::Enforce,
+        enforcement: SandboxEnforcement::Warn,
         confine_writes_to_workspace: true,
         writable_paths: vec![],
         denied_read_paths: vec![],
@@ -128,12 +151,16 @@ fn profile_validation_rejects_bad_ids_traversal_and_sbpl_injection() {
         block_git_push: false,
         allowed_mcp_servers: Some(vec!["terminalx".to_owned()]),
     };
-    let val = custom.validate_custom();
+    let val = custom_warn_empty.validate_custom();
     assert!(val.valid);
     assert!(val
         .warnings
         .iter()
         .any(|w| w.contains("empty allowedDomains")));
+    assert!(val
+        .warnings
+        .iter()
+        .any(|w| w == ALLOWLIST_WARN_ADVISORY_WARNING));
 }
 
 #[test]
@@ -584,4 +611,190 @@ async fn live_macos_seatbelt_wrap_tokio_command_works() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read_to_string(&inside_file).unwrap(), "tokio-ok");
+}
+
+#[test]
+fn allowlist_network_mode_fails_closed_under_enforce_and_warns_under_warn() {
+    let ws = tempfile::tempdir().unwrap();
+    let ctx = SandboxLaunchContext::new(ws.path().to_path_buf());
+
+    let enforce_allowlist = SecurityProfile {
+        id: "enforce-allowlist".to_owned(),
+        name: "Enforce Allowlist".to_owned(),
+        description: "Should fail closed until an OS egress proxy is configured".to_owned(),
+        builtin: false,
+        enforcement: SandboxEnforcement::Enforce,
+        confine_writes_to_workspace: true,
+        writable_paths: vec![],
+        denied_read_paths: vec![],
+        network_mode: NetworkMode::Allowlist,
+        allowed_domains: vec!["crates.io".to_owned()],
+        denied_domains: vec![],
+        block_git_push: false,
+        allowed_mcp_servers: None,
+    };
+
+    // 1. Profile validation fails closed with actionable guidance.
+    let val = enforce_allowlist.validate();
+    assert!(!val.valid);
+    assert!(val
+        .errors
+        .iter()
+        .any(|e| e.contains("networkMode `deny`") && e.contains("`warn`")));
+
+    // 2. Both Seatbelt SBPL generator and Linux bwrap arg builder fail closed.
+    let sbpl_err = generate_sbpl(&enforce_allowlist, &ctx).unwrap_err();
+    assert!(matches!(
+        sbpl_err,
+        SandboxError::UnsupportedFeature { ref feature, .. } if feature == "network_allowlist"
+    ));
+
+    let bwrap_err = build_bwrap_args(&enforce_allowlist, &ctx, "/bin/true", &[], None).unwrap_err();
+    assert!(matches!(
+        bwrap_err,
+        SandboxError::UnsupportedFeature { ref feature, .. } if feature == "network_allowlist"
+    ));
+
+    // 3. wrap_std_command fails closed even when filesystem confinement is off.
+    let mut no_fs_enforce_allowlist = enforce_allowlist.clone();
+    no_fs_enforce_allowlist.confine_writes_to_workspace = false;
+    let wrap_err = wrap_std_command(
+        std::process::Command::new("/bin/echo"),
+        &no_fs_enforce_allowlist,
+        &ctx,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        wrap_err,
+        SandboxError::UnsupportedFeature { ref feature, .. } if feature == "network_allowlist"
+    ));
+
+    // 4. preview_command surfaces blocked_reason clearly and never marks sandbox_applied.
+    let preview = preview_command(&enforce_allowlist, ws.path(), "git", &["status".to_owned()])
+        .expect("preview should return structured blocked preview");
+    assert!(!preview.sandbox_applied);
+    assert!(preview
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|r| r.contains("network_allowlist") && r.contains("networkMode `deny`")));
+
+    // 5. Warn mode validates cleanly, emits advisory warning, and permits wrapping/preview.
+    let mut warn_allowlist = enforce_allowlist.clone();
+    warn_allowlist.enforcement = SandboxEnforcement::Warn;
+    let warn_val = warn_allowlist.validate();
+    assert!(warn_val.valid);
+    assert!(warn_val
+        .warnings
+        .iter()
+        .any(|w| w == ALLOWLIST_WARN_ADVISORY_WARNING));
+
+    let warn_preview =
+        preview_command(&warn_allowlist, ws.path(), "git", &["status".to_owned()]).unwrap();
+    assert!(warn_preview.blocked_reason.is_none());
+    assert!(warn_preview
+        .warnings
+        .iter()
+        .any(|w| w == ALLOWLIST_WARN_ADVISORY_WARNING));
+
+    let wrapped_warn = wrap_std_command(
+        std::process::Command::new("/bin/echo"),
+        &warn_allowlist,
+        &ctx,
+    )
+    .unwrap();
+    assert!(wrapped_warn
+        .warnings
+        .iter()
+        .any(|w| w == ALLOWLIST_WARN_ADVISORY_WARNING));
+
+    // 6. Settings validation rejects global enforcementOverride=enforce when a
+    //    default or project profile uses networkMode=allowlist.
+    let invalid_override_settings = SecurityProfilesSettings {
+        default_profile: PRESET_WORKSPACE_NETWORK.to_owned(),
+        enforcement_override: Some(SandboxEnforcement::Enforce),
+        profiles: vec![warn_allowlist.clone()],
+        project_profiles: std::collections::BTreeMap::from([(
+            "/repos/payments".to_owned(),
+            warn_allowlist.id.clone(),
+        )]),
+    };
+    let settings_err = validate_security_profiles_settings(&invalid_override_settings).unwrap_err();
+    assert!(settings_err.contains("allowlist") || settings_err.contains("local egress proxy"));
+
+    // Allowing warn override keeps settings valid.
+    let mut valid_warn_settings = invalid_override_settings;
+    valid_warn_settings.enforcement_override = Some(SandboxEnforcement::Warn);
+    assert!(validate_security_profiles_settings(&valid_warn_settings).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_cloexec_for_child_checks_fcntl_errors_and_leaves_parent_cloexec() {
+    use std::os::unix::process::CommandExt;
+
+    // Invalid FD must fail cleanly instead of ignoring fcntl errors.
+    let bad = unsafe { super::bwrap::clear_cloexec_for_child(-1) };
+    assert!(bad.is_err());
+
+    // Create a pipe and set FD_CLOEXEC on both ends in the parent.
+    let mut fds = [0i32; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let read_fd = fds[0];
+    let write_fd = fds[1];
+    unsafe {
+        assert!(libc::fcntl(read_fd, libc::F_SETFD, libc::FD_CLOEXEC) >= 0);
+        assert!(libc::fcntl(write_fd, libc::F_SETFD, libc::FD_CLOEXEC) >= 0);
+    }
+
+    // Write a short marker and close write end so child gets EOF after reading.
+    let payload = b"ok";
+    assert_eq!(
+        unsafe { libc::write(write_fd, payload.as_ptr().cast(), payload.len()) },
+        payload.len() as isize
+    );
+    unsafe {
+        libc::close(write_fd);
+    }
+
+    // Spawn a child whose pre_exec clears FD_CLOEXEC ONLY in the child.
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", &format!("cat <&{read_fd}")]);
+    unsafe {
+        cmd.pre_exec(move || super::bwrap::clear_cloexec_for_child(read_fd));
+    }
+    let out = cmd.output().expect("spawn child with pre_exec fd inheritance");
+    assert!(out.status.success(), "child should read inherited fd");
+    assert_eq!(out.stdout, payload);
+
+    // Parent's FD MUST still have FD_CLOEXEC set!
+    let parent_flags = unsafe { libc::fcntl(read_fd, libc::F_GETFD) };
+    assert!(parent_flags >= 0);
+    assert_ne!(
+        parent_flags & libc::FD_CLOEXEC,
+        0,
+        "parent fd must retain FD_CLOEXEC after child pre_exec"
+    );
+
+    unsafe {
+        libc::close(read_fd);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_seccomp_pipe_guard_keeps_cloexec_in_parent_and_closes_cleanly() {
+    let bpf = super::bwrap::build_seccomp_bpf_for_arch(SeccompArch::X86_64);
+    let mut guard = super::bwrap::SeccompPipeGuard::from_bpf(&bpf).unwrap();
+    let fd = guard.read_fd().expect("read_fd should be open before close");
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert!(flags >= 0);
+    assert_ne!(
+        flags & libc::FD_CLOEXEC,
+        0,
+        "SeccompPipeGuard must keep FD_CLOEXEC set in parent process"
+    );
+    guard.close();
+    assert!(guard.read_fd().is_none());
+    // Double-close must be a safe no-op.
+    guard.close();
 }

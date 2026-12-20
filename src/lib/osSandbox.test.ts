@@ -15,11 +15,16 @@ import {
   basePresetIdForProfile,
   builtinProfileById,
   compactSandboxLabel,
+  customProfileIdForScope,
   defaultSecurityProfilesSettings,
+  describeSessionSandboxPill,
   formatSandboxBackendHeadline,
+  getOsSandboxStatusSnapshot,
   getSecurityProfilesSettingsSnapshot,
   isActiveSandboxProfile,
   osSandbox,
+  prepareScopedProfileMutation,
+  resetScopedProfileToPresetDefaults,
   resetSecurityProfilesStoreForTests,
   resolveActiveSecurityProfileForWorkspace,
   type OsSandboxStatus,
@@ -50,6 +55,7 @@ describe("osSandbox IPC wrappers", () => {
     const result = await osSandbox.status();
     expect(invokeMock).toHaveBeenCalledWith("os_sandbox_status");
     expect(result).toEqual(mockStatus);
+    expect(getOsSandboxStatusSnapshot()).toEqual(mockStatus);
   });
 
   it("invokes list_security_profiles", async () => {
@@ -280,5 +286,182 @@ describe("sandbox presentation & helper predicates", () => {
         diagnostics: ["bwrap not found"],
       }),
     ).toBe("Linux bwrap · Unavailable");
+  });
+
+  it("derives honest session sandbox pill state from profile and host os_sandbox_status", () => {
+    const strict = builtinProfileById(PRESET_WORKSPACE_STRICT)!;
+    const readyStatus: OsSandboxStatus = {
+      platform: "macos",
+      backend: "seatbelt",
+      available: true,
+      binaryPath: "/usr/bin/sandbox-exec",
+      supportsNetworkIsolation: true,
+      supportsFilesystemIsolation: true,
+      supportsSeccomp: false,
+      diagnostics: [],
+    };
+    const unavailableStatus: OsSandboxStatus = {
+      platform: "linux",
+      backend: "bwrap",
+      available: false,
+      supportsNetworkIsolation: false,
+      supportsFilesystemIsolation: false,
+      supportsSeccomp: false,
+      diagnostics: ["bubblewrap (`bwrap`) binary was not found"],
+    };
+
+    const enforced = describeSessionSandboxPill(strict, readyStatus);
+    expect(enforced.state).toBe("enforced");
+    expect(enforced.dotTone).toBe("ok");
+    expect(enforced.statusBadge).toBeNull();
+
+    const blockedUnavailable = describeSessionSandboxPill(strict, unavailableStatus);
+    expect(blockedUnavailable.state).toBe("unavailable-blocked");
+    expect(blockedUnavailable.dotTone).toBe("error");
+    expect(blockedUnavailable.statusBadge).toBe("Unavailable");
+    expect(blockedUnavailable.tooltip).toContain("enforce blocked");
+    expect(blockedUnavailable.tooltip).toContain("bwrap");
+
+    const warnUnavailable = describeSessionSandboxPill(
+      { ...strict, enforcement: "warn" },
+      unavailableStatus,
+    );
+    expect(warnUnavailable.state).toBe("unavailable-warn");
+    expect(warnUnavailable.dotTone).toBe("warn");
+    expect(warnUnavailable.statusBadge).toBe("Unavailable");
+    expect(warnUnavailable.tooltip).toContain("unsandboxed");
+
+    const checking = describeSessionSandboxPill(strict, null);
+    expect(checking.state).toBe("checking");
+    expect(checking.dotTone).toBe("neutral");
+
+    const allowlistEnforce = describeSessionSandboxPill(
+      {
+        ...builtinProfileById(PRESET_WORKSPACE_NETWORK)!,
+        networkMode: "allowlist",
+        enforcement: "enforce",
+      },
+      readyStatus,
+    );
+    expect(allowlistEnforce.state).toBe("blocked");
+    expect(allowlistEnforce.dotTone).toBe("error");
+    expect(allowlistEnforce.statusBadge).toBe("Blocked");
+  });
+});
+
+describe("scope-isolated copy-on-write profiles and ref-counted resets", () => {
+  it("derives valid, deterministic, non-colliding IDs per scope including same-basename repos", () => {
+    const globalId = customProfileIdForScope(PRESET_WORKSPACE_NETWORK, null);
+    const idA = customProfileIdForScope(PRESET_WORKSPACE_NETWORK, "/work/team-a/api");
+    const idB = customProfileIdForScope(PRESET_WORKSPACE_NETWORK, "/work/team-b/api");
+
+    expect(globalId).toBe("workspace-network-custom");
+    expect(idA).not.toBe(globalId);
+    expect(idB).not.toBe(globalId);
+    expect(idA).not.toBe(idB);
+    expect(idA).toBe(customProfileIdForScope(PRESET_WORKSPACE_NETWORK, "/work/team-a/api/"));
+
+    for (const id of [globalId, idA, idB]) {
+      expect(id.length).toBeLessThanOrEqual(64);
+      expect(id).toMatch(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+      expect(basePresetIdForProfile(id)).toBe(PRESET_WORKSPACE_NETWORK);
+    }
+  });
+
+  it("isolates edits across projects and copy-on-writes shared custom profiles", () => {
+    const initial: SecurityProfilesSettings = {
+      defaultProfile: PRESET_WORKSPACE_NETWORK,
+      enforcementOverride: "warn",
+      profiles: [],
+      projectProfiles: {},
+    };
+    const baseNet = builtinProfileById(PRESET_WORKSPACE_NETWORK)!;
+
+    // Edit project A
+    const editA = prepareScopedProfileMutation(
+      initial,
+      "/repos/project-a",
+      baseNet,
+      (draft) => ({ ...draft, writablePaths: [...draft.writablePaths, "~/.cache/a"] }),
+    );
+    const idA = editA.mutatedProfile.id;
+    expect(editA.nextSettings.projectProfiles["/repos/project-a"]).toBe(idA);
+    expect(editA.nextSettings.defaultProfile).toBe(PRESET_WORKSPACE_NETWORK);
+    expect(editA.nextSettings.enforcementOverride).toBe("warn");
+
+    // Edit project B starting from the same preset -> distinct ID, project A untouched
+    const editB = prepareScopedProfileMutation(
+      editA.nextSettings,
+      "/repos/project-b",
+      baseNet,
+      (draft) => ({ ...draft, writablePaths: [...draft.writablePaths, "~/.cache/b"] }),
+    );
+    const idB = editB.mutatedProfile.id;
+    expect(idB).not.toBe(idA);
+    expect(editB.nextSettings.projectProfiles["/repos/project-a"]).toBe(idA);
+    expect(editB.nextSettings.projectProfiles["/repos/project-b"]).toBe(idB);
+
+    const profileA = editB.nextSettings.profiles.find((p) => p.id === idA)!;
+    const profileB = editB.nextSettings.profiles.find((p) => p.id === idB)!;
+    expect(profileA.writablePaths).toContain("~/.cache/a");
+    expect(profileA.writablePaths).not.toContain("~/.cache/b");
+    expect(profileB.writablePaths).toContain("~/.cache/b");
+    expect(profileB.writablePaths).not.toContain("~/.cache/a");
+
+    // Resetting project A leaves project B and global settings completely unchanged,
+    // and deletes project A's unreferenced custom profile.
+    const afterResetA = resetScopedProfileToPresetDefaults(
+      editB.nextSettings,
+      "/repos/project-a",
+      profileA,
+    );
+    expect(afterResetA.defaultProfile).toBe(PRESET_WORKSPACE_NETWORK);
+    expect(afterResetA.enforcementOverride).toBe("warn");
+    expect(afterResetA.projectProfiles["/repos/project-a"]).toBe(PRESET_WORKSPACE_NETWORK);
+    expect(afterResetA.projectProfiles["/repos/project-b"]).toBe(idB);
+    expect(afterResetA.profiles.some((p) => p.id === idA)).toBe(false);
+    expect(afterResetA.profiles.find((p) => p.id === idB)).toEqual(profileB);
+  });
+
+  it("keeps a legacy shared custom profile intact when another project still references it", () => {
+    const shared: SecurityProfile = {
+      ...builtinProfileById(PRESET_WORKSPACE_NETWORK)!,
+      id: "workspace-network-custom",
+      name: "Workspace + Network (Custom)",
+      builtin: false,
+      writablePaths: ["~/.cache/shared"],
+    };
+    const settings: SecurityProfilesSettings = {
+      defaultProfile: PRESET_UNRESTRICTED,
+      enforcementOverride: "warn",
+      profiles: [shared],
+      projectProfiles: {
+        "/repos/a": shared.id,
+        "/repos/b": shared.id,
+      },
+    };
+
+    // Copy-on-write when editing project A on a shared custom profile
+    const cow = prepareScopedProfileMutation(settings, "/repos/a", shared, (draft) => ({
+      ...draft,
+      writablePaths: [...draft.writablePaths, "~/.cache/only-a"],
+    }));
+    expect(cow.mutatedProfile.id).not.toBe(shared.id);
+    expect(cow.nextSettings.projectProfiles["/repos/b"]).toBe(shared.id);
+    expect(
+      cow.nextSettings.profiles.find((p) => p.id === shared.id)!.writablePaths,
+    ).toEqual(["~/.cache/shared"]);
+
+    // Resetting project A on shared settings leaves shared profile alive for project B
+    const resetA = resetScopedProfileToPresetDefaults(settings, "/repos/a", shared);
+    expect(resetA.projectProfiles["/repos/a"]).toBe(PRESET_WORKSPACE_NETWORK);
+    expect(resetA.projectProfiles["/repos/b"]).toBe(shared.id);
+    expect(resetA.enforcementOverride).toBe("warn");
+    expect(resetA.profiles.some((p) => p.id === shared.id)).toBe(true);
+
+    // Once project B also resets, zero references remain -> shared profile is deleted
+    const resetB = resetScopedProfileToPresetDefaults(resetA, "/repos/b", shared);
+    expect(resetB.projectProfiles["/repos/b"]).toBe(PRESET_WORKSPACE_NETWORK);
+    expect(resetB.profiles.some((p) => p.id === shared.id)).toBe(false);
   });
 });

@@ -23,19 +23,21 @@ import { cn } from "@/lib/cn";
 import { useSessionStore } from "@/lib/sessions";
 import { useSettingsFile } from "@/lib/settingsFile";
 import {
+  ALLOWLIST_ENFORCE_UNSUPPORTED_NOTE,
+  ALLOWLIST_WARN_ADVISORY_NOTE,
   PRESET_UNRESTRICTED,
   PRESET_WORKSPACE_NETWORK,
   PRESET_WORKSPACE_STRICT,
   allSecurityProfiles,
   basePresetIdForProfile,
   builtinProfileById,
-  cloneSecurityProfile,
-  customProfileIdForPreset,
   defaultSecurityProfilesSettings,
   formatSandboxBackendHeadline,
   isBuiltinPresetId,
   normalizeSecurityProfilesSettings,
   osSandbox,
+  prepareScopedProfileMutation,
+  resetScopedProfileToPresetDefaults,
   resolveActiveSecurityProfileForWorkspace,
   resolveSecurityProfileById,
   type BuiltinPresetId,
@@ -77,9 +79,9 @@ const PRESET_CARDS: readonly PresetCardMeta[] = [
     id: PRESET_WORKSPACE_NETWORK,
     title: "Workspace + Network",
     description:
-      "Repo-scoped writes with credential directories denied and domain-filtered egress.",
+      "Confines writes to the workspace, temp, and tool cache directories while allowing system reads and outbound network.",
     footerLeft: "FS: Scoped",
-    footerRight: "Net: Filtered",
+    footerRight: "Net: Allowed",
     icon: ShieldCheck,
     tone: "accent",
   },
@@ -111,17 +113,6 @@ function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === "string") return err;
   return String(err);
-}
-
-function customDisplayNameForPreset(presetId: BuiltinPresetId): string {
-  switch (presetId) {
-    case PRESET_WORKSPACE_STRICT:
-      return "Workspace Strict (Custom)";
-    case PRESET_WORKSPACE_NETWORK:
-      return "Workspace + Network (Custom)";
-    case PRESET_UNRESTRICTED:
-      return "Custom Profile";
-  }
 }
 
 function runtimeDescription(status: OsSandboxStatus): string {
@@ -415,8 +406,13 @@ export function SecuritySandboxSettings() {
   const handleSelectPreset = async (presetId: BuiltinPresetId) => {
     const preset = builtinProfileById(presetId);
     if (!preset) return;
+    if (scopedProjectPath) {
+      const next = assignProfileToScope(settings, presetId);
+      await persistSettings(next);
+      return;
+    }
     // Clear an enforcement override that would contradict switching to/from Unrestricted
-    // only when no explicit override was set, or keep explicit override intact otherwise.
+    // only on the global scope, leaving project-scoped edits untouched.
     const nextOverride =
       presetId === PRESET_UNRESTRICTED
         ? null
@@ -455,23 +451,16 @@ export function SecuritySandboxSettings() {
   const updateActivePolicy = async (
     mutate: (draft: SecurityProfile) => SecurityProfile,
   ) => {
-    const targetPreset = activeBasePreset ?? PRESET_WORKSPACE_NETWORK;
-    const candidateId = activeProfile.builtin
-      ? customProfileIdForPreset(targetPreset)
-      : activeProfile.id;
-    const candidateBase = cloneSecurityProfile(activeProfile);
-    const mutated: SecurityProfile = {
-      ...mutate(candidateBase),
-      id: candidateId,
-      builtin: false,
-      name: activeProfile.builtin
-        ? customDisplayNameForPreset(targetPreset)
-        : activeProfile.name,
-    };
+    const { nextSettings, mutatedProfile } = prepareScopedProfileMutation(
+      settings,
+      scopedProjectPath,
+      activeProfile,
+      mutate,
+    );
 
     // Live pre-save validation through Rust `validate_security_profile`.
     try {
-      const check = await osSandbox.validateProfile(mutated);
+      const check = await osSandbox.validateProfile(mutatedProfile);
       setValidation(check);
       if (!check.valid) {
         setError(check.errors.join(" "));
@@ -481,41 +470,19 @@ export function SecuritySandboxSettings() {
       // If validation RPC is unavailable in a mocked environment, continue to save.
     }
 
-    const existingIdx = settings.profiles.findIndex((p) => p.id === mutated.id);
-    const nextProfiles =
-      existingIdx >= 0
-        ? settings.profiles.map((p, idx) => (idx === existingIdx ? mutated : p))
-        : [...settings.profiles, mutated];
-
-    const next = assignProfileToScope(
-      {
-        ...settings,
-        profiles: nextProfiles,
-      },
-      mutated.id,
-    );
-    await persistSettings(next);
+    await persistSettings(nextSettings);
   };
 
   const handleResetToPresetDefaults = async () => {
-    const targetPreset = activeBasePreset ?? PRESET_UNRESTRICTED;
-    const customId = customProfileIdForPreset(targetPreset);
-    const remainingProfiles = settings.profiles.filter((p) => p.id !== customId);
-    const nextProjects: Record<string, string> = {};
-    for (const [projPath, assignedId] of Object.entries(settings.projectProfiles)) {
-      nextProjects[projPath] = assignedId === customId ? targetPreset : assignedId;
-    }
-    const nextDefault =
-      settings.defaultProfile === customId ? targetPreset : settings.defaultProfile;
-    const base: SecurityProfilesSettings = {
-      ...settings,
-      defaultProfile: nextDefault,
-      enforcementOverride: null,
-      profiles: remainingProfiles,
-      projectProfiles: nextProjects,
-    };
-    const next = assignProfileToScope(base, targetPreset);
-    await persistSettings(next, "Restored preset defaults.");
+    const next = resetScopedProfileToPresetDefaults(
+      settings,
+      scopedProjectPath,
+      activeProfile,
+    );
+    await persistSettings(
+      next,
+      scopedProjectPath ? "Restored project preset defaults." : "Restored preset defaults.",
+    );
   };
 
   const handleVerifyRuntime = async () => {
@@ -535,8 +502,9 @@ export function SecuritySandboxSettings() {
           customProfile: activeProfile,
         });
         setPreview(previewRes);
-      } catch {
+      } catch (previewErr: unknown) {
         setPreview(null);
+        setError(formatError(previewErr));
       }
     } catch (err: unknown) {
       setError(formatError(err));
@@ -714,6 +682,13 @@ export function SecuritySandboxSettings() {
               </p>
               {preview.blockedReason && (
                 <p className="mt-1 text-destructive">Blocked: {preview.blockedReason}</p>
+              )}
+              {preview.warnings.length > 0 && (
+                <div className="mt-1 flex flex-col gap-0.5 text-warning">
+                  {preview.warnings.map((warnMsg) => (
+                    <p key={warnMsg}>Warning: {warnMsg}</p>
+                  ))}
+                </div>
               )}
             </div>
           )}
@@ -932,7 +907,12 @@ export function SecuritySandboxSettings() {
             </div>
             <button
               type="button"
-              disabled={busy || (!isCustomOverride && settings.enforcementOverride === null)}
+              disabled={
+                busy ||
+                (scopedProjectPath
+                  ? !projectHasOverride || !isCustomOverride
+                  : !isCustomOverride && settings.enforcementOverride === null)
+              }
               onClick={() => void handleResetToPresetDefaults()}
               className="text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-40"
             >
@@ -1039,6 +1019,24 @@ export function SecuritySandboxSettings() {
                   </p>
                 ) : (
                   <div className="flex flex-col gap-2">
+                    {activeProfile.networkMode === "allowlist" && effectiveEnforcement === "enforce" && (
+                      <p
+                        role="alert"
+                        data-testid="sandbox-allowlist-diagnostic"
+                        className="rounded-lg border border-pill-error-border bg-pill-error-bg px-2.5 py-1.5 text-2xs text-pill-error-fg"
+                      >
+                        {ALLOWLIST_ENFORCE_UNSUPPORTED_NOTE}
+                      </p>
+                    )}
+                    {activeProfile.networkMode === "allowlist" && effectiveEnforcement === "warn" && (
+                      <p
+                        role="status"
+                        data-testid="sandbox-allowlist-diagnostic"
+                        className="rounded-lg border border-pill-waiting-border bg-pill-waiting-bg px-2.5 py-1.5 text-2xs text-pill-waiting-fg"
+                      >
+                        {ALLOWLIST_WARN_ADVISORY_NOTE}
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="mr-1 text-3xs font-semibold uppercase tracking-wider text-faint">
                         Allow

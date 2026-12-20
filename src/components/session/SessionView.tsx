@@ -104,9 +104,10 @@ import { registerProjectSearch } from "@/lib/projectSearch";
 import { isOptimisticSessionId } from "@/lib/optimisticSession";
 import { openSettingRow } from "@/lib/settingsLinks";
 import {
-  compactSandboxLabel,
+  describeSessionSandboxPill,
   isActiveSandboxProfile,
   resolveActiveSecurityProfileForWorkspace,
+  useOsSandboxStatus,
   useSecurityProfilesSettings,
 } from "@/lib/osSandbox";
 import type { FileSource } from "@/lib/workspaceFiles";
@@ -1186,6 +1187,11 @@ export const SessionView = memo(function SessionView({
     );
     return isActiveSandboxProfile(resolved) ? resolved : null;
   }, [local, cloud, compact, optimistic, securityProfilesSettings, session.cwd, session.projectPath]);
+  const osSandboxStatus = useOsSandboxStatus(Boolean(activeSandboxProfile));
+  const sandboxPill = useMemo(
+    () => (activeSandboxProfile ? describeSessionSandboxPill(activeSandboxProfile, osSandboxStatus) : null),
+    [activeSandboxProfile, osSandboxStatus],
+  );
   return (
     <TerminalChatProvider session={local && !cloud ? session : undefined}>
     <div className="relative flex h-full min-h-0 min-w-0 flex-1">
@@ -1447,17 +1453,19 @@ export const SessionView = memo(function SessionView({
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
             {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
             {/* Subtle compact OS sandbox pill: rendered ONLY when a non-unrestricted profile is active with enforcement != off. */}
-            {activeSandboxProfile && (
-              <WithTooltip
-                label={`Security profile: ${activeSandboxProfile.name} (${activeSandboxProfile.enforcement}) — click to adjust in Settings`}
-              >
+            {sandboxPill && (
+              <WithTooltip label={sandboxPill.tooltip}>
                 <button
                   type="button"
                   data-testid="session-sandbox-pill"
-                  aria-label={`Sandbox: ${compactSandboxLabel(activeSandboxProfile)}`}
+                  data-sandbox-state={sandboxPill.state}
+                  aria-label={sandboxPill.ariaLabel}
                   onClick={() => openSettingRow("securitySandbox.profile")}
                   className={cn(
-                    "mr-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1.5 rounded-full border border-hairline-strong bg-card px-2.5 text-2xs text-secondary-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "mr-1 inline-flex h-6 max-w-52 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-2xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    sandboxPill.dotTone === "error"
+                      ? "border-pill-error-border bg-pill-error-bg text-pill-error-fg hover:bg-pill-error-bg/80"
+                      : "border-hairline-strong bg-card text-secondary-foreground hover:bg-selected hover:text-foreground",
                     HEADER_TIGHT,
                   )}
                 >
@@ -1465,13 +1473,37 @@ export const SessionView = memo(function SessionView({
                     aria-hidden
                     className={cn(
                       "size-1.5 shrink-0 rounded-full",
-                      activeSandboxProfile.enforcement === "warn" ? "bg-warning" : "bg-add",
+                      sandboxPill.dotTone === "error"
+                        ? "bg-destructive"
+                        : sandboxPill.dotTone === "warn"
+                          ? "bg-warning"
+                          : sandboxPill.dotTone === "ok"
+                            ? "bg-add"
+                            : "bg-muted-foreground",
                     )}
                   />
-                  <span className="shrink-0 text-faint">Sandbox:</span>
-                  <span className="truncate font-medium text-foreground">
-                    {compactSandboxLabel(activeSandboxProfile)}
+                  <span className={cn("shrink-0", sandboxPill.dotTone === "error" ? "opacity-80" : "text-faint")}>
+                    Sandbox:
                   </span>
+                  <span
+                    className={cn(
+                      "truncate font-medium",
+                      sandboxPill.dotTone === "error" ? "text-pill-error-fg" : "text-foreground",
+                    )}
+                  >
+                    {sandboxPill.label}
+                  </span>
+                  {sandboxPill.statusBadge && (
+                    <span
+                      data-testid="session-sandbox-pill-status"
+                      className={cn(
+                        "shrink-0 font-medium",
+                        sandboxPill.dotTone === "error" ? "text-pill-error-fg" : "text-warning",
+                      )}
+                    >
+                      · {sandboxPill.statusBadge}
+                    </span>
+                  )}
                 </button>
               </WithTooltip>
             )}

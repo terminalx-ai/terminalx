@@ -134,6 +134,10 @@ pub fn generate_sbpl(
     profile: &SecurityProfile,
     ctx: &SandboxLaunchContext,
 ) -> Result<String, SandboxError> {
+    if let Some(err) = profile.allowlist_enforcement_error() {
+        return Err(err);
+    }
+
     let validation = profile.validate();
     if !validation.valid {
         return Err(SandboxError::InvalidProfile {
@@ -218,10 +222,17 @@ pub fn generate_sbpl(
             sbpl.push_str("; Network denied completely\n");
             sbpl.push_str("(deny network*)\n");
         }
-        NetworkMode::Allow | NetworkMode::Allowlist => {
-            // Note: Seatbelt does not filter by DNS domain names; domain
-            // allowlist/denylist rules are enforced by policy::evaluate_network_domain.
+        NetworkMode::Allow => {
             sbpl.push_str("; Network permitted at OS sandbox layer\n");
+            sbpl.push_str("(allow network*)\n");
+        }
+        NetworkMode::Allowlist => {
+            if let Some(err) = profile.allowlist_enforcement_error() {
+                return Err(err);
+            }
+            // Only reachable in advisory `warn` / `off` modes: Seatbelt cannot
+            // filter sockets by DNS domain; pre-flight domain checks are advisory.
+            sbpl.push_str("; Advisory domain allowlist (warn mode only; Seatbelt does not filter by DNS domain)\n");
             sbpl.push_str("(allow network*)\n");
         }
     }

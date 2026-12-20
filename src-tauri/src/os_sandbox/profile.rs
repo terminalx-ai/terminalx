@@ -48,6 +48,17 @@ pub const MAX_PATH_ENTRY_LEN: usize = 1024;
 /// Maximum number of entries in any single path/domain/server list.
 pub const MAX_LIST_ENTRIES: usize = 256;
 
+/// Fail-closed diagnostic explanation when `networkMode == allowlist` is
+/// requested under `enforcement == enforce` without an OS-enforced local egress
+/// proxy.
+pub const ALLOWLIST_ENFORCE_UNSUPPORTED_REASON: &str =
+    "OS-level domain allowlisting cannot be enforced without a local egress proxy (macOS Seatbelt and Linux bwrap cannot filter outbound connections by DNS domain); use networkMode `deny` for kernel-enforced network isolation or set enforcement to `warn` for advisory pre-flight domain checks";
+
+/// Non-sensitive advisory warning emitted when `networkMode == allowlist` is
+/// used under `enforcement == warn`.
+pub const ALLOWLIST_WARN_ADVISORY_WARNING: &str =
+    "networkMode `allowlist` is advisory-only at the OS sandbox layer (macOS Seatbelt and Linux bwrap do not filter sockets by DNS domain); only pre-flight domain checks apply until a local egress proxy is configured";
+
 /// Sensitive home-relative paths blocked by default in [`PRESET_WORKSPACE_STRICT`].
 pub const DEFAULT_STRICT_DENIED_READ_PATHS: &[&str] = &[
     "~/.ssh",
@@ -155,6 +166,12 @@ pub enum SandboxError {
     SandboxBinaryUnavailable { backend: String, reason: String },
     #[error("OS sandbox enforcement is not supported on platform `{platform}`")]
     UnsupportedPlatform { platform: String },
+    #[error("security profile `{profile_id}` requires unsupported OS sandbox feature `{feature}`: {reason}")]
+    UnsupportedFeature {
+        profile_id: String,
+        feature: String,
+        reason: String,
+    },
     #[error("security policy denied action ({rule}): {reason}")]
     PolicyDenied { rule: String, reason: String },
     #[error("failed to prepare OS sandbox artifacts: {reason}")]
@@ -307,6 +324,25 @@ impl SecurityProfile {
             && (self.confine_writes_to_workspace
                 || !self.denied_read_paths.is_empty()
                 || self.network_mode == NetworkMode::Deny)
+    }
+
+    /// Returns an explicit fail-closed [`SandboxError::UnsupportedFeature`]
+    /// when this profile requests `networkMode == allowlist` under
+    /// `enforcement == enforce`, because neither macOS Seatbelt nor Linux
+    /// `bwrap` can enforce DNS-domain filtering at the OS layer without a local
+    /// egress proxy.
+    pub fn allowlist_enforcement_error(&self) -> Option<SandboxError> {
+        if self.network_mode == NetworkMode::Allowlist
+            && self.enforcement == SandboxEnforcement::Enforce
+        {
+            Some(SandboxError::UnsupportedFeature {
+                profile_id: self.id.clone(),
+                feature: "network_allowlist".to_owned(),
+                reason: ALLOWLIST_ENFORCE_UNSUPPORTED_REASON.to_owned(),
+            })
+        } else {
+            None
+        }
     }
 
     /// Validates this profile and returns structured errors and non-fatal warnings.
@@ -698,11 +734,22 @@ pub fn validate_profile(
         }
     }
 
-    if profile.network_mode == NetworkMode::Allowlist && profile.allowed_domains.is_empty() {
-        warnings.push(
-            "networkMode is `allowlist` with an empty allowedDomains list; all network domains will be denied"
-                .to_owned(),
-        );
+    if profile.network_mode == NetworkMode::Allowlist {
+        match profile.enforcement {
+            SandboxEnforcement::Enforce => {
+                errors.push(ALLOWLIST_ENFORCE_UNSUPPORTED_REASON.to_owned());
+            }
+            SandboxEnforcement::Warn => {
+                warnings.push(ALLOWLIST_WARN_ADVISORY_WARNING.to_owned());
+            }
+            SandboxEnforcement::Off => {}
+        }
+        if profile.allowed_domains.is_empty() {
+            warnings.push(
+                "networkMode is `allowlist` with an empty allowedDomains list; all network domains will be denied"
+                    .to_owned(),
+            );
+        }
     }
 
     if profile.enforcement == SandboxEnforcement::Off

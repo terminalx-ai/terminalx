@@ -34,9 +34,10 @@ pub use policy::{
 };
 pub use profile::{
     NetworkMode, SandboxBackend, SandboxEnforcement, SandboxError, SecurityProfile,
-    SecurityProfileValidationResult, SecurityProfilesSettings, BUILTIN_PRESET_IDS,
-    DEFAULT_NETWORK_WRITABLE_CACHE_PATHS, DEFAULT_STRICT_DENIED_READ_PATHS, ENFORCEMENT_MODES,
-    NETWORK_MODES, PRESET_UNRESTRICTED, PRESET_WORKSPACE_NETWORK, PRESET_WORKSPACE_STRICT,
+    SecurityProfileValidationResult, SecurityProfilesSettings, ALLOWLIST_ENFORCE_UNSUPPORTED_REASON,
+    ALLOWLIST_WARN_ADVISORY_WARNING, BUILTIN_PRESET_IDS, DEFAULT_NETWORK_WRITABLE_CACHE_PATHS,
+    DEFAULT_STRICT_DENIED_READ_PATHS, ENFORCEMENT_MODES, NETWORK_MODES, PRESET_UNRESTRICTED,
+    PRESET_WORKSPACE_NETWORK, PRESET_WORKSPACE_STRICT,
 };
 
 /// Context describing the workspace and optional overrides for a sandboxed
@@ -99,8 +100,26 @@ pub enum SandboxGuard {
     Seatbelt(seatbelt::SeatbeltProfileFile),
     #[cfg(target_os = "linux")]
     Bwrap {
-        _seccomp: Option<bwrap::SeccompPipeGuard>,
+        seccomp: Option<bwrap::SeccompPipeGuard>,
     },
+}
+
+impl SandboxGuard {
+    /// Releases parent-side pipe descriptors that have already been inherited
+    /// by the spawned child process (such as the Linux seccomp BPF pipe read
+    /// end), while keeping filesystem artifacts read after `execve` (such as a
+    /// macOS Seatbelt `.sb` profile file) alive until [`Drop`].
+    pub fn on_child_spawned(&mut self) {
+        match self {
+            Self::Seatbelt(_) => {}
+            #[cfg(target_os = "linux")]
+            Self::Bwrap { seccomp } => {
+                if let Some(guard) = seccomp.as_mut() {
+                    guard.close();
+                }
+            }
+        }
+    }
 }
 
 /// Result of wrapping a [`std::process::Command`] with an OS sandbox profile.
@@ -120,17 +139,31 @@ impl WrappedStdCommand {
     }
 
     /// Executes the wrapped command and collects its output while keeping the
-    /// sandbox guard alive for the entire run.
+    /// sandbox guard alive for the entire run and releasing parent pipe FDs
+    /// immediately after `spawn()`.
     pub fn output(mut self) -> std::io::Result<std::process::Output> {
-        let result = self.command.output();
+        self.command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let child = self.command.spawn()?;
+        if let Some(guard) = self.guard.as_mut() {
+            guard.on_child_spawned();
+        }
+        let result = child.wait_with_output();
         drop(self.guard);
         result
     }
 
     /// Executes the wrapped command and returns its exit status while keeping
-    /// the sandbox guard alive for the entire run.
+    /// the sandbox guard alive for the entire run and releasing parent pipe FDs
+    /// immediately after `spawn()`.
     pub fn status(mut self) -> std::io::Result<std::process::ExitStatus> {
-        let result = self.command.status();
+        let mut child = self.command.spawn()?;
+        if let Some(guard) = self.guard.as_mut() {
+            guard.on_child_spawned();
+        }
+        let result = child.wait();
         drop(self.guard);
         result
     }
@@ -153,9 +186,18 @@ impl WrappedTokioCommand {
     }
 
     /// Executes the wrapped tokio command and collects its output while keeping
-    /// the sandbox guard alive until completion.
+    /// the sandbox guard alive until completion and releasing parent pipe FDs
+    /// immediately after `spawn()`.
     pub async fn output(mut self) -> std::io::Result<std::process::Output> {
-        let result = self.command.output().await;
+        self.command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let child = self.command.spawn()?;
+        if let Some(guard) = self.guard.as_mut() {
+            guard.on_child_spawned();
+        }
+        let result = child.wait_with_output().await;
         drop(self.guard);
         result
     }
@@ -184,6 +226,8 @@ struct PreparedWrap {
     program: PathBuf,
     args: Vec<OsString>,
     guard: Option<SandboxGuard>,
+    #[cfg(target_os = "linux")]
+    seccomp_fd: Option<i32>,
     backend: SandboxBackend,
     warnings: Vec<String>,
     applied: bool,
@@ -194,12 +238,28 @@ fn prepare_wrap_argv(
     orig_args: &[OsString],
     profile: &SecurityProfile,
     ctx: &SandboxLaunchContext,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] allow_seccomp_pipe: bool,
 ) -> Result<PreparedWrap, SandboxError> {
     let mut warnings = Vec::new();
+
+    // 0. Fail closed when `networkMode == allowlist` is requested in `enforce`
+    //    mode without a local egress proxy: neither Seatbelt nor bwrap can
+    //    filter outbound connections by DNS domain at the OS layer.
+    if let Some(err) = profile.allowlist_enforcement_error() {
+        return Err(err);
+    }
 
     // 1. Validate profile configuration.
     let validation = profile.validate();
     warnings.extend(validation.warnings);
+    if profile.network_mode == NetworkMode::Allowlist
+        && profile.enforcement == SandboxEnforcement::Warn
+    {
+        log::warn!(
+            "os_sandbox: networkMode=allowlist under warn mode for profile={} is advisory-only at the OS sandbox layer",
+            profile.id
+        );
+    }
     if !validation.valid {
         let reason = validation.errors.join("; ");
         if profile.enforcement == SandboxEnforcement::Enforce {
@@ -217,6 +277,8 @@ fn prepare_wrap_argv(
             program: PathBuf::from(orig_program),
             args: orig_args.to_vec(),
             guard: None,
+            #[cfg(target_os = "linux")]
+            seccomp_fd: None,
             backend: SandboxBackend::None,
             warnings,
             applied: false,
@@ -254,6 +316,8 @@ fn prepare_wrap_argv(
             program: PathBuf::from(orig_program),
             args: orig_args.to_vec(),
             guard: None,
+            #[cfg(target_os = "linux")]
+            seccomp_fd: None,
             backend: SandboxBackend::None,
             warnings,
             applied: false,
@@ -378,6 +442,7 @@ fn prepare_wrap_argv(
                 program: PathBuf::from(orig_program),
                 args: orig_args.to_vec(),
                 guard: None,
+                seccomp_fd: None,
                 backend: SandboxBackend::Bwrap,
                 warnings,
                 applied: false,
@@ -385,7 +450,13 @@ fn prepare_wrap_argv(
         }
 
         let seccomp_guard = if ctx.enable_seccomp {
-            if let Some(bpf) = bwrap::build_default_seccomp_bpf() {
+            if !allow_seccomp_pipe {
+                warnings.push(
+                    "seccomp-BPF pipe attachment skipped because this launcher does not expose a child pre_exec hook to inherit FD_CLOEXEC descriptors safely"
+                        .to_owned(),
+                );
+                None
+            } else if let Some(bpf) = bwrap::build_default_seccomp_bpf() {
                 match bwrap::SeccompPipeGuard::from_bpf(&bpf) {
                     Ok(g) => Some(g),
                     Err(err) => {
@@ -408,7 +479,9 @@ fn prepare_wrap_argv(
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let seccomp_fd = seccomp_guard.as_ref().map(bwrap::SeccompPipeGuard::read_fd);
+        let seccomp_fd = seccomp_guard
+            .as_ref()
+            .and_then(bwrap::SeccompPipeGuard::read_fd);
 
         let bwrap_args = match bwrap::build_bwrap_args(profile, ctx, &prog_str, &arg_strs, seccomp_fd) {
             Ok(a) => a,
@@ -421,6 +494,7 @@ fn prepare_wrap_argv(
                     program: PathBuf::from(orig_program),
                     args: orig_args.to_vec(),
                     guard: None,
+                    seccomp_fd: None,
                     backend: SandboxBackend::Bwrap,
                     warnings,
                     applied: false,
@@ -436,8 +510,9 @@ fn prepare_wrap_argv(
             program: binary,
             args: bwrap_args.into_iter().map(OsString::from).collect(),
             guard: Some(SandboxGuard::Bwrap {
-                _seccomp: seccomp_guard,
+                seccomp: seccomp_guard,
             }),
+            seccomp_fd,
             backend: SandboxBackend::Bwrap,
             warnings,
             applied: true,
@@ -493,7 +568,7 @@ pub fn wrap_std_command(
 
     let orig_program = cmd.get_program().to_os_string();
     let orig_args: Vec<OsString> = cmd.get_args().map(OsString::from).collect();
-    let prepared = prepare_wrap_argv(&orig_program, &orig_args, profile, ctx)?;
+    let prepared = prepare_wrap_argv(&orig_program, &orig_args, profile, ctx, true)?;
 
     if !prepared.applied {
         return Ok(WrappedStdCommand {
@@ -520,6 +595,18 @@ pub fn wrap_std_command(
             None => {
                 wrapped.env_remove(key);
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(seccomp_fd) = prepared.seccomp_fd {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `clear_cloexec_for_child` invokes only async-signal-safe
+        // `fcntl(2)` in the forked child before `execve` so ONLY this `bwrap`
+        // process inherits `seccomp_fd` while `FD_CLOEXEC` stays set in the
+        // parent process.
+        unsafe {
+            wrapped.pre_exec(move || bwrap::clear_cloexec_for_child(seccomp_fd));
         }
     }
 
@@ -590,7 +677,7 @@ pub fn wrap_pty_command(
         });
     };
     let orig_args = &argv[1..];
-    let prepared = prepare_wrap_argv(orig_program, orig_args, profile, ctx)?;
+    let prepared = prepare_wrap_argv(orig_program, orig_args, profile, ctx, false)?;
 
     if !prepared.applied {
         return Ok(WrappedPtyCommand {

@@ -40,6 +40,12 @@ export const DEFAULT_NETWORK_WRITABLE_CACHE_PATHS: readonly string[] = [
   "~/Library/Caches",
 ];
 
+export const ALLOWLIST_ENFORCE_UNSUPPORTED_NOTE =
+  "OS-level domain allowlisting cannot be enforced without a local egress proxy (macOS Seatbelt and Linux bwrap do not filter sockets by DNS domain). Use Deny for kernel-enforced offline isolation, or switch enforcement to Warn for advisory pre-flight domain checks.";
+
+export const ALLOWLIST_WARN_ADVISORY_NOTE =
+  "Domain allowlisting is advisory-only at the OS sandbox layer (macOS Seatbelt and Linux bwrap do not filter sockets by DNS domain); only pre-flight domain checks apply until a local egress proxy is configured.";
+
 export interface SecurityProfile {
   id: string;
   name: string;
@@ -183,9 +189,277 @@ export function customProfileIdForPreset(presetId: BuiltinPresetId): string {
 export function basePresetIdForProfile(profileId: string): BuiltinPresetId | null {
   if (isBuiltinPresetId(profileId)) return profileId;
   for (const presetId of BUILTIN_PRESET_IDS) {
-    if (profileId === customProfileIdForPreset(presetId)) return presetId;
+    if (
+      profileId === `${presetId}-custom` ||
+      profileId.startsWith(`${presetId}-custom-`) ||
+      profileId.startsWith(`${presetId}-p-`)
+    ) {
+      return presetId;
+    }
   }
   return null;
+}
+
+const MAX_PROFILE_ID_LEN = 64;
+
+function hashScopePath(rawPath: string): string {
+  const norm = normalizePathForPrefix(rawPath);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < norm.length; i += 1) {
+    const ch = norm.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const part2 = (h2 >>> 0).toString(16).padStart(8, "0").slice(0, 4);
+  return `${part1}${part2}`;
+}
+
+function slugifyScopeSegment(rawPath: string): string {
+  const norm = normalizePathForPrefix(rawPath);
+  const seg = norm.split("/").filter(Boolean).at(-1) ?? "";
+  return seg
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 16)
+    .replace(/-+$/g, "");
+}
+
+function customDisplayNameForPreset(presetId: BuiltinPresetId): string {
+  switch (presetId) {
+    case PRESET_WORKSPACE_STRICT:
+      return "Workspace Strict (Custom)";
+    case PRESET_WORKSPACE_NETWORK:
+      return "Workspace + Network (Custom)";
+    case PRESET_UNRESTRICTED:
+      return "Custom Profile";
+  }
+}
+
+/** Returns true if `defaultProfile` or any `projectProfiles` entry references `profileId`. */
+export function isProfileReferenced(
+  settings: Pick<SecurityProfilesSettings, "defaultProfile" | "projectProfiles">,
+  profileId: string,
+): boolean {
+  if (settings.defaultProfile === profileId) return true;
+  return Object.values(settings.projectProfiles).some((assigned) => assigned === profileId);
+}
+
+/**
+ * Returns true if any scope OTHER than `scopeProjectPath` (`null` for global
+ * default, or a project path) references `profileId`.
+ */
+export function isProfileReferencedOutsideScope(
+  settings: Pick<SecurityProfilesSettings, "defaultProfile" | "projectProfiles">,
+  profileId: string,
+  scopeProjectPath: string | null,
+): boolean {
+  if (scopeProjectPath !== null && settings.defaultProfile === profileId) {
+    return true;
+  }
+  for (const [projPath, assigned] of Object.entries(settings.projectProfiles)) {
+    if (projPath !== scopeProjectPath && assigned === profileId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function disambiguateProfileId(
+  baseCandidate: string,
+  scopeProjectPath: string | null,
+  settings?: Pick<SecurityProfilesSettings, "defaultProfile" | "projectProfiles" | "profiles">,
+): string {
+  const isConflict = (candidate: string) => {
+    if (isBuiltinPresetId(candidate)) return true;
+    if (!settings) return false;
+    return isProfileReferencedOutsideScope(settings, candidate, scopeProjectPath);
+  };
+  const trimmedBase = baseCandidate.slice(0, MAX_PROFILE_ID_LEN).replace(/-+$/g, "");
+  if (!isConflict(trimmedBase)) return trimmedBase;
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const tag = `-${suffix}`;
+    const candidate = `${trimmedBase.slice(0, MAX_PROFILE_ID_LEN - tag.length).replace(/-+$/g, "")}${tag}`;
+    if (!isConflict(candidate)) return candidate;
+  }
+  return trimmedBase;
+}
+
+/**
+ * Derives a deterministic, valid (`[a-z0-9][a-z0-9_-]{0,63}`), scope-isolated
+ * custom profile ID so editing one project never collides with or mutates
+ * another project or the global default.
+ */
+export function customProfileIdForScope(
+  presetId: BuiltinPresetId,
+  scopeProjectPath: string | null,
+  settings?: Pick<SecurityProfilesSettings, "defaultProfile" | "projectProfiles" | "profiles">,
+): string {
+  if (scopeProjectPath === null) {
+    const primary = customProfileIdForPreset(presetId);
+    if (!settings || !isProfileReferencedOutsideScope(settings, primary, null)) {
+      return primary;
+    }
+    return disambiguateProfileId(`${presetId}-custom-global`, null, settings);
+  }
+  const hash = hashScopePath(scopeProjectPath);
+  const slug = slugifyScopeSegment(scopeProjectPath);
+  const candidate = slug ? `${presetId}-p-${slug}-${hash}` : `${presetId}-p-${hash}`;
+  return disambiguateProfileId(candidate, scopeProjectPath, settings);
+}
+
+function deriveScopedCopyId(
+  baseProfile: SecurityProfile,
+  scopeProjectPath: string | null,
+  settings: SecurityProfilesSettings,
+): string {
+  const presetId = basePresetIdForProfile(baseProfile.id);
+  if (presetId) {
+    return customProfileIdForScope(presetId, scopeProjectPath, settings);
+  }
+  const safePrefix =
+    baseProfile.id
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^[^a-z0-9]+/, "")
+      .slice(0, 28)
+      .replace(/[-_]+$/g, "") || "custom";
+  if (scopeProjectPath === null) {
+    return disambiguateProfileId(`${safePrefix}-global`, null, settings);
+  }
+  const hash = hashScopePath(scopeProjectPath);
+  return disambiguateProfileId(`${safePrefix}-p-${hash}`, scopeProjectPath, settings);
+}
+
+/**
+ * Prepares a copy-on-write policy mutation for the given scope (`null` = global
+ * default, or a project path). Never mutates a built-in preset or a custom
+ * profile referenced by any other scope.
+ */
+export function prepareScopedProfileMutation(
+  settings: SecurityProfilesSettings,
+  scopeProjectPath: string | null,
+  activeProfile: SecurityProfile,
+  mutate: (draft: SecurityProfile) => SecurityProfile,
+): { nextSettings: SecurityProfilesSettings; mutatedProfile: SecurityProfile } {
+  const assignedId =
+    scopeProjectPath === null
+      ? settings.defaultProfile
+      : Object.prototype.hasOwnProperty.call(settings.projectProfiles, scopeProjectPath)
+        ? settings.projectProfiles[scopeProjectPath]
+        : null;
+
+  const canEditInPlace =
+    !activeProfile.builtin &&
+    assignedId === activeProfile.id &&
+    !isProfileReferencedOutsideScope(settings, activeProfile.id, scopeProjectPath);
+
+  const targetPreset = basePresetIdForProfile(activeProfile.id) ?? PRESET_WORKSPACE_NETWORK;
+  const targetId = canEditInPlace
+    ? activeProfile.id
+    : deriveScopedCopyId(activeProfile, scopeProjectPath, settings);
+  const targetName = activeProfile.builtin
+    ? customDisplayNameForPreset(targetPreset)
+    : activeProfile.name;
+
+  const candidateBase = cloneSecurityProfile(activeProfile);
+  const mutatedProfile: SecurityProfile = {
+    ...mutate(candidateBase),
+    id: targetId,
+    builtin: false,
+    name: targetName,
+  };
+
+  const existingIdx = settings.profiles.findIndex((p) => p.id === mutatedProfile.id);
+  const nextProfiles =
+    existingIdx >= 0
+      ? settings.profiles.map((p, idx) => (idx === existingIdx ? mutatedProfile : p))
+      : [...settings.profiles, mutatedProfile];
+
+  const nextSettings: SecurityProfilesSettings =
+    scopeProjectPath === null
+      ? {
+          ...settings,
+          defaultProfile: mutatedProfile.id,
+          profiles: nextProfiles,
+        }
+      : {
+          ...settings,
+          profiles: nextProfiles,
+          projectProfiles: {
+            ...settings.projectProfiles,
+            [scopeProjectPath]: mutatedProfile.id,
+          },
+        };
+
+  return { nextSettings, mutatedProfile };
+}
+
+/**
+ * Resets ONLY the selected scope's profile assignment to its base preset
+ * defaults.
+ * - For a project scope: updates only `projectProfiles[scopeProjectPath]`,
+ *   never clears global `enforcementOverride` or remaps other projects.
+ * - For the global scope: resets `defaultProfile` and clears
+ *   `enforcementOverride`, never remapping any project assignments.
+ * - Deletes the previously assigned custom profile ONLY when zero remaining
+ *   assignments (`defaultProfile` or any `projectProfiles` entry) still
+ *   reference it.
+ */
+export function resetScopedProfileToPresetDefaults(
+  settings: SecurityProfilesSettings,
+  scopeProjectPath: string | null,
+  activeProfile: SecurityProfile,
+): SecurityProfilesSettings {
+  const targetPreset = basePresetIdForProfile(activeProfile.id) ?? PRESET_UNRESTRICTED;
+
+  if (scopeProjectPath !== null) {
+    if (!Object.prototype.hasOwnProperty.call(settings.projectProfiles, scopeProjectPath)) {
+      return settings;
+    }
+    const previousId = settings.projectProfiles[scopeProjectPath];
+    const nextProjects: Record<string, string> = {
+      ...settings.projectProfiles,
+      [scopeProjectPath]: targetPreset,
+    };
+    const nextProfiles =
+      !isBuiltinPresetId(previousId) &&
+      !isProfileReferenced(
+        { defaultProfile: settings.defaultProfile, projectProfiles: nextProjects },
+        previousId,
+      )
+        ? settings.profiles.filter((p) => p.id !== previousId)
+        : [...settings.profiles];
+    return {
+      ...settings,
+      profiles: nextProfiles,
+      projectProfiles: nextProjects,
+    };
+  }
+
+  const previousId = settings.defaultProfile;
+  const nextDefault = targetPreset;
+  const nextProjects = { ...settings.projectProfiles };
+  const nextProfiles =
+    !isBuiltinPresetId(previousId) &&
+    !isProfileReferenced(
+      { defaultProfile: nextDefault, projectProfiles: nextProjects },
+      previousId,
+    )
+      ? settings.profiles.filter((p) => p.id !== previousId)
+      : [...settings.profiles];
+
+  return {
+    ...settings,
+    defaultProfile: nextDefault,
+    enforcementOverride: null,
+    profiles: nextProfiles,
+    projectProfiles: nextProjects,
+  };
 }
 
 export function defaultSecurityProfilesSettings(): SecurityProfilesSettings {
@@ -339,6 +613,16 @@ export function isActiveSandboxProfile(
   return true;
 }
 
+/** Matches Rust `SecurityProfile::requires_os_sandbox()`. */
+export function profileRequiresOsSandbox(profile: SecurityProfile): boolean {
+  return (
+    profile.enforcement !== "off" &&
+    (profile.confineWritesToWorkspace ||
+      profile.deniedReadPaths.length > 0 ||
+      profile.networkMode === "deny")
+  );
+}
+
 /** Compact label shown in the session header `Sandbox: <name>` pill. */
 export function compactSandboxLabel(profile: SecurityProfile): string {
   if (profile.id === PRESET_WORKSPACE_STRICT) return "Workspace Strict";
@@ -359,13 +643,120 @@ export function formatSandboxBackendHeadline(status: OsSandboxStatus): string {
   return `OS Sandbox (${status.platform}) · Unavailable`;
 }
 
+export type SessionSandboxPillState =
+  | "enforced"
+  | "warn"
+  | "unavailable-blocked"
+  | "unavailable-warn"
+  | "blocked"
+  | "checking";
+
+export interface SessionSandboxPillInfo {
+  state: SessionSandboxPillState;
+  label: string;
+  statusBadge: string | null;
+  dotTone: "ok" | "warn" | "error" | "neutral";
+  ariaLabel: string;
+  tooltip: string;
+}
+
+/**
+ * Computes an honest runtime presentation for the compact session header
+ * `Sandbox: <name>` pill using both the active `SecurityProfile` and host
+ * `os_sandbox_status()` availability so we never falsely claim kernel
+ * enforcement when the host OS backend is unavailable or the profile fails
+ * closed.
+ */
+export function describeSessionSandboxPill(
+  profile: SecurityProfile,
+  status: OsSandboxStatus | null,
+): SessionSandboxPillInfo {
+  const label = compactSandboxLabel(profile);
+
+  if (profile.networkMode === "allowlist" && profile.enforcement === "enforce") {
+    return {
+      state: "blocked",
+      label,
+      statusBadge: "Blocked",
+      dotTone: "error",
+      ariaLabel: `Sandbox: ${label} (Blocked)`,
+      tooltip: `Security profile: ${profile.name} (enforce blocked — OS-level domain allowlisting requires network: deny or warn mode) — click to adjust in Settings`,
+    };
+  }
+
+  const needsOsBackend = profileRequiresOsSandbox(profile);
+
+  if (needsOsBackend && status !== null && !status.available) {
+    const reason =
+      status.diagnostics[0] ?? `OS sandbox backend is unavailable on ${status.platform}`;
+    if (profile.enforcement === "enforce") {
+      return {
+        state: "unavailable-blocked",
+        label,
+        statusBadge: "Unavailable",
+        dotTone: "error",
+        ariaLabel: `Sandbox: ${label} (Unavailable — blocked)`,
+        tooltip: `Security profile: ${profile.name} (enforce blocked — ${reason}) — click to adjust in Settings`,
+      };
+    }
+    return {
+      state: "unavailable-warn",
+      label,
+      statusBadge: "Unavailable",
+      dotTone: "warn",
+      ariaLabel: `Sandbox: ${label} (Unavailable — warn only)`,
+      tooltip: `Security profile: ${profile.name} (warn — OS sandbox unavailable: ${reason}; commands run unsandboxed) — click to adjust in Settings`,
+    };
+  }
+
+  if (needsOsBackend && status === null) {
+    return {
+      state: "checking",
+      label,
+      statusBadge: null,
+      dotTone: "neutral",
+      ariaLabel: `Sandbox: ${label} (Checking runtime)`,
+      tooltip: `Security profile: ${profile.name} (${profile.enforcement} — checking host OS sandbox availability) — click to adjust in Settings`,
+    };
+  }
+
+  if (profile.enforcement === "warn") {
+    const allowlistHint =
+      profile.networkMode === "allowlist" ? " — domain allowlist is advisory-only" : "";
+    return {
+      state: "warn",
+      label,
+      statusBadge: null,
+      dotTone: "warn",
+      ariaLabel: `Sandbox: ${label}`,
+      tooltip: `Security profile: ${profile.name} (warn${allowlistHint}) — click to adjust in Settings`,
+    };
+  }
+
+  const backendHint = status ? ` · ${formatSandboxBackendHeadline(status)}` : "";
+  return {
+    state: "enforced",
+    label,
+    statusBadge: null,
+    dotTone: "ok",
+    ariaLabel: `Sandbox: ${label}`,
+    tooltip: `Security profile: ${profile.name} (${profile.enforcement}${backendHint}) — click to adjust in Settings`,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Typed Tauri IPC Wrappers
 // ---------------------------------------------------------------------------
 
 export const osSandbox = {
   /** Queries host OS sandbox backend availability and supported isolation layers. */
-  status: () => invoke<OsSandboxStatus>("os_sandbox_status"),
+  status: async (): Promise<OsSandboxStatus> => {
+    const res = await invoke<OsSandboxStatus>("os_sandbox_status");
+    if (res && typeof res === "object") {
+      noteOsSandboxStatus(res);
+    }
+    return res;
+  },
 
   /** Lists all built-in presets merged with configured custom profiles. */
   listProfiles: () => invoke<SecurityProfile[]>("list_security_profiles"),
@@ -470,4 +861,67 @@ export function resetSecurityProfilesStoreForTests(): void {
   currentSettings = null;
   booted = null;
   listeners.clear();
+  currentSandboxStatus = null;
+  statusBooted = null;
+  statusListeners.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Reactive Store for Host OS Sandbox Availability (`os_sandbox_status`)
+// ---------------------------------------------------------------------------
+
+let currentSandboxStatus: OsSandboxStatus | null = null;
+const statusListeners = new Set<() => void>();
+let statusBooted: Promise<void> | null = null;
+
+const subscribeSandboxStatus = (listener: () => void) => {
+  statusListeners.add(listener);
+  return () => {
+    statusListeners.delete(listener);
+  };
+};
+
+function publishSandboxStatus(next: OsSandboxStatus) {
+  currentSandboxStatus = next;
+  for (const listener of [...statusListeners]) listener();
+}
+
+function bootOsSandboxStatusStore(): Promise<void> {
+  return (statusBooted ??= (async () => {
+    try {
+      const loaded = await osSandbox.status();
+      if (loaded && typeof loaded === "object") {
+        publishSandboxStatus(loaded);
+      }
+    } catch {
+      statusBooted = null;
+    }
+  })());
+}
+
+/** Updates the in-memory host `OsSandboxStatus` snapshot across open views. */
+export function noteOsSandboxStatus(next: OsSandboxStatus): void {
+  statusBooted = Promise.resolve();
+  publishSandboxStatus(next);
+}
+
+/** Returns the latest known host `OsSandboxStatus` (`null` before initial probe). */
+export function getOsSandboxStatusSnapshot(): OsSandboxStatus | null {
+  return currentSandboxStatus;
+}
+
+/**
+ * Subscribes to live host `os_sandbox_status()` availability.
+ * Pass `wanted = false` when no active sandbox profile is shown so default
+ * `unrestricted` sessions incur zero extra IPC.
+ */
+export function useOsSandboxStatus(wanted = true): OsSandboxStatus | null {
+  useEffect(() => {
+    if (wanted) void bootOsSandboxStatusStore();
+  }, [wanted]);
+  return useSyncExternalStore(
+    subscribeSandboxStatus,
+    () => currentSandboxStatus,
+    () => currentSandboxStatus,
+  );
 }

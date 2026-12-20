@@ -22,7 +22,7 @@ use url::Url;
 use super::bwrap;
 use super::profile::{
     NetworkMode, SandboxBackend, SandboxEnforcement, SecurityProfile,
-    SecurityProfileValidationResult, SecurityProfilesSettings,
+    SecurityProfileValidationResult, SecurityProfilesSettings, ALLOWLIST_ENFORCE_UNSUPPORTED_REASON,
 };
 use super::seatbelt;
 use super::SandboxLaunchContext;
@@ -657,6 +657,28 @@ pub fn preview_command(
     let mut warnings = validation.warnings.clone();
 
     if !validation.valid {
+        let non_allowlist_errors: Vec<&String> = validation
+            .errors
+            .iter()
+            .filter(|err| err.as_str() != ALLOWLIST_ENFORCE_UNSUPPORTED_REASON)
+            .collect();
+        if non_allowlist_errors.is_empty() {
+            if let Some(err) = profile.allowlist_enforcement_error() {
+                let status = get_os_sandbox_status();
+                return Ok(SecurityProfileCommandPreview {
+                    profile_id: profile.id.clone(),
+                    enforcement: profile.enforcement,
+                    backend: status.backend,
+                    sandbox_applied: false,
+                    program: program.to_owned(),
+                    args: args.to_vec(),
+                    seatbelt_profile: None,
+                    bwrap_args: None,
+                    warnings,
+                    blocked_reason: Some(err.to_string()),
+                });
+            }
+        }
         return Err(format!(
             "invalid security profile `{}`: {}",
             profile.id,
@@ -874,19 +896,34 @@ pub fn validate_security_profiles_settings(
             ));
         }
     }
-    if settings.resolve_by_id(&settings.default_profile).is_none() {
+    let Some(resolved_default) = settings.resolve_by_id(&settings.default_profile) else {
         return Err(format!(
             "default security profile `{}` was not found",
             settings.default_profile
+        ));
+    };
+    let default_validation = resolved_default.validate();
+    if !default_validation.valid {
+        return Err(format!(
+            "default security profile `{}` is invalid with current enforcement settings: {}",
+            resolved_default.id,
+            default_validation.errors.join("; ")
         ));
     }
     for (project_path, profile_id) in &settings.project_profiles {
         if project_path.trim().is_empty() {
             return Err("project profile path must not be empty".to_owned());
         }
-        if settings.resolve_by_id(profile_id).is_none() {
+        let Some(resolved_project) = settings.resolve_by_id(profile_id) else {
             return Err(format!(
                 "project `{project_path}` references unknown security profile `{profile_id}`"
+            ));
+        };
+        let project_validation = resolved_project.validate();
+        if !project_validation.valid {
+            return Err(format!(
+                "project `{project_path}` security profile `{profile_id}` is invalid with current enforcement settings: {}",
+                project_validation.errors.join("; ")
             ));
         }
     }

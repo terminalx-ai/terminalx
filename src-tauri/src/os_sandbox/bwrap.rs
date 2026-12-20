@@ -182,6 +182,10 @@ pub fn build_bwrap_args(
     program_args: &[String],
     seccomp_fd: Option<i32>,
 ) -> Result<Vec<String>, SandboxError> {
+    if let Some(err) = profile.allowlist_enforcement_error() {
+        return Err(err);
+    }
+
     let validation = profile.validate();
     if !validation.valid {
         return Err(SandboxError::InvalidProfile {
@@ -274,8 +278,18 @@ pub fn build_bwrap_args(
         }
     }
 
-    if profile.network_mode == NetworkMode::Deny {
-        args.push("--unshare-net".to_owned());
+    match profile.network_mode {
+        NetworkMode::Deny => {
+            args.push("--unshare-net".to_owned());
+        }
+        NetworkMode::Allow => {}
+        NetworkMode::Allowlist => {
+            if let Some(err) = profile.allowlist_enforcement_error() {
+                return Err(err);
+            }
+            // Only reachable in advisory `warn` / `off` modes: bwrap cannot
+            // enforce DNS-domain allowlisting without a local egress proxy.
+        }
     }
 
     args.extend(["--chdir".to_owned(), workspace_str]);
@@ -441,23 +455,51 @@ pub fn build_default_seccomp_bpf() -> Option<Vec<u8>> {
     SeccompArch::host().map(build_seccomp_bpf_for_arch)
 }
 
-/// RAII guard owning an inheritable pipe read file descriptor carrying a
+/// Clears `FD_CLOEXEC` on `fd` inside a child `pre_exec` hook right before
+/// `execve`. Must ONLY be called inside the forked child process so the parent's
+/// descriptor remains `FD_CLOEXEC` and is never inherited by unrelated
+/// concurrent spawns.
+///
+/// # Safety
+/// `fd` must be a valid open file descriptor inherited from the parent prior to
+/// `execve`. Only async-signal-safe `fcntl(2)` calls are executed.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) unsafe fn clear_cloexec_for_child(fd: i32) -> std::io::Result<()> {
+    let flags = libc::fcntl(fd, libc::F_GETFD);
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// RAII guard owning an `O_CLOEXEC` pipe read file descriptor carrying a
 /// seccomp-BPF filter for `bwrap --seccomp <fd>` on Linux.
+///
+/// `FD_CLOEXEC` stays set in the parent process at all times to prevent
+/// unrelated concurrent spawns from inheriting the descriptor; it is cleared
+/// exclusively in the target child's `pre_exec` hook right before `execve`, and
+/// the parent closes its own copy immediately after `spawn()` (or on [`Drop`]).
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub struct SeccompPipeGuard {
-    read_fd: i32,
+    read_fd: Option<i32>,
 }
 
 #[cfg(target_os = "linux")]
 impl SeccompPipeGuard {
-    /// Creates an OS pipe, writes the compiled BPF bytes into it, closes the
-    /// write end, clears `FD_CLOEXEC` on the read end so `bwrap` inherits it,
-    /// and returns the guard.
+    /// Creates an `O_CLOEXEC` OS pipe via `pipe2(2)`, writes the compiled BPF
+    /// bytes into it, closes the write end, keeps `FD_CLOEXEC` set on the read
+    /// end in the parent, and returns the guard.
     pub fn from_bpf(bpf: &[u8]) -> Result<Self, SandboxError> {
         let mut fds = [0i32; 2];
-        // SAFETY: `fds` is a valid 2-element i32 array for `libc::pipe`.
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        // SAFETY: `fds` is a valid 2-element i32 array for `libc::pipe2`.
+        // `O_CLOEXEC` prevents any race window where concurrent spawns inherit
+        // either pipe end.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
             return Err(SandboxError::IoFailure {
                 reason: format!(
                     "failed to create seccomp pipe: {}",
@@ -468,13 +510,31 @@ impl SeccompPipeGuard {
         let read_fd = fds[0];
         let write_fd = fds[1];
 
-        // Ensure `bwrap` can inherit `read_fd` across execve.
-        // SAFETY: `read_fd` is a valid open file descriptor from `pipe`.
+        // Verify `FD_CLOEXEC` is set on `read_fd` in the parent (defensive
+        // check with explicit error handling on `fcntl`).
+        // SAFETY: `read_fd` is a valid open file descriptor from `pipe2`.
         let flags = unsafe { libc::fcntl(read_fd, libc::F_GETFD) };
-        if flags >= 0 {
+        if flags < 0 {
+            let err = std::io::Error::last_os_error();
             unsafe {
-                libc::fcntl(read_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                libc::close(write_fd);
+                libc::close(read_fd);
             }
+            return Err(SandboxError::IoFailure {
+                reason: format!("failed to inspect seccomp pipe descriptor flags: {err}"),
+            });
+        }
+        if (flags & libc::FD_CLOEXEC) == 0
+            && unsafe { libc::fcntl(read_fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+        {
+            let err = std::io::Error::last_os_error();
+            unsafe {
+                libc::close(write_fd);
+                libc::close(read_fd);
+            }
+            return Err(SandboxError::IoFailure {
+                reason: format!("failed to enforce FD_CLOEXEC on seccomp pipe: {err}"),
+            });
         }
 
         let mut written = 0usize;
@@ -489,6 +549,9 @@ impl SeccompPipeGuard {
             };
             if n < 0 {
                 let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
                 unsafe {
                     libc::close(write_fd);
                     libc::close(read_fd);
@@ -497,28 +560,54 @@ impl SeccompPipeGuard {
                     reason: format!("failed to write seccomp BPF program to pipe: {err}"),
                 });
             }
+            if n == 0 {
+                unsafe {
+                    libc::close(write_fd);
+                    libc::close(read_fd);
+                }
+                return Err(SandboxError::IoFailure {
+                    reason: "unexpected zero-byte write while populating seccomp pipe".to_owned(),
+                });
+            }
             written += n as usize;
         }
 
         // SAFETY: close write end so `bwrap` sees EOF after reading the filter.
-        unsafe {
-            libc::close(write_fd);
+        if unsafe { libc::close(write_fd) } < 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe {
+                libc::close(read_fd);
+            }
+            return Err(SandboxError::IoFailure {
+                reason: format!("failed to close seccomp pipe write end: {err}"),
+            });
         }
 
-        Ok(Self { read_fd })
+        Ok(Self {
+            read_fd: Some(read_fd),
+        })
     }
 
-    pub fn read_fd(&self) -> i32 {
+    pub fn read_fd(&self) -> Option<i32> {
         self.read_fd
+    }
+
+    /// Closes the parent's copy of the pipe read end immediately after
+    /// `spawn()` so the parent never leaks an open pipe descriptor while the
+    /// child runs. Safe to call multiple times.
+    pub fn close(&mut self) {
+        if let Some(fd) = self.read_fd.take() {
+            // SAFETY: `fd` is owned exclusively by this guard.
+            unsafe {
+                libc::close(fd);
+            }
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for SeccompPipeGuard {
     fn drop(&mut self) {
-        // SAFETY: `read_fd` is owned exclusively by this guard.
-        unsafe {
-            libc::close(self.read_fd);
-        }
+        self.close();
     }
 }
