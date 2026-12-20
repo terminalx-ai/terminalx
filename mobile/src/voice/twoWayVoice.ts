@@ -339,7 +339,49 @@ export function createTwoWayVoiceController(
   let subscriptions: NativeEventSubscription[] = [];
   let nativeInitialized = false;
   let consecutiveBargeInFrames = 0;
+  let startGeneration = 0;
+  let latestStartGeneration = 0;
   let destroyed = false;
+
+  function isStartStale(gen: number): boolean {
+    return destroyed || startGeneration !== gen;
+  }
+
+  function teardownStaleStart(
+    mod: ExpoTwoWayAudioNativeModule,
+    initializedByStaleStart: boolean,
+  ): void {
+    const stoppedOrDestroyed = destroyed || startGeneration !== latestStartGeneration;
+    if (!stoppedOrDestroyed) {
+      return;
+    }
+
+    clearNativeSubscriptions();
+    try {
+      mod.toggleRecording(false);
+    } catch {
+      // Ignore native stop errors during stale-start cleanup.
+    }
+    try {
+      mod.stopPlayback?.();
+    } catch {
+      // Ignore playback stop errors during stale-start cleanup.
+    }
+    try {
+      mod.releaseAudioSession?.();
+    } catch {
+      // Ignore audio session release errors during stale-start cleanup.
+    }
+
+    if (destroyed && (nativeInitialized || initializedByStaleStart)) {
+      try {
+        mod.tearDown();
+      } catch {
+        // Ignore native teardown failures during stale-start cleanup.
+      }
+      nativeInitialized = false;
+    }
+  }
 
   function updateSnapshot(patch: Partial<TwoWayVoiceSnapshot>): void {
     snapshot = { ...snapshot, ...patch };
@@ -465,9 +507,20 @@ export function createTwoWayVoiceController(
       };
     }
 
+    const gen = ++startGeneration;
+    latestStartGeneration = gen;
     consecutiveBargeInFrames = 0;
 
     if (!nativeModule || !capabilities.hasTwoWayAudio) {
+      if (isStartStale(gen)) {
+        return {
+          ok: false,
+          fallback: true,
+          reason: destroyed
+            ? "Voice controller has been destroyed."
+            : "Voice start was cancelled.",
+        };
+      }
       const fallbackActive = capabilities.recommendedBackend === "os-speech-fallback";
       updateSnapshot({
         enabled: fallbackActive,
@@ -486,6 +539,16 @@ export function createTwoWayVoiceController(
     try {
       permission = await nativeModule.requestMicrophonePermissionsAsync();
     } catch (error) {
+      if (isStartStale(gen)) {
+        teardownStaleStart(nativeModule, false);
+        return {
+          ok: false,
+          fallback: false,
+          reason: destroyed
+            ? "Voice controller has been destroyed."
+            : "Voice start was cancelled.",
+        };
+      }
       const reason =
         error instanceof Error
           ? error.message
@@ -493,22 +556,56 @@ export function createTwoWayVoiceController(
       updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
       return { ok: false, fallback: false, reason };
     }
+    if (isStartStale(gen)) {
+      teardownStaleStart(nativeModule, false);
+      return {
+        ok: false,
+        fallback: false,
+        reason: destroyed
+          ? "Voice controller has been destroyed."
+          : "Voice start was cancelled.",
+      };
+    }
     if (!permission.granted) {
       const reason = "Microphone permission is required for full-duplex voice mode.";
       updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
       return { ok: false, fallback: false, reason };
     }
 
+    let initializedThisCall = false;
     if (!nativeInitialized) {
       try {
         const ready = await nativeModule.initialize();
+        if (ready) {
+          initializedThisCall = true;
+          nativeInitialized = true;
+        }
+        if (isStartStale(gen)) {
+          teardownStaleStart(nativeModule, initializedThisCall);
+          return {
+            ok: false,
+            fallback: false,
+            reason: destroyed
+              ? "Voice controller has been destroyed."
+              : "Voice start was cancelled.",
+          };
+        }
         if (!ready) {
           const reason = "Failed to initialize native two-way audio engine.";
           updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
           return { ok: false, fallback: false, reason };
         }
-        nativeInitialized = true;
       } catch (error) {
+        if (isStartStale(gen)) {
+          teardownStaleStart(nativeModule, false);
+          return {
+            ok: false,
+            fallback: false,
+            reason: destroyed
+              ? "Voice controller has been destroyed."
+              : "Voice start was cancelled.",
+          };
+        }
         const reason =
           error instanceof Error
             ? error.message
@@ -518,9 +615,30 @@ export function createTwoWayVoiceController(
       }
     }
 
+    if (isStartStale(gen)) {
+      teardownStaleStart(nativeModule, initializedThisCall);
+      return {
+        ok: false,
+        fallback: false,
+        reason: destroyed
+          ? "Voice controller has been destroyed."
+          : "Voice start was cancelled.",
+      };
+    }
+
     try {
       attachNativeListeners(nativeModule);
       const recordingStarted = nativeModule.toggleRecording(true);
+      if (isStartStale(gen)) {
+        teardownStaleStart(nativeModule, initializedThisCall);
+        return {
+          ok: false,
+          fallback: false,
+          reason: destroyed
+            ? "Voice controller has been destroyed."
+            : "Voice start was cancelled.",
+        };
+      }
       if (!recordingStarted) {
         clearNativeSubscriptions();
         const reason = "Failed to start native microphone capture.";
@@ -529,12 +647,33 @@ export function createTwoWayVoiceController(
       }
     } catch (error) {
       clearNativeSubscriptions();
+      if (isStartStale(gen)) {
+        teardownStaleStart(nativeModule, initializedThisCall);
+        return {
+          ok: false,
+          fallback: false,
+          reason: destroyed
+            ? "Voice controller has been destroyed."
+            : "Voice start was cancelled.",
+        };
+      }
       const reason =
         error instanceof Error
           ? error.message
           : "Failed to start native microphone capture.";
       updateSnapshot({ enabled: false, phase: "idle", lastError: reason });
       return { ok: false, fallback: false, reason };
+    }
+
+    if (isStartStale(gen)) {
+      teardownStaleStart(nativeModule, initializedThisCall);
+      return {
+        ok: false,
+        fallback: false,
+        reason: destroyed
+          ? "Voice controller has been destroyed."
+          : "Voice start was cancelled.",
+      };
     }
 
     updateSnapshot({
@@ -548,6 +687,7 @@ export function createTwoWayVoiceController(
   }
 
   async function stop(): Promise<void> {
+    startGeneration += 1;
     consecutiveBargeInFrames = 0;
     const wasSpeaking = snapshot.phase === "speaking";
     const nextGeneration = wasSpeaking
@@ -587,6 +727,8 @@ export function createTwoWayVoiceController(
   }
 
   async function destroy(): Promise<void> {
+    destroyed = true;
+    startGeneration += 1;
     await stop();
     if (nativeModule && nativeInitialized) {
       try {
@@ -596,7 +738,6 @@ export function createTwoWayVoiceController(
       }
       nativeInitialized = false;
     }
-    destroyed = true;
     listeners.clear();
   }
 

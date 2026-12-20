@@ -275,4 +275,126 @@ describe("expo-two-way-audio native probing & runtime error resilience", () => {
     expect(playThrows.tearDown).toHaveBeenCalledTimes(1);
     expect((await playCtrl.start()).ok).toBe(false);
   });
+
+  it("never restarts recording when destroy() runs mid-flight during delayed native initialization", async () => {
+    const { native } = createFakeNativeTwoWayAudio();
+    let resolveInitialize!: (ready: boolean) => void;
+    let initializeStarted!: () => void;
+    const initializeCalled = new Promise<void>((resolve) => {
+      initializeStarted = resolve;
+    });
+
+    native.initialize = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveInitialize = resolve;
+          initializeStarted();
+        }),
+    );
+
+    const controller = createTwoWayVoiceController({
+      platform: { os: "ios", osVersion: "26.1" },
+      loadNativeModule: () => native,
+    });
+
+    const startPromise = controller.start();
+    await initializeCalled;
+
+    // Destroy while initialize() is still pending
+    await controller.destroy();
+    expect(controller.getSnapshot().enabled).toBe(false);
+    expect(controller.getSnapshot().phase).toBe("idle");
+
+    // Late resolution of initialize() must tear down and never enable recording
+    resolveInitialize(true);
+    const startResult = await startPromise;
+
+    expect(startResult.ok).toBe(false);
+    expect(controller.getSnapshot().enabled).toBe(false);
+    expect(controller.getSnapshot().phase).toBe("idle");
+    expect(native.toggleRecording).not.toHaveBeenCalledWith(true);
+    expect(native.addExpoTwoWayAudioEventListener).not.toHaveBeenCalled();
+    expect(native.tearDown).toHaveBeenCalledTimes(1);
+    expect((await controller.start()).ok).toBe(false);
+  });
+
+  it("never initializes or starts recording when destroy() runs during delayed permission prompt", async () => {
+    const { native } = createFakeNativeTwoWayAudio();
+    let resolvePerm!: (res: { granted: boolean }) => void;
+    let permStarted!: () => void;
+    const permCalled = new Promise<void>((resolve) => {
+      permStarted = resolve;
+    });
+
+    native.requestMicrophonePermissionsAsync = vi.fn(
+      () =>
+        new Promise<{ granted: boolean }>((resolve) => {
+          resolvePerm = resolve;
+          permStarted();
+        }),
+    );
+
+    const controller = createTwoWayVoiceController({
+      platform: { os: "ios", osVersion: "26.1" },
+      loadNativeModule: () => native,
+    });
+
+    const startPromise = controller.start();
+    await permCalled;
+
+    await controller.destroy();
+    resolvePerm({ granted: true });
+    const startResult = await startPromise;
+
+    expect(startResult.ok).toBe(false);
+    expect(controller.getSnapshot().enabled).toBe(false);
+    expect(controller.getSnapshot().phase).toBe("idle");
+    expect(native.initialize).not.toHaveBeenCalled();
+    expect(native.toggleRecording).not.toHaveBeenCalledWith(true);
+    expect(native.addExpoTwoWayAudioEventListener).not.toHaveBeenCalled();
+  });
+
+  it("cancels in-flight start cleanly when stop() runs mid-init while allowing a subsequent start()", async () => {
+    const { native } = createFakeNativeTwoWayAudio();
+    let resolveInitialize!: (ready: boolean) => void;
+    let initializeStarted!: () => void;
+    const initializeCalled = new Promise<void>((resolve) => {
+      initializeStarted = resolve;
+    });
+
+    native.initialize = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveInitialize = resolve;
+          initializeStarted();
+        }),
+    );
+
+    const controller = createTwoWayVoiceController({
+      platform: { os: "ios", osVersion: "26.1" },
+      loadNativeModule: () => native,
+    });
+
+    const firstStart = controller.start();
+    await initializeCalled;
+
+    await controller.stop();
+    resolveInitialize(true);
+    const firstResult = await firstStart;
+
+    expect(firstResult.ok).toBe(false);
+    expect(controller.getSnapshot().enabled).toBe(false);
+    expect(controller.getSnapshot().phase).toBe("idle");
+    expect(native.toggleRecording).not.toHaveBeenCalledWith(true);
+    expect(native.addExpoTwoWayAudioEventListener).not.toHaveBeenCalled();
+    expect(native.tearDown).not.toHaveBeenCalled();
+    expect(native.releaseAudioSession).toHaveBeenCalled();
+
+    // Subsequent start succeeds cleanly because controller was stopped, not destroyed
+    const secondResult = await controller.start();
+    expect(secondResult).toEqual({ ok: true, fallback: false });
+    expect(controller.getSnapshot().enabled).toBe(true);
+    expect(controller.getSnapshot().phase).toBe("listening");
+    expect(native.toggleRecording).toHaveBeenCalledWith(true);
+  });
 });

@@ -142,7 +142,7 @@ export function toAgentTurnStatus(state: LiveActivityTurnState): AgentTurnStatus
   }
 }
 
-/** Maps a `SessionSummary` snapshot into the 4-state live activity model, or `null` when idle. */
+/** Maps a `SessionSummary` snapshot into the canonical live activity model, or `null` when idle. */
 export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActivityTurnState | null {
   if (summary.rowStatus) {
     const resolved = sessionStatus(summary.rowStatus);
@@ -159,7 +159,7 @@ export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActiv
       case "background":
         return "working";
       case "setup_failed":
-        return "done";
+        return "error";
       default:
         break;
     }
@@ -183,7 +183,8 @@ export function mapNotificationEventToLiveState(event: HostNotification): LiveAc
   ) {
     return "needs_answer";
   }
-  if (event.kind === "finished" || event.kind === "failed" || event.kind === AUTOMATION_FAILED) return "done";
+  if (event.kind === "failed" || event.kind === AUTOMATION_FAILED) return "error";
+  if (event.kind === "finished") return "done";
   return null;
 }
 
@@ -380,7 +381,7 @@ function extractSummaryDetail(summary: SessionSummary, state: LiveActivityTurnSt
       return resolved.detail;
     }
   }
-  if (state === "done" && summary.lastReply) return summary.lastReply;
+  if ((state === "done" || state === "error") && summary.lastReply) return summary.lastReply;
   if (summary.lastPrompt) return summary.lastPrompt;
   if (summary.lastReply) return summary.lastReply;
   return null;
@@ -678,7 +679,7 @@ export function createLiveActivitiesController(
         if (!state || !event.sessionId) return;
         const settings = await resolveSettings(settingsOverride);
         const sessionTitle = event.sessionTitle || event.title || null;
-        if (state === "done") {
+        if (state === "done" || state === "error") {
           notificationDetails.delete(event.sessionId);
         } else {
           notificationDetails.set(event.sessionId, {
