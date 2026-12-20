@@ -30,16 +30,16 @@
   </picture>
 </p>
 
-<p align="center"><sub>Every session is its own worktree. Claude Code, Codex, and Gemini CLI work side by side across projects.</sub></p>
+<p align="center"><sub>Run sessions in isolated git worktrees. Claude Code, Codex, and Gemini CLI work side by side across projects.</sub></p>
 
-TerminalX runs Claude Code, Codex, and 22 other agent CLIs on your own subscriptions inside one native app. Every session gets its own git worktree, so agents work in parallel without touching each other's files — from issue to chat, diff review, and pull request in one window.
+TerminalX runs Claude Code, Codex, and 22 other agent CLIs on your own subscriptions inside one native app. Sessions can run in isolated git worktrees (or in your project's shared checkout), so agents work in parallel without touching each other's files — from issue to chat, diff review, and pull request in one window.
 
 ## What you get
 
-- **Your subscriptions, every agent.** Drives the CLIs you already pay for — no resold tokens, no lock-in. 24 agents built in plus any [ACP](https://agentclientprotocol.com) agent, with structured chat, five [permission modes](docs/PERMISSION-MODES.md), undo/rewind, and on-device macOS voice dictation.
-- **Parallel worktrees, zero collisions.** Every session runs in its own git worktree with optional [setup scripts](docs/WORKSPACE-SETUP.md). Track all projects from the Agent Dashboard, split up to four panes, schedule automations, or use **Swarm Mode** to fan tasks across collaborating worker agents.
+- **Your subscriptions, every agent.** Drives the CLIs you already pay for — no resold tokens, no lock-in. 24 agents built in plus any [ACP](https://agentclientprotocol.com) agent, with structured chat, five [permission modes](docs/PERMISSION-MODES.md), undo/rewind, and local macOS voice dictation (Apple Speech or optional on-device models).
+- **Parallel worktrees, zero collisions.** Run sessions in isolated git worktrees with optional [setup scripts](docs/WORKSPACE-SETUP.md), or work directly in your shared checkout. Track all projects from the Agent Dashboard, split up to four panes, schedule automations, or use **Swarm Mode** to fan tasks across collaborating worker agents.
 - **Issues to pull requests.** Start sessions from GitHub or Linear issues, review turn-scoped or full diffs next to an editor and persistent terminals, run automated second-session PR reviews, and merge when ready.
-- **Tools built for agents.** In-app browser (with click-to-attach DOM/React source), iOS/Android simulators, cross-platform computer use, a first-party CLI (`terminalx` / `tnx`), built-in MCP server, plugin marketplace, and chat-approved 1Password (`op://`) secrets.
+- **Tools built for agents.** In-app browser (with click-to-attach DOM/React source), iOS/Android simulators, cross-platform computer use, a first-party CLI (`terminalx` / `tnx`), built-in MCP server, plugin marketplace, and preview 1Password (`op://`) secret-request approvals.
 - **Run anywhere, reply from your phone.** Pair a Mac, Windows PC, [headless Linux server](docs/HEADLESS-SERVER.md) over SSH, or TerminalX Cloud workspace via the background runtime (`terminalx-serve`), and approve or reply from the [iOS/Android companion](mobile/README.md).
 - **Private, native, and open.** Built with Tauri, Rust, and React under the MIT license. Zero telemetry, zero analytics, and everything local works signed out.
 
@@ -59,7 +59,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history.
   <kbd>dsh</kbd> <kbd>fx</kbd>
 </p>
 
-Claude Code, Codex, and OpenCode run on native engines; the rest run over [ACP](https://agentclientprotocol.com). Add any other ACP agent via the registry or command in **Settings → Agents** (enable **Settings → Experimental → Custom ACP agents**).
+Claude Code, Codex, and OpenCode run on native engines, Pi runs on a dedicated RPC driver, and the rest run over [ACP](https://agentclientprotocol.com). Add any other ACP agent via the registry or command in **Settings → Agents** (enable **Settings → Experimental → Custom ACP agents**).
 
 ## Install
 
