@@ -165,6 +165,7 @@ export default function IssuesBrowserScreen() {
   const [jiraProjects, setJiraProjects] = useState<IssueProject[]>([]);
   const [jiraProjectKey, setJiraProjectKey] = useState<string>("");
   const [jiraProjectsLoaded, setJiraProjectsLoaded] = useState<boolean>(false);
+  const [jiraProjectsError, setJiraProjectsError] = useState<string | null>(null);
 
   const linked = app.connectionStage === "connected" && Boolean(app.activeHost);
 
@@ -211,6 +212,7 @@ export default function IssuesBrowserScreen() {
   useEffect(() => {
     if (!linked || provider !== "jira") return;
     let active = true;
+    setJiraProjectsError(null);
     if (typeof app.api?.issuesProjects === "function") {
       void app.api
         .issuesProjects({ provider: "jira" })
@@ -224,8 +226,10 @@ export default function IssuesBrowserScreen() {
           });
           setJiraProjectsLoaded(true);
         })
-        .catch(() => {
-          if (active) setJiraProjectsLoaded(true);
+        .catch((cause: unknown) => {
+          if (!active) return;
+          setJiraProjectsError(cause instanceof Error ? cause.message : "Jira is not connected.");
+          setJiraProjectsLoaded(true);
         });
     } else {
       setJiraProjectsLoaded(true);
@@ -317,9 +321,10 @@ export default function IssuesBrowserScreen() {
 
   const hostLabel = app.activeHost ? hostDisplayName(app.activeHost) : "No computer";
   const subtitle = [effectiveProjectName || null, hostLabel].filter(Boolean).join(" · ");
+  const effectiveError = browser.error ?? (provider === "jira" ? jiraProjectsError : null);
   const setupState = useMemo(
-    () => classifyIssueSetupError(browser.error, provider, hostLabel),
-    [browser.error, hostLabel, provider],
+    () => classifyIssueSetupError(effectiveError, provider, hostLabel),
+    [effectiveError, hostLabel, provider],
   );
 
   const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;

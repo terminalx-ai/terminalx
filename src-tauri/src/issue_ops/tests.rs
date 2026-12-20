@@ -298,6 +298,15 @@ fn jira_full_crud_comments_transitions_and_options_work_end_to_end() {
 
         let _ = set_title(&jira, "ENG-42", "Updated title").unwrap();
         let _ = set_description(&jira, "ENG-42", &DescriptionEdit { description: "New body".into(), expected_updated_at: None, expected_description: None }).unwrap();
+        // Optimistic conflict detection fires on mismatched expected_updated_at or expected_description.
+        assert_eq!(
+            set_description(&jira, "ENG-42", &DescriptionEdit { description: "Stale".into(), expected_updated_at: Some("2020-01-01T00:00:00Z".into()), expected_description: None }).unwrap_err().kind,
+            IssueOpErrorKind::Conflict
+        );
+        assert_eq!(
+            set_description(&jira, "ENG-42", &DescriptionEdit { description: "Stale".into(), expected_updated_at: None, expected_description: Some("Something else".into()) }).unwrap_err().kind,
+            IssueOpErrorKind::Conflict
+        );
         let _ = set_state(&jira, "ENG-42", &StateChange::WorkflowState { state_id: "10002".into() }).unwrap();
         let _ = set_assignees(&jira, "ENG-42", &["5b10a2844c20165700ede21g".into()]).unwrap();
         let _ = set_labels(&jira, "ENG-42", &["bug".into(), "needs review".into()]).unwrap();
@@ -305,6 +314,7 @@ fn jira_full_crud_comments_transitions_and_options_work_end_to_end() {
 
         let opts = options(&jira, Some("ENG-42"), Some("ENG"), true).unwrap();
         assert_eq!(opts.states.len(), 2);
+        assert!(opts.states.iter().all(|s| !s.color.starts_with('#')));
         assert_eq!(opts.members.len(), 1);
         assert!(opts.labels.iter().any(|l| l.name == "backend"));
 

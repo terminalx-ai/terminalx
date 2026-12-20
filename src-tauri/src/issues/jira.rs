@@ -409,16 +409,26 @@ pub fn jira_projects() -> Result<Vec<IssueTeam>> {
 }
 
 pub fn jira_projects_with(creds: &JiraCredentials) -> Result<Vec<IssueTeam>> {
-    let reply = get(creds, PROJECT_SEARCH_PATH, &[("maxResults", "50"), ("orderBy", "name")])?;
-    let values = reply["values"].as_array().or_else(|| reply.as_array()).map(Vec::as_slice).unwrap_or_default();
-    let mut projects: Vec<IssueTeam> = values
-        .iter()
-        .filter_map(|p| {
-            let key = p["key"].as_str().filter(|k| !k.is_empty())?;
+    let mut projects: Vec<IssueTeam> = Vec::new();
+    let mut start_at: usize = 0;
+    for _ in 0..4 {
+        let start = start_at.to_string();
+        let reply = get(creds, PROJECT_SEARCH_PATH, &[("maxResults", "50"), ("startAt", &start), ("orderBy", "name")])?;
+        let values = reply["values"].as_array().or_else(|| reply.as_array()).map(Vec::as_slice).unwrap_or_default();
+        let page_len = values.len();
+        for p in values {
+            let Some(key) = p["key"].as_str().filter(|k| !k.is_empty()) else { continue };
             let name = p["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(key);
-            Some(IssueTeam { id: key.into(), key: key.into(), name: name.into() })
-        })
-        .collect();
+            if !projects.iter().any(|existing| existing.key == key) {
+                projects.push(IssueTeam { id: key.into(), key: key.into(), name: name.into() });
+            }
+        }
+        let is_last = reply["isLast"].as_bool().unwrap_or(page_len < 50);
+        if is_last || page_len == 0 {
+            break;
+        }
+        start_at += page_len;
+    }
     projects.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
     Ok(projects)
 }
@@ -904,9 +914,14 @@ pub fn markdown_to_adf(markdown: &str) -> Value {
                 }
             }
             let inner = markdown_to_adf(&quote_lines.join("\n"));
+            let quote_content = inner["content"]
+                .as_array()
+                .filter(|arr| !arr.is_empty())
+                .cloned()
+                .unwrap_or_else(|| vec![json!({ "type": "paragraph", "content": [] })]);
             content.push(json!({
                 "type": "blockquote",
-                "content": inner["content"].clone(),
+                "content": quote_content,
             }));
             continue;
         }
@@ -949,15 +964,18 @@ pub fn markdown_to_adf(markdown: &str) -> Value {
         let mut para_lines = Vec::new();
         while i < lines.len() {
             let cur = lines[i].trim();
+            let heading_hashes = cur.bytes().take_while(|&b| b == b'#').count();
             if cur.is_empty()
                 || cur.starts_with("```")
+                || cur == "---"
+                || cur == "***"
+                || cur == "___"
                 || cur.starts_with("> ")
                 || cur == ">"
                 || cur.starts_with("- ")
                 || cur.starts_with("* ")
                 || strip_ordered_marker(cur).is_some()
-                || ((1..=6).contains(&cur.bytes().take_while(|&b| b == b'#').count())
-                    && cur.as_bytes().get(cur.bytes().take_while(|&b| b == b'#').count()) == Some(&b' '))
+                || ((1..=6).contains(&heading_hashes) && cur.as_bytes().get(heading_hashes) == Some(&b' '))
             {
                 break;
             }

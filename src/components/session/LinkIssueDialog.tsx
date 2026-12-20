@@ -38,8 +38,8 @@ export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; o
       .then((projects) => {
         if (!live || !Array.isArray(projects)) return;
         setJiraProjects(projects);
-        if (projects.length > 0 && !jiraProject.trim()) {
-          setJiraProject(projects[0].key || projects[0].id);
+        if (projects.length > 0) {
+          setJiraProject((prev) => (prev.trim() ? prev : projects[0].key || projects[0].id));
         }
       })
       .catch(() => {});

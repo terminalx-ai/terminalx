@@ -46,13 +46,41 @@ fn project_key_from_issue(key: &str) -> Option<String> {
     key.split_once('-').map(|(proj, _)| proj.to_string()).filter(|p| is_project_key(p))
 }
 
+fn validate_comment_id(comment_id: &str) -> OpResult<&str> {
+    let cid = comment_id.trim();
+    if cid.is_empty() || !cid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "Invalid Jira comment id."));
+    }
+    Ok(cid)
+}
+
 fn status_category_color(category: &str) -> &'static str {
     match category {
-        "done" => "#22c55e",
-        "indeterminate" => "#3b82f6",
-        "new" => "#94a3b8",
-        _ => "#94a3b8",
+        "done" => "22c55e",
+        "indeterminate" => "3b82f6",
+        "new" => "94a3b8",
+        _ => "94a3b8",
     }
+}
+
+fn priority_field_value(creds: &JiraCredentials, priority: u8) -> OpResult<Value> {
+    let entries = fetch_jira_priorities(creds, false);
+    if let Some((_, pid, _)) = entries.iter().find(|(v, _, _)| *v == priority) {
+        return Ok(json!({ "id": pid }));
+    }
+    let name = match priority {
+        1 => "Highest",
+        2 => "High",
+        3 => "Medium",
+        4 => "Low",
+        _ => {
+            return Err(IssueOpError::with_message(
+                IssueOpErrorKind::Invalid,
+                "Jira issues require a priority level (1-4).",
+            ))
+        }
+    };
+    Ok(json!({ "name": name }))
 }
 
 /// Map Jira priority name to TerminalX's 0..=4 scale (1 = highest/urgent, 2 = high, 3 = medium, 4 = low).
@@ -210,10 +238,7 @@ pub fn comment_add(creds: &JiraCredentials, id: &str, body: &str) -> OpResult<Is
 
 pub fn comment_edit(creds: &JiraCredentials, id: &str, comment_id: &str, body: &str) -> OpResult<IssueComment> {
     let key = normalize_key(id)?;
-    let cid = comment_id.trim();
-    if cid.is_empty() || !cid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "Invalid Jira comment id."));
-    }
+    let cid = validate_comment_id(comment_id)?;
     if body.trim().is_empty() {
         return Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "Comment cannot be empty."));
     }
@@ -226,35 +251,31 @@ pub fn comment_edit(creds: &JiraCredentials, id: &str, comment_id: &str, body: &
 
 pub fn comment_delete(creds: &JiraCredentials, id: &str, comment_id: &str) -> OpResult<()> {
     let key = normalize_key(id)?;
-    let cid = comment_id.trim();
-    if cid.is_empty() || !cid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "Invalid Jira comment id."));
-    }
+    let cid = validate_comment_id(comment_id)?;
     jira::delete(creds, &format!("{ISSUE_PATH}{key}/comment/{cid}")).map_err(|e| jira_error(&e))?;
     Ok(())
 }
 
-fn states_from_transitions(creds: &JiraCredentials, key: &str) -> Vec<WorkflowState> {
+fn states_from_transitions(creds: &JiraCredentials, key: &str) -> OpResult<Vec<WorkflowState>> {
     let mut states: Vec<WorkflowState> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    if let Ok(reply) = jira::get(creds, &format!("{ISSUE_PATH}{key}/transitions"), &[]) {
-        if let Some(arr) = reply["transitions"].as_array() {
-            for (idx, tr) in arr.iter().enumerate() {
-                let to = &tr["to"];
-                let Some(to_id) = to["id"].as_str().filter(|s| !s.is_empty()) else { continue };
-                let Some(name) = to["name"].as_str().filter(|s| !s.is_empty()) else { continue };
-                if !seen.insert(to_id.to_string()) {
-                    continue;
-                }
-                let cat = to["statusCategory"]["key"].as_str().unwrap_or("");
-                states.push(WorkflowState {
-                    id: to_id.into(),
-                    name: name.into(),
-                    state_type: status_category_to_workflow_type(cat).into(),
-                    color: status_category_color(cat).into(),
-                    position: idx as f64,
-                });
+    let reply = jira::get(creds, &format!("{ISSUE_PATH}{key}/transitions"), &[]).map_err(|e| jira_error(&e))?;
+    if let Some(arr) = reply["transitions"].as_array() {
+        for (idx, tr) in arr.iter().enumerate() {
+            let to = &tr["to"];
+            let Some(to_id) = to["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+            let Some(name) = to["name"].as_str().filter(|s| !s.is_empty()) else { continue };
+            if !seen.insert(to_id.to_string()) {
+                continue;
             }
+            let cat = to["statusCategory"]["key"].as_str().unwrap_or("");
+            states.push(WorkflowState {
+                id: to_id.into(),
+                name: name.into(),
+                state_type: status_category_to_workflow_type(cat).into(),
+                color: status_category_color(cat).into(),
+                position: idx as f64,
+            });
         }
     }
     // Ensure the issue's current status is included so pickers show the active selection.
@@ -276,44 +297,44 @@ fn states_from_transitions(creds: &JiraCredentials, key: &str) -> Vec<WorkflowSt
             }
         }
     }
-    states
+    Ok(states)
 }
 
-fn states_from_project(creds: &JiraCredentials, project_key: &str) -> Vec<WorkflowState> {
+fn states_from_project(creds: &JiraCredentials, project_key: &str) -> OpResult<Vec<WorkflowState>> {
     let mut states: Vec<WorkflowState> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    if let Ok(reply) = jira::get(creds, &format!("/rest/api/3/project/{project_key}/statuses"), &[]) {
-        if let Some(types) = reply.as_array() {
-            for issue_type in types {
-                if let Some(arr) = issue_type["statuses"].as_array() {
-                    for st in arr {
-                        let Some(sid) = st["id"].as_str().filter(|s| !s.is_empty()) else { continue };
-                        let Some(name) = st["name"].as_str().filter(|s| !s.is_empty()) else { continue };
-                        if !seen.insert(sid.to_string()) {
-                            continue;
-                        }
-                        let cat = st["statusCategory"]["key"].as_str().unwrap_or("");
-                        states.push(WorkflowState {
-                            id: sid.into(),
-                            name: name.into(),
-                            state_type: status_category_to_workflow_type(cat).into(),
-                            color: status_category_color(cat).into(),
-                            position: states.len() as f64,
-                        });
+    let reply = jira::get(creds, &format!("/rest/api/3/project/{project_key}/statuses"), &[]).map_err(|e| jira_error(&e))?;
+    if let Some(types) = reply.as_array() {
+        for issue_type in types {
+            if let Some(arr) = issue_type["statuses"].as_array() {
+                for st in arr {
+                    let Some(sid) = st["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+                    let Some(name) = st["name"].as_str().filter(|s| !s.is_empty()) else { continue };
+                    if !seen.insert(sid.to_string()) {
+                        continue;
                     }
+                    let cat = st["statusCategory"]["key"].as_str().unwrap_or("");
+                    states.push(WorkflowState {
+                        id: sid.into(),
+                        name: name.into(),
+                        state_type: status_category_to_workflow_type(cat).into(),
+                        color: status_category_color(cat).into(),
+                        position: states.len() as f64,
+                    });
                 }
             }
         }
     }
-    states
+    Ok(states)
 }
 
 pub fn options(creds: &JiraCredentials, id: Option<&str>, team_id: Option<&str>, refresh: bool) -> OpResult<IssueOptions> {
     let issue_key = id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_uppercase);
     let project_key = team_id
         .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase)
         .filter(|s| is_project_key(s))
-        .map(String::from)
         .or_else(|| issue_key.as_deref().and_then(project_key_from_issue));
 
     let cache_scope = issue_key.clone().or_else(|| project_key.clone()).unwrap_or_else(|| "site".into());
@@ -328,31 +349,34 @@ pub fn options(creds: &JiraCredentials, id: Option<&str>, team_id: Option<&str>,
 
     let states = if let Some(ref key) = issue_key {
         if is_issue_key(key) {
-            states_from_transitions(creds, key)
+            states_from_transitions(creds, key)?
         } else {
-            Vec::new()
+            return Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "Invalid Jira issue key."));
         }
     } else if let Some(ref proj) = project_key {
-        states_from_project(creds, proj)
+        states_from_project(creds, proj)?
     } else {
         Vec::new()
     };
 
-    let members: Vec<IssueUser> = {
-        let raw = if let Some(ref key) = issue_key {
-            jira::get(creds, "/rest/api/3/user/assignable/search", &[("issueKey", key.as_str()), ("maxResults", "50")]).ok()
-        } else if let Some(ref proj) = project_key {
-            jira::get(creds, "/rest/api/3/user/assignable/search", &[("project", proj.as_str()), ("maxResults", "50")]).ok()
-        } else {
-            None
-        };
-        raw.as_ref()
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(parse_jira_user).collect())
-            .unwrap_or_default()
+    let members_res = if let Some(ref key) = issue_key {
+        Some(jira::get(creds, "/rest/api/3/user/assignable/search", &[("issueKey", key.as_str()), ("maxResults", "50")]))
+    } else if let Some(ref proj) = project_key {
+        Some(jira::get(creds, "/rest/api/3/user/assignable/search", &[("project", proj.as_str()), ("maxResults", "50")]))
+    } else {
+        None
     };
+    let members_ok = members_res.as_ref().is_none_or(Result::is_ok);
+    let members: Vec<IssueUser> = members_res
+        .and_then(Result::ok)
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(parse_jira_user).collect())
+        .unwrap_or_default();
 
-    let labels: Vec<LabelOption> = jira::get(creds, "/rest/api/3/label", &[("maxResults", "100")])
+    let labels_res = jira::get(creds, "/rest/api/3/label", &[("maxResults", "100")]);
+    let labels_ok = labels_res.is_ok();
+    let labels: Vec<LabelOption> = labels_res
         .ok()
         .and_then(|val| {
             val["values"].as_array().map(|arr| {
@@ -384,8 +408,11 @@ pub fn options(creds: &JiraCredentials, id: Option<&str>, team_id: Option<&str>,
         priorities,
         capabilities: IssueCapabilities::of(Provider::Jira),
     };
-    if let Ok(mut guard) = OPTIONS_CACHE.lock() {
-        guard.get_or_insert_with(HashMap::new).insert(cache_key, result.clone());
+    // Only cache when auxiliary reads also succeeded, avoiding cache poisoning on transient failures.
+    if members_ok && labels_ok {
+        if let Ok(mut guard) = OPTIONS_CACHE.lock() {
+            guard.get_or_insert_with(HashMap::new).insert(cache_key, result.clone());
+        }
     }
     Ok(result)
 }
@@ -462,24 +489,7 @@ pub fn set_labels(creds: &JiraCredentials, id: &str, labels: &[String]) -> OpRes
 
 pub fn set_priority(creds: &JiraCredentials, id: &str, priority: u8) -> OpResult<IssueDetails> {
     let key = normalize_key(id)?;
-    let entries = fetch_jira_priorities(creds, false);
-    let field_val = if let Some((_, pid, _)) = entries.iter().find(|(v, _, _)| *v == priority) {
-        json!({ "id": pid })
-    } else {
-        let name = match priority {
-            1 => "Highest",
-            2 => "High",
-            3 => "Medium",
-            4 => "Low",
-            _ => {
-                return Err(IssueOpError::with_message(
-                    IssueOpErrorKind::Invalid,
-                    "Jira issues require a priority level (1-4).",
-                ))
-            }
-        };
-        json!({ "name": name })
-    };
+    let field_val = priority_field_value(creds, priority)?;
     jira::put(creds, &format!("{ISSUE_PATH}{key}"), json!({ "fields": { "priority": field_val } })).map_err(|e| jira_error(&e))?;
     details(creds, &key)
 }
@@ -494,19 +504,20 @@ pub fn set_title(creds: &JiraCredentials, id: &str, title: &str) -> OpResult<Iss
     details(creds, &key)
 }
 
+fn description_conflicts(current: &IssueDetails, edit: &DescriptionEdit) -> bool {
+    let normal = |text: &str| text.replace("\r\n", "\n").trim_end().to_string();
+    match (edit.expected_description.as_deref(), edit.expected_updated_at.as_deref()) {
+        (Some(expected), _) => normal(&current.description) != normal(expected),
+        (None, Some(expected)) if !expected.trim().is_empty() => super::linear::changed_since(&current.issue.updated_at, expected),
+        (None, _) => false,
+    }
+}
+
 pub fn set_description(creds: &JiraCredentials, id: &str, edit: &DescriptionEdit) -> OpResult<IssueDetails> {
     let key = normalize_key(id)?;
     if edit.expected_updated_at.is_some() || edit.expected_description.is_some() {
         let current = details(creds, &key)?;
-        let updated_changed = edit
-            .expected_updated_at
-            .as_deref()
-            .is_some_and(|exp| !exp.is_empty() && current.issue.updated_at != exp);
-        let desc_changed = edit
-            .expected_description
-            .as_deref()
-            .is_some_and(|exp| current.description.trim() != exp.trim());
-        if updated_changed && desc_changed {
+        if description_conflicts(&current, edit) {
             return Err(IssueOpError::new(IssueOpErrorKind::Conflict, Provider::Jira));
         }
     }
@@ -582,19 +593,7 @@ pub fn create(creds: &JiraCredentials, input: &IssueCreate) -> OpResult<IssueDet
         fields.insert("labels".into(), json!(labels));
     }
     if let Some(priority) = input.priority.filter(|&p| (1..=4).contains(&p)) {
-        let entries = fetch_jira_priorities(creds, false);
-        let pval = if let Some((_, pid, _)) = entries.iter().find(|(v, _, _)| *v == priority) {
-            json!({ "id": pid })
-        } else {
-            let name = match priority {
-                1 => "Highest",
-                2 => "High",
-                3 => "Medium",
-                _ => "Low",
-            };
-            json!({ "name": name })
-        };
-        fields.insert("priority".into(), pval);
+        fields.insert("priority".into(), priority_field_value(creds, priority)?);
     }
 
     let created = jira::post(creds, "/rest/api/3/issue", json!({ "fields": fields })).map_err(|e| jira_error(&e))?;

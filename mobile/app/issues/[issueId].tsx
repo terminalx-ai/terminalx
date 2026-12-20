@@ -1117,6 +1117,10 @@ function EditIssueSheet({
   }, [issue, visible]);
 
   const isClosed = issue.stateType === "completed" || issue.state.toLowerCase() === "closed";
+  const priorityChoices = useMemo(() => {
+    if (options?.priorities?.length) return options.priorities;
+    return issue.provider === "jira" ? PRIORITY_OPTIONS.filter((opt) => opt.value > 0) : PRIORITY_OPTIONS;
+  }, [issue.provider, options?.priorities]);
   const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
   const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
 
@@ -1211,7 +1215,7 @@ function EditIssueSheet({
                 <View style={styles.fieldGroup}>
                   <Text style={[styles.fieldLabel, { color: palette.muted }]}>PRIORITY</Text>
                   <View style={styles.priorityRow}>
-                    {PRIORITY_OPTIONS.map((opt) => {
+                    {priorityChoices.map((opt) => {
                       const active = priority === opt.value;
                       return (
                         <Pressable
@@ -1363,12 +1367,17 @@ function EditIssueSheet({
                 label={busy ? "Saving…" : "Save changes"}
                 testID="save-issue-edit-button"
                 disabled={!title.trim() || busy}
-                onPress={() =>
+                onPress={() => {
+                  const initialPriority = issue.priority ?? 0;
+                  const includePriority =
+                    issue.capabilities.priority
+                    && priority !== initialPriority
+                    && (issue.provider !== "jira" || priority > 0);
                   void onSave({
                     title: title.trim(),
                     description,
                     labels: parseCommaTags(labelsInput),
-                    ...(issue.capabilities.priority ? { priority } : {}),
+                    ...(includePriority ? { priority } : {}),
                     ...(issue.capabilities.workflowStates && selectedStateId && selectedStateId !== issue.stateId
                       ? { state: { kind: "workflow_state", stateId: selectedStateId } }
                       : {}),
@@ -1376,8 +1385,8 @@ function EditIssueSheet({
                       ? { assignees: selectedAssigneeId ? [selectedAssigneeId] : [] }
                       : {}),
                     expectedUpdatedAt: issue.updatedAt,
-                  })
-                }
+                  });
+                }}
               />
             </ScrollView>
           </View>

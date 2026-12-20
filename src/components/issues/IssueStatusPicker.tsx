@@ -129,6 +129,13 @@ export function IssueStatusPicker({
   }, []);
   const wantsStates = !!capabilities?.workflowStates;
 
+  // Jira transitions depend on the issue's current status, so clear cached options after a status move.
+  useEffect(() => {
+    if (issue.provider === "jira") {
+      setOptions(null);
+    }
+  }, [issue.provider, issue.state, details.stateId]);
+
   // The team's states are read when the picker first opens, by a click or by the shortcut.
   useEffect(() => {
     if (!open || !wantsStates || options) return;

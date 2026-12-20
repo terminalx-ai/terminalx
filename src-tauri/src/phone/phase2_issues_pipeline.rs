@@ -662,15 +662,19 @@ pub(super) fn issues_options(connection: &MobileConnection, params: Value) -> Re
 pub(super) fn issues_projects(params: Value) -> Result<Value> {
     let p: IssuesProjectsParams = parse_params(params)?;
     let projects = match p.provider {
-        Provider::Jira => crate::issues::jira::jira_projects()
-            .map_err(|e| rpc_err(RpcError::new("unavailable", format!("{e:#}"))))?,
+        Provider::Jira => {
+            let creds = crate::issues::jira::connection()
+                .map_err(|_| map_issue_op_err(IssueOpError::new(IssueOpErrorKind::NotSignedIn, Provider::Jira)))?;
+            crate::issues::jira::jira_projects_with(&creds)
+                .map_err(|e| map_issue_op_err(issue_ops::jira_error(&e)))?
+        }
         Provider::Linear => {
             let key = crate::linear_oauth::active_auth_header()
                 .ok()
                 .flatten()
                 .ok_or_else(|| map_issue_op_err(IssueOpError::new(IssueOpErrorKind::NotSignedIn, Provider::Linear)))?;
             crate::issues::linear_teams(&key)
-                .map_err(|e| rpc_err(RpcError::new("unavailable", format!("{e:#}"))))?
+                .map_err(|_| map_issue_op_err(IssueOpError::new(IssueOpErrorKind::Other, Provider::Linear)))?
         }
         Provider::Github => Vec::new(),
     };

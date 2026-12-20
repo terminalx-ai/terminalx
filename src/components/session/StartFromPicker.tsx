@@ -185,24 +185,29 @@ export function StartFromPicker({
       .then((status) => {
         if (!live) return;
         setJiraConnected(status.connected);
-        if (status.connected) {
-          issues
-            .jiraProjects()
-            .then((projects) => {
-              if (!live || !Array.isArray(projects)) return;
-              setJiraProjects(projects);
-              if (projects.length > 0 && !jiraProjectKey.trim()) {
-                setJiraProjectKey(projects[0].key || projects[0].id);
-              }
-            })
-            .catch(() => {});
-        }
       })
       .catch((e) => live && setError(errorMessage(e)));
     return () => {
       live = false;
     };
   }, [open, tab, provider]);
+  useEffect(() => {
+    if (!open || tab !== "issues" || provider !== "jira" || jiraConnected !== true) return;
+    let live = true;
+    issues
+      .jiraProjects()
+      .then((projects) => {
+        if (!live || !Array.isArray(projects)) return;
+        setJiraProjects(projects);
+        if (projects.length > 0) {
+          setJiraProjectKey((prev) => (prev.trim() ? prev : projects[0].key || projects[0].id));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [open, tab, provider, jiraConnected]);
   useEffect(() => {
     if (!open || tab === "prs" || (tab === "issues" && (needsLinear || needsJira || needsJiraProject))) return;
     let live = true;

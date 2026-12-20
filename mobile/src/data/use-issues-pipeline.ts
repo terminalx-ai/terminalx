@@ -723,8 +723,17 @@ export function useIssueDetail(
       setError(null);
       try {
         const res = await api.issuesUpdate({ ...params, provider, id, projectId, sessionId });
-        if (res.ok) setIssue(res.value.issue);
-        else setError(res.message);
+        if (res.ok) {
+          setIssue(res.value.issue);
+          if (params.state && typeof api.issuesOptions === "function") {
+            void api
+              .issuesOptions({ provider, id, refresh: true, projectId, sessionId })
+              .then((optRes) => setIssueOptions(optRes?.options ?? null))
+              .catch(() => undefined);
+          }
+        } else {
+          setError(res.message);
+        }
         return res;
       } catch (cause: unknown) {
         const message = cause instanceof Error ? cause.message : "Could not update issue.";

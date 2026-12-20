@@ -605,7 +605,14 @@ fn create(params: &Value, backend: &dyn Backend, gate: &Gate) -> Result<Value, C
         }
         let usable: Vec<_> = options.labels.iter().filter(|label| !label.is_group).cloned().collect();
         for name in &labels {
-            input.labels.push(pick("label", "labels", &usable, |label| vec![label.name.as_str()], name)?.id.clone());
+            if provider == Provider::Jira && !usable.iter().any(|label| label.name.eq_ignore_ascii_case(name)) {
+                let sanitized = name.trim().replace(' ', "-");
+                if !sanitized.is_empty() {
+                    input.labels.push(sanitized);
+                }
+            } else {
+                input.labels.push(pick("label", "labels", &usable, |label| vec![label.name.as_str()], name)?.id.clone());
+            }
         }
         if let Some(state) = text("state") {
             input.state_id = Some(pick_state(&options.states, |state| &state.name, &state)?.id.clone());
