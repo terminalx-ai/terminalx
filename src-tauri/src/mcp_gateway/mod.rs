@@ -336,17 +336,25 @@ impl LoopbackMcpGateway {
         self.issue_session_token_for_workspace(session_id, None, ttl_ms)
     }
 
-    /// Issue a per-session HMAC-SHA256 bearer token scoped to `workspace_dir`
-    /// so per-project MCP security profile allowlists are enforced on dispatch.
+    /// Issue a per-session HMAC-SHA256 bearer token scoped to the session's
+    /// authoritative workspace directory (resolved from `store::index` when the
+    /// session exists, falling back to `workspace_dir` for ephemeral/test
+    /// sessions) so per-project MCP security profile allowlists cannot be
+    /// bypassed by omitting or spoofing a workspace parameter.
     pub fn issue_session_token_for_workspace(
         &self,
         session_id: &str,
         workspace_dir: Option<std::path::PathBuf>,
         ttl_ms: Option<u64>,
     ) -> Result<IssuedSessionToken> {
+        let authoritative_workspace = crate::store::index::get(session_id)
+            .ok()
+            .filter(|entry| !entry.cwd.trim().is_empty())
+            .map(|entry| std::path::PathBuf::from(entry.cwd))
+            .or(workspace_dir);
         self.authority.issue_session_token_for_workspace(
             session_id,
-            workspace_dir,
+            authoritative_workspace,
             ttl_ms.unwrap_or(DEFAULT_SESSION_TOKEN_TTL_MS),
             now_epoch_ms(),
         )
