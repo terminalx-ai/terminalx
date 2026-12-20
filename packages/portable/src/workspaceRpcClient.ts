@@ -342,6 +342,43 @@ export interface StructuredChatToolDecision {
   clientRequestId?: string;
 }
 
+export interface WorkspaceTailEventEnvelope<TPayload = unknown> {
+  seq: number;
+  channel: string;
+  eventType: string;
+  payload: TPayload;
+  eventId?: string;
+  timestampMs?: number;
+  generation?: number;
+}
+
+export interface WorkspaceTailParams {
+  channel: string;
+  tailLimit?: number;
+  maxItems?: number;
+  tailMaxBytes?: number;
+  maxBytes?: number;
+  beforeSeq?: number;
+  expectedTailHash?: string;
+}
+
+export interface WorkspaceTailResponse<TPayload = unknown> {
+  mode: "tail";
+  channel: string;
+  events: WorkspaceTailEventEnvelope<TPayload>[];
+  prefixHash: string;
+  tailHash: string;
+  beforeSeq?: number | null;
+  hasMore: boolean;
+  historyGap?: boolean;
+  oldestAvailableSequence: number;
+  latestSequence: number;
+  totalBytes: number;
+  truncatedByBytes: boolean;
+  oversizedItem?: boolean;
+  prefixHashMismatch: boolean;
+}
+
 export interface StructuredChatTranscriptItem {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -374,8 +411,12 @@ export interface StructuredChatTranscript {
   tabId?: string;
   mode?: TranscriptHydrationMode;
   items: StructuredChatTranscriptItem[];
+  /** Canonical Rust `events.tail` envelopes when hydrated via `events.tail`. */
+  events?: WorkspaceTailEventEnvelope[];
   lastSeq: number;
   hasMore?: boolean;
+  /** True when backward pagination reached or crossed evicted ring-buffer history. */
+  historyGap?: boolean;
   /** Deterministic rolling SHA-256 hash chain over all turns strictly before `items[0]`. */
   prefixHash?: string;
   /** Deterministic rolling SHA-256 hash chain through the last item in `items`. */
@@ -384,6 +425,8 @@ export interface StructuredChatTranscript {
   beforeSeq?: number | null;
   totalBytes?: number;
   truncatedByBytes?: boolean;
+  /** True when the single newest event exceeded `tailMaxBytes` / `maxBytes`. */
+  oversizedItem?: boolean;
   /** Set true if the server detected that `expectedTailHash` diverged from history. */
   prefixHashMismatch?: boolean;
 }
@@ -657,6 +700,10 @@ export interface TerminalNamespace {
   subscribe<TPayload = { ptyId: string; data?: string; exitCode?: number | null }>(
     options: ResumableSubscribeOptions<TPayload> & { ptyId: string },
   ): Promise<ResumableStreamHandle>;
+}
+
+export interface EventsNamespace {
+  tail<TPayload = unknown>(params: WorkspaceTailParams): Promise<WorkspaceTailResponse<TPayload>>;
 }
 
 export interface StructuredChatNamespace {
@@ -993,6 +1040,7 @@ function defaultRequestId(): string {
 export class WorkspaceRpcClient {
   readonly protocol = WORKSPACE_RPC_PROTOCOL;
   readonly target: WorkspaceRpcTarget;
+  readonly events: EventsNamespace;
   readonly sessions: SessionsNamespace;
   readonly git: GitNamespace;
   readonly files: FilesNamespace;
@@ -1034,6 +1082,7 @@ export class WorkspaceRpcClient {
       });
     }
 
+    this.events = this.createEventsNamespace();
     this.sessions = this.createSessionsNamespace();
     this.git = this.createGitNamespace();
     this.files = this.createFilesNamespace();
@@ -1225,6 +1274,28 @@ export class WorkspaceRpcClient {
     };
   }
 
+  private createEventsNamespace(): EventsNamespace {
+    return {
+      tail: <TPayload = unknown>(params: WorkspaceTailParams) => {
+        const tailLimit = params.tailLimit ?? params.maxItems ?? DEFAULT_TRANSCRIPT_TAIL_LIMIT;
+        const tailMaxBytes =
+          params.tailMaxBytes ?? params.maxBytes ?? DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES;
+        return this.request<WorkspaceTailResponse<TPayload>>("events.tail", {
+          channel: params.channel,
+          mode: "tail",
+          tailLimit,
+          tailMaxBytes,
+          maxItems: tailLimit,
+          maxBytes: tailMaxBytes,
+          ...(params.beforeSeq !== undefined ? { beforeSeq: params.beforeSeq } : {}),
+          ...(params.expectedTailHash !== undefined
+            ? { expectedTailHash: params.expectedTailHash }
+            : {}),
+        });
+      },
+    };
+  }
+
   private createStructuredChatNamespace(): StructuredChatNamespace {
     return {
       sendTurn: (params) => this.mutate<StructuredChatTurnResult>("structuredChat.sendTurn", { ...params }),
@@ -1240,13 +1311,59 @@ export class WorkspaceRpcClient {
       cancelTurn: (params) => this.mutate<{ cancelled: boolean }>("structuredChat.cancelTurn", { ...params }),
       decideTool: (params) => this.mutate<{ applied: boolean }>("structuredChat.decideTool", { ...params }),
       getTranscript: (params) => this.request<StructuredChatTranscript>("structuredChat.getTranscript", { ...params }),
-      getTranscriptTail: (params) =>
-        this.request<StructuredChatTranscript>("structuredChat.getTranscript", {
+      getTranscriptTail: async (params) => {
+        const tailLimit = params.tailLimit ?? DEFAULT_TRANSCRIPT_TAIL_LIMIT;
+        const tailMaxBytes = params.tailMaxBytes ?? DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES;
+        const channel = params.tabId
+          ? `structuredChat:${params.sessionId}:${params.tabId}`
+          : `structuredChat:${params.sessionId}`;
+        try {
+          const tailRaw = await this.request<unknown>("events.tail", {
+            channel,
+            sessionId: params.sessionId,
+            ...(params.tabId !== undefined ? { tabId: params.tabId } : {}),
+            mode: "tail",
+            tailLimit,
+            tailMaxBytes,
+            maxItems: tailLimit,
+            maxBytes: tailMaxBytes,
+            ...(params.beforeSeq !== undefined ? { beforeSeq: params.beforeSeq } : {}),
+            ...(params.expectedTailHash !== undefined
+              ? { expectedTailHash: params.expectedTailHash }
+              : {}),
+          });
+          const normalized = normalizeTailOrTranscriptResponse(
+            tailRaw,
+            params.sessionId,
+            params.tabId,
+          );
+          if (normalized) {
+            return normalized;
+          }
+        } catch (err: unknown) {
+          if (!isUnsupportedTailMethodError(err)) {
+            throw err;
+          }
+        }
+
+        const fallbackRaw = await this.request<unknown>("structuredChat.getTranscript", {
           ...params,
           mode: "tail",
-          tailLimit: params.tailLimit ?? DEFAULT_TRANSCRIPT_TAIL_LIMIT,
-          tailMaxBytes: params.tailMaxBytes ?? DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES,
-        }),
+          tailLimit,
+          tailMaxBytes,
+        });
+        return (
+          normalizeTailOrTranscriptResponse(fallbackRaw, params.sessionId, params.tabId) ?? {
+            sessionId: params.sessionId,
+            ...(params.tabId !== undefined ? { tabId: params.tabId } : {}),
+            mode: "tail",
+            items: [],
+            lastSeq: 0,
+            hasMore: false,
+            beforeSeq: null,
+          }
+        );
+      },
       queueFollowUp: (params) => this.mutate<{ queuedId: string }>("structuredChat.queueFollowUp", { ...params }),
       subscribe: (options) =>
         this.subscribe(options.sessionId ? `structuredChat:${options.sessionId}` : "structuredChat", options),
@@ -1452,6 +1569,32 @@ export function transcriptChainGenesisHash(): string {
   return cachedGenesisHash;
 }
 
+/**
+ * Extend a rolling SHA-256 event hash chain matching Rust
+ * `workspace_rpc_uds::extend_event_chain_hash` bit-for-bit.
+ */
+export function extendEventChainHash(
+  prevHash: string,
+  envelope: Pick<WorkspaceTailEventEnvelope, "seq" | "channel" | "eventType" | "payload">,
+): string {
+  const canonicalPayload = canonicalJsonString(envelope.payload);
+  return sha256Hex(
+    `${prevHash}|${envelope.seq}|${envelope.channel}|${envelope.eventType}|${canonicalPayload}`,
+  );
+}
+
+/** Compute the rolling SHA-256 hash chain over canonical `events.tail` envelopes. */
+export function computeEventChainHash(
+  events: readonly Pick<WorkspaceTailEventEnvelope, "seq" | "channel" | "eventType" | "payload">[],
+  seedHash = transcriptChainGenesisHash(),
+): string {
+  let rolling = seedHash;
+  for (const ev of events) {
+    rolling = extendEventChainHash(rolling, ev);
+  }
+  return rolling;
+}
+
 /** Extend a rolling transcript hash chain by one transcript item. */
 export function extendTranscriptItemChainHash(
   prevHash: string,
@@ -1474,6 +1617,142 @@ export function computeTranscriptChainHash(
   return rolling;
 }
 
+function isUnsupportedTailMethodError(err: unknown): boolean {
+  if (err instanceof WorkspaceRpcClientError) {
+    const code = err.code.toLowerCase();
+    if (
+      code === "method_not_found" ||
+      code === "unknown_method" ||
+      code === "unsupported" ||
+      code === "not_implemented"
+    ) {
+      return true;
+    }
+  }
+  const msg = (
+    err instanceof Error ? err.message : typeof err === "string" ? err : String(err)
+  ).toLowerCase();
+  return (
+    msg.includes("method_not_found") ||
+    msg.includes("unknown workspace rpc method") ||
+    msg.includes("unknown method") ||
+    msg.includes("not supported") ||
+    msg.includes("not implemented")
+  );
+}
+
+function isTranscriptRole(value: unknown): value is StructuredChatTranscriptItem["role"] {
+  return value === "user" || value === "assistant" || value === "tool" || value === "system";
+}
+
+/** Project a canonical `WorkspaceTailEventEnvelope` into a `StructuredChatTranscriptItem`. */
+export function transcriptItemFromTailEvent(
+  event: WorkspaceTailEventEnvelope,
+): StructuredChatTranscriptItem {
+  const obj =
+    event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
+      ? (event.payload as Record<string, unknown>)
+      : null;
+  const id =
+    (typeof obj?.id === "string" && obj.id.length > 0 ? obj.id : null) ??
+    event.eventId ??
+    `ev-${event.seq}`;
+  const role: StructuredChatTranscriptItem["role"] = isTranscriptRole(obj?.role)
+    ? obj.role
+    : event.eventType.includes("tool")
+      ? "tool"
+      : event.eventType.includes("user")
+        ? "user"
+        : event.eventType.includes("system")
+          ? "system"
+          : "assistant";
+  const content =
+    typeof obj?.content === "string"
+      ? obj.content
+      : typeof obj?.text === "string"
+        ? obj.text
+        : typeof event.payload === "string"
+          ? event.payload
+          : canonicalJsonString(event.payload);
+  return {
+    id,
+    role,
+    content,
+    seq: event.seq,
+    ...(typeof event.timestampMs === "number"
+      ? { timestampMs: event.timestampMs }
+      : typeof obj?.timestampMs === "number"
+        ? { timestampMs: obj.timestampMs }
+        : {}),
+    ...(typeof obj?.toolName === "string" ? { toolName: obj.toolName } : {}),
+    ...(typeof obj?.status === "string" ? { status: obj.status } : {}),
+  };
+}
+
+/**
+ * Normalize either a canonical Rust `events.tail` response (`events[]`) or a
+ * legacy `structuredChat.getTranscript` response (`items[]`) into one unified
+ * `StructuredChatTranscript` shape.
+ */
+export function normalizeTailOrTranscriptResponse(
+  raw: unknown,
+  sessionId: string,
+  tabId?: string,
+): StructuredChatTranscript | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Record<string, unknown>;
+
+  if (Array.isArray(candidate.events)) {
+    const events = candidate.events as WorkspaceTailEventEnvelope[];
+    const items = events.map(transcriptItemFromTailEvent);
+    const latestSeq =
+      typeof candidate.latestSequence === "number"
+        ? candidate.latestSequence
+        : typeof candidate.lastSeq === "number"
+          ? candidate.lastSeq
+          : items.length > 0
+            ? items[items.length - 1].seq
+            : 0;
+    const hasMore = Boolean(candidate.hasMore);
+    const beforeSeq =
+      typeof candidate.beforeSeq === "number"
+        ? candidate.beforeSeq
+        : candidate.beforeSeq === null
+          ? null
+          : hasMore && items.length > 0
+            ? items[0].seq
+            : null;
+    return {
+      sessionId,
+      ...(tabId !== undefined ? { tabId } : {}),
+      mode: "tail",
+      items,
+      events,
+      lastSeq: latestSeq,
+      hasMore,
+      historyGap: Boolean(candidate.historyGap),
+      ...(typeof candidate.prefixHash === "string" ? { prefixHash: candidate.prefixHash } : {}),
+      ...(typeof candidate.tailHash === "string" ? { tailHash: candidate.tailHash } : {}),
+      beforeSeq,
+      ...(typeof candidate.totalBytes === "number" ? { totalBytes: candidate.totalBytes } : {}),
+      truncatedByBytes: Boolean(candidate.truncatedByBytes),
+      oversizedItem: Boolean(candidate.oversizedItem),
+      prefixHashMismatch: Boolean(candidate.prefixHashMismatch),
+    };
+  }
+
+  if (Array.isArray(candidate.items)) {
+    const transcript = candidate as unknown as StructuredChatTranscript;
+    return {
+      ...transcript,
+      sessionId: transcript.sessionId || sessionId,
+      ...(tabId !== undefined && transcript.tabId === undefined ? { tabId } : {}),
+    };
+  }
+
+  return null;
+}
+
 export interface TailPageLinkVerification {
   valid: boolean;
   computedTailHash: string;
@@ -1482,14 +1761,21 @@ export interface TailPageLinkVerification {
 
 /**
  * Verify that an older transcript page returned for `beforeSeq` chains cleanly
- * into the previously observed `expectedPrefixHash`.
+ * into the previously observed `expectedPrefixHash`. Uses canonical Rust
+ * `extendEventChainHash` whenever `events` are present (the unified `events.tail`
+ * contract) and falls back to item hashing for legacy transcript responses.
  */
 export function verifyTailPageLink(
-  olderPage: Pick<StructuredChatTranscript, "items" | "prefixHash" | "tailHash" | "prefixHashMismatch">,
+  olderPage: Pick<
+    StructuredChatTranscript,
+    "items" | "events" | "prefixHash" | "tailHash" | "prefixHashMismatch"
+  >,
   expectedPrefixHash: string,
 ): TailPageLinkVerification {
   const seed = olderPage.prefixHash ?? transcriptChainGenesisHash();
-  const computedTailHash = computeTranscriptChainHash(olderPage.items, seed);
+  const computedTailHash = Array.isArray(olderPage.events)
+    ? computeEventChainHash(olderPage.events, seed)
+    : computeTranscriptChainHash(olderPage.items, seed);
 
   if (olderPage.prefixHashMismatch) {
     return { valid: false, computedTailHash, reason: "server_mismatch" };
@@ -1519,9 +1805,13 @@ export interface TailFirstTranscriptSyncOptions {
 
 export interface TailFirstTranscriptSyncState {
   items: readonly StructuredChatTranscriptItem[];
+  events: readonly WorkspaceTailEventEnvelope[];
   lastSeq: number;
   beforeSeq: number | null;
   hasMore: boolean;
+  historyGap: boolean;
+  oversizedItem: boolean;
+  truncatedByBytes: boolean;
   prefixHash: string | null;
   tailHash: string | null;
   divergenceDetected: boolean;
@@ -1537,9 +1827,13 @@ export class TailFirstTranscriptSync {
   private readonly tailLimit: number;
   private readonly tailMaxBytes: number;
   private items: StructuredChatTranscriptItem[] = [];
+  private events: WorkspaceTailEventEnvelope[] = [];
   private lastSeq = 0;
   private beforeSeq: number | null = null;
   private hasMore = false;
+  private historyGap = false;
+  private oversizedItem = false;
+  private truncatedByBytes = false;
   private prefixHash: string | null = null;
   private tailHash: string | null = null;
   private divergenceDetected = false;
@@ -1557,9 +1851,13 @@ export class TailFirstTranscriptSync {
   getState(): TailFirstTranscriptSyncState {
     return {
       items: this.items,
+      events: this.events,
       lastSeq: this.lastSeq,
       beforeSeq: this.beforeSeq,
       hasMore: this.hasMore,
+      historyGap: this.historyGap,
+      oversizedItem: this.oversizedItem,
+      truncatedByBytes: this.truncatedByBytes,
       prefixHash: this.prefixHash,
       tailHash: this.tailHash,
       divergenceDetected: this.divergenceDetected,
@@ -1579,10 +1877,10 @@ export class TailFirstTranscriptSync {
         tailMaxBytes: this.tailMaxBytes,
       });
       this.applyFreshTail(page);
-      return this.getState();
     } finally {
       this.loading = false;
     }
+    return this.getState();
   }
 
   /**
@@ -1596,6 +1894,8 @@ export class TailFirstTranscriptSync {
     this.loading = true;
     const requestedBeforeSeq = this.beforeSeq;
     const expectedPrefixHash = this.prefixHash;
+    let loaded = 0;
+    let diverged = false;
     try {
       const older = await this.client.structuredChat.getTranscriptTail({
         sessionId: this.options.sessionId,
@@ -1610,29 +1910,40 @@ export class TailFirstTranscriptSync {
         const verification = verifyTailPageLink(older, expectedPrefixHash);
         if (!verification.valid) {
           this.divergenceDetected = true;
+          diverged = true;
           this.options.onDivergence?.({
             reason: verification.reason ?? "prefix_hash_mismatch",
             expectedPrefixHash,
             actualTailHash: verification.computedTailHash,
             beforeSeq: requestedBeforeSeq,
           });
-          return { loaded: 0, diverged: true, state: this.getState() };
         }
       }
 
-      const existingSeqs = new Set(this.items.map((item) => item.seq));
-      const olderUnique = older.items.filter((item) => !existingSeqs.has(item.seq));
-      this.items = [...olderUnique, ...this.items].sort((a, b) => a.seq - b.seq);
-      this.prefixHash = older.prefixHash ?? null;
-      this.hasMore = Boolean(older.hasMore);
-      this.beforeSeq = this.hasMore
-        ? (older.beforeSeq ?? (this.items.length > 0 ? this.items[0].seq : null))
-        : null;
-      this.pagesLoaded += 1;
-      return { loaded: olderUnique.length, diverged: false, state: this.getState() };
+      if (!diverged) {
+        const existingSeqs = new Set(this.items.map((item) => item.seq));
+        const olderUnique = older.items.filter((item) => !existingSeqs.has(item.seq));
+        this.items = [...olderUnique, ...this.items].sort((a, b) => a.seq - b.seq);
+        if (Array.isArray(older.events)) {
+          const existingEvSeqs = new Set(this.events.map((ev) => ev.seq));
+          const olderEvents = older.events.filter((ev) => !existingEvSeqs.has(ev.seq));
+          this.events = [...olderEvents, ...this.events].sort((a, b) => a.seq - b.seq);
+        }
+        this.prefixHash = older.prefixHash ?? null;
+        this.historyGap = Boolean(older.historyGap);
+        this.oversizedItem = Boolean(older.oversizedItem);
+        this.truncatedByBytes = Boolean(older.truncatedByBytes);
+        this.hasMore = Boolean(older.hasMore) && !this.historyGap;
+        this.beforeSeq = this.hasMore
+          ? (older.beforeSeq ?? (this.items.length > 0 ? this.items[0].seq : null))
+          : null;
+        this.pagesLoaded += 1;
+        loaded = olderUnique.length;
+      }
     } finally {
       this.loading = false;
     }
+    return { loaded, diverged, state: this.getState() };
   }
 
   /** Reset divergence state and re-hydrate cleanly from the latest tail. */
@@ -1643,16 +1954,27 @@ export class TailFirstTranscriptSync {
 
   private applyFreshTail(page: StructuredChatTranscript): void {
     const sorted = [...page.items].sort((a, b) => a.seq - b.seq);
+    const sortedEvents = Array.isArray(page.events)
+      ? [...page.events].sort((a, b) => a.seq - b.seq)
+      : [];
     this.items = sorted;
+    this.events = sortedEvents;
     this.lastSeq = page.lastSeq;
-    this.hasMore = Boolean(page.hasMore);
+    this.historyGap = Boolean(page.historyGap);
+    this.oversizedItem = Boolean(page.oversizedItem);
+    this.truncatedByBytes = Boolean(page.truncatedByBytes);
+    this.hasMore = Boolean(page.hasMore) && !this.historyGap;
     this.beforeSeq = this.hasMore
       ? (page.beforeSeq ?? (sorted.length > 0 ? sorted[0].seq : null))
       : null;
     this.prefixHash = page.prefixHash ?? null;
     this.tailHash =
       page.tailHash ??
-      (page.prefixHash !== undefined ? computeTranscriptChainHash(sorted, page.prefixHash) : null);
+      (page.prefixHash !== undefined
+        ? Array.isArray(page.events)
+          ? computeEventChainHash(sortedEvents, page.prefixHash)
+          : computeTranscriptChainHash(sorted, page.prefixHash)
+        : null);
     this.divergenceDetected = Boolean(page.prefixHashMismatch);
     this.pagesLoaded = 1;
   }

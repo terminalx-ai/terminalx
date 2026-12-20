@@ -31,8 +31,14 @@ const MAX_IDEMPOTENCY_ENTRIES: usize = 512;
 
 /// Default maximum turn/event count returned on a `tail` hydration slice.
 pub const DEFAULT_TAIL_LIMIT: usize = 12;
+/// Hard upper bound for caller-supplied `tailLimit` / `maxItems`.
+pub const MAX_TAIL_LIMIT: usize = 200;
 /// Default maximum serialized payload byte budget for a `tail` hydration slice (24 KiB).
 pub const DEFAULT_TAIL_MAX_BYTES: usize = 24_576;
+/// Minimum allowed `tailMaxBytes` / `maxBytes` budget.
+pub const MIN_TAIL_MAX_BYTES: usize = 256;
+/// Hard upper bound for caller-supplied `tailMaxBytes` / `maxBytes` (512 KiB).
+pub const MAX_TAIL_MAX_BYTES: usize = 512 * 1024;
 /// Domain separation seed for the deterministic transcript hash chain.
 pub const TRANSCRIPT_CHAIN_GENESIS_SEED: &str = "terminalx-transcript-chain-v1";
 
@@ -282,10 +288,18 @@ pub struct TailHydrationOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before_seq: Option<u64>,
     pub has_more: bool,
+    /// True when backward pagination reached or crossed ring-buffer eviction
+    /// so older history is no longer available from the in-memory ring log.
+    #[serde(default)]
+    pub history_gap: bool,
     pub oldest_available_sequence: u64,
     pub latest_sequence: u64,
     pub total_bytes: usize,
     pub truncated_by_bytes: bool,
+    /// True when the single newest matching event alone exceeds `tailMaxBytes`
+    /// (`maxBytes`), so zero events were returned to strictly honor the byte cap.
+    #[serde(default)]
+    pub oversized_item: bool,
     pub prefix_hash_mismatch: bool,
 }
 
@@ -363,8 +377,10 @@ pub fn extend_event_chain_hash(prev_hash: &str, envelope: &WorkspaceEventEnvelop
 struct EventLogState {
     latest_seq: u64,
     evicted_count: u64,
+    evicted_global_latest_seq: u64,
     evicted_global_hash: String,
     evicted_channel_hashes: HashMap<String, String>,
+    evicted_channel_latest_seq: HashMap<String, u64>,
     entries: VecDeque<WorkspaceEventEnvelope>,
 }
 
@@ -387,6 +403,22 @@ pub fn channel_matches(event_channel: &str, filter: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(':'))
 }
 
+/// Returns every non-wildcard channel prefix matching `event_channel` under
+/// [`channel_matches`] (from broadest ancestor to exact leaf channel).
+fn channel_ancestors(event_channel: &str) -> Vec<&str> {
+    if event_channel.is_empty() || event_channel == "*" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (idx, ch) in event_channel.char_indices() {
+        if ch == ':' && idx > 0 {
+            out.push(&event_channel[..idx]);
+        }
+    }
+    out.push(event_channel);
+    out
+}
+
 impl BoundedEventLog {
     pub fn new(capacity: usize, generation: u64) -> Self {
         let capacity = capacity.max(1);
@@ -398,8 +430,10 @@ impl BoundedEventLog {
             state: Mutex::new(EventLogState {
                 latest_seq: 0,
                 evicted_count: 0,
+                evicted_global_latest_seq: 0,
                 evicted_global_hash: genesis,
                 evicted_channel_hashes: HashMap::new(),
+                evicted_channel_latest_seq: HashMap::new(),
                 entries: VecDeque::with_capacity(capacity.min(4096)),
             }),
             tx,
@@ -464,15 +498,23 @@ impl BoundedEventLog {
                 if let Some(evicted) = guard.entries.pop_front() {
                     guard.evicted_global_hash =
                         extend_event_chain_hash(&guard.evicted_global_hash, &evicted);
-                    let prev_channel = guard
-                        .evicted_channel_hashes
-                        .get(&evicted.channel)
-                        .cloned()
-                        .unwrap_or_else(transcript_chain_genesis_hash);
-                    let next_channel = extend_event_chain_hash(&prev_channel, &evicted);
-                    guard
-                        .evicted_channel_hashes
-                        .insert(evicted.channel, next_channel);
+                    guard.evicted_global_latest_seq = evicted.seq;
+                    let ancestors: Vec<String> = channel_ancestors(&evicted.channel)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    for ancestor in ancestors {
+                        let prev_channel = guard
+                            .evicted_channel_hashes
+                            .get(&ancestor)
+                            .cloned()
+                            .unwrap_or_else(transcript_chain_genesis_hash);
+                        let next_channel = extend_event_chain_hash(&prev_channel, &evicted);
+                        guard.evicted_channel_hashes.insert(ancestor.clone(), next_channel);
+                        guard
+                            .evicted_channel_latest_seq
+                            .insert(ancestor, evicted.seq);
+                    }
                     guard.evicted_count += 1;
                 }
             }
@@ -537,17 +579,22 @@ impl BoundedEventLog {
     }
 
     /// Return a hash-chained tail-first page (`mode: "tail"`) bounded by both
-    /// `tail_limit` (default 12) and `tail_max_bytes` (default 24,576 bytes),
-    /// supporting backward pagination via `before_seq` and prefix-hash
-    /// divergence verification via `expected_tail_hash`.
+    /// clamped `tail_limit` (default 12, max 200) and clamped `tail_max_bytes`
+    /// (default 24,576 bytes, max 512 KiB), supporting backward pagination via
+    /// `before_seq`, explicit eviction `history_gap` reporting, strict byte
+    /// enforcement including the newest item (`oversized_item`), and
+    /// prefix-hash divergence verification via `expected_tail_hash`.
     pub fn hydrate_tail(&self, params: &TailHydrationParams) -> TailHydrationOutcome {
         let guard = self.state.lock().unwrap();
         let latest_sequence = guard.latest_seq;
         let oldest_available_sequence = guard.entries.front().map_or(0, |entry| entry.seq);
-        let tail_limit = params.tail_limit.max(1);
-        let tail_max_bytes = params.tail_max_bytes.max(256);
+        let tail_limit = params.tail_limit.clamp(1, MAX_TAIL_LIMIT);
+        let tail_max_bytes = params
+            .tail_max_bytes
+            .clamp(MIN_TAIL_MAX_BYTES, MAX_TAIL_MAX_BYTES);
 
-        let anchor_hash = if params.channel.is_empty() || params.channel == "*" {
+        let is_wildcard = params.channel.is_empty() || params.channel == "*";
+        let anchor_hash = if is_wildcard {
             guard.evicted_global_hash.clone()
         } else {
             guard
@@ -555,6 +602,11 @@ impl BoundedEventLog {
                 .get(&params.channel)
                 .cloned()
                 .unwrap_or_else(transcript_chain_genesis_hash)
+        };
+        let evicted_latest_seq = if is_wildcard {
+            (guard.evicted_count > 0).then_some(guard.evicted_global_latest_seq)
+        } else {
+            guard.evicted_channel_latest_seq.get(&params.channel).copied()
         };
 
         let matching: Vec<&WorkspaceEventEnvelope> = guard
@@ -569,14 +621,18 @@ impl BoundedEventLog {
         let mut selected_rev: Vec<&WorkspaceEventEnvelope> = Vec::new();
         let mut total_bytes: usize = 0;
         let mut truncated_by_bytes = false;
+        let mut oversized_item = false;
 
         for entry in matching.iter().rev() {
             if selected_rev.len() >= tail_limit {
                 break;
             }
             let item_bytes = serde_json::to_vec(entry).map(|b| b.len()).unwrap_or(0);
-            if !selected_rev.is_empty() && total_bytes.saturating_add(item_bytes) > tail_max_bytes {
+            if total_bytes.saturating_add(item_bytes) > tail_max_bytes {
                 truncated_by_bytes = true;
+                if selected_rev.is_empty() {
+                    oversized_item = true;
+                }
                 break;
             }
             total_bytes = total_bytes.saturating_add(item_bytes);
@@ -598,17 +654,31 @@ impl BoundedEventLog {
         }
         let tail_hash = rolling;
 
-        let has_evicted_for_channel = if params.channel.is_empty() || params.channel == "*" {
-            guard.evicted_count > 0
+        let has_evicted_for_channel = evicted_latest_seq.is_some();
+        let crossed_evicted = evicted_latest_seq
+            .zip(params.before_seq)
+            .is_some_and(|(evicted_seq, before)| before <= evicted_seq.saturating_add(1));
+
+        let history_gap = if oversized_item {
+            matching.len() <= 1 && has_evicted_for_channel
         } else {
-            guard.evicted_channel_hashes.contains_key(&params.channel)
+            has_evicted_for_channel && (prefix_count == 0 || crossed_evicted)
         };
-        let has_more = prefix_count > 0 || (has_evicted_for_channel && !events.is_empty());
-        let before_seq = if has_more {
-            events.first().map(|e| e.seq)
+
+        let has_more = if oversized_item {
+            matching.len() > 1
         } else {
+            prefix_count > 0
+        };
+
+        let before_seq = if !has_more {
             None
+        } else if oversized_item {
+            matching.last().map(|e| e.seq)
+        } else {
+            events.first().map(|e| e.seq)
         };
+
         let prefix_hash_mismatch = params
             .expected_tail_hash
             .as_deref()
@@ -622,10 +692,12 @@ impl BoundedEventLog {
             tail_hash,
             before_seq,
             has_more,
+            history_gap,
             oldest_available_sequence,
             latest_sequence,
             total_bytes,
             truncated_by_bytes,
+            oversized_item,
             prefix_hash_mismatch,
         }
     }
@@ -676,14 +748,16 @@ fn parse_tail_params(params: &Value) -> TailHydrationParams {
         .to_string();
     let tail_limit = params
         .get("tailLimit")
+        .or_else(|| params.get("maxItems"))
         .or_else(|| params.get("limit"))
         .and_then(Value::as_u64)
-        .map(|n| n as usize)
+        .map(|n| (n as usize).clamp(1, MAX_TAIL_LIMIT))
         .unwrap_or(DEFAULT_TAIL_LIMIT);
     let tail_max_bytes = params
         .get("tailMaxBytes")
+        .or_else(|| params.get("maxBytes"))
         .and_then(Value::as_u64)
-        .map(|n| n as usize)
+        .map(|n| (n as usize).clamp(MIN_TAIL_MAX_BYTES, MAX_TAIL_MAX_BYTES))
         .unwrap_or(DEFAULT_TAIL_MAX_BYTES);
     let before_seq = params.get("beforeSeq").and_then(Value::as_u64);
     let expected_tail_hash = params
@@ -1678,7 +1752,8 @@ mod tests {
         assert!(page.total_bytes <= DEFAULT_TAIL_MAX_BYTES);
         assert!(page.has_more);
 
-        // Even a single item larger than tailMaxBytes still returns 1 item so pagination never stalls.
+        // A single newest item larger than tailMaxBytes strictly honors the byte
+        // budget and reports `oversized_item: true` + `truncated_by_bytes: true`.
         let huge_log = BoundedEventLog::new(8, 1);
         huge_log.publish(
             "structuredChat:s-huge",
@@ -1693,6 +1768,125 @@ mod tests {
             before_seq: None,
             expected_tail_hash: None,
         });
-        assert_eq!(huge_page.events.len(), 1);
+        assert!(huge_page.events.is_empty());
+        assert_eq!(huge_page.total_bytes, 0);
+        assert!(huge_page.truncated_by_bytes);
+        assert!(huge_page.oversized_item);
+        assert!(!huge_page.has_more);
+        assert_eq!(huge_page.before_seq, None);
+    }
+
+    #[test]
+    fn eviction_preserves_ancestor_channel_hash_continuity_and_reports_history_gap() {
+        let log = BoundedEventLog::new(5, 1);
+        let mut all_envelopes = Vec::new();
+        for i in 1..=10u64 {
+            let chan = if i % 2 == 0 {
+                "structuredChat:s-parent:tab-a"
+            } else {
+                "structuredChat:s-parent:tab-b"
+            };
+            all_envelopes.push(log.publish(
+                chan,
+                "turn",
+                json!({ "turn": i, "content": format!("Msg {i}") }),
+                None,
+            ));
+        }
+
+        // Compute expected rolling hash over ALL 10 events on parent channel `structuredChat:s-parent`.
+        let mut expected_hash_through_5 = transcript_chain_genesis_hash();
+        for env in &all_envelopes[..5] {
+            expected_hash_through_5 = extend_event_chain_hash(&expected_hash_through_5, env);
+        }
+        let mut expected_hash_through_7 = expected_hash_through_5.clone();
+        for env in &all_envelopes[5..7] {
+            expected_hash_through_7 = extend_event_chain_hash(&expected_hash_through_7, env);
+        }
+        let mut expected_hash_through_10 = expected_hash_through_7.clone();
+        for env in &all_envelopes[7..10] {
+            expected_hash_through_10 = extend_event_chain_hash(&expected_hash_through_10, env);
+        }
+
+        // 1. Tail on parent channel `structuredChat:s-parent` (limit 3 -> seq 8..=10).
+        let page1 = log.hydrate_tail(&TailHydrationParams {
+            channel: "structuredChat:s-parent".into(),
+            tail_limit: 3,
+            tail_max_bytes: DEFAULT_TAIL_MAX_BYTES,
+            before_seq: None,
+            expected_tail_hash: None,
+        });
+        assert_eq!(page1.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![8, 9, 10]);
+        assert_eq!(page1.prefix_hash, expected_hash_through_7);
+        assert_eq!(page1.tail_hash, expected_hash_through_10);
+        assert!(page1.has_more);
+        assert!(!page1.history_gap);
+        assert_eq!(page1.before_seq, Some(8));
+
+        // 2. Page backward to retained boundary (seq 6..=7): hash chains cleanly AND reports historyGap=true, hasMore=false!
+        let page2 = log.hydrate_tail(&TailHydrationParams {
+            channel: "structuredChat:s-parent".into(),
+            tail_limit: 3,
+            tail_max_bytes: DEFAULT_TAIL_MAX_BYTES,
+            before_seq: page1.before_seq,
+            expected_tail_hash: Some(page1.prefix_hash.clone()),
+        });
+        assert_eq!(page2.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![6, 7]);
+        assert_eq!(page2.prefix_hash, expected_hash_through_5);
+        assert_eq!(page2.tail_hash, page1.prefix_hash);
+        assert!(!page2.prefix_hash_mismatch);
+        assert!(page2.history_gap);
+        assert!(!page2.has_more);
+        assert_eq!(page2.before_seq, None);
+
+        // 3. Requesting beforeSeq inside evicted range returns empty + historyGap=true + hasMore=false.
+        let evicted_page = log.hydrate_tail(&TailHydrationParams {
+            channel: "structuredChat:s-parent".into(),
+            tail_limit: 3,
+            tail_max_bytes: DEFAULT_TAIL_MAX_BYTES,
+            before_seq: Some(6),
+            expected_tail_hash: None,
+        });
+        assert!(evicted_page.events.is_empty());
+        assert!(evicted_page.history_gap);
+        assert!(!evicted_page.has_more);
+        assert_eq!(evicted_page.before_seq, None);
+
+        // 4. Broadest ancestor `structuredChat` also preserved hash continuity across eviction.
+        let root_page = log.hydrate_tail(&TailHydrationParams {
+            channel: "structuredChat".into(),
+            tail_limit: 5,
+            tail_max_bytes: DEFAULT_TAIL_MAX_BYTES,
+            before_seq: None,
+            expected_tail_hash: None,
+        });
+        assert_eq!(root_page.tail_hash, expected_hash_through_10);
+        assert!(root_page.history_gap);
+        assert!(!root_page.has_more);
+    }
+
+    #[test]
+    fn tail_params_clamp_max_items_and_max_bytes_to_safe_bounds() {
+        let dispatcher = WorkspaceRpcDispatcher::new("ws-clamp", 512, 1);
+        for i in 1..=250u64 {
+            dispatcher.publish_event("structuredChat:s-many", "turn", json!({ "n": i }), None);
+        }
+
+        // Excessive caller maxItems=10_000 and maxBytes=100_000_000 are clamped safely to MAX_TAIL_LIMIT (200).
+        let resp = dispatcher.dispatch(RpcRequestFrame {
+            id: "clamp-1".into(),
+            method: "events.tail".into(),
+            params: json!({
+                "channel": "structuredChat:s-many",
+                "maxItems": 10_000,
+                "maxBytes": 100_000_000,
+            }),
+            client_request_id: None,
+        });
+        assert!(resp.ok);
+        let page: TailHydrationOutcome = serde_json::from_value(resp.result.unwrap()).unwrap();
+        assert_eq!(page.events.len(), MAX_TAIL_LIMIT);
+        assert!(page.total_bytes <= MAX_TAIL_MAX_BYTES);
+        assert!(page.has_more);
     }
 }

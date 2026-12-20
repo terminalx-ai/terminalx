@@ -57,6 +57,36 @@ export function isMcpGatewayNotArmedError(err: unknown): boolean {
   );
 }
 
+export type McpGatewayStaleProposalErrorCode =
+  | "proposal_expired"
+  | "proposal_not_found"
+  | "proposal_already_resolved";
+
+export function getMcpGatewayStaleProposalErrorCode(
+  err: unknown,
+): McpGatewayStaleProposalErrorCode | null {
+  const text = (
+    err instanceof Error ? err.message : typeof err === "string" ? err : String(err)
+  ).toLowerCase();
+  if (text.includes("proposal_expired") || text.includes("approval_expired")) {
+    return "proposal_expired";
+  }
+  if (text.includes("proposal_not_found") || text.includes("approval_not_found")) {
+    return "proposal_not_found";
+  }
+  if (
+    text.includes("proposal_already_resolved") ||
+    text.includes("approval_already_resolved")
+  ) {
+    return "proposal_already_resolved";
+  }
+  return null;
+}
+
+export function isMcpGatewayStaleProposalError(err: unknown): boolean {
+  return getMcpGatewayStaleProposalErrorCode(err) !== null;
+}
+
 export const MCP_GATEWAY_MODE_OPTIONS: readonly { value: McpGatewayMode; label: string }[] = [
   { value: "local", label: "Local" },
   { value: "self_hosted", label: "Self-hosted" },
@@ -256,6 +286,7 @@ export interface PendingMcpAdditionProposal {
   name: string;
   transportKind: "http" | "sse" | "stdio";
   target: string;
+  serverId?: string | null;
   requestedBySession?: string | null;
   source?: string | null;
   requestedScopes?: string[] | null;
@@ -263,6 +294,7 @@ export interface PendingMcpAdditionProposal {
 
 export interface PendingMcpAdditionView {
   approvalId: string;
+  serverId?: string;
   name: string;
   transportKind: string;
   target: string;

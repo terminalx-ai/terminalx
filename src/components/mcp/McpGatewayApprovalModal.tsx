@@ -19,7 +19,9 @@ import { cn } from "@/lib/cn";
 import {
   DEFAULT_MCP_GATEWAY_MIN_ARM_MS,
   decideMcpGatewayAddition,
+  getMcpGatewayStaleProposalErrorCode,
   isMcpGatewayNotArmedError,
+  type McpGatewayStaleProposalErrorCode,
   type PendingMcpAdditionView,
 } from "@/lib/mcpGateway";
 
@@ -33,6 +35,7 @@ export interface McpGatewayApprovalModalProps {
   gatewayHostLabel?: string;
   pendingCount?: number;
   onResolved?: (resolved: PendingMcpAdditionView, decision: "approve" | "reject") => void;
+  onStaleProposal?: (approvalId: string, code: McpGatewayStaleProposalErrorCode) => void;
   onDecide?: (approvalId: string, decision: "approve" | "reject") => Promise<PendingMcpAdditionView>;
 }
 
@@ -121,6 +124,7 @@ export function McpGatewayApprovalModal({
   gatewayHostLabel = "127.0.0.1",
   pendingCount = 1,
   onResolved,
+  onStaleProposal,
   onDecide = decideMcpGatewayAddition,
 }: McpGatewayApprovalModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -195,13 +199,28 @@ export function McpGatewayApprovalModal({
         const result = await onDecide(proposal.approvalId, decision);
         onResolved?.(result, decision);
       } catch (err: unknown) {
+        const staleCode = getMcpGatewayStaleProposalErrorCode(err);
+        if (staleCode) {
+          if (onStaleProposal) {
+            onStaleProposal(proposal.approvalId, staleCode);
+          } else if (onResolved) {
+            const syntheticStatus =
+              staleCode === "proposal_expired"
+                ? "expired"
+                : decision === "approve"
+                  ? "approved"
+                  : "rejected";
+            onResolved({ ...proposal, status: syntheticStatus }, decision);
+          }
+          return;
+        }
         setError(formatDecisionError(err));
       } finally {
         submittingRef.current = false;
         setSubmitting(false);
       }
     },
-    [proposal, onDecide, onResolved],
+    [proposal, onDecide, onResolved, onStaleProposal],
   );
 
   // Global capture listener while open:

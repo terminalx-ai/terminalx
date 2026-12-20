@@ -9,7 +9,7 @@ import {
 import { McpGatewayApprovalModal } from "./McpGatewayApprovalModal";
 
 const FOCUS_REFRESH_COOLDOWN_MS = 2_000;
-const TAURI_PENDING_ADDITION_EVENT = "mcp-gateway-pending-addition";
+const TAURI_PENDING_ADDITION_EVENT = "mcp_gateway_pending_addition";
 const DOM_REFRESH_EVENT = "terminalx:mcp-gateway-refresh";
 
 interface ApprovalStoreState {
@@ -151,7 +151,7 @@ export interface McpGatewayApprovalHostProps {
 /**
  * Lightweight global host mounted once in `App.tsx`.
  *
- * Listens for Tauri `mcp-gateway-pending-addition` events and window focus /
+ * Listens for Tauri `mcp_gateway_pending_addition` events and window focus /
  * visibility changes (throttled, zero idle polling) to surface pending MCP
  * server additions in the anti-clickjacking approval modal.
  */
@@ -224,6 +224,12 @@ export function McpGatewayApprovalHost({
     notifyMcpGatewayApprovalResolved();
   }, []);
 
+  const handleStaleProposal = useCallback((approvalId: string) => {
+    removeMcpGatewayApproval(approvalId);
+    notifyMcpGatewayApprovalResolved();
+    void refreshPendingMcpGatewayAdditions();
+  }, []);
+
   const activeProposal = snapshot.queue[0] ?? null;
   if (!activeProposal) return null;
 
@@ -234,6 +240,7 @@ export function McpGatewayApprovalHost({
       gatewayHostLabel={snapshot.gatewayHostLabel}
       pendingCount={snapshot.queue.length}
       onResolved={handleResolved}
+      onStaleProposal={handleStaleProposal}
     />
   );
 }

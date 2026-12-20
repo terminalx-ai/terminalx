@@ -142,6 +142,7 @@ fn pending_addition_enforces_400ms_min_arm_delay_and_allows_immediate_reject() {
                 target: "https://mcp.github.example/v1".into(),
                 requested_by_session: Some("sess-1".into()),
                 source: Some("workspace-config".into()),
+                ..Default::default()
             },
             t0,
         )
@@ -189,6 +190,7 @@ fn pending_addition_enforces_400ms_min_arm_delay_and_allows_immediate_reject() {
                 target: "npx untrusted-mcp".into(),
                 requested_by_session: None,
                 source: None,
+                ..Default::default()
             },
             t0,
         )
@@ -512,4 +514,656 @@ async fn live_loopback_gateway_enforces_host_origin_bearer_and_proxies_mcp_rpc()
     );
 
     gateway.shutdown();
+}
+
+// ------------------------------------------------------------------ regression tests (#2, #13, #14, #15, #16, #26, #27)
+
+#[tokio::test]
+async fn mcp_gateway_enforces_os_sandbox_mcp_allowlist_at_propose_register_and_dispatch() {
+    use crate::os_sandbox::{SandboxEnforcement, SecurityProfile};
+
+    let active_profile = Arc::new(Mutex::new({
+        let mut p = SecurityProfile::workspace_network();
+        p.enforcement = SandboxEnforcement::Enforce;
+        p.allowed_mcp_servers = Some(vec!["allowed-docs".into()]);
+        p
+    }));
+    let resolver_profile = Arc::clone(&active_profile);
+    let resolver = Arc::new(move |_dir: Option<&std::path::Path>| {
+        resolver_profile.lock().unwrap().clone()
+    });
+
+    let http = Arc::new(MockHttp {
+        calls: Mutex::new(Vec::new()),
+    });
+    let oauth = Arc::new(MockOAuth {
+        tokens: Mutex::new(vec!["valid-tok".into()]),
+        force_refreshes: AtomicUsize::new(0),
+    });
+    let pool = Arc::new(UpstreamMcpPool::with_security_profile_resolver(
+        Duration::from_secs(30),
+        http,
+        oauth,
+        resolver,
+    ));
+    let gateway = Arc::new(LoopbackMcpGateway::with_components(
+        Arc::new(SessionTokenAuthority::new_random()),
+        pool,
+        Arc::new(PendingAdditionStore::default()),
+    ));
+
+    // 1. Disallowed server rejected at propose_addition under Enforce.
+    let denied_propose = gateway
+        .propose_addition(PendingAdditionProposal {
+            name: "blocked-mcp".into(),
+            transport_kind: "http".into(),
+            target: "https://mcp.blocked.example".into(),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(denied_propose.code(), "mcp_server_policy_denied");
+    assert!(denied_propose.to_string().starts_with("mcp_server_policy_denied:"));
+
+    // 2. Disallowed server rejected at register_upstream under Enforce.
+    let denied_register = gateway
+        .register_upstream(UpstreamServerSpec {
+            server_id: "blocked-mcp".into(),
+            name: "blocked-mcp".into(),
+            transport: UpstreamTransport::Http {
+                url: "https://mcp.blocked.example".into(),
+                headers: BTreeMap::new(),
+            },
+            oauth_server_key: None,
+        })
+        .unwrap_err();
+    assert!(denied_register.to_string().contains("mcp_server_policy_denied"));
+
+    // 3. Allowed server registers and dispatches cleanly.
+    gateway
+        .register_upstream(UpstreamServerSpec {
+            server_id: "allowed-docs".into(),
+            name: "allowed-docs".into(),
+            transport: UpstreamTransport::Http {
+                url: "https://mcp.allowed.example".into(),
+                headers: BTreeMap::new(),
+            },
+            oauth_server_key: None,
+        })
+        .unwrap();
+
+    let addr = gateway.start().await.unwrap();
+    let issued = gateway.issue_session_token("sess-policy", None).unwrap();
+    let port = addr.port();
+    let payload = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+
+    let (status, _) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp/allowed-docs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            issued.bearer_token,
+            payload.len(),
+            payload
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // 4. Tightening the active security profile blocks dispatch to previously-registered server (403).
+    active_profile.lock().unwrap().allowed_mcp_servers = Some(vec!["other-only".into()]);
+    let (status_denied, body_denied) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp/allowed-docs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            issued.bearer_token,
+            payload.len(),
+            payload
+        ),
+    )
+    .await;
+    assert_eq!(status_denied, 403, "body: {body_denied}");
+    let parsed: Value = serde_json::from_str(&body_denied).unwrap();
+    assert_eq!(parsed["error"]["code"], "mcp_server_policy_denied");
+
+    // 5. Switching enforcement to Warn allows dispatch with diagnostic warning.
+    active_profile.lock().unwrap().enforcement = SandboxEnforcement::Warn;
+    let (status_warn, _) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp/allowed-docs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            issued.bearer_token,
+            payload.len(),
+            payload
+        ),
+    )
+    .await;
+    assert_eq!(status_warn, 200);
+
+    gateway.shutdown();
+}
+
+#[tokio::test]
+async fn approved_pending_addition_auto_registers_and_becomes_immediately_usable() {
+    let http = Arc::new(MockHttp {
+        calls: Mutex::new(Vec::new()),
+    });
+    let oauth = Arc::new(MockOAuth {
+        tokens: Mutex::new(Vec::new()),
+        force_refreshes: AtomicUsize::new(0),
+    });
+    let pool = Arc::new(UpstreamMcpPool::new(Duration::from_secs(30), http, oauth));
+    let gateway = Arc::new(LoopbackMcpGateway::with_components(
+        Arc::new(SessionTokenAuthority::new_random()),
+        pool,
+        Arc::new(PendingAdditionStore::default()),
+    ));
+
+    let view = gateway
+        .propose_addition(PendingAdditionProposal {
+            name: "stripe".into(),
+            transport_kind: "http".into(),
+            target: "https://mcp.stripe.example/v1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(view.server_id, "stripe");
+    assert!(!gateway.pool().has_server("stripe"));
+
+    // Approve once the 400ms arming delay has elapsed.
+    let approved = gateway
+        .decide_addition_at(&view.approval_id, AdditionDecision::Approve, view.armed_at_ms)
+        .unwrap();
+    assert_eq!(approved.status, PendingAdditionStatus::Approved);
+    assert!(gateway.pool().has_server("stripe"));
+
+    // Gateway immediately proxies requests to the newly approved upstream!
+    let addr = gateway.start().await.unwrap();
+    let issued = gateway.issue_session_token("sess-approved", None).unwrap();
+    let port = addr.port();
+    let payload = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#;
+    let (status, body) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp/stripe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            issued.bearer_token,
+            payload.len(),
+            payload
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    let parsed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["id"], 7);
+    assert_eq!(parsed["result"]["tools"][0], "search");
+
+    // register_configured_upstreams skips existing IDs without clobbering.
+    let added = gateway.register_configured_upstreams(vec![
+        UpstreamServerSpec {
+            server_id: "stripe".into(),
+            name: "stripe".into(),
+            transport: UpstreamTransport::Http {
+                url: "https://other.example".into(),
+                headers: BTreeMap::new(),
+            },
+            oauth_server_key: None,
+        },
+        UpstreamServerSpec {
+            server_id: "notion".into(),
+            name: "notion".into(),
+            transport: UpstreamTransport::Http {
+                url: "https://mcp.notion.example".into(),
+                headers: BTreeMap::new(),
+            },
+            oauth_server_key: None,
+        },
+    ]);
+    assert_eq!(added, 1);
+    assert!(gateway.pool().has_server("notion"));
+
+    gateway.shutdown();
+}
+
+#[test]
+fn approval_error_prefixes_and_terminal_record_pruning_and_cap() {
+    let store = PendingAdditionStore::with_limits(400, 1_000, 2_000, 64);
+    let t0 = 10_000u64;
+
+    // 1. Machine-readable error prefixes for not_armed_yet, proposal_expired, proposal_already_resolved, proposal_not_found.
+    let p1 = store
+        .propose(
+            PendingAdditionProposal {
+                name: "srv-expire".into(),
+                transport_kind: "http".into(),
+                target: "https://mcp.expire.example".into(),
+                ..Default::default()
+            },
+            t0,
+        )
+        .unwrap();
+
+    let not_armed = store
+        .decide(&p1.approval_id, AdditionDecision::Approve, t0 + 100)
+        .unwrap_err();
+    assert!(not_armed.to_string().starts_with("not_armed_yet:"));
+
+    let expired = store
+        .decide(&p1.approval_id, AdditionDecision::Reject, t0 + 1_500)
+        .unwrap_err();
+    assert_eq!(expired, ApprovalError::Expired);
+    assert_eq!(expired.code(), "proposal_expired");
+    assert!(expired.to_string().starts_with("proposal_expired:"));
+
+    let missing = store
+        .decide("mcp-add-does-not-exist", AdditionDecision::Reject, t0 + 1_500)
+        .unwrap_err();
+    assert_eq!(missing.code(), "proposal_not_found");
+    assert!(missing.to_string().starts_with("proposal_not_found:"));
+
+    let p2 = store
+        .propose(
+            PendingAdditionProposal {
+                name: "srv-done".into(),
+                transport_kind: "http".into(),
+                target: "https://mcp.done.example".into(),
+                ..Default::default()
+            },
+            t0 + 1_500,
+        )
+        .unwrap();
+    store
+        .decide(&p2.approval_id, AdditionDecision::Reject, t0 + 1_500)
+        .unwrap();
+    let already = store
+        .decide(&p2.approval_id, AdditionDecision::Reject, t0 + 1_600)
+        .unwrap_err();
+    assert_eq!(already.code(), "proposal_already_resolved");
+    assert!(already.to_string().starts_with("proposal_already_resolved:"));
+
+    // 2. Past retention window (resolved_retention_ms = 2_000), terminal records are pruned.
+    let pruned = store.prune(t0 + 4_000);
+    assert!(pruned >= 2);
+    assert_eq!(store.total_record_count(), 0);
+
+    // 3. Hard total record cap bounds memory even within the retention window.
+    let base = t0 + 5_000;
+    for i in 0..80 {
+        let p = store
+            .propose(
+                PendingAdditionProposal {
+                    name: format!("srv-{i}"),
+                    transport_kind: "http".into(),
+                    target: format!("https://mcp.s{i}.example"),
+                    ..Default::default()
+                },
+                base + i as u64,
+            )
+            .unwrap();
+        store
+            .decide(&p.approval_id, AdditionDecision::Reject, base + i as u64)
+            .unwrap();
+    }
+    assert!(
+        store.total_record_count() <= 64,
+        "total records {} must stay <= hard cap 64",
+        store.total_record_count()
+    );
+}
+
+#[test]
+fn failed_spawn_and_connect_roll_back_leases_and_cleanup_reaps_expired_sessions() {
+    struct FailingHttp;
+    impl UpstreamHttpClient for FailingHttp {
+        fn post_json(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &[u8],
+        ) -> Result<UpstreamHttpResponse> {
+            anyhow::bail!("connection refused")
+        }
+    }
+
+    let pool = Arc::new(UpstreamMcpPool::new(
+        Duration::from_secs(5),
+        Arc::new(FailingHttp),
+        Arc::new(MockOAuth {
+            tokens: Mutex::new(Vec::new()),
+            force_refreshes: AtomicUsize::new(0),
+        }),
+    ));
+
+    // 1. Failing stdio spawn rolls back session lease.
+    pool.register_server(UpstreamServerSpec {
+        server_id: "broken-stdio".into(),
+        name: "Broken Stdio".into(),
+        transport: UpstreamTransport::Stdio {
+            command: "/nonexistent/terminalx-mcp-binary-that-does-not-exist".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+        },
+        oauth_server_key: None,
+    })
+    .unwrap();
+
+    let t0 = Instant::now();
+    assert!(pool.acquire("broken-stdio", "sess-1", t0).is_err());
+    assert_eq!(pool.stats().total_session_leases, 0);
+
+    // 2. Failing initial HTTP connect rolls back session lease.
+    pool.register_server(UpstreamServerSpec {
+        server_id: "broken-http".into(),
+        name: "Broken HTTP".into(),
+        transport: UpstreamTransport::Http {
+            url: "https://mcp.down.example".into(),
+            headers: BTreeMap::new(),
+        },
+        oauth_server_key: None,
+    })
+    .unwrap();
+    assert!(pool
+        .forward_json_rpc(
+            "broken-http",
+            "sess-2",
+            json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
+            t0
+        )
+        .is_err());
+    assert_eq!(pool.stats().total_session_leases, 0);
+
+    // 3. reap_expired_tokens only returns sessions with zero remaining active tokens
+    //    and run_cleanup_tick releases their leases!
+    let auth = Arc::new(SessionTokenAuthority::from_test_key([9u8; 32]));
+    let gateway = LoopbackMcpGateway::with_components(
+        Arc::clone(&auth),
+        Arc::clone(&pool),
+        Arc::new(PendingAdditionStore::default()),
+    );
+
+    let now_ms = 1_000_000u64;
+    let _tok_a1 = auth.issue_session_token("sess-a", 1_000, now_ms).unwrap();
+    let _tok_a2 = auth.issue_session_token("sess-a", 5_000, now_ms).unwrap();
+    let _tok_b = auth.issue_session_token("sess-b", 1_000, now_ms).unwrap();
+
+    // Manually acquire leases on broken-http for sess-a and sess-b.
+    pool.acquire("broken-http", "sess-a", t0).unwrap();
+    pool.acquire("broken-http", "sess-b", t0).unwrap();
+    assert_eq!(pool.stats().total_session_leases, 2);
+
+    // At now_ms + 1_000: sess-b's only token expired (lease released!), while sess-a still has tok_a2.
+    let (released, _) = gateway.run_cleanup_tick(now_ms + 1_000, t0 + Duration::from_secs(1));
+    assert_eq!(released, 1);
+    assert_eq!(pool.stats().total_session_leases, 1);
+
+    // At now_ms + 5_000: sess-a's second token expires -> lease released!
+    let (released2, _) = gateway.run_cleanup_tick(now_ms + 5_000, t0 + Duration::from_secs(5));
+    assert_eq!(released2, 1);
+    assert_eq!(pool.stats().total_session_leases, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn pooled_stdio_isolates_cancellations_by_session_and_rewrites_request_id() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let log_file = dir.path().join("upstream-seen.log");
+    let script = dir.path().join("mock-cancel-mcp.sh");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+LOG="{}"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+    *'"method":"slow_op"'*)
+      req_id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      # Wait until a matching cancellation for this wire req_id arrives
+      while IFS= read -r next; do
+        printf '%s\n' "$next" >> "$LOG"
+        case "$next" in
+          *'"method":"notifications/cancelled"'*'"requestId":'"$req_id"*)
+            printf '{{"jsonrpc":"2.0","id":%s,"result":{{"cancelledWireId":%s}}}}\n' "$req_id" "$req_id"
+            break
+            ;;
+        esac
+      done
+      ;;
+  esac
+done
+"#,
+            log_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let pool = Arc::new(UpstreamMcpPool::new(
+        Duration::from_secs(30),
+        Arc::new(MockHttp {
+            calls: Mutex::new(Vec::new()),
+        }),
+        Arc::new(MockOAuth {
+            tokens: Mutex::new(Vec::new()),
+            force_refreshes: AtomicUsize::new(0),
+        }),
+    ));
+    pool.register_server(UpstreamServerSpec {
+        server_id: "cancel-stdio".into(),
+        name: "Cancel Stdio".into(),
+        transport: UpstreamTransport::Stdio {
+            command: script.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+        },
+        oauth_server_key: None,
+    })
+    .unwrap();
+
+    let pool_bg = Arc::clone(&pool);
+    let slow_handle = std::thread::spawn(move || {
+        pool_bg
+            .forward_json_rpc(
+                "cancel-stdio",
+                "sess-a",
+                json!({ "jsonrpc": "2.0", "id": "client-req-1", "method": "slow_op" }),
+                Instant::now(),
+            )
+            .unwrap()
+    });
+
+    // Wait until slow_op is written to the upstream log.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .contains("slow_op")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Cross-session cancellation from sess-b (trying both client ID and guessed wire ID 1) MUST be dropped!
+    pool.forward_json_rpc(
+        "cancel-stdio",
+        "sess-b",
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": "client-req-1", "reason": "hijack-client-id" }
+        }),
+        Instant::now(),
+    )
+    .unwrap();
+    pool.forward_json_rpc(
+        "cancel-stdio",
+        "sess-b",
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": 1, "reason": "hijack-wire-id" }
+        }),
+        Instant::now(),
+    )
+    .unwrap();
+
+    std::thread::sleep(Duration::from_millis(50));
+    let seen_before = std::fs::read_to_string(&log_file).unwrap_or_default();
+    assert!(
+        !seen_before.contains("notifications/cancelled"),
+        "cross-session cancellation must never reach upstream: {seen_before}"
+    );
+
+    // Legitimate cancellation from sess-a is rewritten to wire ID 1 and unblocks slow_op!
+    pool.forward_json_rpc(
+        "cancel-stdio",
+        "sess-a",
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": "client-req-1", "reason": "owner-cancel" }
+        }),
+        Instant::now(),
+    )
+    .unwrap();
+
+    let reply = slow_handle.join().unwrap();
+    assert_eq!(reply["id"], "client-req-1");
+    assert_eq!(reply["result"]["cancelledWireId"], 1);
+
+    // After completion, in-flight mapping is cleaned up so repeat cancel is dropped.
+    let seen_after_complete = std::fs::read_to_string(&log_file).unwrap_or_default();
+    let cancel_count_before = seen_after_complete
+        .matches("notifications/cancelled")
+        .count();
+    pool.forward_json_rpc(
+        "cancel-stdio",
+        "sess-a",
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": "client-req-1", "reason": "post-completion" }
+        }),
+        Instant::now(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    let seen_final = std::fs::read_to_string(&log_file).unwrap_or_default();
+    assert_eq!(
+        seen_final.matches("notifications/cancelled").count(),
+        cancel_count_before
+    );
+
+    pool.shutdown_sync(Duration::from_millis(200));
+}
+
+#[test]
+fn bodyless_http_202_204_and_empty_200_notification_responses_succeed() {
+    struct StatusMockHttp {
+        responses: Mutex<Vec<UpstreamHttpResponse>>,
+        bodies: Mutex<Vec<Value>>,
+    }
+
+    impl UpstreamHttpClient for StatusMockHttp {
+        fn post_json(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<UpstreamHttpResponse> {
+            if let Ok(v) = serde_json::from_slice::<Value>(body) {
+                self.bodies.lock().unwrap().push(v);
+            }
+            Ok(self.responses.lock().unwrap().remove(0))
+        }
+    }
+
+    let http = Arc::new(StatusMockHttp {
+        responses: Mutex::new(vec![
+            UpstreamHttpResponse {
+                status: 202,
+                content_type: None,
+                body: Vec::new(),
+            },
+            UpstreamHttpResponse {
+                status: 204,
+                content_type: None,
+                body: Vec::new(),
+            },
+            UpstreamHttpResponse {
+                status: 200,
+                content_type: Some("application/json".into()),
+                body: b"   \n".to_vec(),
+            },
+            UpstreamHttpResponse {
+                status: 200,
+                content_type: Some("application/json".into()),
+                body: Vec::new(),
+            },
+        ]),
+        bodies: Mutex::new(Vec::new()),
+    });
+
+    let pool = UpstreamMcpPool::new(
+        Duration::from_secs(30),
+        http.clone(),
+        Arc::new(MockOAuth {
+            tokens: Mutex::new(Vec::new()),
+            force_refreshes: AtomicUsize::new(0),
+        }),
+    );
+    pool.register_server(UpstreamServerSpec {
+        server_id: "notif-http".into(),
+        name: "Notif HTTP".into(),
+        transport: UpstreamTransport::Http {
+            url: "https://mcp.notif.example".into(),
+            headers: BTreeMap::new(),
+        },
+        oauth_server_key: None,
+    })
+    .unwrap();
+
+    // Notifications (no `id`) receiving 202, 204, or empty 200 succeed cleanly.
+    for _ in 0..3 {
+        let ack = pool
+            .forward_json_rpc(
+                "notif-http",
+                "sess-n",
+                json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+                Instant::now(),
+            )
+            .unwrap();
+        assert_eq!(ack["jsonrpc"], "2.0");
+        assert!(ack["result"].is_null());
+    }
+
+    // A normal JSON-RPC request (with `id`) receiving an empty 200 body still errors.
+    let err = pool
+        .forward_json_rpc(
+            "notif-http",
+            "sess-n",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            Instant::now(),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("no JSON-RPC payload"));
+
+    // Cross-session / unknown HTTP notifications/cancelled is dropped before hitting HTTP client.
+    let calls_before = http.bodies.lock().unwrap().len();
+    let dropped = pool
+        .forward_json_rpc(
+            "notif-http",
+            "sess-other",
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": 1 }
+            }),
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(dropped["result"].is_null());
+    assert_eq!(http.bodies.lock().unwrap().len(), calls_before);
 }

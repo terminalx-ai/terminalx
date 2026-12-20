@@ -284,6 +284,66 @@ describe("McpGatewayApprovalHost", () => {
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(screen.getByTestId("mcp-approval-server-name").textContent).toBe("linear-live");
     expect(invoke).toHaveBeenCalledWith("mcp_gateway_list_pending_additions");
-    expect(listen).toHaveBeenCalledWith("mcp-gateway-pending-addition", expect.any(Function));
+    expect(listen).toHaveBeenCalledWith("mcp_gateway_pending_addition", expect.any(Function));
+  });
+
+  it("immediately dismisses and refreshes queue on proposal_expired via Escape without trapping the user", async () => {
+    const proposal = makeProposal({ approvalId: "mcp-add-expired", name: "expired-srv" });
+    render(<McpGatewayApprovalHost />);
+
+    act(() => {
+      openMcpGatewayApproval(proposal);
+    });
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    invoke.mockRejectedValueOnce(new Error("proposal_expired: Pending MCP addition has expired"));
+    invoke.mockResolvedValueOnce([]);
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(invoke).toHaveBeenCalledWith("mcp_gateway_decide_addition", {
+      approvalId: "mcp-add-expired",
+      decision: "reject",
+    });
+    expect(invoke).toHaveBeenCalledWith("mcp_gateway_list_pending_additions");
+  });
+
+  it("immediately dismisses and refreshes queue on proposal_not_found and proposal_already_resolved via Deny and Approve", async () => {
+    const first = makeProposal({ approvalId: "mcp-add-missing", name: "missing-srv" });
+    const second = makeProposal({ approvalId: "mcp-add-resolved", name: "resolved-srv" });
+    render(<McpGatewayApprovalHost />);
+
+    act(() => {
+      openMcpGatewayApproval(first);
+    });
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    invoke.mockRejectedValueOnce(
+      new Error("proposal_not_found: Pending MCP addition 'mcp-add-missing' was not found"),
+    );
+    invoke.mockResolvedValueOnce([second]);
+
+    fireEvent.click(screen.getByRole("button", { name: /Deny/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-approval-server-name").textContent).toBe("resolved-srv");
+    });
+
+    // Wait for the 400 ms arming delay to complete, then approve an already-resolved proposal -> dismisses cleanly!
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-approval-confirm-button").getAttribute("data-armed")).toBe(
+        "true",
+      );
+    });
+
+    invoke.mockRejectedValueOnce(
+      new Error("proposal_already_resolved: Pending MCP addition was already resolved (Approved)"),
+    );
+    invoke.mockResolvedValueOnce([]);
+
+    fireEvent.click(screen.getByTestId("mcp-approval-confirm-button"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });

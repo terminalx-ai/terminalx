@@ -7,7 +7,9 @@ import {
   WorkspaceRpcClient,
   WorkspaceRpcClientError,
   canonicalJsonString,
+  computeEventChainHash,
   computeTranscriptChainHash,
+  extendEventChainHash,
   sha256Hex,
   transcriptChainGenesisHash,
   verifyTailPageLink,
@@ -22,6 +24,9 @@ import {
   type WorkspaceRpcSubscribeParams,
   type WorkspaceRpcTarget,
   type WorkspaceRpcTransport,
+  type WorkspaceTailEventEnvelope,
+  type WorkspaceTailParams,
+  type WorkspaceTailResponse,
 } from "./workspaceRpcClient";
 
 interface MockTransportController {
@@ -681,64 +686,75 @@ describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
     }
   });
 
-  it("supports hash-chained tail-first transcript hydration, backward pagination, byte budget, and divergence detection", async () => {
+  it("supports hash-chained tail-first transcript hydration via unified events.tail, clears loading before resolving, and detects divergence", async () => {
     // Verify pure-TS SHA-256 against well-known RFC/NIST vector ("abc").
     expect(sha256Hex("abc")).toBe(
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     );
     expect(canonicalJsonString({ b: 2, a: { d: 4, c: 3 } })).toBe('{"a":{"c":3,"d":4},"b":2}');
 
-    // Build a 25-turn transcript history on the mock server.
-    const serverHistory: StructuredChatTranscriptItem[] = Array.from({ length: 25 }, (_, i) => ({
-      id: `m-${i + 1}`,
-      role: i % 2 === 0 ? "user" : "assistant",
-      content: `Turn content #${i + 1}`,
+    // Build a 25-turn canonical WorkspaceTailEventEnvelope history matching Rust workspace_rpc_uds.rs.
+    const channel = "structuredChat:sess-huge:tab-1";
+    const serverEvents: WorkspaceTailEventEnvelope[] = Array.from({ length: 25 }, (_, i) => ({
       seq: i + 1,
+      channel,
+      eventType: "turn",
+      payload: {
+        id: `m-${i + 1}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: `Turn content #${i + 1}`,
+      },
+      timestampMs: 1_700_000_000_000 + i,
+      generation: 1,
     }));
 
-    function serveTailPage(params: StructuredChatGetTranscriptParams): StructuredChatTranscript {
-      const limit = params.tailLimit ?? DEFAULT_TRANSCRIPT_TAIL_LIMIT;
-      const maxBytes = params.tailMaxBytes ?? DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES;
-      const eligible = serverHistory.filter((item) =>
-        params.beforeSeq === undefined ? true : item.seq < params.beforeSeq,
+    function serveEventsTail(params: WorkspaceTailParams): WorkspaceTailResponse {
+      const limit = params.tailLimit ?? params.maxItems ?? DEFAULT_TRANSCRIPT_TAIL_LIMIT;
+      const maxBytes = params.tailMaxBytes ?? params.maxBytes ?? DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES;
+      const eligible = serverEvents.filter((ev) =>
+        params.beforeSeq === undefined ? true : ev.seq < params.beforeSeq,
       );
-      const selectedRev: StructuredChatTranscriptItem[] = [];
+      const selectedRev: WorkspaceTailEventEnvelope[] = [];
       let totalBytes = 0;
       let truncatedByBytes = false;
+      let oversizedItem = false;
       for (let i = eligible.length - 1; i >= 0; i -= 1) {
         if (selectedRev.length >= limit) break;
-        const item = eligible[i];
-        const size = new TextEncoder().encode(JSON.stringify(item)).length;
-        if (selectedRev.length > 0 && totalBytes + size > maxBytes) {
+        const ev = eligible[i];
+        const size = new TextEncoder().encode(JSON.stringify(ev)).length;
+        if (totalBytes + size > maxBytes) {
           truncatedByBytes = true;
+          if (selectedRev.length === 0) oversizedItem = true;
           break;
         }
         totalBytes += size;
-        selectedRev.push(item);
+        selectedRev.push(ev);
       }
       const prefixCount = eligible.length - selectedRev.length;
-      const prefixHash = computeTranscriptChainHash(
+      const prefixHash = computeEventChainHash(
         eligible.slice(0, prefixCount),
         transcriptChainGenesisHash(),
       );
-      const items = selectedRev.reverse();
-      const tailHash = computeTranscriptChainHash(items, prefixHash);
+      const events = selectedRev.reverse();
+      const tailHash = computeEventChainHash(events, prefixHash);
       const hasMore = prefixCount > 0;
       const prefixHashMismatch =
         params.expectedTailHash !== undefined && params.expectedTailHash !== tailHash;
 
       return {
-        sessionId: params.sessionId,
-        tabId: params.tabId,
         mode: "tail",
-        items,
-        lastSeq: serverHistory[serverHistory.length - 1]?.seq ?? 0,
-        hasMore,
-        beforeSeq: hasMore ? items[0]?.seq ?? null : null,
+        channel: params.channel,
+        events,
         prefixHash,
         tailHash,
+        beforeSeq: hasMore ? (events[0]?.seq ?? null) : null,
+        hasMore,
+        historyGap: false,
+        oldestAvailableSequence: serverEvents[0]?.seq ?? 0,
+        latestSequence: serverEvents[serverEvents.length - 1]?.seq ?? 0,
         totalBytes,
         truncatedByBytes,
+        oversizedItem,
         prefixHashMismatch,
       };
     }
@@ -746,8 +762,8 @@ describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
     const mock = createMockTransport(
       { kind: "local", workspaceId: "ws-tail" },
       (method, params) => {
-        if (method === "structuredChat.getTranscript") {
-          return serveTailPage(params as StructuredChatGetTranscriptParams);
+        if (method === "events.tail") {
+          return serveEventsTail(params as WorkspaceTailParams);
         }
         return {};
       },
@@ -760,27 +776,28 @@ describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
       onDivergence,
     });
 
-    // 1. Initial hydrateTail requests mode: "tail", tailLimit: 12, tailMaxBytes: 24_576.
+    // 1. Initial hydrateTail calls unified `events.tail` and resolves with loading === false (#24).
     const s1 = await sync.hydrateTail();
     expect(mock.requests[0]).toMatchObject({
-      method: "structuredChat.getTranscript",
+      method: "events.tail",
       params: {
-        sessionId: "sess-huge",
-        tabId: "tab-1",
+        channel: "structuredChat:sess-huge:tab-1",
         mode: "tail",
         tailLimit: 12,
         tailMaxBytes: 24_576,
       },
     });
+    expect(s1.loading).toBe(false);
     expect(s1.items.map((i) => i.seq)).toEqual([14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]);
     expect(s1.beforeSeq).toBe(14);
     expect(s1.hasMore).toBe(true);
     expect(s1.divergenceDetected).toBe(false);
 
-    // 2. First backward page chains cleanly (seq 2..13) with matching prefixHash.
+    // 2. First backward page chains cleanly via Rust-identical SHA-256 event hashing & resolves with loading === false.
     const r2 = await sync.loadOlder();
     expect(r2.diverged).toBe(false);
     expect(r2.loaded).toBe(12);
+    expect(r2.state.loading).toBe(false);
     expect(r2.state.items[0].seq).toBe(2);
     expect(r2.state.items.length).toBe(24);
     expect(r2.state.beforeSeq).toBe(2);
@@ -790,6 +807,7 @@ describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
     const r3 = await sync.loadOlder();
     expect(r3.diverged).toBe(false);
     expect(r3.loaded).toBe(1);
+    expect(r3.state.loading).toBe(false);
     expect(r3.state.items.length).toBe(25);
     expect(r3.state.items[0].seq).toBe(1);
     expect(r3.state.prefixHash).toBe(transcriptChainGenesisHash());
@@ -797,29 +815,36 @@ describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
     expect(r3.state.beforeSeq).toBeNull();
     expect(onDivergence).not.toHaveBeenCalled();
 
-    // 4. Detect history divergence when an earlier turn is rewritten before loadOlder!
+    // 4. Detect history divergence when an earlier event is rewritten before loadOlder!
     const syncDiverged = new TailFirstTranscriptSync(client, {
       sessionId: "sess-huge",
+      tabId: "tab-1",
       onDivergence,
     });
     const d1 = await syncDiverged.hydrateTail();
     expect(d1.beforeSeq).toBe(14);
+    expect(d1.loading).toBe(false);
 
     // Mutate older history on the server (seq 5 rewritten).
-    serverHistory[4] = { ...serverHistory[4], content: "REWRITTEN HISTORY" };
+    serverEvents[4] = {
+      ...serverEvents[4],
+      payload: { id: "m-5", role: "user", content: "REWRITTEN HISTORY" },
+    };
 
     const d2 = await syncDiverged.loadOlder();
     expect(d2.diverged).toBe(true);
     expect(d2.loaded).toBe(0);
+    expect(d2.state.loading).toBe(false);
     expect(d2.state.divergenceDetected).toBe(true);
     expect(onDivergence).toHaveBeenCalledTimes(1);
 
-    // Direct verifyTailPageLink check catches client-side mismatch even if server flag is false.
+    // Direct verifyTailPageLink check catches client-side mismatch on canonical events even if server flag is false.
     const badCheck = verifyTailPageLink(
       {
-        items: serverHistory.slice(0, 5),
+        items: [],
+        events: serverEvents.slice(0, 5),
         prefixHash: transcriptChainGenesisHash(),
-        tailHash: computeTranscriptChainHash(serverHistory.slice(0, 5)),
+        tailHash: computeEventChainHash(serverEvents.slice(0, 5)),
         prefixHashMismatch: false,
       },
       "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
@@ -827,10 +852,70 @@ describe("WorkspaceRpcClient (terminalx-workspace-rpc/1)", () => {
     expect(badCheck.valid).toBe(false);
     expect(badCheck.reason).toBe("prefix_hash_mismatch");
 
-    // 5. Resync cleanly recovers from divergence.
+    // 5. Resync cleanly recovers from divergence with loading === false.
     const recovered = await syncDiverged.resync();
+    expect(recovered.loading).toBe(false);
     expect(recovered.divergenceDetected).toBe(false);
     expect(recovered.items.length).toBe(12);
+
+    // Verify extendEventChainHash matches canonical JSON key ordering (object keys sorted).
+    const hA = extendEventChainHash(transcriptChainGenesisHash(), {
+      seq: 1,
+      channel: "structuredChat:s",
+      eventType: "turn",
+      payload: { z: 1, a: 2 },
+    });
+    const hB = extendEventChainHash(transcriptChainGenesisHash(), {
+      seq: 1,
+      channel: "structuredChat:s",
+      eventType: "turn",
+      payload: { a: 2, z: 1 },
+    });
+    expect(hA).toBe(hB);
+
+    await client.close();
+  });
+
+  it("falls back gracefully to structuredChat.getTranscript when an older runtime lacks events.tail", async () => {
+    const legacyItems: StructuredChatTranscriptItem[] = [
+      { id: "m-1", role: "user", content: "Old runtime prompt", seq: 1 },
+      { id: "m-2", role: "assistant", content: "Old runtime reply", seq: 2 },
+    ];
+    const mock = createMockTransport(
+      { kind: "cloud", organizationId: "org-1", workspaceId: "ws-legacy" },
+      (method, params) => {
+        if (method === "events.tail") {
+          throw new WorkspaceRpcClientError(
+            "method_not_found",
+            "Unknown workspace RPC method: events.tail",
+            "events.tail",
+          );
+        }
+        if (method === "structuredChat.getTranscript") {
+          const p = params as StructuredChatGetTranscriptParams;
+          return {
+            sessionId: p.sessionId,
+            mode: "tail",
+            items: legacyItems,
+            lastSeq: 2,
+            hasMore: false,
+            prefixHash: transcriptChainGenesisHash(),
+            tailHash: computeTranscriptChainHash(legacyItems),
+          } satisfies StructuredChatTranscript;
+        }
+        return {};
+      },
+    );
+
+    const client = new WorkspaceRpcClient(mock.transport);
+    const sync = new TailFirstTranscriptSync(client, { sessionId: "sess-old" });
+    const state = await sync.hydrateTail();
+    expect(state.loading).toBe(false);
+    expect(state.items).toEqual(legacyItems);
+    expect(mock.requests.map((r) => r.method)).toEqual([
+      "events.tail",
+      "structuredChat.getTranscript",
+    ]);
 
     await client.close();
   });

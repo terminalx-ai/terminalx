@@ -338,6 +338,33 @@ impl SessionTokenAuthority {
         active.len()
     }
 
+    /// Reap all expired session tokens as of `now_ms` and return the sorted
+    /// list of `session_id`s that had expired tokens removed and no longer hold
+    /// any active token.
+    pub fn reap_expired_tokens(&self, now_ms: u64) -> Vec<String> {
+        let mut active = self.active_tokens.write().unwrap_or_else(|e| e.into_inner());
+        let mut expired_sessions = std::collections::BTreeSet::new();
+        active.retain(|_, record| {
+            if now_ms >= record.expires_at_ms {
+                expired_sessions.insert(record.session_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if expired_sessions.is_empty() {
+            return Vec::new();
+        }
+        let still_active: std::collections::BTreeSet<&str> = active
+            .values()
+            .map(|record| record.session_id.as_str())
+            .collect();
+        expired_sessions
+            .into_iter()
+            .filter(|sid| !still_active.contains(sid.as_str()))
+            .collect()
+    }
+
     fn compute_mac(&self, data: &[u8]) -> [u8; 32] {
         let mut mac =
             HmacSha256::new_from_slice(&*self.signing_key).expect("HMAC-SHA256 accepts 32-byte key");

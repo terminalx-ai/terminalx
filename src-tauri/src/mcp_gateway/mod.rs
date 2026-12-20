@@ -38,7 +38,8 @@ use crate::mcp_gateway::approval::{
     PendingAdditionView, DEFAULT_APPROVAL_TTL_MS, DEFAULT_MIN_ARM_MS,
 };
 use crate::mcp_gateway::pool::{
-    PooledUpstreamSummary, UpstreamMcpPool, UpstreamPoolStats, UpstreamServerSpec,
+    enforce_mcp_server_policy, McpPolicyDeniedError, PooledUpstreamSummary,
+    SecurityProfileResolver, UpstreamMcpPool, UpstreamPoolStats, UpstreamServerSpec,
 };
 use crate::mcp_gateway::security::{
     validate_host_header, validate_origin_headers, IssuedSessionToken, SecurityError,
@@ -47,6 +48,8 @@ use crate::mcp_gateway::security::{
 use crate::workspace_rpc_uds::{RpcErrorData, WorkspaceRpcDispatcher};
 
 const MAX_GATEWAY_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// Tauri event emitted whenever a new pending MCP server addition is queued.
+pub const MCP_GATEWAY_PENDING_ADDITION_EVENT: &str = "mcp_gateway_pending_addition";
 
 pub(crate) fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -74,6 +77,7 @@ struct RunningLoopbackServer {
     addr: SocketAddr,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
+    cleanup_task: JoinHandle<()>,
 }
 
 #[derive(Clone)]
@@ -143,6 +147,11 @@ impl LoopbackMcpGateway {
             return Ok(existing);
         }
 
+        #[cfg(all(feature = "desktop", not(test)))]
+        {
+            let _ = self.load_configured_upstreams();
+        }
+
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], 0));
         let listener = TcpListener::bind(bind_addr)
             .await
@@ -177,20 +186,131 @@ impl LoopbackMcpGateway {
             }
         });
 
+        let cleanup_authority = Arc::clone(&self.authority);
+        let cleanup_pool = Arc::clone(&self.pool);
+        let cleanup_approvals = Arc::clone(&self.approvals);
+        let cleanup_interval = Duration::from_secs(5)
+            .min((self.pool.idle_ttl() / 2).max(Duration::from_millis(50)));
+        let cleanup_task = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(cleanup_interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let now_ms = now_epoch_ms();
+                let now_instant = Instant::now();
+                let expired_sessions = cleanup_authority.reap_expired_tokens(now_ms);
+                for sid in expired_sessions {
+                    let _ = cleanup_pool.release_all_for_session(&sid, now_instant);
+                }
+                let _ = cleanup_pool.reap_idle_at(now_instant);
+                let _ = cleanup_approvals.prune(now_ms);
+            }
+        });
+
         let mut guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = guard.as_ref() {
             let existing_addr = existing.addr;
             drop(guard);
             let _ = shutdown_tx.send(());
             task.abort();
+            cleanup_task.abort();
             return Ok(existing_addr);
         }
         *guard = Some(RunningLoopbackServer {
             addr: local_addr,
             shutdown_tx: Some(shutdown_tx),
             task,
+            cleanup_task,
         });
         Ok(local_addr)
+    }
+
+    /// Execute one deterministic lifecycle cleanup pass: reap expired session
+    /// tokens, release leases for sessions with no remaining active token, reap
+    /// idle stdio children, and prune expired/retention-elapsed approvals.
+    /// Returns `(released_leases, reaped_stdio_children)`.
+    pub fn run_cleanup_tick(&self, now_ms: u64, now_instant: Instant) -> (usize, usize) {
+        let expired_sessions = self.authority.reap_expired_tokens(now_ms);
+        let mut released_leases = 0;
+        for sid in expired_sessions {
+            released_leases += self.pool.release_all_for_session(&sid, now_instant);
+        }
+        let reaped_children = self.pool.reap_idle_at(now_instant);
+        let _ = self.approvals.prune(now_ms);
+        (released_leases, reaped_children)
+    }
+
+    /// Register a batch of pre-configured upstream specs (skipping any
+    /// `server_id` already present or denied by security policy). Returns the
+    /// number of newly registered upstreams.
+    pub fn register_configured_upstreams(&self, specs: Vec<UpstreamServerSpec>) -> usize {
+        let mut registered = 0;
+        for spec in specs {
+            if self.pool.has_server(&spec.server_id) {
+                continue;
+            }
+            match self.register_upstream(spec) {
+                Ok(()) => registered += 1,
+                Err(err) => {
+                    log::warn!("mcp_gateway: skipping configured upstream: {err}");
+                }
+            }
+        }
+        registered
+    }
+
+    /// Load and register configured MCP servers from TerminalX's local MCP
+    /// registry (`crate::mcp_servers`).
+    #[cfg(feature = "desktop")]
+    pub fn load_configured_upstreams(&self) -> usize {
+        let Ok(deps) = crate::mcp_servers::deps() else {
+            return 0;
+        };
+        let Ok(listing) = crate::mcp_servers::list_in(&deps) else {
+            return 0;
+        };
+        let mut specs = Vec::new();
+        for row in listing.servers {
+            if row.off || row.shadowed || row.offer.is_some() {
+                continue;
+            }
+            let Ok(target) = crate::mcp_servers::parse_target(&row.target) else {
+                continue;
+            };
+            let transport = match target {
+                crate::mcp_servers::Target::Url(url) => pool::UpstreamTransport::Http {
+                    url,
+                    headers: std::collections::BTreeMap::new(),
+                },
+                crate::mcp_servers::Target::Command { command, args } => {
+                    pool::UpstreamTransport::Stdio {
+                        command,
+                        args,
+                        env: std::collections::BTreeMap::new(),
+                        cwd: None,
+                    }
+                }
+            };
+            let oauth_server_key = if matches!(
+                row.auth,
+                crate::mcp_servers::Auth::Oauth | crate::mcp_servers::Auth::Bearer
+            ) {
+                Some(row.key.clone())
+            } else {
+                None
+            };
+            specs.push(UpstreamServerSpec {
+                server_id: row.name.clone(),
+                name: row.name,
+                transport,
+                oauth_server_key,
+            });
+        }
+        self.register_configured_upstreams(specs)
+    }
+
+    fn security_profile_resolver(&self) -> &SecurityProfileResolver {
+        self.pool.security_profile_resolver()
     }
 
     pub fn bound_addr(&self) -> Option<SocketAddr> {
@@ -232,12 +352,21 @@ impl LoopbackMcpGateway {
         self.pool.register_server(spec)
     }
 
-    /// Propose a new MCP server addition subject to the server-side 400 ms
-    /// minimum arming delay before approval.
+    /// Propose a new MCP server addition subject to the active security
+    /// profile's MCP allowlist and the server-side 400 ms minimum arming delay
+    /// before approval.
     pub fn propose_addition(
         &self,
         proposal: PendingAdditionProposal,
     ) -> std::result::Result<PendingAdditionView, ApprovalError> {
+        let profile = (self.security_profile_resolver())(proposal.cwd.as_deref());
+        enforce_mcp_server_policy(
+            &profile,
+            &proposal.name,
+            proposal.server_id.as_deref(),
+            "propose_addition",
+        )
+        .map_err(|err| ApprovalError::PolicyDenied(err.reason))?;
         self.approvals.propose(proposal, now_epoch_ms())
     }
 
@@ -245,13 +374,55 @@ impl LoopbackMcpGateway {
         self.approvals.list_pending(now_epoch_ms())
     }
 
+    /// Decide a pending addition. On `Approve`, enforces security policy and
+    /// immediately registers the proposal's immutable validated upstream spec
+    /// in the shared pool so it is immediately usable by gateway requests.
     pub fn decide_addition(
         &self,
         approval_id: &str,
         decision: AdditionDecision,
     ) -> std::result::Result<PendingAdditionView, ApprovalError> {
-        self.approvals
-            .decide(approval_id, decision, now_epoch_ms())
+        self.decide_addition_at(approval_id, decision, now_epoch_ms())
+    }
+
+    /// Deterministic clock variant of [`Self::decide_addition`] for tests.
+    pub fn decide_addition_at(
+        &self,
+        approval_id: &str,
+        decision: AdditionDecision,
+        now_ms: u64,
+    ) -> std::result::Result<PendingAdditionView, ApprovalError> {
+        let resolver = self.security_profile_resolver();
+        let (view, approved_spec) =
+            self.approvals
+                .decide_with_guard(approval_id, decision, now_ms, |spec| {
+                    let workspace_dir = match &spec.transport {
+                        pool::UpstreamTransport::Stdio { cwd, .. } => cwd.as_deref(),
+                        pool::UpstreamTransport::Http { .. }
+                        | pool::UpstreamTransport::Sse { .. } => None,
+                    };
+                    let profile = resolver(workspace_dir);
+                    enforce_mcp_server_policy(
+                        &profile,
+                        &spec.name,
+                        Some(&spec.server_id),
+                        "approve_addition",
+                    )
+                    .map_err(|err| ApprovalError::PolicyDenied(err.reason))
+                })?;
+
+        if let Some(spec) = approved_spec {
+            self.pool.register_server(spec).map_err(|err| {
+                if let Some(denied) = err.downcast_ref::<McpPolicyDeniedError>() {
+                    ApprovalError::PolicyDenied(denied.reason.clone())
+                } else {
+                    ApprovalError::InvalidProposal(format!(
+                        "failed to register approved upstream: {err}"
+                    ))
+                }
+            })?;
+        }
+        Ok(view)
     }
 
     pub fn status(&self) -> LoopbackGatewayStatus {
@@ -282,6 +453,7 @@ impl LoopbackMcpGateway {
                 let _ = tx.send(());
             }
             srv.task.abort();
+            srv.cleanup_task.abort();
         }
         self.pool.shutdown_sync(Duration::from_millis(250));
     }
@@ -423,15 +595,30 @@ async fn handle_mcp_rpc(
 
     match res {
         Ok(Ok(reply)) => json_response(StatusCode::OK, &reply),
-        Ok(Err(err)) => json_response(
-            StatusCode::BAD_GATEWAY,
-            &json!({
-                "error": {
-                    "code": "upstream_error",
-                    "message": format!("{err:#}"),
-                }
-            }),
-        ),
+        Ok(Err(err)) => {
+            if let Some(denied) = err.downcast_ref::<McpPolicyDeniedError>() {
+                json_response(
+                    StatusCode::FORBIDDEN,
+                    &json!({
+                        "error": {
+                            "code": "mcp_server_policy_denied",
+                            "message": denied.reason,
+                            "profileId": denied.profile_id,
+                        }
+                    }),
+                )
+            } else {
+                json_response(
+                    StatusCode::BAD_GATEWAY,
+                    &json!({
+                        "error": {
+                            "code": "upstream_error",
+                            "message": format!("{err:#}"),
+                        }
+                    }),
+                )
+            }
+        }
         Err(err) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &json!({
@@ -613,15 +800,19 @@ pub async fn mcp_gateway_revoke_session_token(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn mcp_gateway_propose_addition(
+    app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
     proposal: PendingAdditionProposal,
 ) -> Result<PendingAdditionView, String> {
+    use tauri::Emitter;
     crate::commands::require_main_window(&window)?;
-    state
+    let view = state
         .mcp_gateway
         .propose_addition(proposal)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(MCP_GATEWAY_PENDING_ADDITION_EVENT, &view);
+    Ok(view)
 }
 
 #[cfg(feature = "desktop")]
