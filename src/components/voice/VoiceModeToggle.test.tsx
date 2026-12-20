@@ -1,6 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type {
+  CapturedVoiceUtterance,
+  DesktopMicCaptureOptions,
+  DesktopVoiceCapture,
+} from "@/lib/voiceCapture";
 import {
   useVoiceModeSession,
   VoiceModeToggleButton,
@@ -57,14 +62,95 @@ class FakeSpeechSynthesisUtterance {
   }
 }
 
+class FakeDesktopMicCapture implements DesktopVoiceCapture {
+  static lastInstance: FakeDesktopMicCapture | null = null;
+  static startError: Error | null = null;
+
+  readonly options: DesktopMicCaptureOptions;
+  active = false;
+  stopped = false;
+  inputMode: "hands-free" | "push-to-talk";
+  pushToTalkActive: boolean;
+  agentSpeaking: boolean;
+  muted: boolean;
+  flushCalls = 0;
+  pendingPttUtterance: CapturedVoiceUtterance | null = null;
+
+  constructor(options: DesktopMicCaptureOptions) {
+    this.options = options;
+    this.inputMode = options.inputMode ?? "hands-free";
+    this.pushToTalkActive = options.pushToTalkActive ?? false;
+    this.agentSpeaking = options.agentSpeaking ?? false;
+    this.muted = options.muted ?? false;
+    FakeDesktopMicCapture.lastInstance = this;
+  }
+
+  async start(): Promise<void> {
+    if (FakeDesktopMicCapture.startError) {
+      throw FakeDesktopMicCapture.startError;
+    }
+    this.active = true;
+    this.stopped = false;
+  }
+
+  stop(): void {
+    this.active = false;
+    this.stopped = true;
+  }
+
+  flush(): CapturedVoiceUtterance | null {
+    this.flushCalls += 1;
+    const next = this.pendingPttUtterance;
+    this.pendingPttUtterance = null;
+    if (next) {
+      this.options.onUtterance?.(next);
+    }
+    return next;
+  }
+
+  setInputMode(mode: "hands-free" | "push-to-talk"): void {
+    this.inputMode = mode;
+  }
+
+  setPushToTalkActive(active: boolean): void {
+    this.pushToTalkActive = active;
+  }
+
+  setAgentSpeaking(speaking: boolean): void {
+    this.agentSpeaking = speaking;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+  }
+
+  isActive(): boolean {
+    return this.active;
+  }
+
+  emitLevel(level: number): void {
+    this.options.onLevel?.(level);
+  }
+
+  emitSpeechOnset(bargeIn = false): void {
+    this.options.onSpeechOnset?.(bargeIn);
+  }
+
+  emitUtterance(utterance: CapturedVoiceUtterance): void {
+    this.options.onUtterance?.(utterance);
+  }
+}
+
 function VoiceHarness({
   turns,
   onSubmitTranscript,
+  createMicCapture = (opts) => new FakeDesktopMicCapture(opts),
 }: {
   turns?: Turn[];
   onSubmitTranscript?: (text: string) => void;
+  createMicCapture?: (opts: DesktopMicCaptureOptions) => DesktopVoiceCapture;
 }) {
-  const session = useVoiceModeSession({ turns, onSubmitTranscript });
+  const session = useVoiceModeSession({ turns, onSubmitTranscript, createMicCapture });
   return (
     <TooltipProvider>
       <div>
@@ -96,6 +182,8 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     synthCancel.mockReset();
     synthSpeak.mockReset();
     FakeSpeechRecognition.lastInstance = null;
+    FakeDesktopMicCapture.lastInstance = null;
+    FakeDesktopMicCapture.startError = null;
 
     Object.defineProperty(window, "SpeechRecognition", {
       configurable: true,
@@ -122,7 +210,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     vi.restoreAllMocks();
   });
 
-  it("toggles VoiceModeBar, queries voice_model_status, and submits finalized speech transcripts", async () => {
+  it("switches to Local ONNX when models & runner are ready, captures mic PCM into transcribe_voice_utterance, and submits transcripts", async () => {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "voice_model_status") {
         return {
@@ -131,10 +219,24 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
           vadReady: true,
           sttReady: true,
           ttsReady: false,
+          runnerAvailable: true,
           activeVadModelId: "silero-vad-v5",
-          activeSttModelId: "sherpa-onnx-moonshine",
+          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
           activeTtsModelId: null,
           models: [],
+        };
+      }
+      if (cmd === "transcribe_voice_utterance") {
+        return {
+          engine: "local-onnx",
+          transcript: "Run the test suite",
+          fallbackToBrowser: false,
+          fallbackReason: null,
+          speechDetected: true,
+          bargeInDetected: false,
+          rmsLevel: 0.35,
+          durationMs: 520,
+          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
         };
       }
       return null;
@@ -152,25 +254,119 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
 
     expect(screen.getByRole("region", { name: "Full-duplex voice mode" })).toBeTruthy();
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Listening");
-    expect(FakeSpeechRecognition.lastInstance?.started).toBe(true);
 
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("voice_model_status", { modelsDir: null });
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
     });
-    await act(async () => {});
-    // Model files on disk don't make local transcription available: speech still goes through the OS.
-    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
 
-    // Simulate a finalized spoken utterance from SpeechRecognition.
+    // Browser SpeechRecognition stopped once Local ONNX mic capture took over.
+    expect(FakeDesktopMicCapture.lastInstance?.active).toBe(true);
+    expect(FakeSpeechRecognition.lastInstance?.started).toBe(false);
+    expect(screen.getByTestId("voice-refresh-models")).toBeTruthy();
+    expect(screen.queryByTestId("voice-setup-models")).toBeNull();
+
+    // Desktop mic capture emits a finalized 16 kHz PCM utterance -> invokes transcribe_voice_utterance.
     await act(async () => {
-      FakeSpeechRecognition.lastInstance?.onresult?.({
-        resultIndex: 0,
-        results: [{ isFinal: true, 0: { transcript: "Run the test suite" } }],
+      FakeDesktopMicCapture.lastInstance?.emitLevel(0.4);
+      FakeDesktopMicCapture.lastInstance?.emitUtterance({
+        pcm16: new Int16Array([1000, -1000]),
+        audioBase64: "6AP4/w==",
+        sampleRateHz: 16_000,
+        durationMs: 520,
+        rmsLevel: 0.35,
+        agentSpeaking: false,
       });
     });
 
-    expect(onSubmit).toHaveBeenCalledWith("Run the test suite");
-    expect(screen.getByTestId("voice-state-badge").textContent).toContain("Processing");
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("transcribe_voice_utterance", {
+        audioBase64: "6AP4/w==",
+        sampleRateHz: 16_000,
+        agentSpeaking: false,
+        modelsDir: null,
+      });
+      expect(onSubmit).toHaveBeenCalledWith("Run the test suite");
+      expect(screen.getByTestId("voice-state-badge").textContent).toContain("Processing");
+    });
+  });
+
+  it("flushes push-to-talk local PCM capture into transcribe_voice_utterance on release", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "voice_model_status") {
+        return {
+          modelsRoot: "/tmp/models",
+          localOnnxReady: true,
+          vadReady: true,
+          sttReady: true,
+          ttsReady: false,
+          runnerAvailable: true,
+          activeVadModelId: "silero-vad-v5",
+          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+          activeTtsModelId: null,
+          models: [],
+        };
+      }
+      if (cmd === "transcribe_voice_utterance") {
+        return {
+          engine: "local-onnx",
+          transcript: "Deploy staging build",
+          fallbackToBrowser: false,
+          fallbackReason: null,
+          speechDetected: true,
+          bargeInDetected: false,
+          rmsLevel: 0.3,
+          durationMs: 400,
+          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+        };
+      }
+      return null;
+    });
+
+    const onSubmit = vi.fn();
+    render(<VoiceHarness onSubmitTranscript={onSubmit} />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+    });
+
+    // Switch to push-to-talk mode.
+    fireEvent.click(screen.getByRole("button", { name: "Switch to push-to-talk mode" }));
+    expect(FakeDesktopMicCapture.lastInstance?.inputMode).toBe("push-to-talk");
+
+    const pttBtn = screen.getByRole("button", { name: "Hold to talk" });
+    await act(async () => {
+      fireEvent.pointerDown(pttBtn);
+    });
+    expect(FakeDesktopMicCapture.lastInstance?.pushToTalkActive).toBe(true);
+
+    FakeDesktopMicCapture.lastInstance!.pendingPttUtterance = {
+      pcm16: new Int16Array([2000, -2000]),
+      audioBase64: "0Afw/w==",
+      sampleRateHz: 16_000,
+      durationMs: 400,
+      rmsLevel: 0.3,
+      agentSpeaking: false,
+    };
+
+    await act(async () => {
+      fireEvent.pointerUp(pttBtn);
+    });
+
+    await waitFor(() => {
+      expect(FakeDesktopMicCapture.lastInstance?.flushCalls).toBe(1);
+      expect(mocks.invoke).toHaveBeenCalledWith("transcribe_voice_utterance", {
+        audioBase64: "0Afw/w==",
+        sampleRateHz: 16_000,
+        agentSpeaking: false,
+        modelsDir: null,
+      });
+      expect(onSubmit).toHaveBeenCalledWith("Deploy staging build");
+    });
   });
 
   it("formats agent speech via format_voice_speak_output and cancels TTS on barge-in", async () => {
@@ -182,6 +378,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
           vadReady: false,
           sttReady: false,
           ttsReady: false,
+          runnerAvailable: false,
           activeVadModelId: null,
           activeSttModelId: null,
           activeTtsModelId: null,
@@ -231,7 +428,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Interrupted");
   });
 
-  it("offers no Setup ONNX, and still bridges PCM utterances through transcribe_voice_utterance", async () => {
+  it("prepares local ONNX models folder via Setup ONNX when missing and falls back cleanly to OS speech", async () => {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "voice_model_status") {
         return {
@@ -240,6 +437,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
           vadReady: false,
           sttReady: false,
           ttsReady: false,
+          runnerAvailable: false,
           activeVadModelId: null,
           activeSttModelId: null,
           activeTtsModelId: null,
@@ -257,6 +455,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
             vadReady: false,
             sttReady: false,
             ttsReady: false,
+            runnerAvailable: false,
             activeVadModelId: null,
             activeSttModelId: null,
             activeTtsModelId: null,
@@ -266,15 +465,16 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
       }
       if (cmd === "transcribe_voice_utterance") {
         return {
-          engine: "local-onnx",
-          transcript: "Check deployment health",
-          fallbackToBrowser: false,
-          fallbackReason: null,
+          engine: "os-speech",
+          transcript: null,
+          fallbackToBrowser: true,
+          fallbackReason:
+            "Local ONNX STT models are not installed in /tmp/local-speech; using browser speech recognition fallback.",
           speechDetected: true,
           bargeInDetected: false,
           rmsLevel: 0.42,
           durationMs: 650,
-          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+          activeSttModelId: null,
         };
       }
       return null;
@@ -287,11 +487,27 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
       fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
     });
 
-    // No setup that can't complete: only a folder would be created, nothing would transcribe.
-    expect(screen.queryByTestId("voice-setup-models")).toBeNull();
-    expect(mocks.invoke).not.toHaveBeenCalledWith("prepare_voice_models_directory", expect.anything());
+    // OS speech is active because local models are not installed.
+    expect(FakeSpeechRecognition.lastInstance?.started).toBe(true);
+    expect(FakeDesktopMicCapture.lastInstance).toBeNull();
+    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
 
-    // Bridge a PCM utterance chunk through transcribe_voice_utterance -> submits transcript.
+    // Click Setup ONNX to prepare the local models directory and see honest fallback status.
+    const setupBtn = await screen.findByTestId("voice-setup-models");
+    await act(async () => {
+      fireEvent.click(setupBtn);
+    });
+
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("prepare_voice_models_directory", {
+        modelsDir: null,
+      });
+      expect(screen.getByTestId("voice-live-subtitle").textContent).toContain(
+        "using OS speech fallback",
+      );
+    });
+
+    // When transcribe_voice_utterance returns fallbackToBrowser=true, OS speech remains active.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send PCM" }));
     });
@@ -303,8 +519,109 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
         agentSpeaking: false,
         modelsDir: null,
       });
-      expect(onSubmit).toHaveBeenCalledWith("Check deployment health");
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
+      expect(FakeSpeechRecognition.lastInstance?.started).toBe(true);
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("falls back cleanly to OS speech when desktop microphone capture fails to open", async () => {
+    FakeDesktopMicCapture.startError = new Error("Permission denied");
+
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "voice_model_status") {
+        return {
+          modelsRoot: "/tmp/models",
+          localOnnxReady: true,
+          vadReady: true,
+          sttReady: true,
+          ttsReady: false,
+          runnerAvailable: true,
+          activeVadModelId: "silero-vad-v5",
+          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+          activeTtsModelId: null,
+          models: [],
+        };
+      }
+      return null;
+    });
+
+    render(<VoiceHarness />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
+      expect(screen.getByTestId("voice-live-subtitle").textContent).toContain("Permission denied");
+      expect(FakeSpeechRecognition.lastInstance?.started).toBe(true);
+    });
+  });
+
+  it("cancels TTS on desktop mic speech onset (local ONNX barge-in) and supports Refresh models", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "voice_model_status") {
+        return {
+          modelsRoot: "/tmp/models",
+          localOnnxReady: true,
+          vadReady: true,
+          sttReady: true,
+          ttsReady: false,
+          runnerAvailable: true,
+          activeVadModelId: "silero-vad-v5",
+          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+          activeTtsModelId: null,
+          models: [],
+        };
+      }
+      if (cmd === "format_voice_speak_output") {
+        return {
+          spokenText: "Running local checks now.",
+          chunks: ["Running local checks now."],
+          omittedCodeBlocks: 0,
+          replacedUrls: 0,
+          replacedPaths: 0,
+          truncated: false,
+        };
+      }
+      return null;
+    });
+
+    render(<VoiceHarness />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
+    });
+
+    await waitFor(() => {
       expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
     });
+
+    // Click Refresh to re-verify local ONNX model status.
+    const refreshBtn = screen.getByTestId("voice-refresh-models");
+    await act(async () => {
+      fireEvent.click(refreshBtn);
+    });
+    await waitFor(() => {
+      const statusCalls = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "voice_model_status");
+      expect(statusCalls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    // Agent speaks -> mic capture receives agentSpeaking=true.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Speak Reply" }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("voice-state-badge").textContent).toContain("Speaking");
+      expect(FakeDesktopMicCapture.lastInstance?.agentSpeaking).toBe(true);
+    });
+
+    // Desktop mic detects user speech onset -> immediate TTS barge-in.
+    await act(async () => {
+      FakeDesktopMicCapture.lastInstance?.emitSpeechOnset(true);
+    });
+    expect(synthCancel).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("voice-state-badge").textContent).toContain("Interrupted");
   });
 });
