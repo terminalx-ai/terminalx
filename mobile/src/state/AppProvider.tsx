@@ -12,6 +12,7 @@ import { beginSignIn, finishSignIn, forgetStoredSession, readSession, redeemHeld
 import { AUTH_CONFIG, isAuthCallbackUrl, REDEEM_NOT_REACHED, revokeSession, type AccessHold, type CloudSession } from "../auth/protocol";
 import { HostApi, isSessionSummary, type SessionSummary } from "../data/host-api";
 import { handleNotificationEvent, restoreLocalNotifications } from "../notifications/local";
+import { setLiveNotificationHosts } from "../notifications/live-hosts";
 import { discoverMachines, pairDiscoveredMachine, signOutPairing, type InstallationState } from "../pairing/account";
 import {
   subscribeCloudPushTokenRotation,
@@ -399,9 +400,12 @@ export function AppProvider({ children }: PropsWithChildren) {
     adoptHost(await setHostNames(host.id, { hostName: name }));
   }, [adoptHost, api]);
 
-  const refreshCloudSession = useCallback(async (stored: CloudSession): Promise<CloudSession | null> => {
+  const refreshCloudSession = useCallback(async (
+    stored: CloudSession,
+    options?: { force?: boolean; rejectedToken?: string },
+  ): Promise<CloudSession | null> => {
     // `stored` is this screen's copy; what is refreshed is the stored session, which a refresh elsewhere may have replaced (PRO-600).
-    const outcome = await refreshStoredSession();
+    const outcome = options ? await refreshStoredSession(options) : await refreshStoredSession();
     if (outcome.status === "rejected") {
       selectionGeneration.current++;
       pendingCredentialHostRef.current = null;
@@ -742,11 +746,40 @@ export function AppProvider({ children }: PropsWithChildren) {
     return () => { clearTimeout(summariesTimer); stage(); log(); event(); resumed(); void connectionLogStore.flush(); connection.stop(); };
   }, [api, connection, loadHosts, refreshHostName, refreshSessions]);
 
+  const syncCloudPush = useCallback(
+    async (targetSession: CloudSession, tokenOverride?: string) => {
+      if (signingOutRef.current) return;
+      const settings = await loadNotificationSettings();
+      if (signingOutRef.current) return;
+      const onUnauthorized = async () => {
+        const refreshed = await refreshCloudSession(targetSession, {
+          force: true,
+          rejectedToken: targetSession.accessToken,
+        });
+        return refreshed?.accessToken ?? null;
+      };
+      if (settings.allow) {
+        await syncCloudPushRegistration({
+          session: targetSession,
+          ...(tokenOverride ? { tokenOverride } : {}),
+          onUnauthorized,
+        });
+      } else {
+        await unregisterCloudPushRegistration({
+          session: targetSession,
+          onUnauthorized,
+        });
+      }
+    },
+    [refreshCloudSession],
+  );
+
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
       // The home screen (PRO-50): the connection is told, so that coming back is one quick, quiet resume
       // to the same Mac and session. "inactive" (the app switcher, a system sheet) is not leaving.
       if (state === "background") {
+        setLiveNotificationHosts([]);
         void connectionLogStore.flush();
         hostPool.background();
         return connection.background();
@@ -759,11 +792,7 @@ export function AppProvider({ children }: PropsWithChildren) {
         void refreshCloudSession(session)
           .then((fresh) => {
             if (!fresh || signingOutRef.current) return;
-            return loadNotificationSettings().then((settings) =>
-              settings.allow
-                ? syncCloudPushRegistration({ session: fresh })
-                : unregisterCloudPushRegistration({ session: fresh })
-            );
+            return syncCloudPush(fresh);
           })
           .catch((cause: unknown) => setError(readableError(cause)));
       }
@@ -774,7 +803,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       if (!connection.foreground() && connectionStage !== "connected") connection.restart("the app became active");
     });
     return () => subscription.remove();
-  }, [connection, connectionStage, hostPool, refreshCloudSession, refreshNetwork, session]);
+  }, [connection, connectionStage, hostPool, refreshCloudSession, refreshNetwork, session, syncCloudPush]);
 
   // Synchronize HostConnectionPool with paired hosts & dashboard mode (PRO-637).
   // Secondary lightweight connections are only kept warm while in "all" mode so
@@ -800,27 +829,19 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (!session) return;
     const activeSession = session;
     const reconcile = () => {
-      if (signingOutRef.current) return;
-      void loadNotificationSettings()
-        .then((settings) => {
-          if (signingOutRef.current) return;
-          return settings.allow
-            ? syncCloudPushRegistration({ session: activeSession })
-            : unregisterCloudPushRegistration({ session: activeSession });
-        })
-        .catch(() => undefined);
+      void syncCloudPush(activeSession).catch(() => undefined);
     };
     reconcile();
     const offSettings = onNotificationSettingsChanged(reconcile);
     const offToken = subscribeCloudPushTokenRotation((token) => {
       if (signingOutRef.current) return;
-      void syncCloudPushRegistration({ session: activeSession, tokenOverride: token });
+      void syncCloudPush(activeSession, token).catch(() => undefined);
     });
     return () => {
       offSettings();
       offToken();
     };
-  }, [session]);
+  }, [session, syncCloudPush]);
 
   useEffect(() => {
     void loadNotificationSettings()
@@ -851,6 +872,36 @@ export function AppProvider({ children }: PropsWithChildren) {
     });
     return () => subscription.remove();
   }, []);
+  // Keep foreground notification deduplication synced with hosts that currently
+  // have a live WebSocket notification stream so remote APNs banners never
+  // double-fire alongside rich E2EE local notifications.
+  useEffect(() => {
+    const updateLiveHosts = () => {
+      if (!foreground) {
+        setLiveNotificationHosts([]);
+        return;
+      }
+      const liveIds = new Set<string>();
+      if (activeHost && connectionStage === "connected") {
+        liveIds.add(activeHost.id);
+        if (activeHost.relay?.relayHostId) liveIds.add(activeHost.relay.relayHostId);
+      }
+      const snapshot = hostPool.getSnapshot();
+      for (const entry of Object.values(snapshot.hosts)) {
+        if (entry.stage === "connected") {
+          liveIds.add(entry.host.id);
+          if (entry.host.relay?.relayHostId) liveIds.add(entry.host.relay.relayHostId);
+        }
+      }
+      setLiveNotificationHosts(liveIds);
+    };
+    updateLiveHosts();
+    const unsubscribe = hostPool.subscribe(updateLiveHosts);
+    return () => {
+      unsubscribe();
+      setLiveNotificationHosts([]);
+    };
+  }, [activeHost, connectionStage, foreground, hostPool]);
   // Chunks a save cut short left behind go on every connect, whatever the prefetch setting (#1340).
   useEffect(() => {
     if (connectionStage !== "connected" || !activeHostId) return;
@@ -886,9 +937,15 @@ export function AppProvider({ children }: PropsWithChildren) {
       connection.networkChanged(network);
       hostPool.networkChanged(network);
       if (!wasOnline && network.online) {
-        // Returning from offline: clear stale offline/transport errors and restart the 15 s
-        // waiting clock so screens immediately show "Connecting…" instead of a stale error.
+        // Returning from offline: clear stale offline/transport errors, retry
+        // cloud push registration if it failed while offline, and restart the
+        // 15 s waiting clock so screens immediately show "Connecting…".
         setError(null);
+        if (sessionRef.current && !signingOutRef.current) {
+          void refreshCloudSession(sessionRef.current)
+            .then((fresh) => (fresh ? syncCloudPush(fresh) : undefined))
+            .catch(() => undefined);
+        }
         if (
           activeHostRef.current &&
           connectionStageRef.current !== "connected" &&
@@ -919,7 +976,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       clearTimeout(recoveryTimer);
       unsubscribe();
     };
-  }, [connection, hostPool, refreshNetwork]);
+  }, [connection, hostPool, refreshCloudSession, refreshNetwork, syncCloudPush]);
 
   const retryConnection = useCallback(() => {
     if (connectionStageRef.current !== "connected" && connectionStageRef.current !== "disconnected-on-mac") setConnectionSince(Date.now());
@@ -986,7 +1043,23 @@ export function AppProvider({ children }: PropsWithChildren) {
       await clearTranscriptCaches();
       await clearLocalStorageKey();
       api.resetConnection(true);
-      await unregisterCloudPushRegistration({ session, remote }).catch(() => undefined);
+      await unregisterCloudPushRegistration({
+        session,
+        remote,
+        ...(remote
+          ? {
+              onUnauthorized: async () => {
+                const outcome = await refreshStoredSession({
+                  force: true,
+                  rejectedToken: session.accessToken,
+                });
+                return outcome.status === "refreshed" || outcome.status === "fresh"
+                  ? outcome.session.accessToken
+                  : null;
+              },
+            }
+          : {}),
+      }).catch(() => undefined);
       await signOutPairing(session, { remote });
       if (remote) await revokeCloudSession(session);
       else await forgetStoredSession();

@@ -9,6 +9,7 @@ import { ACCESS_CODE_ROUTE, accessCodeRouting } from "@mobile/auth/access-code";
 import { useSettleConfirmedDeletion } from "@mobile/account/confirmed-deletion";
 import { CloudProvider, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { answer, intentOf } from "@mobile/notification-actions";
+import { dismissDeliveredNotificationsForSession } from "@mobile/notifications/dismissal";
 import { readNativeNotificationData } from "@mobile/notifications/native-data";
 import { AppProvider, useApp } from "@mobile/state/AppProvider";
 import { RowActionSheetHost } from "@mobile/ui/RowActionSheetHost";
@@ -61,8 +62,17 @@ function Navigation() {
     const matchedHost = findHost(intent.hostId);
     const resolvedHostId = matchedHost?.id ?? intent.hostId;
     const hostParam = resolvedHostId ? { hostId: resolvedHostId } : {};
+    if ("sessionId" in intent && intent.sessionId) {
+      void dismissDeliveredNotificationsForSession({
+        hostId: resolvedHostId,
+        relayHostId: matchedHost?.relay?.relayHostId ?? intent.hostId,
+        sessionId: intent.sessionId,
+        tabId: "tabId" in intent ? intent.tabId : undefined,
+      }).catch(() => undefined);
+    }
     if (intent.type === "openHost") {
       if (matchedHost && app.activeHost?.id !== matchedHost.id) void app.connectHost(matchedHost);
+      else if (!matchedHost && app.session) void app.refreshMachines();
       router.navigate("/");
       return;
     }
@@ -78,6 +88,14 @@ function Navigation() {
       router.push({ pathname: "/session/[sessionId]", params: { sessionId: intent.sessionId, tabId: intent.tabId, ...hostParam } });
     };
     if (intent.type === "open" || intent.type === "botQuestion") {
+      // If a remote push names a host not yet paired on this phone, refresh
+      // account machines and open the home list instead of opening the session
+      // against an unrelated active Mac.
+      if (intent.hostId && !matchedHost) {
+        if (app.session) void app.refreshMachines();
+        router.navigate("/");
+        return;
+      }
       // The session's own Mac first, when it is another than the one connected.
       if (matchedHost && app.activeHost?.id !== matchedHost.id) void app.connectHost(matchedHost).then(open);
       else open();

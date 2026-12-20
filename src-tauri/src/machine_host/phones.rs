@@ -53,8 +53,57 @@ const REFUSED_NOT_APPROVED: &str = "not-approved";
 const REFUSED_ANOTHER_PHONE: &str = "another-phone";
 const REFUSED_CODE_INACTIVE: &str = "code-inactive";
 
+/// Refresh a headless machine's access token when it is within 60 seconds of expiry.
+const CLOUD_PUSH_ACCESS_MARGIN_MS: i64 = 60_000;
+
 fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
+}
+
+/// Loads the machine account's access token, adopting a newer disk rotation or
+/// rotating under the cross-process session lock if it is about to expire or
+/// matches `rejected_token` from an upstream HTTP 401.
+fn fresh_machine_access_token(
+    data_dir: &std::path::Path,
+    api_base_url: &str,
+    rejected_token: Option<&str>,
+) -> Option<String> {
+    if crate::data_privacy::enabled() {
+        return None;
+    }
+    let session = crate::machine_account::load(data_dir).ok().flatten()?;
+    if session.expires_at > now_ms() + CLOUD_PUSH_ACCESS_MARGIN_MS
+        && rejected_token != Some(session.access_token.as_str())
+    {
+        return Some(session.access_token);
+    }
+    let refreshed = crate::machine_account::locked(data_dir, || {
+        let Some(current) = crate::machine_account::load(data_dir)? else {
+            return Ok(None);
+        };
+        let still_fresh = current.expires_at > now_ms() + CLOUD_PUSH_ACCESS_MARGIN_MS
+            && rejected_token != Some(current.access_token.as_str());
+        if still_fresh {
+            return Ok(Some(current));
+        }
+        let api = crate::machine_account::Api::new(api_base_url);
+        match api.refresh(&current) {
+            Ok(mut rotated) => {
+                rotated.rotated_by_runtime = true;
+                crate::machine_account::save(data_dir, &rotated)?;
+                Ok(Some(rotated))
+            }
+            Err(error) if error.is::<crate::machine_account::SessionEnded>() => {
+                let _ = crate::machine_account::remove_if_current(data_dir, &current.refresh_token);
+                Ok(None)
+            }
+            Err(error) => {
+                log::warn!("headless cloud push: could not refresh machine account token: {error:#}");
+                Ok(None)
+            }
+        }
+    });
+    refreshed.ok().flatten().map(|s| s.access_token)
 }
 
 /// Whether a desktop app launched this runtime, as `machine.describe` says
@@ -256,6 +305,13 @@ impl Phones {
             .spawn(move || {
                 while let Ok(event) = push_rx.recv() {
                     let Some(phones) = push_phones.upgrade() else { break };
+                    // When a desktop window is attached, its `PairingManager`
+                    // receives the same streamed event and emits the cloud push
+                    // using the desktop account session; skip here to avoid
+                    // sending duplicate APNs/FCM pushes.
+                    if phones.lifetime.window.available() {
+                        continue;
+                    }
                     let Some(relay_host_id) = phones
                         .relay
                         .lock()
@@ -268,7 +324,10 @@ impl Phones {
                         continue;
                     };
                     let Ok(data_dir) = crate::store::root() else { continue };
-                    let Ok(Some(session)) = crate::machine_account::load(&data_dir) else {
+                    let api_base_url = crate::machine_account::api_base_url();
+                    let Some(access_token) =
+                        fresh_machine_access_token(&data_dir, &api_base_url, None)
+                    else {
                         continue;
                     };
                     let host_label = crate::machine_name::computer_name();
@@ -277,11 +336,11 @@ impl Phones {
                         host_label.as_deref(),
                         &event,
                     );
-                    let api_base_url = crate::machine_account::api_base_url();
-                    let _ = crate::phone::cloud_push::send_push_notify(
+                    let _ = crate::phone::cloud_push::send_push_notify_with_retry(
                         &api_base_url,
-                        &session.access_token,
+                        &access_token,
                         &payload,
+                        || fresh_machine_access_token(&data_dir, &api_base_url, Some(&access_token)),
                     );
                 }
             });
@@ -1166,5 +1225,112 @@ fn account_allows(device: &DeviceEntry, account: Option<&AccountMirror>) -> bool
                 || (device.bound_user_id.as_deref() == Some(account.user_id.as_str())
                     && device.binding_generation == account.binding_generation)),
         None => device.provenance == DeviceProvenance::Explicit && device.bound_user_id.is_none(),
+    }
+}
+
+#[cfg(test)]
+mod cloud_push_token_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn test_session(access: &str, refresh: &str, expires_at: i64) -> crate::machine_account::Session {
+        serde_json::from_value(json!({
+            "accessToken": access,
+            "refreshToken": refresh,
+            "expiresAt": expires_at,
+            "cloud": {
+                "cloudProfileId": "prof_1",
+                "userId": "user_1",
+                "email": "dev@terminalx.ai"
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn fresh_machine_access_token_reuses_valid_token_and_rotates_expired_or_forced_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let future = now_ms() + 300_000;
+        crate::machine_account::save(dir.path(), &test_session("valid-tok", "drt_fam.1", future)).unwrap();
+
+        // Valid non-expired token returns directly without hitting the API.
+        assert_eq!(
+            fresh_machine_access_token(dir.path(), "http://127.0.0.1:1", None).as_deref(),
+            Some("valid-tok")
+        );
+        // When another process already rotated disk away from `rejected_token`,
+        // adopt the newer token from disk without hitting the API.
+        assert_eq!(
+            fresh_machine_access_token(dir.path(), "http://127.0.0.1:1", Some("older-rejected-tok")).as_deref(),
+            Some("valid-tok")
+        );
+
+        // Expired token triggers rotation and persists rotated_by_runtime = true.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let rotated_exp = now_ms() + 600_000;
+        let server = std::thread::spawn(move || {
+            for (access, refresh) in [("rotated-1", "drt_fam.2"), ("rotated-2", "drt_fam.3")] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_bytes = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req_bytes.extend_from_slice(&buf[..n]);
+                    if let Some(sep) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&req_bytes[..sep]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if req_bytes.len() >= sep + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
+                let body = json!({
+                    "accessToken": access,
+                    "refreshToken": refresh,
+                    "expiresAt": rotated_exp,
+                    "cloud": {
+                        "cloudProfileId": "prof_1",
+                        "userId": "user_1",
+                        "email": "dev@terminalx.ai"
+                    }
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+
+        crate::machine_account::save(dir.path(), &test_session("expired-tok", "drt_fam.1", now_ms() - 10_000)).unwrap();
+        assert_eq!(
+            fresh_machine_access_token(dir.path(), &format!("http://{addr}"), None).as_deref(),
+            Some("rotated-1")
+        );
+        let saved = crate::machine_account::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.access_token, "rotated-1");
+        assert!(saved.rotated_by_runtime);
+
+        // Passing the exact rejected token (e.g. after upstream HTTP 401) rotates even when expires_at is in the future.
+        assert_eq!(
+            fresh_machine_access_token(dir.path(), &format!("http://{addr}"), Some("rotated-1")).as_deref(),
+            Some("rotated-2")
+        );
+        server.join().unwrap();
     }
 }

@@ -36,15 +36,31 @@ export default ({ config }) => {
   };
   const withScene = withSceneLifecycle(withOta);
   const hardened = withSecurityHardening(withScene, { isDevelopment });
-  if (!isDevelopment) return hardened;
+  // Explicitly align iOS APNs entitlement (`aps-environment`) and runtime
+  // `extra.apnsEnvironment` with the build variant (`development` vs
+  // `production`) so prebuilds, local archives, and push registration match.
+  const withApns = withEntitlementsPlist(
+    {
+      ...hardened,
+      extra: {
+        ...hardened.extra,
+        apnsEnvironment: isDevelopment ? "sandbox" : "production",
+      },
+    },
+    (mod) => {
+      mod.modResults["aps-environment"] = isDevelopment ? "development" : "production";
+      return mod;
+    },
+  );
+  if (!isDevelopment) return withApns;
   const development = {
-    ...hardened,
+    ...withApns,
     icon: "./assets/icon-dev.png",
     android: {
-      ...hardened.android,
+      ...withApns.android,
       adaptiveIcon: {
         // The themed icon keeps the plain glyph: Android draws only its shape, so the badge would be a blank disc.
-        ...hardened.android?.adaptiveIcon,
+        ...withApns.android?.adaptiveIcon,
         foregroundImage: "./assets/adaptive-icon-dev.png",
       },
     },

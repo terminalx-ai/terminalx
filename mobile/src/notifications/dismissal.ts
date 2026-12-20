@@ -8,7 +8,13 @@
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
-import { readNativeNotificationData } from "./native-data";
+import {
+  hostIdsOverlap,
+  readNativeNotificationData,
+  readNotificationHostIds,
+  readNotificationString,
+  readNotificationTabId,
+} from "./native-data";
 
 const DISMISSAL_STORAGE_KEY = "terminalx:notifications:dismissals:v1";
 /** Retain dismissal fences for 24 hours so delayed push retries stay suppressed. */
@@ -23,6 +29,7 @@ export interface NotificationDismissalIdentity {
 
 export interface CrossDeviceAcknowledgement {
   hostId?: string | null;
+  relayHostId?: string | null;
   sessionId?: string | null;
   tabId?: string | null;
   threadId?: string | null;
@@ -174,18 +181,13 @@ export async function wasDismissed(
   );
 }
 
-function readStringField(record: Record<string, unknown> | undefined, key: string): string | null {
-  const value = record?.[key];
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 /**
  * Returns true when a delivered OS notification matches the acknowledged
  * session/thread target.
  */
 export function notificationMatchesAcknowledgement(
   notification: Notifications.Notification,
-  ack: Pick<CrossDeviceAcknowledgement, "hostId" | "sessionId" | "tabId" | "threadId" | "notificationId">,
+  ack: Pick<CrossDeviceAcknowledgement, "hostId" | "relayHostId" | "sessionId" | "tabId" | "threadId" | "notificationId">,
 ): boolean {
   const data = readNativeNotificationData(notification.request);
   const content = notification.request.content as { threadIdentifier?: unknown };
@@ -199,9 +201,9 @@ export function notificationMatchesAcknowledgement(
     return true;
   }
 
-  const notifSessionId = readStringField(data, "sessionId");
-  const notifHostId = readStringField(data, "hostId");
-  const notifTabId = readStringField(data, "tabId");
+  const notifSessionId = readNotificationString(data, "sessionId");
+  const notifHostIds = readNotificationHostIds(data);
+  const notifTabId = readNotificationTabId(data);
 
   if (!ack.sessionId) return false;
 
@@ -212,7 +214,7 @@ export function notificationMatchesAcknowledgement(
       (threadIdentifier === ack.sessionId || threadIdentifier.endsWith(`:${ack.sessionId}`)));
   if (!sessionMatches) return false;
 
-  if (ack.hostId && notifHostId && notifHostId !== ack.hostId) return false;
+  if (!hostIdsOverlap([ack.hostId, ack.relayHostId], notifHostIds)) return false;
   if (ack.tabId && notifTabId && notifTabId !== ack.tabId) return false;
 
   return true;
@@ -223,7 +225,7 @@ export function notificationMatchesAcknowledgement(
  * to an acknowledged session/thread. Returns the identifiers that were cleared.
  */
 export async function dismissDeliveredNotificationsForSession(
-  ack: Pick<CrossDeviceAcknowledgement, "hostId" | "sessionId" | "tabId" | "threadId" | "notificationId">,
+  ack: Pick<CrossDeviceAcknowledgement, "hostId" | "relayHostId" | "sessionId" | "tabId" | "threadId" | "notificationId">,
 ): Promise<string[]> {
   if (
     typeof Notifications.getPresentedNotificationsAsync !== "function" ||

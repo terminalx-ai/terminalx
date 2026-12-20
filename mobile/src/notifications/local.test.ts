@@ -379,3 +379,58 @@ describe("a bot's question", () => {
     expect(shown.content.data).toMatchObject({ kind: "bot_question", botId: "b1", number: 4, question: "q1", answers: ["Fix it now", "File an issue"], recommended: 0, sessionId: "home" });
   });
 });
+
+describe("foreground remote APNs push deduplication and active target matching", () => {
+  const remotePush = (payload: Record<string, unknown>) =>
+    ({
+      date: Date.now(),
+      request: {
+        identifier: "apns-1",
+        content: { title: "Approval needed", body: "Open TerminalX", data: {} },
+        trigger: { type: "push", payload },
+      },
+    }) as any;
+
+  it("suppresses duplicate remote APNs pushes for a host with a live foreground WebSocket, while showing pushes from other machines", async () => {
+    const { local } = await modules();
+    local.setLiveNotificationHosts(["host-local-1", "relayHashMacA"]);
+
+    const fromConnectedMac = local.foregroundNotificationBehavior(
+      remotePush({ hostId: "relayHashMacA", relayHostId: "relayHashMacA", sessionId: "s1", paneKey: "t1", eventKind: "approval" }),
+      null,
+    );
+    expect(fromConnectedMac.shouldShowBanner).toBe(false);
+
+    const fromOtherMac = local.foregroundNotificationBehavior(
+      remotePush({ hostId: "relayHashMacB", relayHostId: "relayHashMacB", sessionId: "s2", paneKey: "t2", eventKind: "approval" }),
+      null,
+    );
+    expect(fromOtherMac.shouldShowBanner).toBe(true);
+    expect(fromOtherMac.shouldPlaySound).toBe(true);
+
+    // Once backgrounded (live hosts cleared), remote pushes are no longer suppressed.
+    local.setLiveNotificationHosts([]);
+    const afterBackground = local.foregroundNotificationBehavior(
+      remotePush({ hostId: "relayHashMacA", relayHostId: "relayHashMacA", sessionId: "s1", paneKey: "t1", eventKind: "approval" }),
+      null,
+    );
+    expect(afterBackground.shouldShowBanner).toBe(true);
+  });
+
+  it("matches active session target against remote APNs relayHostId and paneKey", async () => {
+    const { local } = await modules();
+    local.setLiveNotificationHosts([]);
+
+    const sameSession = local.foregroundNotificationBehavior(
+      remotePush({ hostId: "relayHashMacA", relayHostId: "relayHashMacA", sessionId: "s1", paneKey: "t1" }),
+      { hostId: "lan-uuid-1", relayHostId: "relayHashMacA", sessionId: "s1", tabId: "t1" },
+    );
+    expect(sameSession.shouldShowBanner).toBe(false);
+
+    const otherTab = local.foregroundNotificationBehavior(
+      remotePush({ hostId: "relayHashMacA", relayHostId: "relayHashMacA", sessionId: "s1", paneKey: "t2" }),
+      { hostId: "lan-uuid-1", relayHostId: "relayHashMacA", sessionId: "s1", tabId: "t1" },
+    );
+    expect(otherTab.shouldShowBanner).toBe(true);
+  });
+});
