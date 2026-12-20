@@ -1407,13 +1407,15 @@ pub fn handle_json_value_with_mode(
                     }
                 }
                 McpExposureMode::Full { read_only } => {
-                    if !crate::mcp_full::is_full_tool(name, read_only) {
-                        let msg = if read_only && crate::mcp_full::is_full_tool(name, false) {
-                            format!("Tool {name} is disabled because this MCP server is running in --read-only mode.")
-                        } else {
-                            format!("Unknown tool: {name}")
-                        };
-                        return Some(jsonrpc_error(id, -32602, msg));
+                    if !crate::mcp_full::is_known_full_tool(name) {
+                        return Some(jsonrpc_error(id, -32602, format!("Unknown tool: {name}")));
+                    }
+                    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    if !arguments.is_object() {
+                        return Some(jsonrpc_error(id, -32602, "Invalid params: arguments must be an object"));
+                    }
+                    if let Err(reason) = crate::mcp_full::validate_full_tool_call(name, &arguments, read_only) {
+                        return Some(jsonrpc_error(id, -32602, reason));
                     }
                 }
             }
@@ -1507,9 +1509,36 @@ HTTP Options:
 
 /// Whether the current process environment indicates it is running inside a
 /// TerminalX agent tab (which must never escalate to `--full` external mode).
-pub fn running_inside_tab_env(control_token: Option<&str>, session_id: Option<&str>) -> bool {
+pub fn running_inside_tab_env(
+    control_token: Option<&str>,
+    session_id: Option<&str>,
+    tab_id: Option<&str>,
+    hook_token: Option<&str>,
+    hook_socket: Option<&str>,
+    control_socket: Option<&str>,
+) -> bool {
+    let non_empty = |v: Option<&str>| v.is_some_and(|s| !s.trim().is_empty());
     control_token.is_some_and(crate::hooks::is_tab_token)
-        || session_id.is_some_and(|s| !s.trim().is_empty())
+        || non_empty(session_id)
+        || non_empty(tab_id)
+        || non_empty(hook_token)
+        || non_empty(hook_socket)
+        || non_empty(control_socket)
+}
+
+/// Extract the arguments following `mcp` if invoked as `raccoon mcp ...`,
+/// `terminalx mcp ...`, `tnx mcp ...`, or `raccoon terminalx mcp ...`
+/// (the Windows `terminalx.cmd` shim invokes `"{target}" terminalx %*`).
+pub fn extract_mcp_cli_args(args: &[String]) -> Option<&[String]> {
+    if args.get(1).map(String::as_str) == Some("mcp") {
+        return Some(&args[2..]);
+    }
+    if matches!(args.get(1).map(String::as_str), Some("terminalx" | "tnx"))
+        && args.get(2).map(String::as_str) == Some("mcp")
+    {
+        return Some(&args[3..]);
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1637,18 +1666,29 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
 /// Returns `Some(exit_code)` when invoked as `mcp`, else `None`.
 pub fn run_mcp_cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) != Some("mcp") {
-        return None;
-    }
-    let cmd = match parse_mcp_cli_args(&args[2..]) {
+    let rest = extract_mcp_cli_args(&args)?;
+    let cmd = match parse_mcp_cli_args(rest) {
         Ok(cmd) => cmd,
         Err(err) => {
             let _ = writeln!(io::stderr(), "terminalx mcp: {err}\n\n{MCP_HELP}");
             return Some(2);
         }
     };
-    let control_token = std::env::var(crate::hooks::CONTROL_TOKEN_ENV).ok();
-    let session_id = std::env::var("RACCOON_SESSION_ID").ok();
+    let env_opt = |key: &str| std::env::var(key).ok();
+    let control_token = env_opt(crate::hooks::CONTROL_TOKEN_ENV);
+    let session_id = env_opt("RACCOON_SESSION_ID");
+    let tab_id = env_opt("RACCOON_TAB_ID");
+    let hook_token = env_opt(crate::hooks::TOKEN_ENV);
+    let hook_socket = env_opt(crate::hooks::SOCKET_ENV);
+    let control_socket = env_opt(crate::hooks::CONTROL_SOCKET_ENV);
+    let inside_tab = running_inside_tab_env(
+        control_token.as_deref(),
+        session_id.as_deref(),
+        tab_id.as_deref(),
+        hook_token.as_deref(),
+        hook_socket.as_deref(),
+        control_socket.as_deref(),
+    );
     match cmd {
         McpCliCommand::Help => {
             let _ = write!(io::stdout(), "{MCP_HELP}");
@@ -1691,7 +1731,7 @@ pub fn run_mcp_cli() -> Option<i32> {
             }
         }
         McpCliCommand::FullStdio { read_only } => {
-            if running_inside_tab_env(control_token.as_deref(), session_id.as_deref()) {
+            if inside_tab {
                 let _ = writeln!(
                     io::stderr(),
                     "terminalx mcp --full cannot be started from inside a TerminalX agent tab; use the tab's built-in MCP server."
@@ -1722,7 +1762,7 @@ pub fn run_mcp_cli() -> Option<i32> {
             allow_remote,
             token_env,
         } => {
-            if running_inside_tab_env(control_token.as_deref(), session_id.as_deref()) {
+            if inside_tab {
                 let _ = writeln!(
                     io::stderr(),
                     "terminalx mcp http cannot be started from inside a TerminalX agent tab."

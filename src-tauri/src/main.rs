@@ -45,7 +45,7 @@ fn attach_cli_console() {
     let args: Vec<_> = std::env::args().collect();
     let executable = args.first().and_then(|arg| std::path::Path::new(arg).file_stem()).and_then(|s| s.to_str());
     let cli = matches!(executable, Some("terminalx" | "tnx"))
-        || args.get(1).is_some_and(|arg| matches!(arg.as_str(), "terminalx" | "tnx" | "hook" | "statusline"));
+        || args.get(1).is_some_and(|arg| matches!(arg.as_str(), "terminalx" | "tnx" | "hook" | "statusline" | "mcp"));
     if !cli { return; }
     #[link(name = "kernel32")]
     unsafe extern "system" {

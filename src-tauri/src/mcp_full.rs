@@ -12,13 +12,15 @@
 //! permission, worktree, issue, pipeline, run, bot, cloud, paired-machine,
 //! share, browser, simulator, VM, and memory handlers.
 
+use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
 use crate::mcp_server::{ToolError, ToolExecutor};
 
-/// Read-only MCP tools in full mode (exposed even when `--read-only` is set).
+/// Purely read-only MCP tools in full mode (always allowed in `--read-only`).
 pub const FULL_READ_ONLY_TOOLS: &[&str] = &[
     "terminalx_status",
     "config_show",
@@ -36,7 +38,6 @@ pub const FULL_READ_ONLY_TOOLS: &[&str] = &[
     "workspace_diff",
     "terminal_output",
     "diff_comments",
-    "review_comments",
     "issues_list",
     "issues_view",
     "browser_snapshot",
@@ -47,6 +48,22 @@ pub const FULL_READ_ONLY_TOOLS: &[&str] = &[
     "memory_read",
     "memory_search",
 ];
+
+/// Read-only action subsets for multi-action `*_manage` tools when `--read-only` is set.
+fn read_only_actions_for(tool: &str) -> Option<&'static [&'static str]> {
+    match tool {
+        "pipelines_manage" => Some(&["list", "show"]),
+        "runs_manage" => Some(&["list", "show"]),
+        "bots_manage" => Some(&["list", "show"]),
+        "bots_items_manage" => Some(&["items_list", "items_show", "memory_list"]),
+        "machines_manage" => Some(&["list", "status"]),
+        "cloud_manage" => Some(&["status"]),
+        "share_manage" => Some(&["list"]),
+        "vm_manage" => Some(&["inventory", "status", "tools"]),
+        "artifacts_manage" => Some(&["list", "show"]),
+        _ => None,
+    }
+}
 
 /// Every tool offered in full TerminalX MCP parity mode.
 pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
@@ -469,35 +486,6 @@ pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
-        json!({
-            "name": "review_comments",
-            "description": "List all review comments for a session/workspace.",
-            "annotations": { "readOnlyHint": true },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "session": { "type": "string", "description": "Optional session id." },
-                    "cwd": { "type": "string", "description": "Optional workspace path." }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "review_comment",
-            "description": "Add an anchored code review comment on a file and line/range in a TerminalX workspace.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["file", "line", "body"],
-                "properties": {
-                    "file": { "type": "string", "description": "Relative file path." },
-                    "line": { "type": "string", "description": "Line number or range (e.g. `42` or `42-50`)." },
-                    "body": { "type": "string", "description": "Review comment markdown text." },
-                    "session": { "type": "string", "description": "Optional session id." },
-                    "cwd": { "type": "string", "description": "Optional workspace path." }
-                },
-                "additionalProperties": false
-            }
-        }),
         // --- Issues & Pipelines ---
         json!({
             "name": "issues_list",
@@ -534,16 +522,16 @@ pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
         }),
         json!({
             "name": "issues_create",
-            "description": "Create a new GitHub or Linear issue in a project.",
+            "description": "Create a new GitHub, Linear, or Jira issue in a project.",
             "inputSchema": {
                 "type": "object",
                 "required": ["project", "title"],
                 "properties": {
                     "project": { "type": "string" },
-                    "provider": { "type": "string", "enum": ["github", "linear"] },
+                    "provider": { "type": "string", "enum": ["github", "linear", "jira"] },
                     "title": { "type": "string" },
                     "body": { "type": "string" },
-                    "team": { "type": "string" },
+                    "team": { "type": "string", "description": "Linear team id or Jira project key." },
                     "assignees": { "type": "array", "items": { "type": "string" } },
                     "labels": { "type": "array", "items": { "type": "string" } },
                     "state": { "type": "string" },
@@ -627,38 +615,34 @@ pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
         // --- Bots ---
         json!({
             "name": "bots_manage",
-            "description": "Manage TerminalX autonomous bots (`list`, `show`, `create`, `rename`, `pause`, `resume`, `delete`, `pauseAll`, `resumeAll`, `message`).",
+            "description": "Manage TerminalX autonomous bots (`list`, `show`, `create`, `rename`, `pause`, `resume`, `delete`, `pauseAll`, `resumeAll`).",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "show", "create", "rename", "pause", "resume", "delete", "pauseAll", "resumeAll", "message"] },
+                    "action": { "type": "string", "enum": ["list", "show", "create", "rename", "pause", "resume", "delete", "pauseAll", "resumeAll"] },
                     "bot": { "type": "string", "description": "Bot id or name." },
                     "name": { "type": "string", "description": "Bot name (for `create` / `rename`)." },
-                    "role": { "type": "string", "description": "Bot role (for `create`)." },
-                    "text": { "type": "string", "description": "Message text (for `message`)." },
-                    "kind": { "type": "string", "enum": ["handoff", "question", "status"], "description": "Message kind (for `message`)." }
+                    "role": { "type": "string", "description": "Bot role (for `create`)." }
                 },
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "bots_items_manage",
-            "description": "Inspect or update bot work items and bot memory (`items_list`, `items_show`, `items_add`, `items_comment`, `items_done`, `memory_list`, `memory_add`, `memory_forget`).",
+            "description": "Inspect bot work items and read or update bot memory (`items_list`, `items_show`, `memory_list`, `memory_add`, `memory_forget`).",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["items_list", "items_show", "items_add", "items_comment", "items_done", "memory_list", "memory_add", "memory_forget"] },
-                    "bot": { "type": "string" },
-                    "item": { "type": "string" },
-                    "all": { "type": "boolean" },
-                    "title": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "text": { "type": "string" },
-                    "note": { "type": "string" },
-                    "place": { "type": "string" },
-                    "line": { "type": "integer" }
+                    "action": { "type": "string", "enum": ["items_list", "items_show", "memory_list", "memory_add", "memory_forget"] },
+                    "bot": { "type": "string", "description": "Bot id or name." },
+                    "item": { "type": "string", "description": "Work item id or number (for `items_show`)." },
+                    "all": { "type": "boolean", "description": "Include closed items (for `items_list`)." },
+                    "note": { "type": "string", "description": "Memory note text to add (for `memory_add`)." },
+                    "line": { "type": "string", "description": "Exact memory note text to forget (for `memory_forget`)." },
+                    "number": { "type": "integer", "minimum": 1, "description": "Optional 1-based line number to disambiguate `memory_forget`." },
+                    "place": { "type": "string", "description": "Optional memory scope/place." }
                 },
                 "additionalProperties": false
             }
@@ -705,9 +689,16 @@ pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
                     "action": { "type": "string", "enum": ["list", "create", "edit", "revoke", "stop"] },
                     "sessionId": { "type": "string", "description": "Session id to share." },
                     "linkId": { "type": "string", "description": "Share link id (for `edit` / `revoke`)." },
-                    "settings": { "type": "object", "description": "Share settings object (for `create` / `edit`)." },
+                    "role": { "type": "string", "enum": ["viewer", "driver"], "description": "Guest role for `create` (default `viewer`)." },
+                    "people": { "type": "array", "items": { "type": "string" }, "description": "Optional email allowlist for `create`." },
+                    "expiresInSeconds": { "type": "integer", "minimum": 60, "description": "Link lifetime in seconds for `create` (default 3600)." },
+                    "approveEachPerson": { "type": "boolean", "description": "Require host approval before admitting each guest (default true)." },
+                    "canApprove": { "type": "boolean", "description": "Allow guest to approve permissions (default false)." },
+                    "maximumPeople": { "type": "integer", "minimum": 1, "description": "Max concurrent guests (default 8)." },
+                    "singleUse": { "type": "boolean", "description": "Single-use link (default false)." },
+                    "settings": { "type": "object", "description": "Explicit ShareSettings object (for `edit`, or override for `create`)." },
                     "directOnly": { "type": "boolean", "description": "Local network only (for `create`)." },
-                    "removeGuests": { "type": "boolean", "description": "Disconnect active guests when revoking (for `revoke`)." }
+                    "removeGuests": { "type": "boolean", "description": "Disconnect active guests when revoking (for `revoke`, default true)." }
                 },
                 "additionalProperties": false
             }
@@ -744,21 +735,16 @@ pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
         }),
         json!({
             "name": "artifacts_manage",
-            "description": "List, show, or publish TerminalX artifacts (`list`, `show`, `publish`).",
+            "description": "List or inspect TerminalX artifacts (`list`, `show`).",
+            "annotations": { "readOnlyHint": true },
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "show", "publish"] },
-                    "session": { "type": "string" },
+                    "action": { "type": "string", "enum": ["list", "show"] },
+                    "session": { "type": "string", "description": "Optional session id filter (for `list`)." },
                     "artifact": { "type": "string", "description": "Artifact slug (for `show`)." },
-                    "org": { "type": "string" },
-                    "path": { "type": "string", "description": "File path to publish (for `publish`)." },
-                    "title": { "type": "string" },
-                    "slug": { "type": "string" },
-                    "template": { "type": "string" },
-                    "newVersion": { "type": "boolean" },
-                    "note": { "type": "string" }
+                    "org": { "type": "string", "description": "Optional organization slug (for `show`)." }
                 },
                 "additionalProperties": false
             }
@@ -767,15 +753,17 @@ pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
 
     // Append existing built-in browser, simulator, and shared project memory tools
     // (avoiding duplicates of workspace_diff, terminal_output, diff_comments, listing tools).
-    let already: std::collections::HashSet<String> = tools
+    // Inject optional `session` / `cwd` targeting properties on memory & browser tools
+    // so external clients can operate on any session or project directory.
+    let already: HashSet<String> = tools
         .iter()
         .filter_map(|t| t["name"].as_str().map(String::from))
         .collect();
-    for builtin in crate::mcp_server::tool_definitions() {
-        let name = builtin["name"].as_str().unwrap_or_default();
+    for mut builtin in crate::mcp_server::tool_definitions() {
+        let name = builtin["name"].as_str().unwrap_or_default().to_string();
         // Omit tab-internal UI cards / swarm board tools that require an active tab context.
         if matches!(
-            name,
+            name.as_str(),
             "update_progress"
                 | "update_steps"
                 | "ask_user_question"
@@ -786,34 +774,105 @@ pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
         ) {
             continue;
         }
-        if !already.contains(name) {
-            tools.push(builtin);
+        if already.contains(&name) {
+            continue;
         }
+        if name.starts_with("memory_") || name.starts_with("browser_") || name == "open_browser_tab" {
+            if let Some(props) = builtin["inputSchema"]["properties"].as_object_mut() {
+                props.entry("session").or_insert_with(|| {
+                    json!({ "type": "string", "description": "Optional TerminalX session id to target." })
+                });
+                props.entry("cwd").or_insert_with(|| {
+                    json!({ "type": "string", "description": "Optional project/workspace directory path to target." })
+                });
+            }
+        }
+        tools.push(builtin);
     }
 
     if read_only {
-        tools.retain(|tool| {
-            tool["name"]
-                .as_str()
-                .is_some_and(is_read_only_tool)
+        tools.retain_mut(|tool| {
+            let Some(name) = tool["name"].as_str().map(str::to_string) else {
+                return false;
+            };
+            if is_read_only_tool(&name) {
+                return true;
+            }
+            if let Some(allowed_actions) = read_only_actions_for(&name) {
+                tool["inputSchema"]["properties"]["action"]["enum"] = json!(allowed_actions);
+                tool["annotations"] = json!({ "readOnlyHint": true });
+                return true;
+            }
+            false
         });
     }
     tools
 }
 
-/// Whether `name` is allowed when full mode runs with `--read-only`.
+/// Whether `name` is purely read-only (every invocation is read-only unless
+/// restricted by a parameter like `browser_inspect(clear: true)`).
 pub fn is_read_only_tool(name: &str) -> bool {
     FULL_READ_ONLY_TOOLS.contains(&name)
 }
 
-/// Whether `name` is a known tool in full mode (honoring `read_only`).
+/// Cached set of all known full-mode tool names (avoids rebuilding schemas per call).
+fn known_full_tool_names() -> &'static HashSet<String> {
+    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        full_tool_definitions(false)
+            .into_iter()
+            .filter_map(|t| t["name"].as_str().map(String::from))
+            .collect()
+    })
+}
+
+/// Fast membership check for whether `name` exists in full mode.
+pub fn is_known_full_tool(name: &str) -> bool {
+    known_full_tool_names().contains(name)
+}
+
+/// Validate a full-mode tool call against `--read-only` policy.
+pub fn validate_full_tool_call(name: &str, arguments: &Value, read_only: bool) -> Result<(), String> {
+    if !is_known_full_tool(name) {
+        return Err(format!("Unknown tool: {name}"));
+    }
+    if !read_only {
+        return Ok(());
+    }
+    if is_read_only_tool(name) {
+        if name == "browser_inspect" && arguments.get("clear").and_then(Value::as_bool) == Some(true) {
+            return Err("browser_inspect with `clear: true` is disabled in --read-only mode.".into());
+        }
+        if name == "browser_screenshot" && arguments.get("path").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty()) {
+            return Err("browser_screenshot with an explicit output `path` is disabled in --read-only mode.".into());
+        }
+        return Ok(());
+    }
+    if let Some(allowed) = read_only_actions_for(name) {
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if allowed.contains(&action) {
+            return Ok(());
+        }
+        return Err(format!(
+            "Tool {name} action `{action}` is disabled in --read-only mode (allowed: {}).",
+            allowed.join(", ")
+        ));
+    }
+    Err(format!(
+        "Tool {name} is disabled because this MCP server is running in --read-only mode."
+    ))
+}
+
+/// Whether `name` is exposed in `tools/list` for full mode.
 pub fn is_full_tool(name: &str, read_only: bool) -> bool {
-    if read_only && !is_read_only_tool(name) {
+    if !is_known_full_tool(name) {
         return false;
     }
-    full_tool_definitions(read_only)
-        .iter()
-        .any(|tool| tool["name"].as_str() == Some(name))
+    !read_only || is_read_only_tool(name) || read_only_actions_for(name).is_some()
 }
 
 fn opt_str<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -928,6 +987,19 @@ pub fn full_control_request(
             let project = opt_str(&given, "project");
             let archived = opt_bool(&given, "archived");
             if opt_bool(&given, "allMachines") {
+                if project.is_some()
+                    || opt_bool(&given, "quick")
+                    || opt_str(&given, "worktree").is_some()
+                    || opt_bool(&given, "cloud")
+                    || opt_str(&given, "org").is_some()
+                    || opt_str(&given, "childrenOf").is_some()
+                    || opt_str(&given, "machine").is_some()
+                {
+                    return Err(ToolError::new(
+                        "invalid_arguments",
+                        "`allMachines: true` cannot be combined with `project`, `quick`, `worktree`, `cloud`, `org`, `childrenOf`, or `machine`.",
+                    ));
+                }
                 return Ok((
                     "sessions.list".into(),
                     json!({ "project": null, "quick": false, "archived": archived, "worktree": null, "allMachines": true }),
@@ -1203,7 +1275,8 @@ pub fn full_control_request(
             ))
         }
         "wait_session" => {
-            let seconds = given.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(600);
+            let raw_seconds = given.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(600);
+            let seconds = raw_seconds.clamp(1, 3600);
             let mode = opt_str(&given, "mode").unwrap_or("any");
             let wait_timeout = Duration::from_secs(seconds.saturating_add(15).max(30));
             if let Some(lead) = opt_str(&given, "childrenOf") {
@@ -1303,19 +1376,31 @@ pub fn full_control_request(
             let worktree = opt_str(&given, "worktree")
                 .ok_or_else(|| ToolError::new("invalid_arguments", "Missing required parameter: worktree"))?;
             let project = opt_str(&given, "project");
+            let confirmed = opt_bool(&given, "confirmed");
+            let dry_run = opt_bool(&given, "dryRun");
+            if confirmed && dry_run {
+                return Err(ToolError::new("invalid_arguments", "`confirmed` and `dryRun` are mutually exclusive."));
+            }
             let mut params = json!({
                 "worktree": worktree,
                 "project": project,
-                "confirmed": opt_bool(&given, "confirmed"),
+                "confirmed": confirmed,
                 "force": opt_bool(&given, "force"),
-                "dryRun": opt_bool(&given, "dryRun"),
+                "dryRun": dry_run,
                 "sessions": given.get("sessions").cloned().unwrap_or(Value::Null),
             });
-            if let Some(machine) = machine_name_for(&given, project) {
+            let machine = machine_name_for(&given, project).or_else(|| machine_name_for(&given, Some(worktree)));
+            if let Some(machine) = machine {
+                if !confirmed && !dry_run {
+                    return Err(ToolError::new(
+                        "invalid_arguments",
+                        "Pass `dryRun: true` to preview deletion or `confirmed: true` to delete a paired machine's worktree.",
+                    ));
+                }
                 params["machine"] = json!(machine);
-                return Ok(("machine.worktrees.delete".into(), params, long_timeout));
+                return Ok(("machine.worktrees.delete".into(), params, Duration::from_secs(330)));
             }
-            Ok(("worktrees.delete".into(), params, default_timeout))
+            Ok(("worktrees.delete".into(), params, Duration::from_secs(480)))
         }
         "workspace_diff" | "terminal_output" | "diff_comments" => {
             let caller = resolved_caller(&given);
@@ -1325,29 +1410,6 @@ pub fn full_control_request(
             params.remove("cwd");
             params.insert("caller".into(), caller);
             Ok((format!("mcp.{name}"), Value::Object(params), default_timeout))
-        }
-        "review_comments" => Ok((
-            "review.comments".into(),
-            json!({ "caller": resolved_caller(&given) }),
-            default_timeout,
-        )),
-        "review_comment" => {
-            let file = opt_str(&given, "file")
-                .ok_or_else(|| ToolError::new("invalid_arguments", "Missing required parameter: file"))?;
-            let line = opt_str(&given, "line")
-                .ok_or_else(|| ToolError::new("invalid_arguments", "Missing required parameter: line"))?;
-            let body = opt_str(&given, "body")
-                .ok_or_else(|| ToolError::new("invalid_arguments", "Missing required parameter: body"))?;
-            Ok((
-                "review.comment".into(),
-                json!({
-                    "file": file,
-                    "line": line,
-                    "body": body,
-                    "caller": resolved_caller(&given),
-                }),
-                default_timeout,
-            ))
         }
         "issues_list" => Ok((
             "issues.list".into(),
@@ -1393,8 +1455,13 @@ pub fn full_control_request(
             given.insert("caller".into(), default_caller);
             let cmd = match action.as_str() {
                 "list" | "show" | "start" | "autoMerge" | "resolveConflicts" => format!("pipelines.{action}"),
-                "stop" | "resume" | "advance" | "review" | "merge" | "refresh" | "resolve" => {
+                "stop" | "resume" | "advance" | "review" | "merge" | "refresh" => {
                     given.insert("action".into(), json!(action));
+                    "pipelines.act".into()
+                }
+                "resolve" => {
+                    given.remove("restart");
+                    given.insert("action".into(), json!("restartResolve"));
                     "pipelines.act".into()
                 }
                 other => return Err(ToolError::new("invalid_arguments", format!("Unknown pipelines_manage action: {other}"))),
@@ -1418,7 +1485,7 @@ pub fn full_control_request(
             let action = take_action(&mut given)?;
             if !matches!(
                 action.as_str(),
-                "list" | "show" | "create" | "rename" | "pause" | "resume" | "delete" | "pauseAll" | "resumeAll" | "message"
+                "list" | "show" | "create" | "rename" | "pause" | "resume" | "delete" | "pauseAll" | "resumeAll"
             ) {
                 return Err(ToolError::new("invalid_arguments", format!("Unknown bots_manage action: {action}")));
             }
@@ -1429,9 +1496,6 @@ pub fn full_control_request(
             let cmd = match action.as_str() {
                 "items_list" => "bots.items.list",
                 "items_show" => "bots.items.show",
-                "items_add" => "bots.items.add",
-                "items_comment" => "bots.items.comment",
-                "items_done" => "bots.items.done",
                 "memory_list" => "bots.memory.list",
                 "memory_add" => "bots.memory.add",
                 "memory_forget" => "bots.memory.forget",
@@ -1444,7 +1508,8 @@ pub fn full_control_request(
             if !matches!(action.as_str(), "list" | "status" | "add" | "remove") {
                 return Err(ToolError::new("invalid_arguments", format!("Unknown machines_manage action: {action}")));
             }
-            Ok((format!("machine.{action}"), Value::Object(given), long_timeout))
+            let timeout = if action == "add" { Duration::from_secs(150) } else { long_timeout };
+            Ok((format!("machine.{action}"), Value::Object(given), timeout))
         }
         "cloud_manage" => {
             let action = take_action(&mut given)?;
@@ -1457,6 +1522,47 @@ pub fn full_control_request(
             let action = take_action(&mut given)?;
             if !matches!(action.as_str(), "list" | "create" | "edit" | "revoke" | "stop") {
                 return Err(ToolError::new("invalid_arguments", format!("Unknown share_manage action: {action}")));
+            }
+            if action == "create" && !given.contains_key("settings") {
+                let role = opt_str(&given, "role").unwrap_or("viewer");
+                let people_list: Vec<Value> = given
+                    .get("people")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|email| json!({ "email": email.trim(), "role": role }))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let lifetime = given
+                    .get("expiresInSeconds")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(3600);
+                let expires_at = chrono::Utc::now()
+                    .timestamp_millis()
+                    .saturating_add(i64::try_from(lifetime.saturating_mul(1000)).unwrap_or(i64::MAX));
+                let settings = json!({
+                    "audience": if !people_list.is_empty() { "people" } else { "anyone" },
+                    "role": role,
+                    "people": people_list,
+                    "expiresAt": expires_at,
+                    "approveEachPerson": given.get("approveEachPerson").and_then(Value::as_bool).unwrap_or(true),
+                    "canApprove": opt_bool(&given, "canApprove"),
+                    "maximumPeople": given.get("maximumPeople").and_then(Value::as_u64).unwrap_or(8),
+                    "singleUse": opt_bool(&given, "singleUse"),
+                });
+                let session_id = opt_str(&given, "sessionId")
+                    .ok_or_else(|| ToolError::new("invalid_arguments", "Missing required parameter: sessionId"))?;
+                let direct_only = opt_bool(&given, "directOnly");
+                return Ok((
+                    "share.create".into(),
+                    json!({ "sessionId": session_id, "settings": settings, "directOnly": direct_only }),
+                    default_timeout,
+                ));
+            }
+            if action == "revoke" && !given.contains_key("removeGuests") {
+                given.insert("removeGuests".into(), json!(true));
             }
             Ok((format!("share.{action}"), Value::Object(given), default_timeout))
         }
@@ -1481,17 +1587,20 @@ pub fn full_control_request(
         }
         "artifacts_manage" => {
             let action = take_action(&mut given)?;
-            if !matches!(action.as_str(), "list" | "show" | "publish") {
+            if !matches!(action.as_str(), "list" | "show") {
                 return Err(ToolError::new("invalid_arguments", format!("Unknown artifacts_manage action: {action}")));
             }
             given.insert("caller".into(), default_caller);
-            let timeout = if action == "publish" { Duration::from_secs(120) } else { default_timeout };
-            Ok((format!("artifacts.{action}"), Value::Object(given), timeout))
+            Ok((format!("artifacts.{action}"), Value::Object(given), default_timeout))
         }
         // Built-in browser, simulator, and memory tools pass through to `mcp.<name>`.
         other => {
+            let caller = resolved_caller(&given);
+            given.remove("session");
+            given.remove("tab");
+            given.remove("cwd");
             let mut params = Value::Object(given);
-            params["caller"] = default_caller;
+            params["caller"] = caller;
             let timeout = match other {
                 "simulator_open" | "simulator_app" | "browser_navigate" | "browser_interact" | "browser_screenshot" => {
                     long_timeout
@@ -1623,8 +1732,8 @@ pub fn client_config_json(exe: &str, http: bool, host: &str, port: u16, read_onl
 mod tests {
     use super::*;
     use crate::mcp_server::{
-        handle_message_with_mode, parse_mcp_cli_args, running_inside_tab_env, McpCliCommand,
-        McpExposureMode,
+        extract_mcp_cli_args, handle_message_with_mode, parse_mcp_cli_args, running_inside_tab_env,
+        McpCliCommand, McpExposureMode,
     };
     use std::sync::Mutex;
 
@@ -1651,10 +1760,11 @@ mod tests {
     fn full_mode_exposes_unique_valid_tool_schemas_and_read_only_subset() {
         let all = full_tool_definitions(false);
         let ro = full_tool_definitions(true);
-        assert!(all.len() >= 55, "expected comprehensive full-parity catalog, got {}", all.len());
-        assert_eq!(ro.len(), FULL_READ_ONLY_TOOLS.len());
+        assert!(all.len() >= 53, "expected comprehensive full-parity catalog, got {}", all.len());
+        // Read-only includes purely read-only tools plus narrowed read-only *_manage tools.
+        assert!(ro.len() > FULL_READ_ONLY_TOOLS.len());
 
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for tool in &all {
             let name = tool["name"].as_str().expect("tool name");
             assert!(seen.insert(name.to_string()), "duplicate tool name: {name}");
@@ -1662,39 +1772,78 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object", "schema not object: {name}");
         }
 
-        // Every read-only tool must be present in full mode.
+        // Every purely read-only tool must be present in full mode.
         for &name in FULL_READ_ONLY_TOOLS {
             assert!(seen.contains(name), "read-only tool {name} missing from full catalog");
         }
-        // Destructive/mutating tools must not be in read-only mode.
+        // Destructive/mutating standalone tools must not be in read-only mode.
         for mutating in ["sessions_create", "send_prompt", "permissions_decide", "projects_remove", "worktrees_delete"] {
             assert!(seen.contains(mutating), "{mutating} must exist in full mode");
             assert!(!is_full_tool(mutating, true), "{mutating} must be blocked in read-only mode");
         }
+        // Read-only *_manage tools expose only their read-only action enums.
+        let ro_pipelines = ro.iter().find(|t| t["name"] == "pipelines_manage").expect("pipelines_manage in ro");
+        assert_eq!(ro_pipelines["inputSchema"]["properties"]["action"]["enum"], json!(["list", "show"]));
+
+        // Appended memory_* and browser_* tools advertise optional session & cwd overrides.
+        let mem_read = all.iter().find(|t| t["name"] == "memory_read").expect("memory_read");
+        assert_eq!(mem_read["inputSchema"]["properties"]["session"]["type"], "string");
+        assert_eq!(mem_read["inputSchema"]["properties"]["cwd"]["type"], "string");
+
+        // bots_items_manage memory_forget schema matches control.rs (string `line`, integer `number`).
+        let bots_items = all.iter().find(|t| t["name"] == "bots_items_manage").expect("bots_items_manage");
+        assert_eq!(bots_items["inputSchema"]["properties"]["line"]["type"], "string");
+        assert_eq!(bots_items["inputSchema"]["properties"]["number"]["type"], "integer");
+
+        // issues_create includes jira provider.
+        let issues_create = all.iter().find(|t| t["name"] == "issues_create").expect("issues_create");
+        assert_eq!(issues_create["inputSchema"]["properties"]["provider"]["enum"], json!(["github", "linear", "jira"]));
     }
 
     #[test]
-    fn read_only_mode_rejects_mutating_tools_over_mcp_jsonrpc() {
+    fn read_only_mode_rejects_mutating_tools_and_mutating_actions_over_mcp_jsonrpc() {
         let exec = RecordingExec::new();
-        let call = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "sessions_create",
-                "arguments": { "project": "api", "agent": "claude", "prompt": "hi" }
-            }
-        })
-        .to_string();
+        let make_call = |name: &str, args: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            })
+            .to_string()
+        };
 
-        let refused = handle_message_with_mode(&exec, &call, McpExposureMode::Full { read_only: true }).unwrap();
+        // Mutating standalone tool blocked in read-only mode.
+        let create_call = make_call("sessions_create", json!({ "project": "api", "agent": "claude", "prompt": "hi" }));
+        let refused = handle_message_with_mode(&exec, &create_call, McpExposureMode::Full { read_only: true }).unwrap();
         assert_eq!(refused["error"]["code"], -32602);
         assert!(refused["error"]["message"].as_str().unwrap().contains("--read-only"));
-        assert!(exec.calls.lock().unwrap().is_empty());
 
-        let allowed = handle_message_with_mode(&exec, &call, McpExposureMode::Full { read_only: false }).unwrap();
+        // Mutating action on *_manage blocked; read-only action on *_manage allowed.
+        let merge_pipeline = make_call("pipelines_manage", json!({ "action": "merge", "pipeline": "p1" }));
+        let refused = handle_message_with_mode(&exec, &merge_pipeline, McpExposureMode::Full { read_only: true }).unwrap();
+        assert_eq!(refused["error"]["code"], -32602);
+
+        let list_pipelines = make_call("pipelines_manage", json!({ "action": "list" }));
+        let allowed = handle_message_with_mode(&exec, &list_pipelines, McpExposureMode::Full { read_only: true }).unwrap();
         assert_eq!(allowed["result"]["isError"], false);
-        assert_eq!(exec.calls.lock().unwrap().len(), 1);
+
+        // Mutating flags on browser_inspect / browser_screenshot blocked in read-only mode.
+        let clear_console = make_call("browser_inspect", json!({ "kind": "console", "clear": true }));
+        assert_eq!(
+            handle_message_with_mode(&exec, &clear_console, McpExposureMode::Full { read_only: true }).unwrap()["error"]["code"],
+            -32602
+        );
+        let save_shot = make_call("browser_screenshot", json!({ "path": "/tmp/out.png" }));
+        assert_eq!(
+            handle_message_with_mode(&exec, &save_shot, McpExposureMode::Full { read_only: true }).unwrap()["error"]["code"],
+            -32602
+        );
+
+        // Full read-write mode allows mutating tool.
+        let allowed = handle_message_with_mode(&exec, &create_call, McpExposureMode::Full { read_only: false }).unwrap();
+        assert_eq!(allowed["result"]["isError"], false);
+        assert_eq!(exec.calls.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -1734,7 +1883,15 @@ mod tests {
         assert_eq!(cmd, "machine.sessions.create");
         assert_eq!(params["machine"], "mac-studio");
 
-        // Read/send/wait route cleanly by target prefix.
+        // sessions_list rejects conflicting filters with allMachines.
+        assert!(full_control_request(
+            "sessions_list",
+            json!({"allMachines": true, "project": "api"}),
+            caller.clone(),
+        )
+        .is_err());
+
+        // Read/send/wait route cleanly by target prefix, clamping wait timeoutSeconds.
         let (cmd, params, _) = full_control_request(
             "read_transcript",
             json!({"target": "cloud:ws1/s1", "tail": 25}),
@@ -1755,13 +1912,14 @@ mod tests {
 
         let (cmd, params, timeout) = full_control_request(
             "wait_session",
-            json!({"targets": ["s1", "s2"], "mode": "all", "timeoutSeconds": 120}),
+            json!({"targets": ["s1", "s2"], "mode": "all", "timeoutSeconds": 999_999}),
             caller.clone(),
         )
         .unwrap();
         assert_eq!(cmd, "wait");
         assert_eq!(params["mode"], "all");
-        assert!(timeout >= Duration::from_secs(120));
+        assert_eq!(params["timeoutSeconds"], 3600);
+        assert!(timeout >= Duration::from_secs(3600));
 
         // Permissions decide maps to allow/deny.
         let (cmd, params, _) = full_control_request(
@@ -1773,28 +1931,89 @@ mod tests {
         assert_eq!(cmd, "permissions.allow");
         assert_eq!(params["option"], "once");
 
-        // Pipelines act vs direct commands.
+        // Pipelines resolve maps to `restartResolve` (matching engine::Action).
         let (cmd, params, _) = full_control_request(
             "pipelines_manage",
-            json!({"action": "advance", "pipeline": "p1"}),
+            json!({"action": "resolve", "pipeline": "p1", "restart": true}),
             caller.clone(),
         )
         .unwrap();
         assert_eq!(cmd, "pipelines.act");
-        assert_eq!(params["action"], "advance");
+        assert_eq!(params["action"], "restartResolve");
         assert_eq!(params["pipeline"], "p1");
+        assert!(params.get("restart").is_none());
 
-        // Workspace diff overrides caller session cleanly.
+        // worktrees_delete uses 480s local / 330s machine timeouts and requires confirmed or dryRun on machines.
+        let (cmd, _, timeout) = full_control_request(
+            "worktrees_delete",
+            json!({"worktree": "wt-1", "confirmed": true}),
+            caller.clone(),
+        )
+        .unwrap();
+        assert_eq!(cmd, "worktrees.delete");
+        assert_eq!(timeout, Duration::from_secs(480));
+        assert!(full_control_request(
+            "worktrees_delete",
+            json!({"worktree": "machine:mac-1:wt-1"}),
+            caller.clone(),
+        )
+        .is_err());
+        let (cmd, params, timeout) = full_control_request(
+            "worktrees_delete",
+            json!({"worktree": "machine:mac-1:wt-1", "dryRun": true}),
+            caller.clone(),
+        )
+        .unwrap();
+        assert_eq!(cmd, "machine.worktrees.delete");
+        assert_eq!(params["machine"], "mac-1");
+        assert_eq!(timeout, Duration::from_secs(330));
+
+        // machines_manage(add) gets 150s pairing timeout.
+        let (cmd, _, timeout) = full_control_request(
+            "machines_manage",
+            json!({"action": "add", "code": "txpair://abc"}),
+            caller.clone(),
+        )
+        .unwrap();
+        assert_eq!(cmd, "machine.add");
+        assert_eq!(timeout, Duration::from_secs(150));
+
+        // share_manage(create) builds full ShareSettings from ergonomic params.
+        let (cmd, params, _) = full_control_request(
+            "share_manage",
+            json!({"action": "create", "sessionId": "s1", "role": "driver", "people": ["a@example.com"], "directOnly": true}),
+            caller.clone(),
+        )
+        .unwrap();
+        assert_eq!(cmd, "share.create");
+        assert_eq!(params["sessionId"], "s1");
+        assert_eq!(params["directOnly"], true);
+        assert_eq!(params["settings"]["audience"], "people");
+        assert_eq!(params["settings"]["role"], "driver");
+        assert_eq!(params["settings"]["people"][0]["email"], "a@example.com");
+
+        // Workspace diff and memory_read override caller session/cwd cleanly.
         let (cmd, params, _) = full_control_request(
             "workspace_diff",
             json!({"session": "sess-9", "staged": true}),
-            caller,
+            caller.clone(),
         )
         .unwrap();
         assert_eq!(cmd, "mcp.workspace_diff");
         assert_eq!(params["caller"]["session"], "sess-9");
         assert_eq!(params["staged"], true);
         assert!(params.get("session").is_none());
+
+        let (cmd, params, _) = full_control_request(
+            "memory_read",
+            json!({"cwd": "/repo/app", "topic": "architecture"}),
+            caller,
+        )
+        .unwrap();
+        assert_eq!(cmd, "mcp.memory_read");
+        assert_eq!(params["caller"]["cwd"], "/repo/app");
+        assert_eq!(params["topic"], "architecture");
+        assert!(params.get("cwd").is_none());
     }
 
     #[test]
@@ -1823,8 +2042,13 @@ mod tests {
     }
 
     #[test]
-    fn mcp_cli_arg_parser_and_tab_escape_guard() {
+    fn mcp_cli_arg_parser_windows_shim_and_tab_escape_guard() {
         let s = |vals: &[&str]| vals.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        assert_eq!(extract_mcp_cli_args(&s(&["terminalx", "mcp", "--full"])), Some(&s(&["--full"])[..]));
+        assert_eq!(extract_mcp_cli_args(&s(&["raccoon.exe", "terminalx", "mcp", "--full"])), Some(&s(&["--full"])[..]));
+        assert_eq!(extract_mcp_cli_args(&s(&["raccoon.exe", "tnx", "mcp", "http"])), Some(&s(&["http"])[..]));
+        assert_eq!(extract_mcp_cli_args(&s(&["terminalx", "sessions", "list"])), None);
+
         assert_eq!(parse_mcp_cli_args(&s(&[])).unwrap(), McpCliCommand::TabScopedStdio);
         assert_eq!(parse_mcp_cli_args(&s(&["--full"])).unwrap(), McpCliCommand::FullStdio { read_only: false });
         assert_eq!(parse_mcp_cli_args(&s(&["--full", "--read-only"])).unwrap(), McpCliCommand::FullStdio { read_only: true });
@@ -1849,15 +2073,19 @@ mod tests {
         );
         assert!(parse_mcp_cli_args(&s(&["--read-only"])).is_err());
 
-        // Tab env detection blocks --full escalation from inside a TerminalX tab.
+        // Tab env detection checks ALL 6 tab/hook control environment variables.
         let tab_token = crate::hooks::mint_tab_token("master", &crate::hooks::TabCapability {
             session_id: "s1".into(), tab_id: "t1".into(), launch_id: "l1".into(), permission_mode: "plan".into(),
             bot_id: None, bot_access: None, orchestration_role: "standard".into(),
         });
-        assert!(running_inside_tab_env(Some(&tab_token), None));
-        assert!(running_inside_tab_env(None, Some("s1")));
-        assert!(!running_inside_tab_env(None, None));
-        assert!(!running_inside_tab_env(Some("master-token"), None));
+        assert!(running_inside_tab_env(Some(&tab_token), None, None, None, None, None));
+        assert!(running_inside_tab_env(None, Some("s1"), None, None, None, None));
+        assert!(running_inside_tab_env(None, None, Some("t1"), None, None, None));
+        assert!(running_inside_tab_env(None, None, None, Some("hook-tok"), None, None));
+        assert!(running_inside_tab_env(None, None, None, None, Some("/tmp/hook.sock"), None));
+        assert!(running_inside_tab_env(None, None, None, None, None, Some("/tmp/ctrl.sock")));
+        assert!(!running_inside_tab_env(None, None, None, None, None, None));
+        assert!(!running_inside_tab_env(Some("master-token"), None, None, None, None, None));
 
         // Client config helper produces valid stdio and HTTP configs.
         let stdio_cfg = client_config_json("terminalx", false, "127.0.0.1", 7742, true);

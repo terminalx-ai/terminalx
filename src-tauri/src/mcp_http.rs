@@ -7,21 +7,26 @@
 //! Security defaults:
 //! - Binds strictly to loopback (`127.0.0.1`) unless `allow_remote` is true.
 //! - Requires `Authorization: Bearer <token>` verified in constant time.
-//! - Rejects non-loopback `Origin` headers to prevent DNS rebinding / CSRF.
-//! - Limits request bodies to 4 MiB.
+//! - Rejects non-loopback or malformed `Origin` headers (fail-closed) to
+//!   prevent DNS rebinding / CSRF.
+//! - Limits request bodies to 4 MiB, caps JSON-RPC batches at 32 items, and
+//!   bounds concurrent blocking tool calls with a semaphore.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 use crate::mcp_server::{handle_json_value_with_mode, McpExposureMode, ToolExecutor};
 
@@ -29,6 +34,9 @@ pub const DEFAULT_HTTP_HOST: &str = "127.0.0.1";
 pub const DEFAULT_HTTP_PORT: u16 = 7742;
 pub const HTTP_TOKEN_ENV: &str = "TERMINALX_MCP_HTTP_TOKEN";
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BATCH_SIZE: usize = 32;
+const MAX_CONCURRENT_REQUESTS: usize = 16;
+const MAX_TRACKED_SESSIONS: usize = 1024;
 const SESSION_ID_HEADER: &str = "mcp-session-id";
 
 #[derive(Debug, Clone)]
@@ -37,7 +45,7 @@ pub struct HttpMcpConfig {
     pub port: u16,
     pub allow_remote: bool,
     pub read_only: bool,
-    pub token: String,
+    pub token: Zeroizing<String>,
     pub token_file: Option<PathBuf>,
 }
 
@@ -61,57 +69,80 @@ impl HttpMcpConfig {
 }
 
 /// Load a bearer token from the named environment variable, or load/mint a
-/// persistent 0600 token file at `$TERMINALX_HOME/run/mcp-http.token`.
-pub fn resolve_or_mint_http_token(token_env: Option<&str>) -> Result<(String, Option<PathBuf>)> {
+/// persistent owner-only (`0600`) token file at `$TERMINALX_HOME/run/mcp-http.token`.
+///
+/// Refuses to follow symlinks or silently overwrite an insecure existing file:
+/// if the token file already exists and fails `private_fs::read_secret` checks,
+/// returns an error instead of truncating it.
+pub fn resolve_or_mint_http_token(token_env: Option<&str>) -> Result<(Zeroizing<String>, Option<PathBuf>)> {
     let env_name = token_env.unwrap_or(HTTP_TOKEN_ENV);
     if let Ok(value) = std::env::var(env_name) {
-        let trimmed = value.trim().to_string();
+        let trimmed = Zeroizing::new(value.trim().to_string());
         if !trimmed.is_empty() {
             return Ok((trimmed, None));
         }
     }
     let dir = crate::store::ensure_dir(crate::store::root()?.join("run"))?;
+    crate::private_fs::verify_dir(&dir, "TerminalX run directory")?;
     let path = dir.join("mcp-http.token");
-    if let Ok(existing) = crate::private_fs::read_secret(&path, 256, "MCP HTTP token") {
-        if existing.len() >= 32 {
-            return Ok((existing.to_string(), Some(path)));
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let existing = crate::private_fs::read_secret(&path, 256, "MCP HTTP token")
+                .with_context(|| {
+                    format!(
+                        "refusing to use or overwrite unsafe token file {}; remove it to mint a fresh private token",
+                        path.display()
+                    )
+                })?;
+            if existing.len() >= 32 {
+                return Ok((existing, Some(path)));
+            }
+            bail!(
+                "existing MCP HTTP token at {} is shorter than 32 characters; remove it to mint a fresh token",
+                path.display()
+            );
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err).with_context(|| format!("inspect {}", path.display())),
     }
-    let minted = crate::hooks::mint_token();
-    write_owner_only_file(&path, minted.as_bytes())
+    let minted = Zeroizing::new(crate::hooks::mint_token());
+    crate::store::write_atomic(&path, minted.as_bytes())
         .with_context(|| format!("write MCP HTTP token to {}", path.display()))?;
     Ok((minted, Some(path)))
-}
-
-fn write_owner_only_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        file.flush()?;
-        Ok(())
-    }
-    #[cfg(windows)]
-    {
-        let mut file = crate::private_fs::create_file(path, true)?;
-        file.write_all(bytes)?;
-        file.flush()?;
-        Ok(())
-    }
 }
 
 struct AppState {
     executor: Arc<dyn ToolExecutor>,
     mode: McpExposureMode,
-    token: String,
+    token: Zeroizing<String>,
     allow_remote: bool,
+    concurrency: Arc<Semaphore>,
+    sessions: Mutex<HashSet<String>>,
+}
+
+impl AppState {
+    fn register_session(&self, sid: String) -> String {
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_TRACKED_SESSIONS {
+            guard.clear();
+        }
+        guard.insert(sid.clone());
+        sid
+    }
+
+    fn has_session(&self, sid: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(sid)
+    }
+
+    fn remove_session(&self, sid: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(sid)
+    }
 }
 
 fn is_allowed_origin(origin: &str, allow_remote: bool) -> bool {
@@ -136,8 +167,13 @@ fn is_allowed_origin(origin: &str, allow_remote: bool) -> bool {
 }
 
 fn check_auth_and_origin(headers: &HeaderMap, state: &AppState) -> Option<Response> {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !is_allowed_origin(origin, state.allow_remote) {
+    // Fail closed: inspect EVERY Origin header and reject non-UTF-8 or non-loopback origins.
+    for raw_origin in headers.get_all(header::ORIGIN) {
+        let allowed = raw_origin
+            .to_str()
+            .ok()
+            .is_some_and(|origin| is_allowed_origin(origin, state.allow_remote));
+        if !allowed {
             return Some(
                 (
                     StatusCode::FORBIDDEN,
@@ -154,7 +190,7 @@ fn check_auth_and_origin(headers: &HeaderMap, state: &AppState) -> Option<Respon
         .and_then(|raw| raw.strip_prefix("Bearer "))
         .map(str::trim)
         .unwrap_or_default();
-    if !crate::hooks::token_matches(&state.token, bearer) {
+    if !crate::hooks::token_matches(state.token.as_str(), bearer) {
         return Some(
             (
                 StatusCode::UNAUTHORIZED,
@@ -215,7 +251,19 @@ async fn handle_mcp_delete(State(state): State<Arc<AppState>>, headers: HeaderMa
     if let Some(err) = check_auth_and_origin(&headers, &state) {
         return err;
     }
-    StatusCode::NO_CONTENT.into_response()
+    let Some(sid) = headers
+        .get(SESSION_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if state.remove_session(sid) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
 }
 
 async fn handle_mcp_post(
@@ -252,6 +300,31 @@ async fn handle_mcp_post(
         }
     };
 
+    if let Value::Array(ref items) = parsed {
+        if items.is_empty() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": "Invalid Request: empty batch" }
+                }),
+                None,
+            );
+        }
+        if items.len() > MAX_BATCH_SIZE {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": format!("Batch exceeds maximum size of {MAX_BATCH_SIZE} requests.") }
+                }),
+                None,
+            );
+        }
+    }
+
     let incoming_sid = headers
         .get(SESSION_ID_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -259,10 +332,40 @@ async fn handle_mcp_post(
         .filter(|s| !s.is_empty())
         .map(String::from);
     let is_initialize = parsed.get("method").and_then(Value::as_str) == Some("initialize");
+
+    // If the client sends an Mcp-Session-Id on a non-initialize call, verify it wasn't terminated.
+    if !is_initialize {
+        if let Some(ref sid) = incoming_sid {
+            if !state.has_session(sid) {
+                return json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": { "code": -32000, "message": "Unknown or expired MCP session." }
+                    }),
+                    None,
+                );
+            }
+        }
+    }
+
     let response_sid = if is_initialize {
-        Some(incoming_sid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
+        Some(state.register_session(uuid::Uuid::new_v4().to_string()))
     } else {
         incoming_sid
+    };
+
+    let Ok(_permit) = state.concurrency.clone().try_acquire_owned() else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32001, "message": "Too many concurrent MCP requests." }
+            }),
+            response_sid.as_deref(),
+        );
     };
 
     let executor = Arc::clone(&state.executor);
@@ -270,13 +373,6 @@ async fn handle_mcp_post(
 
     let result = tokio::task::spawn_blocking(move || match parsed {
         Value::Array(items) => {
-            if items.is_empty() {
-                return Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32600, "message": "Invalid Request: empty batch" }
-                }));
-            }
             let replies: Vec<Value> = items
                 .into_iter()
                 .filter_map(|item| handle_json_value_with_mode(executor.as_ref(), item, mode))
@@ -315,10 +411,13 @@ pub fn router(executor: Arc<dyn ToolExecutor>, config: &HttpMcpConfig) -> Router
         },
         token: config.token.clone(),
         allow_remote: config.allow_remote,
+        concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
+        sessions: Mutex::new(HashSet::new()),
     });
     Router::new()
         .route("/health", get(handle_health))
         .route("/mcp", post(handle_mcp_post).get(handle_mcp_get).delete(handle_mcp_delete))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
 }
 
@@ -393,7 +492,7 @@ mod tests {
         (status, head.to_string(), body.to_string())
     }
 
-    fn post_req(path: &str, token: Option<&str>, origin: Option<&str>, body: &str) -> String {
+    fn post_req(path: &str, token: Option<&str>, extra_headers: &[(&str, &str)], body: &str) -> String {
         let mut req = format!(
             "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
             body.len()
@@ -401,8 +500,8 @@ mod tests {
         if let Some(t) = token {
             req.push_str(&format!("Authorization: Bearer {t}\r\n"));
         }
-        if let Some(o) = origin {
-            req.push_str(&format!("Origin: {o}\r\n"));
+        for (k, v) in extra_headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
         }
         req.push_str("\r\n");
         req.push_str(body);
@@ -416,7 +515,7 @@ mod tests {
             port: 7742,
             allow_remote: false,
             read_only: false,
-            token: "0123456789abcdef0123456789abcdef".into(),
+            token: Zeroizing::new("0123456789abcdef0123456789abcdef".into()),
             token_file: None,
         };
         assert!(bad_host.validate().is_err());
@@ -426,15 +525,15 @@ mod tests {
             port: 7742,
             allow_remote: false,
             read_only: false,
-            token: "short".into(),
+            token: Zeroizing::new("short".into()),
             token_file: None,
         };
         assert!(short_token.validate().is_err());
     }
 
     #[tokio::test]
-    async fn streamable_http_enforces_auth_origin_and_serves_full_mcp() {
-        let token = "test-bearer-token-0123456789abcdef".to_string();
+    async fn streamable_http_enforces_auth_origin_batch_limit_sessions_and_serves_full_mcp() {
+        let token = Zeroizing::new("test-bearer-token-0123456789abcdef".to_string());
         let cfg = HttpMcpConfig {
             host: "127.0.0.1".parse().unwrap(),
             port: 0,
@@ -464,15 +563,26 @@ mod tests {
 
         // 2. Missing/wrong token is rejected with 401.
         let init_body = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}).to_string();
-        let (status, _, _) = raw_http(addr, &post_req("/mcp", None, None, &init_body)).await;
+        let (status, _, _) = raw_http(addr, &post_req("/mcp", None, &[], &init_body)).await;
         assert_eq!(status, 401);
-        let (status, _, _) = raw_http(addr, &post_req("/mcp", Some("wrong-token"), None, &init_body)).await;
+        let (status, _, _) = raw_http(addr, &post_req("/mcp", Some("wrong-token"), &[], &init_body)).await;
         assert_eq!(status, 401);
 
-        // 3. Cross-origin browser request is rejected with 403.
+        // 3. Cross-origin (including second Origin header) is rejected with 403.
         let (status, _, _) = raw_http(
             addr,
-            &post_req("/mcp", Some(&token), Some("https://evil.example"), &init_body),
+            &post_req("/mcp", Some(token.as_str()), &[("Origin", "https://evil.example")], &init_body),
+        )
+        .await;
+        assert_eq!(status, 403);
+        let (status, _, _) = raw_http(
+            addr,
+            &post_req(
+                "/mcp",
+                Some(token.as_str()),
+                &[("Origin", "http://localhost:3000"), ("Origin", "https://evil.example")],
+                &init_body,
+            ),
         )
         .await;
         assert_eq!(status, 403);
@@ -480,11 +590,14 @@ mod tests {
         // 4. Valid initialize returns 200 + Mcp-Session-Id + resources & tools capabilities.
         let (status, head, body) = raw_http(
             addr,
-            &post_req("/mcp", Some(&token), Some("http://localhost:3000"), &init_body),
+            &post_req("/mcp", Some(token.as_str()), &[("Origin", "http://localhost:3000")], &init_body),
         )
         .await;
         assert_eq!(status, 200);
-        assert!(head.to_ascii_lowercase().contains("mcp-session-id:"));
+        let sid = head
+            .lines()
+            .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id")).map(|(_, v)| v.trim().to_string()))
+            .expect("Mcp-Session-Id header");
         let init_resp: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(init_resp["result"]["serverInfo"]["name"], "terminalx");
         assert!(init_resp["result"]["capabilities"]["tools"].is_object());
@@ -492,7 +605,11 @@ mod tests {
 
         // 5. Notification returns 202 Accepted.
         let notif = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
-        let (status, _, _) = raw_http(addr, &post_req("/mcp", Some(&token), None, &notif)).await;
+        let (status, _, _) = raw_http(
+            addr,
+            &post_req("/mcp", Some(token.as_str()), &[("Mcp-Session-Id", &sid)], &notif),
+        )
+        .await;
         assert_eq!(status, 202);
 
         // 6. Calling full-mode tool (`sessions_create`) works over HTTP.
@@ -506,7 +623,11 @@ mod tests {
             }
         })
         .to_string();
-        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(&token), None, &call_body)).await;
+        let (status, _, body) = raw_http(
+            addr,
+            &post_req("/mcp", Some(token.as_str()), &[("Mcp-Session-Id", &sid)], &call_body),
+        )
+        .await;
         assert_eq!(status, 200);
         let call_resp: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(call_resp["result"]["isError"], false);
@@ -520,24 +641,46 @@ mod tests {
             "params": { "uri": "terminalx://sessions" }
         })
         .to_string();
-        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(&token), None, &res_body)).await;
+        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(token.as_str()), &[], &res_body)).await;
         assert_eq!(status, 200);
         let res_resp: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(res_resp["result"]["contents"][0]["uri"], "terminalx://sessions");
         assert_eq!(res_resp["result"]["contents"][0]["mimeType"], "application/json");
 
-        // 8. Batch request returns batch JSON array.
+        // 8. Batch request returns batch JSON array; oversized batch is rejected with 400.
         let batch_body = json!([
             {"jsonrpc": "2.0", "id": 10, "method": "ping"},
             {"jsonrpc": "2.0", "id": 11, "method": "resources/list"}
         ])
         .to_string();
-        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(&token), None, &batch_body)).await;
+        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(token.as_str()), &[], &batch_body)).await;
         assert_eq!(status, 200);
         let batch_resp: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(batch_resp.as_array().unwrap().len(), 2);
-        assert_eq!(batch_resp[0]["id"], 10);
-        assert_eq!(batch_resp[1]["id"], 11);
+
+        let huge_batch: Vec<Value> = (0..=MAX_BATCH_SIZE)
+            .map(|i| json!({"jsonrpc": "2.0", "id": i, "method": "ping"}))
+            .collect();
+        let (status, _, _) = raw_http(
+            addr,
+            &post_req("/mcp", Some(token.as_str()), &[], &Value::Array(huge_batch).to_string()),
+        )
+        .await;
+        assert_eq!(status, 400);
+
+        // 9. DELETE /mcp terminates the session; subsequent calls with that session ID get 404.
+        let del_req = format!(
+            "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nMcp-Session-Id: {sid}\r\nConnection: close\r\n\r\n",
+            token.as_str()
+        );
+        let (status, _, _) = raw_http(addr, &del_req).await;
+        assert_eq!(status, 204);
+        let (status, _, _) = raw_http(
+            addr,
+            &post_req("/mcp", Some(token.as_str()), &[("Mcp-Session-Id", &sid)], &call_body),
+        )
+        .await;
+        assert_eq!(status, 404);
 
         server.abort();
     }
