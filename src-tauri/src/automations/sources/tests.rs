@@ -1253,6 +1253,12 @@ fn smart_polling_builds_incremental_filters_and_minimal_fields() {
     let closed_fields = closed_args.windows(2).find(|p| p[0] == "--json").map(|p| p[1].as_str()).unwrap();
     assert!(closed_fields.contains(",state"));
 
+    // CheckFailed omits updated:>= because GitHub check completions do not reliably bump PR updatedAt
+    pr_src.events.push(PullRequestEvent::CheckFailed);
+    let checks_args = gh_list_args(&pr_src, Some(at(15)), 250);
+    let checks_search = checks_args.windows(2).find(|p| p[0] == "--search").map(|p| p[1].as_str()).unwrap();
+    assert!(!checks_search.contains("updated:>="));
+
     // 3. GitHub Issue search query with incremental updated:>=
     let gh_src = GithubIssueSource {
         repo: "acme/widgets".into(),
@@ -1264,12 +1270,22 @@ fn smart_polling_builds_incremental_filters_and_minimal_fields() {
     assert!(gh_query.contains("label:bug"));
     assert!(gh_query.contains("updated:>=2026-11-20T09:20:00Z"));
 
-    // 4. Jira JQL with incremental updated >=
-    let jql = crate::issues::jira::jira_poll_jql("ENG", Some("open"), &["p1".into()], Some("me"), None, None, Some(at(30))).unwrap();
+    // 4. Jira JQL with timezone-independent relative updated >= "-Nm"
+    let jql = crate::issues::jira::jira_poll_jql(&crate::issues::jira::JiraPollQuery {
+        project_key: "ENG",
+        state: Some("open"),
+        labels: &["p1".into()],
+        assignee: Some("me"),
+        text: None,
+        extra_jql: None,
+        since: Some(at(30)),
+        now: at(40),
+    })
+    .unwrap();
     assert!(jql.contains("project = \"ENG\""));
     assert!(jql.contains("labels in (\"p1\")"));
     assert!(jql.contains("assignee = currentUser()"));
-    assert!(jql.contains("updated >= \"2026-11-20 09:29\""));
+    assert!(jql.contains("updated >= \"-12m\""), "{jql}");
 
     // 5. Retry-After backoff parsing
     let err = SourceError { message: "Jira is limiting requests right now (429, retry-after: 180s).".into(), rate_limited: true, signed_out: false };
@@ -1344,7 +1360,13 @@ fn issue_and_pr_lifecycle_events_plan_created_updated_deleted_and_closed() {
 
     let mut j1_upd = j1.clone();
     j1_upd.updated_at = "2026-11-20T09:10:00Z".into();
-    let del = DeletedIssue { provider: "jira".into(), id: "ENG-99".into(), identifier: "ENG-99".into(), url: "https://acme.atlassian.net/browse/ENG-99".into() };
+    let del = DeletedIssue {
+        provider: "jira".into(),
+        id: "ENG-99".into(),
+        identifier: "ENG-99".into(),
+        url: "https://acme.atlassian.net/browse/ENG-99".into(),
+        updated_at: String::new(),
+    };
     let jnext = plan(&jira_src, &Snapshot::JiraIssues { issues: vec![j1_upd], deleted: vec![del] }, &jira_state, &ctx);
     assert_eq!(jnext.wakes.len(), 2);
     assert!(matches!(&jnext.wakes[0].what, WakeSubject::Issue { provider, event: IssueEvent::Updated, .. } if provider == "jira"));

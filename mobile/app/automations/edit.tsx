@@ -201,7 +201,7 @@ function AutomationEditScreen() {
 
   // GitHub Issue / PR / Linear / Jira event trigger fields
   const [githubRepo, setGithubRepo] = useState("");
-  const [githubQuery, setGithubQuery] = useState("is:open");
+  const [githubQuery, setGithubQuery] = useState("");
   const [issueEvents, setIssueEvents] = useState<IssueEvent[]>(["created", "updated"]);
   const [prEvents, setPrEvents] = useState<PullRequestEvent[]>(["opened", "checkFailed"]);
   const [orgPrEvent, setOrgPrEvent] = useState<CloudOrgScheduleGithubEvent>("opened");
@@ -361,23 +361,34 @@ function AutomationEditScreen() {
         if (org.schedule.weekdays.length > 0) setWeekdays(org.schedule.weekdays);
         setTimezone(org.schedule.timezone);
       }
-      if (
-        selectedOrgId &&
-        cloudCatalog?.api &&
-        typeof cloudCatalog.api.readOrgScheduleForEdit === "function"
-      ) {
-        void cloudCatalog.api
-          .readOrgScheduleForEdit(selectedOrgId, org.id)
-          .then((editData) => {
-            setPrompt((current) => (current.trim().length === 0 ? editData.prompt : current));
-            if (editData.schedule.updatedAt) {
-              setOrgExpectedUpdatedAt(editData.schedule.updatedAt);
-            }
-          })
-          .catch(() => undefined);
-      }
     }
-  }, [cloudCatalog?.api, existing, hydratedKey, selectedOrgId]);
+  }, [existing, hydratedKey]);
+
+  const editingOrgScheduleId = existing?.source === "organization" ? existing.organization?.id ?? null : null;
+  useEffect(() => {
+    if (
+      !editingOrgScheduleId ||
+      !selectedOrgId ||
+      !cloudCatalog?.api ||
+      typeof cloudCatalog.api.readOrgScheduleForEdit !== "function"
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    void cloudCatalog.api
+      .readOrgScheduleForEdit(selectedOrgId, editingOrgScheduleId)
+      .then((editData) => {
+        if (cancelled) return;
+        setPrompt((current) => (current.trim().length === 0 ? editData.prompt : current));
+        if (editData.schedule.updatedAt) {
+          setOrgExpectedUpdatedAt(editData.schedule.updatedAt);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudCatalog?.api, editingOrgScheduleId, selectedOrgId]);
 
   const handleSelectSource = (next: AutomationSource) => {
     if (isEditing) return;
@@ -511,6 +522,17 @@ function AutomationEditScreen() {
           triggerKind === "linearIssue" ||
           triggerKind === "jiraIssue";
 
+        const existingLegacyIssue = existing?.local?.issueTrigger ?? null;
+        const existingEventSrc = existing?.local?.eventTrigger?.source ?? null;
+        const keepLegacyIssueTrigger =
+          triggerKind === "githubIssue" &&
+          existingLegacyIssue !== null &&
+          existingEventSrc === null &&
+          parseCommaList(eventLabels).length === 0 &&
+          issueEvents.length === 2 &&
+          issueEvents.includes("created") &&
+          issueEvents.includes("updated");
+
         const input: PhoneAutomationInput = {
           name: trimmedName,
           enabled: existing ? existing.enabled : true,
@@ -526,11 +548,21 @@ function AutomationEditScreen() {
           precheck: precheckCmd ? { command: precheckCmd, timeoutSeconds: precheckSecs } : null,
           missedRunGraceMinutes,
           runTimeoutMinutes,
-          issueTrigger: null,
-          eventTrigger:
-            triggerKind === "githubIssue"
+          issueTrigger: keepLegacyIssueTrigger
+            ? {
+                ...existingLegacyIssue,
+                repo: githubRepo.trim(),
+                query: githubQuery.trim() || existingLegacyIssue.query,
+                pollIntervalMinutes: pollMins,
+                ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
+              }
+            : null,
+          eventTrigger: keepLegacyIssueTrigger
+            ? null
+            : triggerKind === "githubIssue"
               ? {
                   source: {
+                    ...(existingEventSrc?.kind === "githubIssue" ? existingEventSrc : {}),
                     kind: "githubIssue",
                     repo: githubRepo.trim(),
                     events: issueEvents,
@@ -538,12 +570,13 @@ function AutomationEditScreen() {
                     query: githubQuery.trim() || null,
                   },
                   pollIntervalMinutes: pollMins,
-                  maxRunsPerTick: 2,
+                  maxRunsPerTick: existing?.local?.eventTrigger?.maxRunsPerTick ?? 2,
                   ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
                 }
               : triggerKind === "githubPr"
                 ? {
                     source: {
+                      ...(existingEventSrc?.kind === "githubPullRequest" ? existingEventSrc : {}),
                       kind: "githubPullRequest",
                       repo: githubRepo.trim(),
                       events: prEvents,
@@ -551,27 +584,32 @@ function AutomationEditScreen() {
                       labels: parseCommaList(eventLabels),
                     },
                     pollIntervalMinutes: pollMins,
-                    maxRunsPerTick: 2,
+                    maxRunsPerTick: existing?.local?.eventTrigger?.maxRunsPerTick ?? 2,
                     ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
                   }
                 : triggerKind === "linearIssue"
                   ? {
                       source: {
+                        ...(existingEventSrc?.kind === "linearIssue" ? existingEventSrc : {}),
                         kind: "linearIssue",
                         teamId: linearTeamId.trim(),
                         teamName: linearTeamName.trim() || null,
                         state: linearState.trim() || null,
                         events: issueEvents,
                         labels: parseCommaList(eventLabels),
-                        report: { comment: true, commentOnFailure: true },
+                        report:
+                          existingEventSrc?.kind === "linearIssue"
+                            ? existingEventSrc.report
+                            : { comment: true, commentOnFailure: true },
                       },
                       pollIntervalMinutes: pollMins,
-                      maxRunsPerTick: 2,
+                      maxRunsPerTick: existing?.local?.eventTrigger?.maxRunsPerTick ?? 2,
                       ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
                     }
                   : triggerKind === "jiraIssue"
                     ? {
                         source: {
+                          ...(existingEventSrc?.kind === "jiraIssue" ? existingEventSrc : {}),
                           kind: "jiraIssue",
                           projectKey: jiraProjectKey.trim().toUpperCase(),
                           events: issueEvents,
@@ -579,7 +617,7 @@ function AutomationEditScreen() {
                           jql: jiraJql.trim() || null,
                         },
                         pollIntervalMinutes: pollMins,
-                        maxRunsPerTick: 2,
+                        maxRunsPerTick: existing?.local?.eventTrigger?.maxRunsPerTick ?? 2,
                         ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
                       }
                     : null,
@@ -639,7 +677,7 @@ function AutomationEditScreen() {
           workspaceId: targetWorkspaceId,
           name: trimmedName,
           agent: agent.trim() || "claude",
-          model: model.trim() || null,
+          ...(model.trim() ? { model: model.trim() } : {}),
           mode: orgMode,
           ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
           ...(orgScheduleTiming ? { schedule: orgScheduleTiming } : {}),
@@ -729,6 +767,35 @@ function AutomationEditScreen() {
 
   const accentColors = toneColors(palette, "accent");
   const triggerOptions = source === "local" ? LOCAL_TRIGGER_OPTIONS : ORG_TRIGGER_OPTIONS;
+  const renderIssueEventChips = (keyPrefix: string, testIdPrefix: string) => (
+    <View style={styles.field}>
+      <Text style={[styles.label, { color: palette.muted }]}>Issue Events</Text>
+      <View style={styles.chips}>
+        {ISSUE_LIFECYCLE_EVENTS.map((evt) => {
+          const active = issueEvents.includes(evt);
+          return (
+            <Pressable
+              key={`${keyPrefix}-${evt}`}
+              testID={`${testIdPrefix}-${evt}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              onPress={() => toggleIssueEvent(evt)}
+              style={[
+                styles.chip,
+                active
+                  ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                  : { backgroundColor: palette.raised, borderColor: palette.border },
+              ]}
+            >
+              <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                {evt}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
   const agentOptions =
     sessionOptions?.agents.length
       ? sessionOptions.agents.map((a) => a.id)
@@ -1300,33 +1367,7 @@ function AutomationEditScreen() {
                     ]}
                   />
                 </View>
-                <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Issue Events</Text>
-                  <View style={styles.chips}>
-                    {ISSUE_LIFECYCLE_EVENTS.map((evt) => {
-                      const active = issueEvents.includes(evt);
-                      return (
-                        <Pressable
-                          key={`gh-${evt}`}
-                          testID={`edit-issue-event-${evt}`}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          onPress={() => toggleIssueEvent(evt)}
-                          style={[
-                            styles.chip,
-                            active
-                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
-                              : { backgroundColor: palette.raised, borderColor: palette.border },
-                          ]}
-                        >
-                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                            {evt}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                {renderIssueEventChips("gh", "edit-issue-event")}
                 <View style={styles.field}>
                   <Text style={[styles.label, { color: palette.muted }]}>Labels (comma-separated)</Text>
                   <TextInput
@@ -1495,33 +1536,7 @@ function AutomationEditScreen() {
                     ]}
                   />
                 </View>
-                <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Issue Events</Text>
-                  <View style={styles.chips}>
-                    {ISSUE_LIFECYCLE_EVENTS.map((evt) => {
-                      const active = issueEvents.includes(evt);
-                      return (
-                        <Pressable
-                          key={`linear-${evt}`}
-                          testID={`edit-linear-event-${evt}`}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          onPress={() => toggleIssueEvent(evt)}
-                          style={[
-                            styles.chip,
-                            active
-                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
-                              : { backgroundColor: palette.raised, borderColor: palette.border },
-                          ]}
-                        >
-                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                            {evt}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                {renderIssueEventChips("linear", "edit-linear-event")}
                 <View style={styles.field}>
                   <Text style={[styles.label, { color: palette.muted }]}>Labels (comma-separated)</Text>
                   <TextInput
@@ -1560,33 +1575,7 @@ function AutomationEditScreen() {
                     ]}
                   />
                 </View>
-                <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Issue Events</Text>
-                  <View style={styles.chips}>
-                    {ISSUE_LIFECYCLE_EVENTS.map((evt) => {
-                      const active = issueEvents.includes(evt);
-                      return (
-                        <Pressable
-                          key={`jira-${evt}`}
-                          testID={`edit-jira-event-${evt}`}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          onPress={() => toggleIssueEvent(evt)}
-                          style={[
-                            styles.chip,
-                            active
-                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
-                              : { backgroundColor: palette.raised, borderColor: palette.border },
-                          ]}
-                        >
-                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                            {evt}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                {renderIssueEventChips("jira", "edit-jira-event")}
                 <View style={styles.field}>
                   <Text style={[styles.label, { color: palette.muted }]}>Labels (comma-separated)</Text>
                   <TextInput

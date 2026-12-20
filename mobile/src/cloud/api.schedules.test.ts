@@ -324,4 +324,22 @@ describe("mobile organization cloud schedules REST API (PRO-640)", () => {
     const err2 = await needsApproval.client.setOrgScheduleEnabled("org-1", "sched-1", true).catch((e) => e);
     expect((err2 as CloudApiError).refusal).toBe("policy-denied");
   });
+
+  it("reads schedule configuration.prompt from GET /cloud-schedules/:id/edit", async () => {
+    const { client, calls } = makeApi(() => ({
+      status: 200,
+      body: {
+        schedule: sampleSchedule({ id: "sched-1", updatedAt: 1700000000999 }),
+        configuration: { prompt: "Inspect nightly alerts", mode: "auto" },
+      },
+    }));
+    const result = await client.readOrgScheduleForEdit("org-1", "sched-1");
+    expect(calls[0]).toMatchObject({
+      method: "GET",
+      url: "https://login.terminalx.ai/v1/mobile/orgs/org-1/cloud-schedules/sched-1/edit",
+    });
+    expect(result.schedule.id).toBe("sched-1");
+    expect(result.schedule.updatedAt).toBe(1700000000999);
+    expect(result.prompt).toBe("Inspect nightly alerts");
+  });
 });

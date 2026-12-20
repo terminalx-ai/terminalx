@@ -660,8 +660,7 @@ pub fn prompt(automation: &Automation, run: &AutomationRun, prompt: String) -> R
     let woke = match run.trigger {
         AutomationTrigger::Manual => "because your owner pressed Run now",
         AutomationTrigger::Scheduled => "on its schedule",
-        AutomationTrigger::LinearIssue | AutomationTrigger::JiraIssue | AutomationTrigger::PullRequest | AutomationTrigger::Event => "by the event described above",
-        _ => "when it was woken",
+        AutomationTrigger::Issue | AutomationTrigger::LinearIssue | AutomationTrigger::JiraIssue | AutomationTrigger::PullRequest | AutomationTrigger::Event => "by the event described above",
     };
     // A built-in says what its run may do in place of a duty's note (PRO-477).
     if let Some(kind) = super::builtins::of(automation) {

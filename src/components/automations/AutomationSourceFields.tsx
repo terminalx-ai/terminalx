@@ -182,7 +182,7 @@ export function eventTriggerReady(trigger: AutomationEventTrigger): boolean {
   if (!runsPerDayValid(trigger.maxRunsPerDay)) return false;
   if (source.kind === "linearIssue") return !!source.teamId.trim();
   if (source.kind === "githubIssue") return isValidGithubRepo(source.repo);
-  if (source.kind === "jiraIssue") return /^[A-Z][A-Z0-9_]*$/.test(source.projectKey.trim().toUpperCase());
+  if (source.kind === "jiraIssue") return /^[A-Z][A-Z0-9_]+$/.test(source.projectKey.trim().toUpperCase());
   return isValidGithubRepo(source.repo) && source.events.length > 0;
 }
 
@@ -406,6 +406,7 @@ function LinearFields({ projectPath, source, onChange, report = true }: { projec
           ]}
         />
       </div>
+      <IssueEventCheckboxes events={source.events} onChange={(events) => onChange({ events })} />
       <label className={`${AUTOMATION_LABEL} col-span-2`}>
         Text in the title
         <input value={source.text ?? ""} onChange={(event) => onChange({ text: event.target.value || null })} className={AUTOMATION_INPUT} placeholder="Optional" />

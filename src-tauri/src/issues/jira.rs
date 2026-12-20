@@ -254,6 +254,7 @@ pub(crate) fn status_from(creds: Option<JiraCredentials>) -> JiraStatus {
 // ------------------------------------------------------------------ requests
 
 const ISSUE_PATH: &str = "/rest/api/3/issue/";
+const BULKFETCH_PATH: &str = "/rest/api/3/issue/bulkfetch";
 const SEARCH_PATH: &str = "/rest/api/3/search/jql";
 const MYSELF_PATH: &str = "/rest/api/3/myself";
 
@@ -325,12 +326,8 @@ fn authorization(creds: &JiraCredentials) -> String {
     format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", creds.email, creds.token)))
 }
 
-fn get(creds: &JiraCredentials, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-    let mut request = request_agent().get(&format!("{}{path}", api_base(&creds.site))).set("Authorization", &authorization(creds)).set("Accept", "application/json");
-    for (name, value) in query {
-        request = request.query(name, value);
-    }
-    match request.call() {
+fn handle_jira_response(result: std::result::Result<ureq::Response, ureq::Error>) -> Result<Value> {
+    match result {
         // A redirect or any other answer that is not a success is not followed or read.
         Ok(reply) if !(200..300).contains(&reply.status()) => bail!("Jira answered {}.", reply.status()),
         Ok(reply) => read_json(reply),
@@ -353,6 +350,23 @@ fn get(creds: &JiraCredentials, path: &str, query: &[(&str, &str)]) -> Result<Va
         }
         Err(error) => bail!("Could not reach Jira: {}", error.kind()),
     }
+}
+
+fn get(creds: &JiraCredentials, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+    let mut request = request_agent().get(&format!("{}{path}", api_base(&creds.site))).set("Authorization", &authorization(creds)).set("Accept", "application/json");
+    for (name, value) in query {
+        request = request.query(name, value);
+    }
+    handle_jira_response(request.call())
+}
+
+fn post(creds: &JiraCredentials, path: &str, body: Value) -> Result<Value> {
+    let request = request_agent()
+        .post(&format!("{}{path}", api_base(&creds.site)))
+        .set("Authorization", &authorization(creds))
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json");
+    handle_jira_response(request.send_json(body))
 }
 
 // ------------------------------------------------------------------ reads
@@ -395,30 +409,35 @@ pub fn jira_jql(project_key: &str, filter: &IssueFilter) -> Result<String> {
     Ok(format!("{} ORDER BY updated DESC", clauses.join(" AND ")))
 }
 
+/// Query options for Jira automation polling.
+pub struct JiraPollQuery<'a> {
+    pub project_key: &'a str,
+    pub state: Option<&'a str>,
+    pub labels: &'a [String],
+    pub assignee: Option<&'a str>,
+    pub text: Option<&'a str>,
+    pub extra_jql: Option<&'a str>,
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    pub now: chrono::DateTime<chrono::Utc>,
+}
+
 /// JQL for Jira automation polling: supports project key, state (`open`/`all`),
 /// labels, assignee (`me`/`unassigned`/accountId), title text, optional extra JQL,
-/// and an incremental `updated >=` watermark so idle polls return 0 issues.
-#[allow(clippy::too_many_arguments)]
-pub fn jira_poll_jql(
-    project_key: &str,
-    state: Option<&str>,
-    labels: &[String],
-    assignee: Option<&str>,
-    text: Option<&str>,
-    extra_jql: Option<&str>,
-    since: Option<chrono::DateTime<chrono::Utc>>,
-) -> Result<String> {
-    let key = project_key.trim();
+/// and a timezone-independent relative `updated >= "-Xm"` watermark so idle polls
+/// return 0 issues regardless of the Jira user's profile timezone.
+pub fn jira_poll_jql(query: &JiraPollQuery<'_>) -> Result<String> {
+    let key = query.project_key.trim();
     if !is_project_key(key) {
         bail!("{key:?} is not a Jira project key. A key is capital letters, digits and underscores, starting with a letter, such as ENG.");
     }
     let mut clauses = vec![format!("project = \"{key}\"")];
-    match state.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("open") {
+    match query.state.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("open") {
         "open" => clauses.push("resolution is empty".into()),
         "all" => {}
         other => clauses.push(format!("status = \"{}\"", escape_jql(other))),
     }
-    let clean_labels: Vec<String> = labels
+    let clean_labels: Vec<String> = query
+        .labels
         .iter()
         .map(|label| label.trim())
         .filter(|label| !label.is_empty())
@@ -427,40 +446,74 @@ pub fn jira_poll_jql(
     if !clean_labels.is_empty() {
         clauses.push(format!("labels in ({})", clean_labels.join(", ")));
     }
-    if let Some(who) = assignee.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(who) = query.assignee.map(str::trim).filter(|s| !s.is_empty()) {
         match who {
             "me" => clauses.push("assignee = currentUser()".into()),
             "unassigned" => clauses.push("assignee is EMPTY".into()),
             account => clauses.push(format!("assignee = \"{}\"", escape_jql(account))),
         }
     }
-    if let Some(query) = text.map(str::trim).filter(|s| !s.is_empty()) {
-        clauses.push(format!("summary ~ \"{}\"", escape_jql(query)));
+    if let Some(text) = query.text.map(str::trim).filter(|s| !s.is_empty()) {
+        clauses.push(format!("summary ~ \"{}\"", escape_jql(text)));
     }
-    if let Some(extra) = extra_jql.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(extra) = query.extra_jql.map(str::trim).filter(|s| !s.is_empty()) {
         clauses.push(format!("({extra})"));
     }
-    if let Some(since) = since {
-        // Jira JQL `updated >= "YYYY-MM-DD HH:mm"` (UTC); subtract 1 min for minute granularity.
-        let floor = since - chrono::TimeDelta::minutes(1);
-        clauses.push(format!("updated >= \"{}\"", floor.format("%Y-%m-%d %H:%M")));
+    if let Some(since) = query.since {
+        // Use relative `-Nm` syntax instead of naive datetimes (which Jira evaluates
+        // in the user's profile timezone rather than UTC). Add 2 minutes for granularity.
+        let mins = (query.now - since).num_minutes().max(0) + 2;
+        clauses.push(format!("updated >= \"-{mins}m\""));
     }
     Ok(format!("{} ORDER BY updated DESC", clauses.join(" AND ")))
 }
 
-/// Batched existence check for Jira issue keys (single `key in (...)` query
-/// requesting only `fields=updated`), used to verify deleted issues without N calls.
+/// Check whether one Jira issue key still exists (`Ok(false)` on HTTP 404,
+/// `Ok(true)` if present, `Err` on auth/rate-limit/network failures).
+fn jira_issue_exists(creds: &JiraCredentials, key: &str) -> Result<bool> {
+    let request = request_agent()
+        .get(&format!("{}{ISSUE_PATH}{key}", api_base(&creds.site)))
+        .set("Authorization", &authorization(creds))
+        .set("Accept", "application/json")
+        .query("fields", "updated");
+    match request.call() {
+        Ok(reply) if (200..300).contains(&reply.status()) => Ok(true),
+        Err(ureq::Error::Status(404, _)) => Ok(false),
+        other => handle_jira_response(other).map(|_| true),
+    }
+}
+
+/// Batched existence check for Jira issue keys using `POST /rest/api/3/issue/bulkfetch`
+/// (which tolerates deleted/missing keys without returning HTTP 400, unlike `key in (...)` JQL).
+/// Falls back to per-key `GET /rest/api/3/issue/{key}?fields=updated` if `bulkfetch` is unavailable.
 pub fn jira_existing_keys(creds: &JiraCredentials, keys: &[String]) -> Result<std::collections::BTreeSet<String>> {
     let mut existing = std::collections::BTreeSet::new();
     let valid: Vec<&str> = keys.iter().map(String::as_str).filter(|k| is_issue_key(k)).collect();
     for chunk in valid.chunks(50) {
-        let jql = format!("key in ({})", chunk.join(", "));
-        let max = chunk.len().to_string();
-        let page = get(creds, SEARCH_PATH, &[("jql", jql.as_str()), ("maxResults", max.as_str()), ("fields", "updated")])?;
-        if let Some(issues) = page["issues"].as_array() {
-            for item in issues {
-                if let Some(key) = item["key"].as_str().filter(|k| !k.is_empty()) {
-                    existing.insert(key.to_string());
+        let body = serde_json::json!({
+            "issueIdsOrKeys": chunk,
+            "fields": ["updated"],
+        });
+        match post(creds, BULKFETCH_PATH, body) {
+            Ok(page) => {
+                if let Some(issues) = page["issues"].as_array() {
+                    for item in issues {
+                        if let Some(key) = item["key"].as_str().filter(|k| !k.is_empty()) {
+                            existing.insert(key.to_string());
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                let text = format!("{error:#}");
+                if text.contains("Jira couldn't find that") || text.contains("Jira answered 405") || text.contains("Jira answered 400") {
+                    for key in chunk {
+                        if jira_issue_exists(creds, key)? {
+                            existing.insert((*key).to_string());
+                        }
+                    }
+                } else {
+                    return Err(error);
                 }
             }
         }

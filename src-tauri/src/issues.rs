@@ -583,22 +583,60 @@ pub fn github_poll_issues(cwd: &Path, repo: &str, state: &str, query: &str, limi
     Ok(parse_github_issues(&value))
 }
 
-/// Confirm whether a previously seen GitHub issue still exists (`Ok(false)` on
-/// HTTP 404/410, `Ok(true)` if present, `Err` on auth/rate-limit/network failures).
-pub fn github_issue_exists(cwd: &Path, repo: &str, number: i64) -> Result<bool> {
+/// Batched existence check for previously seen GitHub issue numbers using a
+/// single aliased GraphQL query per 50 issues (avoiding N REST calls and
+/// starvation past 20 issues). Returns the subset of `numbers` that still exist.
+pub fn github_existing_issues(cwd: &Path, repo: &str, numbers: &[i64]) -> Result<std::collections::BTreeSet<i64>> {
     let _request = crate::github_process::scope();
-    let endpoint = format!("repos/{repo}/issues/{number}");
-    match run_gh(cwd, &["api", &endpoint, "--jq", ".number"]) {
-        Ok(_) => Ok(true),
-        Err(error) => {
-            let text = format!("{error:#}").to_ascii_lowercase();
-            if text.contains("404") || text.contains("410") || text.contains("not found") || text.contains("this issue was deleted") {
-                Ok(false)
-            } else {
-                Err(error)
+    let mut existing = std::collections::BTreeSet::new();
+    if numbers.is_empty() {
+        return Ok(existing);
+    }
+    if !is_github_repo(repo) {
+        bail!("invalid GitHub repository {repo:?}");
+    }
+    let (owner, name) = repo.split_once('/').context("invalid GitHub repository")?;
+    for chunk in numbers.chunks(50) {
+        let aliases: String = chunk
+            .iter()
+            .enumerate()
+            .map(|(idx, num)| format!("i{idx}: issue(number: {num}) {{ number }}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let query = format!("query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {aliases} }} }}");
+        let mut command = gh()?;
+        command.current_dir(gh_dir(cwd)).args([
+            "api",
+            "graphql",
+            "-F",
+            &format!("owner={owner}"),
+            "-F",
+            &format!("name={name}"),
+            "-f",
+            &format!("query={query}"),
+        ]);
+        let out = crate::github_process::output(command, crate::github_process::TIMEOUT, None).context("gh api graphql")?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let parsed: Option<Value> = serde_json::from_str(&stdout).ok();
+        if let Some(body) = parsed {
+            let only_not_found = body["errors"]
+                .as_array()
+                .is_none_or(|errs| errs.iter().all(|err| err["type"].as_str() == Some("NOT_FOUND")));
+            if only_not_found {
+                if let Some(repo_obj) = body["data"]["repository"].as_object() {
+                    for (idx, num) in chunk.iter().enumerate() {
+                        if repo_obj.get(&format!("i{idx}")).and_then(|v| v["number"].as_i64()) == Some(*num) {
+                            existing.insert(*num);
+                        }
+                    }
+                    continue;
+                }
             }
         }
+        let err = crate::github_pat::redact(String::from_utf8_lossy(&out.stderr).trim());
+        bail!("{}", if err.is_empty() { "gh api graphql failed".to_string() } else { err });
     }
+    Ok(existing)
 }
 
 pub fn github_comment(cwd: &Path, repo: &str, number: i64, body: &str) -> Result<String> {

@@ -939,11 +939,19 @@ const orgScheduleDetailSchema = z.object({
   runs: z.array(orgScheduleRunSchema).default([]),
 });
 
-const orgScheduleEditReadSchema = z.object({
-  schedule: orgScheduleSchema,
-  prompt: z.string(),
-});
-export type CloudOrgScheduleEditRead = z.infer<typeof orgScheduleEditReadSchema>;
+const orgScheduleEditReadSchema = z
+  .object({
+    schedule: orgScheduleSchema,
+    configuration: z.object({ prompt: z.string() }).passthrough().optional(),
+    prompt: z.string().optional(),
+  })
+  .refine((value) => typeof value.configuration?.prompt === "string" || typeof value.prompt === "string", {
+    message: "Cloud schedule edit response is missing configuration.prompt",
+  });
+export interface CloudOrgScheduleEditRead {
+  schedule: CloudOrgSchedule;
+  prompt: string;
+}
 
 const orgScheduleRunNowSchema = z.object({
   run: orgScheduleRunSchema,
@@ -1878,7 +1886,10 @@ export class CloudApi {
     if (!cleanId) throw new CloudApiError("cloud_workspace_request_invalid", 422);
     const answer = read(orgScheduleEditReadSchema, await this.request("GET", `${base(orgId)}/cloud-schedules/${id(cleanId)}/edit`));
     if (answer.schedule.id !== cleanId) throw invalidResponse();
-    return answer;
+    return {
+      schedule: answer.schedule,
+      prompt: answer.configuration?.prompt ?? answer.prompt ?? "",
+    };
   }
 
   /** List recent runs for an organization cloud schedule (newest first). */

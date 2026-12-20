@@ -806,6 +806,7 @@ pub struct Read {
     pub resume: Option<DateTime<Utc>>,
 }
 
+#[cfg(test)]
 pub(crate) fn linear_variables(source: &LinearIssueSource) -> Result<Value, SourceError> {
     linear_variables_since(source, None)
 }
@@ -824,6 +825,7 @@ pub(crate) fn linear_variables_since(source: &LinearIssueSource, since: Option<D
 
 /// Pages of Linear issues, newest activity first, until there are no more,
 /// or a page ends at `since` or earlier, or `pages` were read.
+#[cfg(test)]
 fn read_linear_pages(
     source: &LinearIssueSource,
     since: Option<DateTime<Utc>>,
@@ -866,7 +868,6 @@ fn read_linear(source: &LinearIssueSource, since: Option<DateTime<Utc>>, pages: 
 /// Minimum GitHub issue poll limit for baseline vs incremental activity reads.
 const GH_ISSUE_BASELINE: usize = 200;
 const GH_ISSUE_ACTIVITY: usize = 100;
-const GH_DELETE_VERIFY_CAP: usize = 20;
 
 fn gh_issue_search_query(source: &GithubIssueSource, since: Option<DateTime<Utc>>) -> String {
     let mut parts = vec!["sort:updated-desc".to_string()];
@@ -912,18 +913,19 @@ fn read_github_issues(cwd: &Path, source: &GithubIssueSource, state: &SourceSeen
             .keys()
             .filter_map(|k| k.strip_prefix("ghissue:")?.parse::<i64>().ok())
             .filter(|num| !seen_now.contains(num) && !state.events.contains_key(&format!("ghissue:{num}:deleted")))
-            .take(GH_DELETE_VERIFY_CAP)
             .collect();
-        for number in tracked_numbers {
-            match crate::issues::github_issue_exists(cwd, source.repo.trim(), number) {
-                Ok(false) => deleted.push(DeletedIssue {
-                    provider: "github".into(),
-                    id: number.to_string(),
-                    identifier: format!("#{number}"),
-                    url: format!("https://github.com/{}/issues/{number}", source.repo.trim()),
-                }),
-                Ok(true) => {}
-                Err(error) => return Err(gh_error(&error)),
+        if !tracked_numbers.is_empty() {
+            let existing = crate::issues::github_existing_issues(cwd, source.repo.trim(), &tracked_numbers).map_err(|error| gh_error(&error))?;
+            for number in tracked_numbers {
+                if !existing.contains(&number) {
+                    deleted.push(DeletedIssue {
+                        provider: "github".into(),
+                        id: number.to_string(),
+                        identifier: format!("#{number}"),
+                        url: format!("https://github.com/{}/issues/{number}", source.repo.trim()),
+                        updated_at: String::new(),
+                    });
+                }
             }
         }
     }
@@ -950,15 +952,16 @@ fn jira_credential_print() -> Option<String> {
 
 fn read_jira_issues(source: &JiraIssueSource, state: &SourceSeen, since: Option<DateTime<Utc>>, baseline: bool) -> Result<Read, SourceError> {
     let creds = crate::issues::jira::connection().map_err(|error| jira_error(&error))?;
-    let jql = crate::issues::jira::jira_poll_jql(
-        &source.project_key,
-        source.state.as_deref(),
-        &source.labels,
-        source.assignee.as_deref(),
-        source.text.as_deref(),
-        source.jql.as_deref(),
+    let jql = crate::issues::jira::jira_poll_jql(&crate::issues::jira::JiraPollQuery {
+        project_key: &source.project_key,
+        state: source.state.as_deref(),
+        labels: &source.labels,
+        assignee: source.assignee.as_deref(),
+        text: source.text.as_deref(),
+        extra_jql: source.jql.as_deref(),
         since,
-    )
+        now: Utc::now(),
+    })
     .map_err(|error| SourceError::plain(format!("{error:#}")))?;
 
     let pages = if baseline { JIRA_BASELINE_PAGES } else { JIRA_ACTIVITY_PAGES };
@@ -1001,6 +1004,7 @@ fn read_jira_issues(source: &JiraIssueSource, state: &SourceSeen, since: Option<
                         id: key.clone(),
                         identifier: key.clone(),
                         url: format!("{}/browse/{key}", creds.site.trim_end_matches('/')),
+                        updated_at: String::new(),
                     });
                 }
             }
@@ -1082,7 +1086,9 @@ fn gh_list_args(source: &PullRequestSource, since: Option<DateTime<Utc>>, limit:
         Some(false) => search_parts.push("draft:false".into()),
         None => {}
     }
-    if let Some(since) = since {
+    // GitHub check runs/statuses do not reliably bump PR `updatedAt`, so omit
+    // the incremental `updated:>=` filter whenever `CheckFailed` is enabled.
+    if let Some(since) = since.filter(|_| !source.wants(&PullRequestEvent::CheckFailed)) {
         search_parts.push(format!("updated:>={}", since.format("%Y-%m-%dT%H:%M:%SZ")));
     }
     let search = search_parts.join(" ");
@@ -1131,9 +1137,12 @@ pub struct DeletedIssue {
     pub id: String,
     pub identifier: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub updated_at: String,
 }
 
 pub enum Snapshot {
+    #[cfg(test)]
     Linear(Vec<crate::issues::Issue>),
     LinearPolled(Vec<crate::issues::LinearPolledIssue>),
     GithubIssues { issues: Vec<crate::issues::Issue>, deleted: Vec<DeletedIssue> },
@@ -1287,26 +1296,30 @@ fn observed(pr: &PullRequest, viewer: Option<&str>) -> Vec<(PullRequestEvent, St
     events
 }
 
+struct IssueLifecycle<'a> {
+    provider: &'a str,
+    prefix: &'a str,
+    use_legacy_linear_wake: bool,
+    issues: &'a [crate::issues::Issue],
+    deleted: &'a [DeletedIssue],
+}
+
 fn plan_issue_lifecycle(
-    provider: &str,
-    prefix: &str,
+    spec: &IssueLifecycle<'_>,
     wants: impl Fn(&IssueEvent) -> bool,
-    issues: &[crate::issues::Issue],
-    deleted: &[DeletedIssue],
     state: &SourceSeen,
     context: &PlanContext,
-    use_legacy_linear_wake: bool,
     out: &mut Plan,
 ) {
     let is_new = |key: &str, value: &str| state.events.get(key).is_none_or(|seen| seen.value != value);
-    for issue in issues {
-        let item_id = match prefix {
+    for issue in spec.issues {
+        let item_id = match spec.prefix {
             "ghissue" => issue.number.to_string(),
             "jira" => issue.identifier.clone(),
             _ => issue.id.clone(),
         };
-        let created_key = format!("{prefix}:{item_id}");
-        let updated_key = format!("{prefix}:{item_id}:updated");
+        let created_key = format!("{}:{item_id}", spec.prefix);
+        let updated_key = format!("{}:{item_id}:updated", spec.prefix);
         let created_fresh = !state.events.contains_key(&created_key);
         let updated_val = issue.updated_at.clone();
         let updated_fresh = !updated_val.is_empty() && is_new(&updated_key, &updated_val);
@@ -1331,10 +1344,10 @@ fn plan_issue_lifecycle(
             }
             if wants(&IssueEvent::Created) {
                 if out.wakes.len() < context.cap {
-                    let what = if use_legacy_linear_wake {
+                    let what = if spec.use_legacy_linear_wake {
                         WakeSubject::Linear(Box::new(issue.clone()))
                     } else {
-                        WakeSubject::Issue { provider: provider.into(), issue: Box::new(issue.clone()), event: IssueEvent::Created }
+                        WakeSubject::Issue { provider: spec.provider.into(), issue: Box::new(issue.clone()), event: IssueEvent::Created }
                     };
                     out.wakes.push(Wake { subject: created_key, record: rec, what });
                 } else {
@@ -1349,7 +1362,7 @@ fn plan_issue_lifecycle(
                     out.wakes.push(Wake {
                         subject: created_key,
                         record: vec![(updated_key, updated_val)],
-                        what: WakeSubject::Issue { provider: provider.into(), issue: Box::new(issue.clone()), event: IssueEvent::Updated },
+                        what: WakeSubject::Issue { provider: spec.provider.into(), issue: Box::new(issue.clone()), event: IssueEvent::Updated },
                     });
                 } else {
                     out.pending.push(issue.updated_at.clone());
@@ -1360,8 +1373,8 @@ fn plan_issue_lifecycle(
         }
     }
 
-    for del in deleted {
-        let subject = format!("{prefix}:{}", del.id);
+    for del in spec.deleted {
+        let subject = format!("{}:{}", spec.prefix, del.id);
         let deleted_key = format!("{subject}:deleted");
         if !is_new(&deleted_key, "1") {
             continue;
@@ -1374,6 +1387,8 @@ fn plan_issue_lifecycle(
                 record: vec![(deleted_key, "1".into())],
                 what: WakeSubject::IssueDeleted(del.clone()),
             });
+        } else if !del.updated_at.is_empty() {
+            out.pending.push(del.updated_at.clone());
         }
     }
 }
@@ -1389,9 +1404,10 @@ pub fn plan(source: &AutomationEventSource, snapshot: &Snapshot, state: &SourceS
     let mut out = Plan::default();
     let is_new = |key: &str, value: &str| state.events.get(key).is_none_or(|seen| seen.value != value);
     match (source, snapshot) {
+        #[cfg(test)]
         (AutomationEventSource::LinearIssue(source), Snapshot::Linear(issues)) => {
-            let legacy_only = source.events.is_empty();
-            plan_issue_lifecycle("linear", "linear", |ev| source.wants(ev), issues, &[], state, context, legacy_only, &mut out);
+            let spec = IssueLifecycle { provider: "linear", prefix: "linear", use_legacy_linear_wake: source.events.is_empty(), issues, deleted: &[] };
+            plan_issue_lifecycle(&spec, |ev| source.wants(ev), state, context, &mut out);
         }
         (AutomationEventSource::LinearIssue(source), Snapshot::LinearPolled(items)) => {
             let mut active_issues = Vec::new();
@@ -1403,19 +1419,22 @@ pub fn plan(source: &AutomationEventSource, snapshot: &Snapshot, state: &SourceS
                         id: item.issue.id.clone(),
                         identifier: item.issue.identifier.clone(),
                         url: item.issue.url.clone(),
+                        updated_at: item.issue.updated_at.clone(),
                     });
                 } else {
                     active_issues.push(item.issue.clone());
                 }
             }
-            let legacy_only = source.events.is_empty();
-            plan_issue_lifecycle("linear", "linear", |ev| source.wants(ev), &active_issues, &deleted, state, context, legacy_only, &mut out);
+            let spec = IssueLifecycle { provider: "linear", prefix: "linear", use_legacy_linear_wake: source.events.is_empty(), issues: &active_issues, deleted: &deleted };
+            plan_issue_lifecycle(&spec, |ev| source.wants(ev), state, context, &mut out);
         }
         (AutomationEventSource::GithubIssue(source), Snapshot::GithubIssues { issues, deleted }) => {
-            plan_issue_lifecycle("github", "ghissue", |ev| source.wants(ev), issues, deleted, state, context, false, &mut out);
+            let spec = IssueLifecycle { provider: "github", prefix: "ghissue", use_legacy_linear_wake: false, issues, deleted };
+            plan_issue_lifecycle(&spec, |ev| source.wants(ev), state, context, &mut out);
         }
         (AutomationEventSource::JiraIssue(source), Snapshot::JiraIssues { issues, deleted }) => {
-            plan_issue_lifecycle("jira", "jira", |ev| source.wants(ev), issues, deleted, state, context, false, &mut out);
+            let spec = IssueLifecycle { provider: "jira", prefix: "jira", use_legacy_linear_wake: false, issues, deleted };
+            plan_issue_lifecycle(&spec, |ev| source.wants(ev), state, context, &mut out);
         }
         (AutomationEventSource::GithubPullRequest(source), Snapshot::PullRequests { pulls, viewer }) => {
             for pr in pulls {
@@ -2141,7 +2160,16 @@ fn insert_run(automation: &Automation, wake: &Wake) -> Result<AutomationRun> {
 fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, run: AutomationRun) -> Result<AutomationRun> {
     // A bot's duty is given the event fenced, as information (PRO-472).
     if crate::bots::duties::is_duty(automation) {
-        let prompt = duty_prompt(automation, &wake.what);
+        let hydrated = match &wake.what {
+            WakeSubject::Linear(issue) => Some(WakeSubject::Linear(Box::new(hydrate_issue_for_run(automation, "linear", issue)))),
+            WakeSubject::Issue { provider, issue, event } => Some(WakeSubject::Issue {
+                provider: provider.clone(),
+                issue: Box::new(hydrate_issue_for_run(automation, provider, issue)),
+                event: event.clone(),
+            }),
+            _ => None,
+        };
+        let prompt = duty_prompt(automation, hydrated.as_ref().unwrap_or(&wake.what));
         return start_run(app, automation, run, prompt, None, None);
     }
     let run = match &wake.what {
@@ -2372,6 +2400,7 @@ pub fn preview(project_path: &Path, source: &AutomationEventSource) -> Result<Ve
             }
             let read = read_linear(source, None, 1).map_err(|error| anyhow::anyhow!(error.message))?;
             let issues: Vec<crate::issues::Issue> = match read.snapshot {
+                #[cfg(test)]
                 Snapshot::Linear(issues) => issues,
                 Snapshot::LinearPolled(items) => items.into_iter().filter(|item| !item.trashed).map(|item| item.issue).collect(),
                 _ => return Ok(Vec::new()),
@@ -2382,7 +2411,7 @@ pub fn preview(project_path: &Path, source: &AutomationEventSource) -> Result<Ve
                 .collect())
         }
         AutomationEventSource::GithubIssue(source) => {
-            if source.repo.split('/').count() != 2 {
+            if !crate::issues::is_github_repo(source.repo.trim()) {
                 bail!("Repository must be owner/name.");
             }
             let read = read_github_issues(project_path, source, &SourceSeen::default(), None, true).map_err(|error| anyhow::anyhow!(error.message))?;
