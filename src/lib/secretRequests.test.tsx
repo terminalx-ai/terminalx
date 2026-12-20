@@ -132,9 +132,9 @@ describe("PRO-619 secretRequests helper & live Chat approval wiring", () => {
     );
 
     expect(screen.getByTestId("secret-request-approval")).toBeTruthy();
-    expect(screen.getByText("1Password secret request · Preview")).toBeTruthy();
+    expect(screen.getByText("1Password secret request")).toBeTruthy();
     expect(screen.getByText("op://Engineering/StripeProd/api_key")).toBeTruthy();
-    // The env var is named in its detail row and in the preview disclosure.
+    // The env var is named in its detail row and in the disclosure.
     expect(screen.getAllByText("STRIPE_API_KEY")).toHaveLength(2);
     // Strict zero-leak assertion: raw secret value must never appear anywhere in the DOM.
     expect(container.textContent).not.toContain(RAW_SECRET_SENTINEL);
@@ -147,7 +147,12 @@ describe("PRO-619 secretRequests helper & live Chat approval wiring", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("parse_op_secret_ref", {
         uri: "op://Engineering/StripeProd/api_key",
       });
-      expect(onAnswerPermission).toHaveBeenCalledWith("sec-req-1", "allow_once");
+      expect(onAnswerPermission).toHaveBeenCalledWith(
+        "sec-req-1",
+        "allow_once",
+        undefined,
+        "sec-handle-live-1",
+      );
     });
   });
 
@@ -307,14 +312,18 @@ describe("PRO-619 secretRequests helper & live Chat approval wiring", () => {
         parentScopes: null,
         requestedScopes: null,
       });
-      expect(onAnswerPermission).toHaveBeenCalledWith("sec-req-1", "allow_once");
+      expect(onAnswerPermission).toHaveBeenCalledWith(
+        "sec-req-1",
+        "allow_once",
+        undefined,
+        "sec-handle-abc123",
+      );
       const status = screen.getByTestId("secret-request-handle-status").textContent ?? "";
       expect(status).toContain("STRIPE_API_KEY");
-      expect(status).toContain("was not passed to the agent");
-      // Preview: nothing consumes the handle yet, so it is revoked at once.
-      expect(mocks.invoke).toHaveBeenCalledWith("revoke_secret_handle", {
-        handleId: "sec-handle-abc123",
-      });
+      expect(status).toContain("sec-handle-abc123");
+      expect(status).toContain("[REDACTED]");
+      // Handle ownership was transferred to the backend; do NOT revoke prematurely.
+      expect(mocks.invoke).not.toHaveBeenCalledWith("revoke_secret_handle", expect.anything());
     });
     expect(container.innerHTML).not.toContain(RAW_SECRET_SENTINEL);
     expect(container.textContent).not.toContain(RAW_SECRET_SENTINEL);
@@ -380,13 +389,16 @@ describe("PRO-619 secretRequests helper & live Chat approval wiring", () => {
     });
 
     await waitFor(() => {
-      expect(onAnswerPermission).toHaveBeenCalledWith("sec-req-1", "allow_once");
+      expect(onAnswerPermission).toHaveBeenCalledWith(
+        "sec-req-1",
+        "allow_once",
+        undefined,
+        "sec-handle-retry-ok",
+      );
       expect(screen.getByTestId("secret-request-handle-status").textContent).toContain(
         "STRIPE_API_KEY",
       );
-      expect(mocks.invoke).toHaveBeenCalledWith("revoke_secret_handle", {
-        handleId: "sec-handle-retry-ok",
-      });
+      expect(mocks.invoke).not.toHaveBeenCalledWith("revoke_secret_handle", expect.anything());
     });
   });
 

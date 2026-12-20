@@ -59,6 +59,7 @@ import {
   elementInfoAtPagePoint,
   findInBrowserPage,
   getBrowserDevtoolsUrl,
+  inspectElementAtPagePoint,
   isPanelBrowserPage,
   lastFrame,
   listBrowserProfiles,
@@ -1088,6 +1089,11 @@ export function BrowserView({
     [effectiveUrl, session.id],
   );
 
+  const fiberOptions = useMemo(
+    () => (page.workspacePath ? { stripPathPrefix: page.workspacePath } : undefined),
+    [page.workspacePath],
+  );
+
   const defaultScreencastInspect = useCallback(
     async (clientX: number, clientY: number): Promise<ElementAnnotationTarget | null> => {
       const target = frameBoxRef.current ?? imgARef.current;
@@ -1096,6 +1102,15 @@ export function BrowserView({
       const imgRect = refreshMediaRect() ?? target.getBoundingClientRect();
       const point = toPagePoint(clientX, clientY, imgRect, size, { clamp: false });
       if (!point) return null;
+      const inspected = await inspectElementAtPagePoint(page.id, point.x, point.y, {
+        stripPathPrefix: page.workspacePath,
+      });
+      if (inspected) {
+        return {
+          ...inspected,
+          rect: pageRectToViewportRect(inspected.rect, imgRect, size),
+        };
+      }
       const info = await elementInfoAtPagePoint(page.id, point.x, point.y, false);
       if (info) {
         const mappedRect = pageRectToViewportRect(info.rect, imgRect, size);
@@ -1130,7 +1145,7 @@ export function BrowserView({
         },
       };
     },
-    [page.id, refreshMediaRect],
+    [page.id, page.workspacePath, refreshMediaRect],
   );
 
   const handleEmitVisualAnnotations = useCallback(
@@ -2149,6 +2164,7 @@ export function BrowserView({
             active={inspecting}
             containerRef={surfaceRef}
             inspectPoint={inspectPoint ?? (isArtifact ? undefined : defaultScreencastInspect)}
+            fiberOptions={fiberOptions}
             pageUrl={effectiveUrl}
             onEmitToPrompt={handleEmitVisualAnnotations}
             onReadStyles={

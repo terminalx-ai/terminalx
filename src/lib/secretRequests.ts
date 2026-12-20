@@ -1,16 +1,17 @@
 /**
  * Runtime 1Password secret request approval helper (PRO-619).
  *
- * Preview: an approved secret is not passed to any agent command yet. Approval
- * checks the reference and that 1Password can read it, answers the agent, and
- * the value is discarded.
- *
  * Bridges live `secret_request` pending asks in the Chat approval flow to
  * desktop Tauri commands:
  * - `parse_op_secret_ref` — strict `op://<vault>/<item>[/<section>]/<field>` parsing
  * - `evaluate_dpop_scope_narrowing` — monotonic RFC 9449 DPoP scope attenuation check
- * - `resolve_approved_secret_env` — on-demand 1Password read into a short-lived in-memory handle (not used by any command yet)
+ * - `resolve_approved_secret_env` — on-demand 1Password read into a short-lived, single-use
+ *   in-memory handle stored inside Rust's zeroizing `ApprovedSecretHandleStore`
  * - `revoke_secret_handle` / `check_secret_provider_status`
+ *
+ * On approval, only the opaque `handleId` is handed to `respond_permission` so
+ * TerminalX binds it to the authorized session/tab for isolated child-process env
+ * injection and automatic `[REDACTED]` output scrubbing.
  *
  * Security invariant: raw secret values (`secret`, `value`, `rawSecret`, `plaintext`,
  * `token`, `password`, etc.) are NEVER returned over IPC or copied into UI metadata, DOM, or transcripts.
@@ -271,7 +272,8 @@ export async function invokeRevokeSecretHandle(handleId: string): Promise<boolea
  * 1. Local URI + protected env-var check
  * 2. Rust `parse_op_secret_ref` validation
  * 3. Optional Rust `evaluate_dpop_scope_narrowing` check for delegated sub-agents
- * 4. Rust `resolve_approved_secret_env`: 1Password can read it (the value is not passed to a command yet)
+ * 4. Rust `resolve_approved_secret_env`: resolves the secret from 1Password into a
+ *    short-lived, single-use handle inside Rust's zeroizing handle store
  */
 export async function validateSecretApproval(
   data: SecretRequestCardData,

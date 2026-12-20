@@ -16,6 +16,7 @@ import { parseTurnAnchorHash, TurnLinkContext } from "./MessageActions";
 import { PermissionCard, QuestionCard } from "./AskCards";
 import { PlanCard } from "./PlanCard";
 import { SecretRequestApproval } from "@/components/session/SecretRequestApproval";
+import type { PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
@@ -214,7 +215,12 @@ export const Chat = memo(function Chat({
   remote?: boolean;
   live: boolean;
   progressing?: boolean;
-  onAnswerPermission: (requestId: string, optionId: string, message?: string) => void | Promise<void>;
+  onAnswerPermission: (
+    requestId: string,
+    optionId: string,
+    message?: string,
+    secretHandleId?: string,
+  ) => void | Promise<void | PermissionAnswerOutcome>;
   onAnswerQuestions: (requestId: string, answers: Record<string, string>) => void | Promise<void>;
   onCancelAsk?: () => void;
   onHandOffPlan?: (plan: string) => void;
@@ -1082,7 +1088,11 @@ export const Chat = memo(function Chat({
                   busy={answering}
                   blockedReason={answerBlockedReason}
                   meta={askMeta}
-                  onAnswer={(o) => onAnswerPermission(ask.requestId, o)}
+                  onAnswer={(o, secretHandleId) =>
+                    secretHandleId !== undefined
+                      ? onAnswerPermission(ask.requestId, o, undefined, secretHandleId)
+                      : onAnswerPermission(ask.requestId, o)
+                  }
                 />
               ) : ask.kind === "permission" ? (
                 <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => void onAnswerPermission(ask.requestId, o)} />

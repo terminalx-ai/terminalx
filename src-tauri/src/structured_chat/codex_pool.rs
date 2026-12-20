@@ -1292,6 +1292,11 @@ pub struct SharedCodexServer {
 
 impl SharedCodexServer {
     pub fn spawn(config: &StructuredSessionConfig) -> anyhow::Result<Self> {
+        let cmd = build_codex_app_server_command(config);
+        Self::spawn_with_command(cmd)
+    }
+
+    pub fn spawn_with_command(mut cmd: Command) -> anyhow::Result<Self> {
         let alive = Arc::new(AtomicBool::new(true));
         let init_state = Arc::new(Mutex::new(ServerInitState {
             initialized: false,
@@ -1307,7 +1312,6 @@ impl SharedCodexServer {
         let init_for_reader = Arc::clone(&init_state);
         let stdin_for_reader = Arc::clone(&stdin_slot);
 
-        let mut cmd = build_codex_app_server_command(config);
         let child = StdioChild::spawn(
             &mut cmd,
             move |line| {
@@ -1462,6 +1466,9 @@ pub struct PooledCodexDriver {
     listener_id: u64,
     protocol: Arc<Mutex<CodexProtocol>>,
     closed: AtomicBool,
+    /// Dedicated unpooled server (used when isolated secrets are injected so
+    /// secrets never leak across tabs sharing the warm pool).
+    dedicated: bool,
 }
 
 impl PooledCodexDriver {
@@ -1483,7 +1490,41 @@ impl PooledCodexDriver {
         for old in evicted {
             old.retire();
         }
+        Self::attach_lease(pool, lease, config, on_event, false)
+    }
 
+    /// Opens a dedicated unpooled Codex app-server spawned from `cmd` (e.g.,
+    /// when approved 1Password secret handles were injected into `cmd`). The
+    /// server is retired on close rather than returned to the shared pool.
+    pub fn open_dedicated<F>(
+        pool: Arc<CodexServerPool<SharedCodexServer>>,
+        config: &StructuredSessionConfig,
+        cmd: Command,
+        on_event: F,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+    {
+        let server = Arc::new(SharedCodexServer::spawn_with_command(cmd)?);
+        let lease = PoolLease {
+            key: CodexPoolKey::from_config(config),
+            server_id: 0,
+            server,
+            reused: false,
+        };
+        Self::attach_lease(pool, lease, config, on_event, true)
+    }
+
+    fn attach_lease<F>(
+        pool: Arc<CodexServerPool<SharedCodexServer>>,
+        lease: PoolLease<SharedCodexServer>,
+        config: &StructuredSessionConfig,
+        on_event: F,
+        dedicated: bool,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+    {
         let mut proto = CodexProtocol::with_id_counter(config, Some(lease.server.rpc_id_counter()));
         // Server owns the one-time `initialize -> initialized` handshake.
         proto.initialized = true;
@@ -1518,6 +1559,7 @@ impl PooledCodexDriver {
             listener_id,
             protocol,
             closed: AtomicBool::new(false),
+            dedicated,
         })
     }
 
@@ -1619,8 +1661,25 @@ impl StructuredProvider for PooledCodexDriver {
     fn close(&self) -> anyhow::Result<()> {
         if !self.closed.swap(true, Ordering::SeqCst) {
             self.lease.server.unsubscribe(self.listener_id);
-            self.pool
-                .release_at(&self.lease.key, self.lease.server_id, Instant::now());
+            if self.dedicated {
+                self.lease.server.retire();
+            } else {
+                self.pool
+                    .release_at(&self.lease.key, self.lease.server_id, Instant::now());
+            }
+        }
+        Ok(())
+    }
+
+    fn close_sync(&self, grace: Duration) -> anyhow::Result<()> {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.lease.server.unsubscribe(self.listener_id);
+            if self.dedicated {
+                self.lease.server.retire_sync(grace);
+            } else {
+                self.pool
+                    .release_at(&self.lease.key, self.lease.server_id, Instant::now());
+            }
         }
         Ok(())
     }

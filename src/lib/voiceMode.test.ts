@@ -4,6 +4,7 @@ import {
   createVoiceModeController,
   extractSpeakDirectives,
   isVoiceSpeakToolName,
+  LOCAL_TRANSCRIPTION_AVAILABLE,
   transitionVoiceMode,
   voiceModeReducer,
 } from "./voiceMode";
@@ -113,7 +114,9 @@ describe("voiceMode full-duplex state machine", () => {
     expect(controller.getState().inputLevel).toBe(0);
   });
 
-  it("stays on OS speech when local models are present: local transcription isn't available yet", () => {
+  it("switches to local-onnx when verified local models and runner are ready, and falls back to os-speech otherwise", () => {
+    expect(LOCAL_TRANSCRIPTION_AVAILABLE).toBe(true);
+
     let state = createInitialVoiceModeState();
     expect(state.engine).toBe("os-speech");
 
@@ -123,8 +126,22 @@ describe("voiceMode full-duplex state machine", () => {
         localOnnxReady: true,
         vadReady: true,
         sttReady: true,
+        runnerAvailable: true,
         activeVadModelId: "silero-vad-v5",
         activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+      },
+    });
+    expect(state.engine).toBe("local-onnx");
+
+    state = voiceModeReducer(state, {
+      type: "SET_MODEL_READINESS",
+      readiness: {
+        localOnnxReady: false,
+        vadReady: true,
+        sttReady: false,
+        runnerAvailable: false,
+        activeVadModelId: "silero-vad-v5",
+        activeSttModelId: null,
       },
     });
     expect(state.engine).toBe("os-speech");

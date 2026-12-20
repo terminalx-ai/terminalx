@@ -26,7 +26,25 @@ impl Terminals {
     }
 
     pub fn spawn(&self, id: &str, cwd: &str, cols: u16, rows: u16, command: Option<&str>, title: Option<&str>) -> Result<()> {
-        self.0.call("runtime.pty.spawn", json!({"id":id,"cwd":cwd,"cols":cols,"rows":rows,"command":command,"title":title}))
+        self.spawn_with_secret(id, cwd, cols, rows, command, title, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_secret(
+        &self,
+        id: &str,
+        cwd: &str,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        title: Option<&str>,
+        secret_handle_id: Option<&str>,
+    ) -> Result<()> {
+        let mut params = json!({"id":id,"cwd":cwd,"cols":cols,"rows":rows,"command":command,"title":title});
+        if let Some(hid) = secret_handle_id {
+            params["secretHandleId"] = json!(hid);
+        }
+        self.0.call("runtime.pty.spawn", params)
     }
 
     /// Settings can connect GitHub before there is any project or session.

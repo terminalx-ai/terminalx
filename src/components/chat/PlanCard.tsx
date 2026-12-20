@@ -106,7 +106,7 @@ export function PlanCard({
   linkContext,
 }: {
   ask: PendingAsk;
-  onAnswer: (optionId: string, message?: string) => void | Promise<void>;
+  onAnswer: (optionId: string, message?: string) => void | Promise<unknown>;
   onHandOff?: (plan: string) => void;
   /** Saves the plan markdown to session attachments and returns the stored filename. */
   onSavePlan?: (filename: string, content: string) => Promise<string | null>;

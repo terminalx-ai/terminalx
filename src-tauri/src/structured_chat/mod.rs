@@ -27,14 +27,18 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::settings::ExperimentalSettings;
-use crate::structured_chat::acp_stdio::AcpStdioDriver;
-use crate::structured_chat::claude_stdio::ClaudeStdioDriver;
-use crate::structured_chat::codex_pool::{
-    CodexPoolStats, CodexServerPool, PooledCodexDriver, SharedCodexServer,
-    DEFAULT_CODEX_POOL_IDLE_TTL, DEFAULT_CODEX_POOL_MAX_SERVERS,
+use crate::enterprise_secrets::{
+    current_unix_ms, ApprovedSecretHandleStore, RedactedSecret, StreamingSecretScrubber,
 };
-use crate::structured_chat::pi_rpc::PiRpcDriver;
+use crate::store::settings::ExperimentalSettings;
+use crate::structured_chat::acp::build_acp_command;
+use crate::structured_chat::acp_stdio::AcpStdioDriver;
+use crate::structured_chat::claude_stdio::{build_claude_command, ClaudeStdioDriver};
+use crate::structured_chat::codex_pool::{
+    build_codex_app_server_command, CodexPoolStats, CodexServerPool, PooledCodexDriver,
+    SharedCodexServer, DEFAULT_CODEX_POOL_IDLE_TTL, DEFAULT_CODEX_POOL_MAX_SERVERS,
+};
+use crate::structured_chat::pi_rpc::{build_pi_command, PiRpcDriver};
 use crate::structured_chat::provider::{
     PromptImage, ProviderCapabilities, ProviderKind, StructuredDecision, StructuredEvent,
     StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
@@ -112,6 +116,7 @@ pub struct StructuredChatEngine {
     codex_pool: Arc<CodexServerPool<SharedCodexServer>>,
     requests: Arc<RuntimeRequestStore>,
     command_outputs: Arc<CommandOutputHub>,
+    secret_handles: Arc<ApprovedSecretHandleStore>,
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
     /// Per-tab in-flight start gates so background pre-warming and foreground
     /// prompt sends coalesce instead of spawning duplicate child processes.
@@ -128,6 +133,10 @@ impl Default for StructuredChatEngine {
 
 impl StructuredChatEngine {
     pub fn new() -> Self {
+        Self::with_secret_handles(Arc::new(ApprovedSecretHandleStore::new()))
+    }
+
+    pub fn with_secret_handles(secret_handles: Arc<ApprovedSecretHandleStore>) -> Self {
         Self {
             codex_pool: Arc::new(CodexServerPool::new(
                 DEFAULT_CODEX_POOL_MAX_SERVERS,
@@ -135,11 +144,16 @@ impl StructuredChatEngine {
             )),
             requests: Arc::new(RuntimeRequestStore::new()),
             command_outputs: Arc::new(CommandOutputHub::default()),
+            secret_handles,
             sessions: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
             prewarm_started: AtomicBool::new(false),
         }
+    }
+
+    pub fn secret_handles(&self) -> &Arc<ApprovedSecretHandleStore> {
+        &self.secret_handles
     }
 
     pub fn codex_pool(&self) -> &Arc<CodexServerPool<SharedCodexServer>> {
@@ -246,8 +260,31 @@ impl StructuredChatEngine {
         config: StructuredSessionConfig,
         on_event: Option<EventCallback>,
     ) -> anyhow::Result<StructuredSessionInfo> {
+        self.start_session_with_secret_handles(config, Vec::new(), on_event)
+    }
+
+    /// Start a structured stdio session while injecting any explicitly supplied
+    /// `secret_handle_ids` plus any unconsumed handles bound to `(session_id, tab_id)`.
+    pub fn start_session_with_secret_handles(
+        &self,
+        config: StructuredSessionConfig,
+        secret_handle_ids: Vec<String>,
+        on_event: Option<EventCallback>,
+    ) -> anyhow::Result<StructuredSessionInfo> {
         if self.shutting_down.load(Ordering::Acquire) {
             anyhow::bail!("structured chat engine is shutting down");
+        }
+        if !secret_handle_ids.is_empty() {
+            // Fail closed on invalid/expired/consumed/wrong-scope explicit handles
+            // BEFORE creating or mutating any session entry or retiring a live driver.
+            self.secret_handles
+                .validate_and_check_handles_for_scope(
+                    &config.session_id,
+                    Some(&config.tab_id),
+                    &secret_handle_ids,
+                    current_unix_ms(),
+                )
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
         }
         let key = tab_key(&config.session_id, &config.tab_id);
         let entry = {
@@ -271,19 +308,22 @@ impl StructuredChatEngine {
             entry
         };
 
-        // Fast path: reuse existing live driver if already started.
-        if let Some(info) = Self::live_info(&key, &entry) {
-            if let Some(mode) = config.permission_mode.as_deref() {
-                if let Some(driver) = entry
-                    .driver
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
-                    let _ = driver.set_permission_mode(mode);
+        // Fast path: reuse existing live driver if already started and no fresh
+        // explicit secret handles need to be injected into a new child.
+        if secret_handle_ids.is_empty() {
+            if let Some(info) = Self::live_info(&key, &entry) {
+                if let Some(mode) = config.permission_mode.as_deref() {
+                    if let Some(driver) = entry
+                        .driver
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        let _ = driver.set_permission_mode(mode);
+                    }
                 }
+                return Ok(info);
             }
-            return Ok(info);
         }
 
         // Single-flight gate per tab key: if another thread (e.g. tab-open
@@ -306,8 +346,10 @@ impl StructuredChatEngine {
                 while !*done {
                     done = cvar.wait(done).unwrap_or_else(|e| e.into_inner());
                 }
-                if let Some(info) = Self::live_info(&key, &entry) {
-                    return Ok(info);
+                if secret_handle_ids.is_empty() {
+                    if let Some(info) = Self::live_info(&key, &entry) {
+                        return Ok(info);
+                    }
                 }
             }
         };
@@ -336,11 +378,34 @@ impl StructuredChatEngine {
         };
 
         // Re-check after acquiring the single-flight gate.
-        if let Some(info) = Self::live_info(&key, &entry) {
-            return Ok(info);
+        if secret_handle_ids.is_empty() {
+            if let Some(info) = Self::live_info(&key, &entry) {
+                return Ok(info);
+            }
+        } else {
+            // Fail closed on invalid/expired/consumed/wrong-scope explicit handles
+            // BEFORE retiring an existing healthy driver.
+            self.secret_handles
+                .validate_and_check_handles_for_scope(
+                    &config.session_id,
+                    Some(&config.tab_id),
+                    &secret_handle_ids,
+                    current_unix_ms(),
+                )
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            // Retire any existing live driver before spawning the replacement so old
+            // stdout/stderr reader threads cannot keep emitting events concurrently.
+            if let Some(prev) = entry
+                .driver
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let _ = prev.close_sync(Duration::from_millis(200));
+            }
         }
 
-        let driver = self.spawn_driver(&key, &config, &entry)?;
+        let driver = self.spawn_driver(&key, &config, &secret_handle_ids, &entry)?;
         if self.shutting_down.load(Ordering::Acquire) {
             let _ = driver.close_sync(Duration::from_millis(200));
             anyhow::bail!("structured chat engine is shutting down");
@@ -349,7 +414,14 @@ impl StructuredChatEngine {
         let provider_session_id = driver
             .provider_session_id()
             .or_else(|| config.provider_session_id.clone());
-        *entry.driver.lock().unwrap_or_else(|e| e.into_inner()) = Some(driver);
+        let replaced = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(driver);
+        if let Some(prev) = replaced {
+            let _ = prev.close_sync(Duration::from_millis(200));
+        }
 
         Ok(StructuredSessionInfo {
             session_key: key,
@@ -388,16 +460,213 @@ impl StructuredChatEngine {
         &self,
         session_key: &str,
         config: &StructuredSessionConfig,
+        secret_handle_ids: &[String],
         entry: &Arc<StructuredSessionEntry>,
     ) -> anyhow::Result<Arc<dyn StructuredProvider>> {
+        let now_ms = current_unix_ms();
+        // Always validate explicit handles BEFORE selecting pooled vs dedicated Codex server.
+        let has_handles_for_tab = self
+            .secret_handles
+            .validate_and_check_handles_for_scope(
+                &config.session_id,
+                Some(&config.tab_id),
+                secret_handle_ids,
+                now_ms,
+            )
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        let has_secrets_for_codex = config.provider == ProviderKind::Codex && has_handles_for_tab;
+
+        let mut prepared_cmd = match &config.provider {
+            ProviderKind::Claude => Some(build_claude_command(config)),
+            ProviderKind::Codex if has_secrets_for_codex => {
+                Some(build_codex_app_server_command(config))
+            }
+            ProviderKind::Codex => None,
+            ProviderKind::Pi => Some(build_pi_command(config)),
+            _ => Some(build_acp_command(config)),
+        };
+
+        let injected_secrets: Arc<Vec<RedactedSecret>> = if let Some(cmd) = prepared_cmd.as_mut() {
+            let (_env_names, snapshot) = self
+                .secret_handles
+                .apply_bound_handles_to_command(
+                    &config.session_id,
+                    Some(&config.tab_id),
+                    secret_handle_ids,
+                    cmd,
+                    now_ms,
+                )
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            Arc::new(snapshot)
+        } else {
+            Arc::new(Vec::new())
+        };
+
+        struct StreamScrubState {
+            token_delta: StreamingSecretScrubber,
+            thinking_delta: StreamingSecretScrubber,
+            command_deltas: HashMap<String, StreamingSecretScrubber>,
+            last_token_block: Option<String>,
+            last_thinking_block: Option<String>,
+        }
+        impl StreamScrubState {
+            fn new(base: &[RedactedSecret]) -> Self {
+                Self {
+                    token_delta: StreamingSecretScrubber::from_slice(base),
+                    thinking_delta: StreamingSecretScrubber::from_slice(base),
+                    command_deltas: HashMap::new(),
+                    last_token_block: None,
+                    last_thinking_block: None,
+                }
+            }
+            fn refresh(&mut self, active: &[RedactedSecret]) {
+                if active.is_empty() {
+                    return;
+                }
+                let refs: Vec<&RedactedSecret> = active.iter().collect();
+                self.token_delta.merge_secrets(&refs);
+                self.thinking_delta.merge_secrets(&refs);
+                for scrubber in self.command_deltas.values_mut() {
+                    scrubber.merge_secrets(&refs);
+                }
+            }
+        }
+        let stream_scrub = Arc::new(Mutex::new(StreamScrubState::new(&injected_secrets)));
+
         let spool = Arc::clone(&entry.spool);
         let requests = Arc::clone(&self.requests);
         let outputs = Arc::clone(&self.command_outputs);
         let entry_ref = Arc::clone(entry);
         let sk_event = session_key.to_string();
+        let scrub_store = Arc::clone(&self.secret_handles);
+        let scrub_snapshot = Arc::clone(&injected_secrets);
+        let stream_scrub_event = Arc::clone(&stream_scrub);
 
-        let dispatch_event = move |ev: StructuredEvent| {
+        let dispatch_event = move |mut ev: StructuredEvent| {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let active_store_secrets = if scrub_store.has_scrub_targets() {
+                scrub_store.snapshot_active_secrets(now_ms)
+            } else {
+                Vec::new()
+            };
+            let need_stream_scrub =
+                !scrub_snapshot.is_empty() || !active_store_secrets.is_empty();
+
+            let mut pre_emit: Vec<StructuredEvent> = Vec::new();
+            let mut suppress_current = false;
+
+            if need_stream_scrub {
+                let mut st = stream_scrub_event
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                st.refresh(&active_store_secrets);
+
+                match &mut ev {
+                    StructuredEvent::TokenDelta { text, block_id } => {
+                        if st.last_token_block != *block_id {
+                            let flushed = st.token_delta.finish_str();
+                            if !flushed.is_empty() {
+                                pre_emit.push(StructuredEvent::TokenDelta {
+                                    text: flushed,
+                                    block_id: st.last_token_block.clone(),
+                                });
+                            }
+                            st.last_token_block = block_id.clone();
+                        }
+                        if !text.is_empty() {
+                            let safe = st.token_delta.push_str(text);
+                            *text = safe;
+                            if text.is_empty() {
+                                suppress_current = true;
+                            }
+                        }
+                    }
+                    StructuredEvent::ThinkingDelta { text, block_id } => {
+                        if st.last_thinking_block != *block_id {
+                            let flushed = st.thinking_delta.finish_str();
+                            if !flushed.is_empty() {
+                                pre_emit.push(StructuredEvent::ThinkingDelta {
+                                    text: flushed,
+                                    block_id: st.last_thinking_block.clone(),
+                                });
+                            }
+                            st.last_thinking_block = block_id.clone();
+                        }
+                        if !text.is_empty() {
+                            let safe = st.thinking_delta.push_str(text);
+                            *text = safe;
+                            if text.is_empty() {
+                                suppress_current = true;
+                            }
+                        }
+                    }
+                    StructuredEvent::CommandOutputDelta { call_id, chunk } => {
+                        let base_ref: &[RedactedSecret] = &scrub_snapshot;
+                        let scrubber = st
+                            .command_deltas
+                            .entry(call_id.clone())
+                            .or_insert_with(|| {
+                                let mut sc = StreamingSecretScrubber::from_slice(base_ref);
+                                if !active_store_secrets.is_empty() {
+                                    let refs: Vec<&RedactedSecret> =
+                                        active_store_secrets.iter().collect();
+                                    sc.merge_secrets(&refs);
+                                }
+                                sc
+                            });
+                        if !chunk.is_empty() {
+                            let safe = scrubber.push_str(chunk);
+                            *chunk = safe;
+                            if chunk.is_empty() {
+                                suppress_current = true;
+                            }
+                        }
+                    }
+                    StructuredEvent::ToolResult { call_id, .. } => {
+                        if let Some(mut scrubber) = st.command_deltas.remove(call_id) {
+                            let tail = scrubber.finish_str();
+                            if !tail.is_empty() {
+                                let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);
+                                outputs.append(&cmd_key, &tail);
+                            }
+                        }
+                    }
+                    StructuredEvent::AssistantMessage { .. }
+                    | StructuredEvent::TurnCompleted { .. }
+                    | StructuredEvent::TurnFailed { .. } => {
+                        let tok_tail = st.token_delta.finish_str();
+                        if !tok_tail.is_empty() {
+                            pre_emit.push(StructuredEvent::TokenDelta {
+                                text: tok_tail,
+                                block_id: st.last_token_block.clone(),
+                            });
+                        }
+                        let think_tail = st.thinking_delta.finish_str();
+                        if !think_tail.is_empty() {
+                            pre_emit.push(StructuredEvent::ThinkingDelta {
+                                text: think_tail,
+                                block_id: st.last_thinking_block.clone(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            for mut buffered_ev in pre_emit {
+                scrub_store.scrub_structured_event(&mut buffered_ev, &scrub_snapshot, now_ms);
+                let spooled = spool.push(buffered_ev, now_ms);
+                let cb = entry_ref.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cb) = cb {
+                    cb(&spooled);
+                }
+            }
+
+            if suppress_current {
+                return;
+            }
+
+            scrub_store.scrub_structured_event(&mut ev, &scrub_snapshot, now_ms);
             if !matches!(
                 ev,
                 StructuredEvent::ConfigOptionsUpdated { .. }
@@ -457,10 +726,56 @@ impl StructuredChatEngine {
         let sk_exit = session_key.to_string();
         let reqs_exit = Arc::clone(&self.requests);
         let spool_exit = Arc::clone(&entry.spool);
+        let outputs_exit = Arc::clone(&self.command_outputs);
         let entry_exit = Arc::clone(entry);
+        let exit_scrub_store = Arc::clone(&self.secret_handles);
+        let exit_scrub_snapshot = Arc::clone(&injected_secrets);
+        let exit_stream_scrub = Arc::clone(&stream_scrub);
 
         let on_exit = move |code: Option<i32>, stderr: String| {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            // Flush any buffered streaming tails on EOF before emitting ProviderExited.
+            {
+                let mut st = exit_stream_scrub
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let tok_tail = st.token_delta.finish_str();
+                if !tok_tail.is_empty() {
+                    let mut ev = StructuredEvent::TokenDelta {
+                        text: tok_tail,
+                        block_id: st.last_token_block.clone(),
+                    };
+                    exit_scrub_store.scrub_structured_event(&mut ev, &exit_scrub_snapshot, now_ms);
+                    let spooled = spool_exit.push(ev, now_ms);
+                    let cb = entry_exit.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some(cb) = cb {
+                        cb(&spooled);
+                    }
+                }
+                let think_tail = st.thinking_delta.finish_str();
+                if !think_tail.is_empty() {
+                    let mut ev = StructuredEvent::ThinkingDelta {
+                        text: think_tail,
+                        block_id: st.last_thinking_block.clone(),
+                    };
+                    exit_scrub_store.scrub_structured_event(&mut ev, &exit_scrub_snapshot, now_ms);
+                    let spooled = spool_exit.push(ev, now_ms);
+                    let cb = entry_exit.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some(cb) = cb {
+                        cb(&spooled);
+                    }
+                }
+                for (call_id, mut scrubber) in st.command_deltas.drain() {
+                    let tail = scrubber.finish_str();
+                    if !tail.is_empty() {
+                        let cmd_key = CommandOutputHub::command_key(&sk_exit, &call_id);
+                        outputs_exit.append(&cmd_key, &tail);
+                    }
+                }
+            }
+            let stderr = exit_scrub_store
+                .scrub_text(&stderr, &exit_scrub_snapshot, now_ms)
+                .scrubbed_text;
             let psid = entry_exit
                 .config
                 .lock()
@@ -508,20 +823,31 @@ impl StructuredChatEngine {
 
         match &config.provider {
             ProviderKind::Claude => {
-                let driver = ClaudeStdioDriver::spawn(config, dispatch_event, on_exit)?;
+                let cmd = prepared_cmd.expect("prepared Claude command");
+                let driver = ClaudeStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
                 Ok(Arc::new(driver))
             }
             ProviderKind::Codex => {
-                let driver =
-                    PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?;
+                let driver = if let Some(cmd) = prepared_cmd {
+                    PooledCodexDriver::open_dedicated(
+                        Arc::clone(&self.codex_pool),
+                        config,
+                        cmd,
+                        dispatch_event,
+                    )?
+                } else {
+                    PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?
+                };
                 Ok(Arc::new(driver))
             }
             ProviderKind::Pi => {
-                let driver = PiRpcDriver::spawn(config, dispatch_event, on_exit)?;
+                let cmd = prepared_cmd.expect("prepared Pi command");
+                let driver = PiRpcDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
                 Ok(Arc::new(driver))
             }
             _ => {
-                let driver = AcpStdioDriver::spawn(config, dispatch_event, on_exit)?;
+                let cmd = prepared_cmd.expect("prepared ACP command");
+                let driver = AcpStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
                 Ok(Arc::new(driver))
             }
         }
@@ -574,7 +900,7 @@ impl StructuredChatEngine {
             let needs_spawn = guard.as_ref().is_none_or(|d| !d.is_alive());
             if needs_spawn {
                 let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let fresh = self.spawn_driver(&key, &cfg, &entry)?;
+                let fresh = self.spawn_driver(&key, &cfg, &[], &entry)?;
                 *guard = Some(Arc::clone(&fresh));
                 fresh
             } else {
@@ -598,6 +924,9 @@ impl StructuredChatEngine {
         decision: StructuredDecision,
     ) -> anyhow::Result<ResolutionDispatch> {
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        if matches!(decision, StructuredDecision::Deny { .. }) {
+            self.secret_handles.revoke_for_request(request_id);
+        }
         let resolution: RuntimeRequestResolution = decision.into();
         let dispatch = self.requests.resolve(request_id, resolution.clone(), now_ms)?;
         let key = tab_key(session_id, tab_id);
@@ -777,6 +1106,7 @@ impl StructuredChatEngine {
         let _ = self
             .requests
             .cancel_session(&key, "session_stopped", now_ms);
+        self.secret_handles.revoke_for_tab(session_id, tab_id);
         let entry = self
             .sessions
             .lock()
@@ -856,6 +1186,7 @@ impl StructuredChatEngine {
                 let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
                 self.requests.cancel(&request.request_id, "superseded_by_prompt", now_ms);
             }
+            self.secret_handles.revoke_for_request(&request.request_id);
             declined.push(request.request_id);
         }
         declined
@@ -944,6 +1275,7 @@ impl StructuredChatEngine {
         for srv in self.codex_pool.drain_all() {
             srv.retire_sync(grace);
         }
+        self.secret_handles.revoke_all();
     }
 }
 
@@ -1790,5 +2122,447 @@ done
             "expected a failed turn for an agent that exited with 1, got {failures:?}"
         );
         engine.stop_session("s-crash", "t").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn structured_chat_engine_consumes_bound_secret_handle_injects_child_env_and_scrubs_output() {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine as _;
+        use std::os::unix::fs::PermissionsExt;
+
+        let sentinel = "sk_live_STRUCTURED_CHAT_CHILD_SECRET_445566";
+        let b64 = STANDARD.encode(sentinel.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-claude-secret.sh");
+        // Emits Claude stream-json assistant text & tool output containing both the
+        // injected env var value AND its base64 encoding, plus stderr containing the secret.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 printf '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-sec-1\"}}\\n'\n\
+                 printf '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"injected=%s b64={b64}\"}}]}}}}\\n' \"$DEPLOY_API_TOKEN\"\n\
+                 printf 'stderr_secret=%s\\n' \"$DEPLOY_API_TOKEN\" >&2\n\
+                 exit 1\n"
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+        let mut inj = crate::enterprise_secrets::ChildEnvInjection::new();
+        inj.insert("DEPLOY_API_TOKEN", RedactedSecret::new(sentinel))
+            .unwrap();
+        let now_ms = current_unix_ms();
+        let meta = store.store_injection(
+            "req-sc-1",
+            "op://Engineering/Deploy/api_token",
+            "DEPLOY_API_TOKEN",
+            "1password-cli",
+            inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&meta.handle_id, "req-sc-1", "sess-sc-1", Some("tab-sc-1"), now_ms)
+            .unwrap();
+        assert!(!store.metadata_for_handle(&meta.handle_id, now_ms).unwrap().injected_into_child_env);
+
+        let engine = StructuredChatEngine::with_secret_handles(Arc::clone(&store));
+        let cfg = StructuredSessionConfig {
+            session_id: "sess-sc-1".into(),
+            tab_id: "tab-sc-1".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(script),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: std::collections::BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+
+        let captured: Arc<Mutex<Vec<StructuredEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = Arc::clone(&captured);
+        let cb: EventCallback = Arc::new(move |spooled| {
+            captured_cb.lock().unwrap().push(spooled.event.clone());
+        });
+
+        engine.start_session(cfg, Some(cb)).unwrap();
+
+        // Handle metadata MUST accurately flip to injected_into_child_env = true on spawn.
+        assert!(
+            store
+                .metadata_for_handle(&meta.handle_id, current_unix_ms())
+                .unwrap()
+                .injected_into_child_env
+        );
+
+        // Wait for both assistant output and ProviderExited stderr to arrive.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let guard = captured.lock().unwrap();
+            let has_exit = guard
+                .iter()
+                .any(|ev| matches!(ev, StructuredEvent::ProviderExited { .. }));
+            if has_exit || Instant::now() >= deadline {
+                break;
+            }
+            drop(guard);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let events = captured.lock().unwrap().clone();
+        let serialized_events = serde_json::to_string(&events).unwrap();
+        assert!(
+            serialized_events.contains("injected=[REDACTED] b64=[REDACTED]"),
+            "expected child env injection + redaction, got: {serialized_events}"
+        );
+        assert!(
+            serialized_events.contains("stderr_secret=[REDACTED]"),
+            "expected scrubbed stderr, got: {serialized_events}"
+        );
+        assert!(!serialized_events.contains(sentinel));
+        assert!(!serialized_events.contains(&b64));
+
+        // Replayed spool must also be completely secret-free.
+        let replay = engine.replay_events("sess-sc-1", "tab-sc-1", 0, None);
+        let serialized_replay = serde_json::to_string(&replay).unwrap();
+        assert!(!serialized_replay.contains(sentinel));
+        assert!(!serialized_replay.contains(&b64));
+
+        // Stopping the session revokes & zeroizes all bound handles for that tab.
+        engine.stop_session("sess-sc-1", "tab-sc-1").unwrap();
+        assert!(store.metadata_for_handle(&meta.handle_id, current_unix_ms()).is_none());
+        assert!(!store.has_scrub_targets());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn structured_chat_streaming_token_deltas_redact_secrets_split_across_chunks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let sentinel = "sk_live_DELTA_STREAM_SECRET_889900";
+        let (p1, p2) = sentinel.split_at(13);
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-claude-split-delta.sh");
+        // Emits two separate stream_event content_block_delta text chunks that split the secret
+        // across the boundary, followed by message_stop / result.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 printf '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-split-1\"}}\\n'\n\
+                 printf '{{\"type\":\"stream_event\",\"event\":{{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"tok={p1}\"}}}}}}\\n'\n\
+                 printf '{{\"type\":\"stream_event\",\"event\":{{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{p2}!\"}}}}}}\\n'\n\
+                 printf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}}\\n'\n\
+                 exit 0\n"
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+        let mut inj = crate::enterprise_secrets::ChildEnvInjection::new();
+        inj.insert("DELTA_KEY", RedactedSecret::new(sentinel))
+            .unwrap();
+        let now_ms = current_unix_ms();
+        let meta = store.store_injection(
+            "req-delta-1",
+            "op://Eng/Delta/key",
+            "DELTA_KEY",
+            "1password-cli",
+            inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&meta.handle_id, "req-delta-1", "sess-delta-1", Some("tab-delta-1"), now_ms)
+            .unwrap();
+
+        let engine = StructuredChatEngine::with_secret_handles(Arc::clone(&store));
+        let cfg = StructuredSessionConfig {
+            session_id: "sess-delta-1".into(),
+            tab_id: "tab-delta-1".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(script),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: std::collections::BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+
+        let captured: Arc<Mutex<Vec<StructuredEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = Arc::clone(&captured);
+        let cb: EventCallback = Arc::new(move |spooled| {
+            captured_cb.lock().unwrap().push(spooled.event.clone());
+        });
+
+        engine.start_session(cfg, Some(cb)).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let guard = captured.lock().unwrap();
+            let done = guard
+                .iter()
+                .any(|ev| matches!(ev, StructuredEvent::ProviderExited { .. }));
+            if done || Instant::now() >= deadline {
+                break;
+            }
+            drop(guard);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let events = captured.lock().unwrap().clone();
+        let joined_deltas: String = events
+            .iter()
+            .filter_map(|ev| match ev {
+                StructuredEvent::TokenDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(joined_deltas, "tok=[REDACTED]!");
+        let serialized = serde_json::to_string(&events).unwrap();
+        assert!(!serialized.contains(sentinel));
+        assert!(!serialized.contains(p1) || !serialized.contains(p2));
+
+        engine.stop_session("sess-delta-1", "tab-delta-1").unwrap();
+    }
+
+    #[test]
+    fn codex_explicit_invalid_secret_handles_fail_closed_before_pool_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+        let now_ms = current_unix_ms();
+
+        // Unbound handle.
+        let mut unbound_inj = crate::enterprise_secrets::ChildEnvInjection::new();
+        unbound_inj
+            .insert("CODEX_KEY", RedactedSecret::new("sk_codex_unbound_123"))
+            .unwrap();
+        let unbound = store.store_injection(
+            "req-codex-unbound",
+            "op://Eng/Codex/key",
+            "CODEX_KEY",
+            "1password-cli",
+            unbound_inj,
+            now_ms,
+            60_000,
+        );
+
+        // Wrong-scope handle (bound to another tab).
+        let mut wrong_inj = crate::enterprise_secrets::ChildEnvInjection::new();
+        wrong_inj
+            .insert("CODEX_KEY", RedactedSecret::new("sk_codex_wrong_456"))
+            .unwrap();
+        let wrong_scope = store.store_injection(
+            "req-codex-wrong",
+            "op://Eng/Codex/key",
+            "CODEX_KEY",
+            "1password-cli",
+            wrong_inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(
+                &wrong_scope.handle_id,
+                "req-codex-wrong",
+                "sess-codex-1",
+                Some("tab-other"),
+                now_ms,
+            )
+            .unwrap();
+
+        let engine = StructuredChatEngine::with_secret_handles(Arc::clone(&store));
+        let make_cfg = || StructuredSessionConfig {
+            session_id: "sess-codex-1".into(),
+            tab_id: "tab-codex-1".into(),
+            provider: ProviderKind::Codex,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(std::path::PathBuf::from("/bin/false")),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: std::collections::BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+
+        for bad_handle in [
+            "sec_missing_does_not_exist".to_string(),
+            unbound.handle_id.clone(),
+            wrong_scope.handle_id.clone(),
+        ] {
+            let err = engine
+                .start_session_with_secret_handles(make_cfg(), vec![bad_handle.clone()], None)
+                .unwrap_err();
+            assert!(
+                !err.to_string().is_empty(),
+                "Codex must fail closed for invalid handle {bad_handle}"
+            );
+            assert!(
+                engine.sessions.lock().unwrap().is_empty(),
+                "failed Codex secret start must not install a session entry"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_bearing_restart_retires_previous_live_driver_before_replacing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("driver1.pid");
+        let script1 = dir.path().join("fake-claude-long.sh");
+        std::fs::write(
+            &script1,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s' \"$$\" > \"{}\"\n\
+                 printf '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"drv-1\"}}\\n'\n\
+                 exec sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        let mut p1 = std::fs::metadata(&script1).unwrap().permissions();
+        p1.set_mode(0o755);
+        std::fs::set_permissions(&script1, p1).unwrap();
+
+        let script2 = dir.path().join("fake-claude-secret2.sh");
+        std::fs::write(
+            &script2,
+            "#!/bin/sh\n\
+             printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"drv-2\"}\\n'\n\
+             printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"restarted=%s\"}]}}\\n' \"$RESTART_SECRET\"\n\
+             exit 0\n",
+        )
+        .unwrap();
+        let mut p2 = std::fs::metadata(&script2).unwrap().permissions();
+        p2.set_mode(0o755);
+        std::fs::set_permissions(&script2, p2).unwrap();
+
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+        let engine = StructuredChatEngine::with_secret_handles(Arc::clone(&store));
+        let make_cfg = |binary: std::path::PathBuf| StructuredSessionConfig {
+            session_id: "sess-restart-1".into(),
+            tab_id: "tab-restart-1".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(binary),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: std::collections::BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+
+        // Start initial long-lived driver and wait for its PID file.
+        engine.start_session(make_cfg(script1), None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let first_pid: i32 = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    break pid;
+                }
+            }
+            assert!(Instant::now() < deadline, "first driver never wrote PID");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        // Bind a secret handle and restart the same session/tab with the secret-bearing driver.
+        let mut inj = crate::enterprise_secrets::ChildEnvInjection::new();
+        inj.insert("RESTART_SECRET", RedactedSecret::new("sk_restart_998877"))
+            .unwrap();
+        let now_ms = current_unix_ms();
+        let meta = store.store_injection(
+            "req-restart-1",
+            "op://Eng/Restart/key",
+            "RESTART_SECRET",
+            "1password-cli",
+            inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(
+                &meta.handle_id,
+                "req-restart-1",
+                "sess-restart-1",
+                Some("tab-restart-1"),
+                now_ms,
+            )
+            .unwrap();
+
+        engine
+            .start_session_with_secret_handles(
+                make_cfg(script2),
+                vec![meta.handle_id.clone()],
+                None,
+            )
+            .unwrap();
+
+        // The first driver MUST have been retired (exited), not left orphaned alive.
+        let retire_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let alive = unsafe { libc::kill(first_pid, 0) } == 0;
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < retire_deadline,
+                "previous live driver PID {first_pid} was not retired on secret-bearing restart"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        engine.stop_session("sess-restart-1", "tab-restart-1").unwrap();
     }
 }

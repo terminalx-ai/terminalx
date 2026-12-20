@@ -5,7 +5,20 @@ import { pairedMachine } from "./machineFixtures.test-utils";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 
-const { lastSeenSentence, machineDetailRows, machineStateHint, machineStateLabel, machineTone, machineViewStatus, popoverStateLabel } = await import("./connectionStatus");
+const {
+  failoverSummary,
+  isSshTunnelRoute,
+  lastSeenSentence,
+  machineDetailRows,
+  machinePathText,
+  machineStateHint,
+  machineStateLabel,
+  machineTone,
+  machineViewStatus,
+  popoverStateLabel,
+  routeText,
+  tryingText,
+} = await import("./connectionStatus");
 const { machineMessageText } = await import("./MachineMessage");
 
 /**
@@ -106,6 +119,85 @@ describe("the connection popover (21.09)", () => {
       { label: "TerminalX", value: "0.2.33 · macOS 26.1" },
       { label: "Last seen", value: "today at 14:02" },
     ]);
+  });
+
+  it("surfaces active route kind and failover status cleanly across all 6 route kinds", () => {
+    const sshMachine = pairedMachine({
+      machineId: "fzqRwgAAAAAAAAAA",
+      name: "GPU VM",
+      version: "0.2.74",
+      os: { family: "linux", version: "24.04" },
+      ssh: { target: "ubuntu@37.27.224.90", remotePort: 6768 },
+    });
+
+    // Explicit ssh-tunnel route kind.
+    const sshState: MachineConnectionState = {
+      state: "direct",
+      route: { kind: "ssh-tunnel", endpoint: "ssh://ubuntu@37.27.224.90:22/6768" },
+      since: 1,
+      rttMs: 18,
+    };
+    expect(isSshTunnelRoute(sshState.route, sshMachine)).toBe(true);
+    expect(machineStateLabel(sshState, sshMachine)).toBe("SSH tunnel");
+    expect(machineStateLabel(sshState, sshMachine, { compact: true })).toBe("SSH");
+    expect(machinePathText(sshState, sshMachine)).toBe("SSH tunnel · 18 ms");
+
+    // SSH-paired machine failing over to Tailscale reports Tailscale + failover row, not SSH tunnel.
+    const failedOverTailscale: MachineConnectionState = {
+      state: "direct",
+      route: { kind: "tailscale", endpoint: "ws://100.64.0.9:6768/machine/1" },
+      since: 2,
+      rttMs: 12,
+      failover: {
+        activeKind: "tailscale",
+        preferredKind: "lan",
+        failedOver: true,
+        failoverCount: 1,
+        fromKind: "lan",
+        reason: "lan unreachable",
+        backedOffRoutes: 1,
+      },
+    };
+    expect(isSshTunnelRoute(failedOverTailscale.route, sshMachine)).toBe(false);
+    expect(machineStateLabel(failedOverTailscale, sshMachine)).toBe("Direct");
+    expect(machinePathText(failedOverTailscale, sshMachine)).toBe("Direct over Tailscale · 12 ms");
+    expect(failoverSummary(failedOverTailscale)).toBe("Failover from this network to Tailscale");
+    expect(machineStateHint(failedOverTailscale, "GPU VM", NOW, sshMachine)).toBe(
+      "On this network or Tailscale · Failover from this network to Tailscale",
+    );
+    expect(machineDetailRows(sshMachine, failedOverTailscale, { running: null, freeBytes: null }, NOW)).toEqual([
+      { label: "Path", value: "Direct over Tailscale · 12 ms" },
+      { label: "Failover", value: "Failover from this network to Tailscale" },
+      { label: "Encryption", value: "End to end · 7F3A·91C2" },
+      { label: "TerminalX", value: "0.2.74 · Linux 24.04" },
+    ]);
+
+    // Failover from SSH tunnel to Relay.
+    const failedOverRelay: MachineConnectionState = {
+      state: "relay",
+      route: { kind: "relay", endpoint: null },
+      since: 3,
+      rttMs: 44,
+      failover: {
+        activeKind: "relay",
+        preferredKind: "ssh-tunnel",
+        failedOver: true,
+        failoverCount: 1,
+        fromKind: "ssh-tunnel",
+        reason: "SSH tunnel unavailable",
+        backedOffRoutes: 1,
+      },
+    };
+    expect(failoverSummary(failedOverRelay)).toBe("Failover from SSH tunnel to Relay");
+    expect(machineStateHint(failedOverRelay, "GPU VM", NOW, sshMachine)).toBe(
+      "Through TerminalX Relay · Failover from SSH tunnel to Relay",
+    );
+    expect(routeText({ kind: "local", endpoint: "ws://127.0.0.1:6768/machine/1" })).toBe("Local");
+    expect(routeText({ kind: "direct", endpoint: "ws://203.0.113.10:6768/machine/1" })).toBe("Direct");
+    expect(routeText({ kind: "ssh-tunnel", endpoint: "ssh://gpu:22/6768" })).toBe("SSH tunnel");
+    expect(tryingText(["lan", "tailscale", "ssh-tunnel", "relay"])).toBe(
+      "Trying this network, Tailscale, SSH tunnel, then Relay.",
+    );
   });
 });
 

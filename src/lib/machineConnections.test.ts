@@ -423,4 +423,59 @@ describe("machine attach error formatting and SSH Keychain recovery", () => {
     expect(store.getMachineConnections().connections["m-ssh"]).toBeUndefined();
     expect(commands("ssh_connect_and_pair")).toHaveLength(0);
   });
+
+  it("tracks multi-route failover and seamless promotion state transitions without dropping the connection", async () => {
+    await started();
+    const connBefore = store.getMachineConnections().connections.m1;
+    expect(connBefore).toBeTruthy();
+
+    // Primary LAN connects cleanly.
+    changed({
+      machineId: "m1",
+      state: { state: "direct", route: { kind: "lan", endpoint: "ws://192.168.1.20:6768/machine/1" }, since: 100, rttMs: 4 },
+    });
+    expect(store.getMachineConnections().states.m1).toMatchObject({ state: "direct", route: { kind: "lan" } });
+
+    // Primary drops and automatically fails over to SSH tunnel, then Relay.
+    changed({
+      machineId: "m1",
+      state: { state: "reconnecting", lostAt: 200, attempt: 1, retryInMs: 0, trying: ["tailscale", "ssh-tunnel", "relay"] },
+    });
+    changed({
+      machineId: "m1",
+      state: {
+        state: "direct",
+        route: { kind: "ssh-tunnel", endpoint: "ssh://dev@10.0.0.5:22/6768" },
+        since: 250,
+        rttMs: 18,
+        failover: {
+          activeKind: "ssh-tunnel",
+          preferredKind: "lan",
+          failedOver: true,
+          failoverCount: 1,
+          fromKind: "lan",
+          reason: "lan disconnected",
+          backedOffRoutes: 2,
+        },
+      },
+    });
+    expect(store.getMachineConnections().states.m1).toMatchObject({
+      state: "direct",
+      route: { kind: "ssh-tunnel" },
+      failover: { failedOver: true, activeKind: "ssh-tunnel", fromKind: "lan", failoverCount: 1 },
+    });
+    expect(store.getMachineConnections().connections.m1).toBe(connBefore);
+
+    // Seamless promotion back to LAN clears failover status while keeping the same connection object.
+    changed({
+      machineId: "m1",
+      state: { state: "direct", route: { kind: "lan", endpoint: "ws://192.168.1.20:6768/machine/1" }, since: 500, rttMs: 3 },
+    });
+    expect(store.getMachineConnections().states.m1).toMatchObject({
+      state: "direct",
+      route: { kind: "lan" },
+      rttMs: 3,
+    });
+    expect(store.getMachineConnections().connections.m1).toBe(connBefore);
+  });
 });

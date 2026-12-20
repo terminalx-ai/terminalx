@@ -56,6 +56,25 @@ export function lastSeenSentence(seen: number, now = Date.now()): string {
   return `Last seen ${text.startsWith("today at ") ? text.slice("today ".length) : text}.`;
 }
 
+function isLoopbackEndpoint(endpoint: string | null | undefined): boolean {
+  if (!endpoint) return false;
+  try {
+    const host = new URL(endpoint).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
+/** True when `route` is an SSH tunnel (explicit `ssh-tunnel` kind, or legacy loopback on an SSH machine). */
+export function isSshTunnelRoute(route: MachineRouteUsed, machine?: PairedMachine | null): boolean {
+  if (route.kind === "ssh-tunnel") return true;
+  if (machine?.ssh != null && (route.kind === "lan" || route.kind === "local")) {
+    return route.endpoint == null || isLoopbackEndpoint(route.endpoint);
+  }
+  return false;
+}
+
 /**
  * The label beside a machine's name. The sidebar adds when an offline machine
  * was last seen (`Offline · seen 14:02`) and uses compact `"SSH"` for SSH
@@ -71,7 +90,7 @@ export function machineStateLabel(
     case "connecting":
       return "Connecting";
     case "direct":
-      if (machine?.ssh != null) return options.compact ? "SSH" : "SSH tunnel";
+      if (isSshTunnelRoute(state.route, machine)) return options.compact ? "SSH" : "SSH tunnel";
       return "Direct";
     case "relay":
       return "Relay";
@@ -99,15 +118,43 @@ function seconds(ms: number): string {
   return `${count} second${count === 1 ? "" : "s"}`;
 }
 
+const ROUTE_ORDER: readonly MachineRouteKind[] = ["local", "direct", "lan", "tailscale", "ssh-tunnel", "relay"];
+
+const ROUTE_WORDS: Record<MachineRouteKind, string> = {
+  local: "local",
+  direct: "direct",
+  lan: "this network",
+  tailscale: "Tailscale",
+  "ssh-tunnel": "SSH tunnel",
+  relay: "Relay",
+};
+
+/** Short human-readable summary when the connection is currently failed over from a higher-priority route. */
+export function failoverSummary(state: MachineConnectionState): string | null {
+  if ((state.state !== "direct" && state.state !== "relay") || !state.failover?.failedOver) return null;
+  const from = state.failover.fromKind ?? state.failover.preferredKind;
+  const fromLabel = from ? ROUTE_WORDS[from] : null;
+  const activeLabel = ROUTE_WORDS[state.failover.activeKind];
+  if (fromLabel && fromLabel !== activeLabel) {
+    return `Failover from ${fromLabel} to ${activeLabel}`;
+  }
+  return `Failover active (${activeLabel})`;
+}
+
 /** The chip's hover text (21.09). */
 export function machineStateHint(state: MachineConnectionState, name: string, now = Date.now(), machine?: PairedMachine | null): string {
   switch (state.state) {
     case "connecting":
       return `Reaching the ${name}`;
-    case "direct":
-      return machine?.ssh != null ? "Through an encrypted SSH tunnel" : "On this network or Tailscale";
-    case "relay":
-      return "Through TerminalX Relay";
+    case "direct": {
+      const base = isSshTunnelRoute(state.route, machine) ? "Through an encrypted SSH tunnel" : "On this network or Tailscale";
+      const failover = failoverSummary(state);
+      return failover ? `${base} · ${failover}` : base;
+    }
+    case "relay": {
+      const failover = failoverSummary(state);
+      return failover ? `Through TerminalX Relay · ${failover}` : "Through TerminalX Relay";
+    }
     case "reconnecting":
       return `Lost it ${seconds(now - state.lostAt)} ago`;
     case "offline":
@@ -125,15 +172,13 @@ export function machineStateHint(state: MachineConnectionState, name: string, no
   }
 }
 
-const ROUTE_WORDS: Record<MachineRouteKind, string> = { lan: "this network", tailscale: "Tailscale", relay: "Relay" };
-
 /**
  * The routes a reconnect is trying, in the order it tries them (21.09):
  * "Trying this network, then Relay." Each route keeps its own name, as
  * {@link routeText} does: Tailscale is not "this network".
  */
 export function tryingText(trying: MachineRouteKind[]): string | null {
-  const routes = (["lan", "tailscale", "relay"] as const).filter((kind) => trying.includes(kind)).map((kind) => ROUTE_WORDS[kind]);
+  const routes = ROUTE_ORDER.filter((kind) => trying.includes(kind)).map((kind) => ROUTE_WORDS[kind]);
   if (routes.length === 0) return null;
   return `Trying ${routes.length === 1 ? routes[0] : `${routes.slice(0, -1).join(", ")}, then ${routes[routes.length - 1]}`}.`;
 }
@@ -171,16 +216,28 @@ export function machineViewLabel(state: MachineConnectionState): string {
   return state.state === "direct" || state.state === "relay" ? "Connecting" : machineStateLabel(state, null);
 }
 
-/** "Direct over Tailscale", "Direct on this network" or "Through TerminalX Relay". */
+/** Human-readable description of the active route kind. */
 export function routeText(route: MachineRouteUsed): string {
-  if (route.kind === "relay") return "Through TerminalX Relay";
-  return route.kind === "tailscale" ? "Direct over Tailscale" : "Direct on this network";
+  switch (route.kind) {
+    case "local":
+      return "Local";
+    case "direct":
+      return "Direct";
+    case "lan":
+      return "Direct on this network";
+    case "tailscale":
+      return "Direct over Tailscale";
+    case "ssh-tunnel":
+      return "SSH tunnel";
+    case "relay":
+      return "Through TerminalX Relay";
+  }
 }
 
 /** The path strip's right end (21.08): the route and the last round trip. */
 export function machinePathText(state: MachineConnectionState, machine?: PairedMachine | null): string | null {
   if (state.state !== "direct" && state.state !== "relay") return null;
-  const route = state.state === "direct" && machine?.ssh != null ? "SSH tunnel" : routeText(state.route);
+  const route = state.state === "direct" && isSshTunnelRoute(state.route, machine) ? "SSH tunnel" : routeText(state.route);
   return state.rttMs === null ? route : `${route} · ${Math.round(state.rttMs)} ms`;
 }
 
@@ -313,6 +370,10 @@ export function machineDetailRows(
   const rows: { label: string; value: string }[] = [];
   const linked = state.state === "direct" || state.state === "relay";
   rows.push({ label: "Path", value: machinePathText(state, machine) ?? machineStateHint(state, machine.name, now, machine) });
+  const failover = failoverSummary(state);
+  if (failover) {
+    rows.push({ label: "Failover", value: failover });
+  }
   const key = keyLabel(machine.machineId);
   rows.push({ label: "Encryption", value: key ? `End to end · ${key}` : "End to end" });
   rows.push({ label: "TerminalX", value: `${machine.version} · ${osLabel(machine.os)}` });

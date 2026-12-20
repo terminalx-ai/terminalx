@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
+use crate::enterprise_secrets::{current_unix_ms, ApprovedSecretHandleStore, RedactedSecret};
+
 pub struct LiveChild {
     pub pid: u32,
     pub epoch: u64,
@@ -209,6 +211,7 @@ pub struct Host {
     children: ChildMap,
     epochs: Mutex<HashMap<String, u64>>,
     kill_gen: AtomicU64,
+    secret_handles: Mutex<Arc<ApprovedSecretHandleStore>>,
 }
 
 pub struct SpawnSpec<'a> {
@@ -226,6 +229,14 @@ impl Host {
         Self::default()
     }
 
+    pub fn attach_secret_handles(&self, store: Arc<ApprovedSecretHandleStore>) {
+        *self.secret_handles.lock().unwrap_or_else(|e| e.into_inner()) = store;
+    }
+
+    fn secret_store(&self) -> Arc<ApprovedSecretHandleStore> {
+        Arc::clone(&self.secret_handles.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn get(&self, key: &str) -> Option<Arc<LiveChild>> {
         self.children.lock().unwrap().get(key).cloned()
     }
@@ -239,6 +250,30 @@ impl Host {
 
     /// Spawn a child for `key`, evicting any previous one.
     pub fn spawn(&self, key: &str, spec: SpawnSpec<'_>, sink: Arc<dyn Sink>) -> Result<Arc<LiveChild>> {
+        self.spawn_inner(key, spec, None, sink)
+    }
+
+    /// Spawn a child for `key` while consuming any approved 1Password secret
+    /// handles bound to `(session_id, tab_id)` directly into its isolated env
+    /// and scrubbing stdout/stderr lines before delivering them to `sink`.
+    pub fn spawn_with_secret_scope(
+        &self,
+        key: &str,
+        spec: SpawnSpec<'_>,
+        session_id: &str,
+        tab_id: Option<&str>,
+        sink: Arc<dyn Sink>,
+    ) -> Result<Arc<LiveChild>> {
+        self.spawn_inner(key, spec, Some((session_id, tab_id)), sink)
+    }
+
+    fn spawn_inner(
+        &self,
+        key: &str,
+        spec: SpawnSpec<'_>,
+        secret_scope: Option<(&str, Option<&str>)>,
+        sink: Arc<dyn Sink>,
+    ) -> Result<Arc<LiveChild>> {
         if let Some(old) = self.children.lock().unwrap().remove(key) {
             terminate(old.pid);
         }
@@ -267,6 +302,15 @@ impl Host {
                 cmd.env(k, v);
             }
         }
+        let secret_store = self.secret_store();
+        let child_secrets: Arc<Vec<RedactedSecret>> = if let Some((session_id, tab_id)) = secret_scope {
+            let (_applied, snapshot) = secret_store
+                .apply_bound_handles_to_command(session_id, tab_id, &[], &mut cmd, current_unix_ms())
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            Arc::new(snapshot)
+        } else {
+            Arc::new(Vec::new())
+        };
         crate::process_safety::isolate(&mut cmd);
         let child = cmd.spawn().with_context(|| format!("spawn {}", spec.program.display()))?;
         let pid = child.id();
@@ -282,16 +326,31 @@ impl Host {
             let stdin = child.stdin.take().context("no stdin")?;
             let live = Arc::new(LiveChild { pid, epoch, stdin: Mutex::new(Some(stdin)), frame: Mutex::new(()), terminal: terminal.clone() });
             let out_sink = sink.clone();
+            let out_patterns = Arc::clone(&child_secrets);
             start.readers.push(start_reader(format!("stdout-{key}"), move || {
-                let end = read_stdout(stdout, |line| out_sink.stdout_line(line));
+                let end = read_stdout(stdout, |mut line| {
+                    // Use ONLY this child's own credentials, and parse JSON protocol
+                    // lines before scrubbing string values/keys so numeric secrets
+                    // never corrupt JSON-RPC syntax.
+                    if !out_patterns.is_empty() {
+                        crate::enterprise_secrets::redact_json_line_in_place(&mut line, &out_patterns);
+                    }
+                    out_sink.stdout_line(line);
+                });
                 out_sink.stdout_closed(end);
                 end
             })?);
             let err_sink = sink.clone();
+            let err_patterns = Arc::clone(&child_secrets);
             start.readers.push(start_reader(format!("stderr-{key}"), move || {
                 for line in BufReader::new(stderr).lines() {
                     match line {
-                        Ok(line) => err_sink.stderr_line(line),
+                        Ok(mut line) => {
+                            if !err_patterns.is_empty() {
+                                crate::enterprise_secrets::redact_text_in_place(&mut line, &err_patterns);
+                            }
+                            err_sink.stderr_line(line);
+                        }
                         Err(_) => return ReaderEnd::ReadError,
                     }
                 }
@@ -817,6 +876,98 @@ mod tests {
         let msg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(msg.starts_with("exit:"), "{msg}");
         assert_eq!(host.get("k").map(|c| c.pid), Some(b.pid));
+        host.kill_all();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_with_secret_scope_redacts_json_strings_only_for_own_credentials() {
+        use crate::enterprise_secrets::{
+            current_unix_ms, ApprovedSecretHandleStore, ChildEnvInjection, RedactedSecret,
+        };
+
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+        let now_ms = current_unix_ms();
+
+        // Child A gets numeric secret "98765432".
+        let mut inj_a = ChildEnvInjection::new();
+        inj_a
+            .insert("CHILD_A_TOKEN", RedactedSecret::new("98765432"))
+            .unwrap();
+        let meta_a = store.store_injection(
+            "req-host-a",
+            "op://Eng/HostA/tok",
+            "CHILD_A_TOKEN",
+            "1password-cli",
+            inj_a,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&meta_a.handle_id, "req-host-a", "sess-host", Some("tab-a"), now_ms)
+            .unwrap();
+
+        // Unrelated Child B has another secret "11223344" in the shared store.
+        let mut inj_b = ChildEnvInjection::new();
+        inj_b
+            .insert("CHILD_B_TOKEN", RedactedSecret::new("11223344"))
+            .unwrap();
+        let meta_b = store.store_injection(
+            "req-host-b",
+            "op://Eng/HostB/tok",
+            "CHILD_B_TOKEN",
+            "1password-cli",
+            inj_b,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&meta_b.handle_id, "req-host-b", "sess-host", Some("tab-b"), now_ms)
+            .unwrap();
+
+        let host = Host::new();
+        host.attach_secret_handles(Arc::clone(&store));
+        let (tx, rx) = mpsc::channel();
+        let sink = Arc::new(S(Mutex::new(tx)));
+        let args = vec![
+            "-c".to_string(),
+            r#"printf '{"id":98765432,"msg":"tok=%s","k_98765432":"ok","other":"11223344"}\n' "$CHILD_A_TOKEN""#.to_string(),
+        ];
+        let _child = host
+            .spawn_with_secret_scope(
+                "sess-host:tab-a",
+                SpawnSpec {
+                    program: Path::new("/bin/sh"),
+                    args: &args,
+                    cwd: Path::new("/"),
+                    env: &[],
+                    unset: &[],
+                },
+                "sess-host",
+                Some("tab-a"),
+                sink,
+            )
+            .unwrap();
+
+        let mut stdout_line = None;
+        for _ in 0..3 {
+            let msg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if let Some(line) = msg.strip_prefix("out:") {
+                stdout_line = Some(line.to_string());
+                break;
+            }
+        }
+        let line = stdout_line.expect("expected stdout JSON line from host child");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&line).expect("host stdout JSON must remain valid JSON");
+        assert_eq!(parsed["id"], serde_json::json!(98765432));
+        assert_eq!(parsed["msg"], serde_json::json!("tok=[REDACTED]"));
+        assert_eq!(parsed["k_[REDACTED]"], serde_json::json!("ok"));
+        assert_eq!(
+            parsed["other"],
+            serde_json::json!("11223344"),
+            "unrelated child secret in store must not mutate this child's JSON"
+        );
         host.kill_all();
     }
 }

@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
@@ -120,19 +120,25 @@ pub fn classify_endpoint_route_kind(endpoint: &str, tailscale_hint: bool) -> Rou
     if tailscale_hint || host_lower.ends_with(".ts.net") {
         return RouteKind::Tailscale;
     }
+    if host_lower.ends_with(".local") || host_lower.ends_with(".local.") {
+        return RouteKind::Lan;
+    }
     if let Ok(ip) = host_lower.parse::<IpAddr>() {
         return match ip {
             IpAddr::V4(v4) => classify_ipv4(v4),
             IpAddr::V6(v6) => {
                 if v6.is_loopback() {
                     RouteKind::Local
-                } else if (v6.segments()[0] & 0xfe00) == 0xfc00 {
-                    // fc00::/7 Unique Local Address (Tailscale uses fd7a:115c:a1e0::/48)
-                    if v6.segments()[0] == 0xfd7a && v6.segments()[1] == 0x115c {
-                        RouteKind::Tailscale
-                    } else {
-                        RouteKind::Lan
-                    }
+                } else if let Some(v4) = v6.to_ipv4_mapped() {
+                    classify_ipv4(v4)
+                } else if v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] {
+                    // Tailscale IPv6 ULA prefix fd7a:115c:a1e0::/48
+                    RouteKind::Tailscale
+                } else if (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+                {
+                    // fc00::/7 Unique Local Address or fe80::/10 link-local
+                    RouteKind::Lan
                 } else {
                     RouteKind::Direct
                 }
@@ -297,6 +303,560 @@ pub async fn probe_and_rank_routes(
     probed.sort_by_key(|(idx, _)| *idx);
     let ordered: Vec<MachineRouteCandidate> = probed.into_iter().map(|(_, c)| c).collect();
     rank_routes(&ordered)
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Production Multi-Route Failover State Machine (Backoff, Flap & Promotion)
+// ---------------------------------------------------------------------------
+
+/// Timing and anti-flap thresholds for [`RouteFailoverTracker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverConfig {
+    /// Initial per-route backoff after the first failure (ms).
+    pub base_backoff_ms: u64,
+    /// Upper bound on exponential per-route backoff (ms).
+    pub max_backoff_ms: u64,
+    /// If an active route fails within this window of becoming active, count it as a flap (ms).
+    pub flap_window_ms: u64,
+    /// Minimum stable uptime on a route before clearing its flap counter (ms).
+    pub stable_hold_ms: u64,
+    /// Base cooldown before promoting back to a route after a failure (ms).
+    pub promotion_cooldown_ms: u64,
+    /// Upper bound on exponential promotion cooldown after repeated flaps (ms).
+    pub max_promotion_cooldown_ms: u64,
+    /// Minimum interval between consecutive route promotions to prevent rapid oscillation (ms).
+    pub min_promotion_interval_ms: u64,
+}
+
+impl Default for FailoverConfig {
+    fn default() -> Self {
+        Self {
+            base_backoff_ms: 5_000,
+            max_backoff_ms: 120_000,
+            flap_window_ms: 15_000,
+            stable_hold_ms: 30_000,
+            promotion_cooldown_ms: 30_000,
+            max_promotion_cooldown_ms: 300_000,
+            min_promotion_interval_ms: 15_000,
+        }
+    }
+}
+
+/// Per-route health, backoff, and flap history tracked by [`RouteFailoverTracker`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteHealthRecord {
+    pub consecutive_failures: u32,
+    pub flap_count: u32,
+    pub last_failure_ms: Option<u64>,
+    pub backoff_until_ms: Option<u64>,
+    pub promote_cooldown_until_ms: Option<u64>,
+    pub last_success_ms: Option<u64>,
+    pub last_latency_ms: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+impl RouteHealthRecord {
+    pub fn is_in_backoff(&self, now_ms: u64) -> bool {
+        self.backoff_until_ms.is_some_and(|until| now_ms < until)
+    }
+
+    pub fn is_in_promotion_cooldown(&self, now_ms: u64) -> bool {
+        self.promote_cooldown_until_ms
+            .is_some_and(|until| now_ms < until)
+    }
+}
+
+/// Outcome of planning a dial round against [`RouteFailoverTracker`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum DialPlan {
+    /// One or more routes are healthy (not in backoff) and ready to dial in ranked order.
+    Ready(Vec<RankedMachineRoute>),
+    /// Every eligible route is currently in backoff; sleep until `wait_ms` before retrying.
+    BackoffWait {
+        wait_ms: u64,
+        trying: Vec<RouteKind>,
+    },
+    /// No eligible routes exist for this machine.
+    Empty,
+}
+/// Snapshot of active multi-route failover status surfaced in machine connection views.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteFailoverStatus {
+    pub active_kind: RouteKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_kind: Option<RouteKind>,
+    pub failed_over: bool,
+    pub failover_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_kind: Option<RouteKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub backed_off_routes: usize,
+}
+
+/// Stateful per-machine multi-route failover controller backed by [`rank_routes`].
+///
+/// Tracks per-route exponential backoff, active-route flap counts, promotion cooldowns,
+/// and observed latencies so production machine supervisors can fail over immediately
+/// on error/timeout and promote back safely when higher-priority routes recover.
+#[derive(Debug, Clone, Default)]
+pub struct RouteFailoverTracker {
+    config: FailoverConfig,
+    routes: HashMap<String, RouteHealthRecord>,
+    active_route_id: Option<String>,
+    active_route_kind: Option<RouteKind>,
+    active_since_ms: Option<u64>,
+    failover_count: u32,
+    last_failover_from: Option<RouteKind>,
+    last_failover_reason: Option<String>,
+    last_promotion_ms: Option<u64>,
+}
+
+impl RouteFailoverTracker {
+    pub fn new(config: FailoverConfig) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+
+    pub fn config(&self) -> FailoverConfig {
+        self.config
+    }
+
+    pub fn health(&self, route_id: &str) -> Option<&RouteHealthRecord> {
+        self.routes.get(route_id)
+    }
+
+    pub fn active_route_id(&self) -> Option<&str> {
+        self.active_route_id.as_deref()
+    }
+
+    pub fn active_route_kind(&self) -> Option<RouteKind> {
+        self.active_route_kind
+    }
+
+    pub fn failover_count(&self) -> u32 {
+        self.failover_count
+    }
+
+    /// Record a dial failure, disconnect, or heartbeat timeout on `route_id`.
+    ///
+    /// Computes exponential per-route backoff and applies flap-aware promotion cooldowns
+    /// when a route drops shortly after becoming active.
+    pub fn record_failure(
+        &mut self,
+        route_id: &str,
+        kind: RouteKind,
+        reason: impl Into<String>,
+        now_ms: u64,
+    ) {
+        let reason = reason.into();
+        let was_active = self.active_route_id.as_deref() == Some(route_id);
+        let held_stable = was_active
+            && self
+                .active_since_ms
+                .is_some_and(|since| now_ms.saturating_sub(since) >= self.config.stable_hold_ms);
+        let flapped = was_active
+            && self
+                .active_since_ms
+                .is_some_and(|since| now_ms.saturating_sub(since) < self.config.flap_window_ms);
+
+        let entry = self.routes.entry(route_id.to_string()).or_default();
+        if held_stable {
+            entry.consecutive_failures = 0;
+        }
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        entry.last_failure_ms = Some(now_ms);
+        entry.last_error = Some(reason.clone());
+
+        let backoff_ms = if was_active && entry.consecutive_failures == 1 {
+            // First drop on a previously working link backs off briefly so any healthy sibling
+            // route fails over immediately, while subsequent unstable drops escalate exponentially.
+            self.config.base_backoff_ms.min(1_000)
+        } else {
+            let shift = entry.consecutive_failures.saturating_sub(1).min(6);
+            self.config
+                .base_backoff_ms
+                .saturating_mul(1u64 << shift)
+                .min(self.config.max_backoff_ms)
+        };
+        entry.backoff_until_ms = Some(now_ms.saturating_add(backoff_ms));
+
+        if flapped {
+            entry.flap_count = entry.flap_count.saturating_add(1);
+        }
+        let flap_shift = entry.flap_count.min(4);
+        let cooldown_ms = self
+            .config
+            .promotion_cooldown_ms
+            .saturating_mul(1u64 << flap_shift)
+            .min(self.config.max_promotion_cooldown_ms);
+        let next_cooldown = now_ms.saturating_add(cooldown_ms);
+        entry.promote_cooldown_until_ms = Some(
+            entry
+                .promote_cooldown_until_ms
+                .map_or(next_cooldown, |existing| existing.max(next_cooldown)),
+        );
+
+        let record_failover_origin = was_active
+            || self
+                .last_failover_from
+                .is_none_or(|prev| kind.rank() <= prev.rank());
+        if record_failover_origin {
+            self.last_failover_from = Some(kind);
+            self.last_failover_reason = Some(reason);
+        }
+
+        if was_active {
+            self.active_route_id = None;
+            self.active_route_kind = None;
+            self.active_since_ms = None;
+        }
+    }
+
+    /// Record that `route_id` established a live connection (either initial connect,
+    /// failover, or higher-priority route promotion).
+    ///
+    /// Note: `consecutive_failures` and `flap_count` are intentionally retained until
+    /// the connection stays alive past [`FailoverConfig::stable_hold_ms`] (via
+    /// [`Self::mark_stable_if_held`] or [`Self::record_heartbeat_ok`]) so flapping
+    /// endpoints still escalate backoff instead of hot-looping.
+    pub fn record_success(
+        &mut self,
+        route_id: &str,
+        kind: RouteKind,
+        latency_ms: Option<u64>,
+        is_promotion: bool,
+        now_ms: u64,
+    ) {
+        let switched_from_prior = self
+            .active_route_id
+            .as_deref()
+            .is_some_and(|prev| prev != route_id);
+        let failed_over_from_higher = self
+            .last_failover_from
+            .is_some_and(|from| kind.rank() > from.rank());
+
+        if !is_promotion && (switched_from_prior || failed_over_from_higher) {
+            self.failover_count = self.failover_count.saturating_add(1);
+        }
+
+        let entry = self.routes.entry(route_id.to_string()).or_default();
+        if self.config.stable_hold_ms == 0 {
+            entry.consecutive_failures = 0;
+            entry.flap_count = 0;
+            entry.promote_cooldown_until_ms = None;
+        }
+        entry.backoff_until_ms = None;
+        entry.last_success_ms = Some(now_ms);
+        if latency_ms.is_some() {
+            entry.last_latency_ms = latency_ms;
+        }
+        entry.last_error = None;
+
+        if is_promotion {
+            self.last_promotion_ms = Some(now_ms);
+        }
+        if self
+            .last_failover_from
+            .is_some_and(|from| kind.rank() <= from.rank())
+        {
+            self.last_failover_from = None;
+            self.last_failover_reason = None;
+        }
+
+        self.active_route_id = Some(route_id.to_string());
+        self.active_route_kind = Some(kind);
+        self.active_since_ms = Some(now_ms);
+    }
+
+    /// Reset backoff failure and flap counters for `route_id` once it has remained
+    /// actively connected for at least [`FailoverConfig::stable_hold_ms`].
+    /// Returns `true` if the active route reached stability.
+    pub fn mark_stable_if_held(&mut self, route_id: &str, now_ms: u64) -> bool {
+        let stable = self.active_route_id.as_deref() == Some(route_id)
+            && self
+                .active_since_ms
+                .is_some_and(|since| now_ms.saturating_sub(since) >= self.config.stable_hold_ms);
+        if !stable {
+            return false;
+        }
+        if let Some(entry) = self.routes.get_mut(route_id) {
+            entry.consecutive_failures = 0;
+            entry.backoff_until_ms = None;
+            entry.flap_count = 0;
+            entry.promote_cooldown_until_ms = None;
+        }
+        true
+    }
+
+    /// Record a healthy heartbeat on the active route and reset failure/flap state once
+    /// it has remained stable for at least [`FailoverConfig::stable_hold_ms`].
+    pub fn record_heartbeat_ok(
+        &mut self,
+        route_id: &str,
+        latency_ms: Option<u64>,
+        now_ms: u64,
+    ) -> bool {
+        let stable = self.mark_stable_if_held(route_id, now_ms);
+        let entry = self.routes.entry(route_id.to_string()).or_default();
+        entry.last_success_ms = Some(now_ms);
+        if latency_ms.is_some() {
+            entry.last_latency_ms = latency_ms;
+        }
+        stable
+    }
+
+    /// Return the earliest remaining backoff duration (ms) when every eligible candidate
+    /// route is currently in backoff, or `None` when at least one route can be dialed now
+    /// (or no eligible candidates exist).
+    pub fn earliest_backoff_remaining_ms(
+        &self,
+        candidates: &[MachineRouteCandidate],
+        now_ms: u64,
+    ) -> Option<u64> {
+        let mut earliest_remaining: Option<u64> = None;
+        for candidate in candidates {
+            if route_violates_cleartext_policy(candidate) {
+                continue;
+            }
+            if candidate.observed_healthy == Some(false) {
+                continue;
+            }
+            let remaining = self.routes.get(&candidate.route_id).and_then(|h| {
+                h.backoff_until_ms
+                    .filter(|&until| now_ms < until)
+                    .map(|until| until.saturating_sub(now_ms))
+            })?;
+            earliest_remaining =
+                Some(earliest_remaining.map_or(remaining, |best| best.min(remaining)));
+        }
+        earliest_remaining
+    }
+
+    /// Plan a dial round honoring active backoff deadlines:
+    /// - Returns [`DialPlan::Ready`] with healthy ranked routes when at least one route is ready.
+    /// - Returns [`DialPlan::BackoffWait`] with the earliest backoff expiry delay when all
+    ///   eligible routes are currently backed off (preventing hot-loop reconnect storms).
+    pub fn plan_dial(
+        &self,
+        candidates: &[MachineRouteCandidate],
+        preferred_last_route_id: Option<&str>,
+        now_ms: u64,
+    ) -> DialPlan {
+        if candidates.is_empty() {
+            return DialPlan::Empty;
+        }
+        if let Some(wait_ms) = self.earliest_backoff_remaining_ms(candidates, now_ms) {
+            let mut trying = Vec::new();
+            for route in self.rank_for_dial(candidates, preferred_last_route_id, now_ms) {
+                if !trying.contains(&route.kind) {
+                    trying.push(route.kind);
+                }
+            }
+            return DialPlan::BackoffWait {
+                wait_ms: wait_ms.max(1),
+                trying,
+            };
+        }
+        let ranked = self.rank_for_dial(candidates, preferred_last_route_id, now_ms);
+        if ranked.is_empty() {
+            DialPlan::Empty
+        } else {
+            DialPlan::Ready(ranked)
+        }
+    }
+
+    /// Clear active dial backoff windows (e.g. after wake, network interface change, or
+    /// manual "Try again"), while preserving flap counts to prevent oscillation.
+    pub fn clear_backoffs(&mut self) {
+        for entry in self.routes.values_mut() {
+            entry.backoff_until_ms = None;
+            entry.consecutive_failures = 0;
+        }
+    }
+
+    /// Clear dial backoff and non-flapping promotion cooldowns on a network change or wake,
+    /// while strictly preserving promotion cooldowns on routes that recently flapped.
+    pub fn clear_non_flapping_backoffs(&mut self) {
+        for entry in self.routes.values_mut() {
+            entry.backoff_until_ms = None;
+            entry.consecutive_failures = 0;
+            if entry.flap_count == 0 {
+                entry.promote_cooldown_until_ms = None;
+            }
+        }
+    }
+
+    /// Clear the active route slot without recording a backoff penalty (used for transient
+    /// disconnects on the lowest-priority fallback route).
+    pub fn clear_active(&mut self) {
+        self.active_route_id = None;
+        self.active_route_kind = None;
+        self.active_since_ms = None;
+    }
+
+    /// Rank candidate routes for a dial round using [`rank_routes`] as the single source of truth.
+    ///
+    /// - Healthy (non-backed-off) routes are always prioritized over backed-off routes.
+    /// - If `preferred_last_route_id` is currently healthy (not backed off), it is promoted
+    ///   to the front for fast reconnect on the last known-good route.
+    /// - When at least one healthy route exists, backed-off routes are omitted so failover
+    ///   happens immediately without burning timeouts on recently failed routes.
+    /// - When every route is currently in backoff, all eligible candidates are returned
+    ///   ordered by last-known-good, earliest backoff expiry, and [`rank_routes`] score so
+    ///   recovery still makes forward progress.
+    pub fn rank_for_dial(
+        &self,
+        candidates: &[MachineRouteCandidate],
+        preferred_last_route_id: Option<&str>,
+        now_ms: u64,
+    ) -> Vec<RankedMachineRoute> {
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+
+        let mut enriched: Vec<MachineRouteCandidate> = Vec::with_capacity(candidates.len());
+        let mut backed_off_ids: HashMap<&str, u64> = HashMap::new();
+
+        for candidate in candidates {
+            let mut updated = candidate.clone();
+            if let Some(health) = self.routes.get(&candidate.route_id) {
+                if updated.observed_latency_ms.is_none() {
+                    updated.observed_latency_ms = health.last_latency_ms;
+                }
+                if health.is_in_backoff(now_ms) {
+                    updated.observed_healthy = Some(false);
+                    if let Some(until) = health.backoff_until_ms {
+                        backed_off_ids.insert(candidate.route_id.as_str(), until);
+                    }
+                }
+            }
+            enriched.push(updated);
+        }
+
+        let ranked = rank_routes(&enriched);
+        let mut healthy: Vec<RankedMachineRoute> =
+            ranked.iter().filter(|r| r.healthy).cloned().collect();
+
+        if !healthy.is_empty() {
+            if let Some(last_id) = preferred_last_route_id {
+                if let Some(pos) = healthy.iter().position(|r| r.route_id == last_id) {
+                    let preferred = healthy.remove(pos);
+                    healthy.insert(0, preferred);
+                }
+            }
+            return healthy;
+        }
+
+        // All routes are backed off (or explicitly unhealthy): rank base candidates without
+        // backoff penalties, then sort by last-worked preference, earliest backoff expiry,
+        // and base tier score, still excluding cleartext-policy violations.
+        let mut fallback: Vec<RankedMachineRoute> = rank_routes(candidates)
+            .into_iter()
+            .filter(|r| !r.reason.starts_with("rejected:"))
+            .collect();
+        fallback.sort_by(|a, b| {
+            let a_pref = preferred_last_route_id == Some(a.route_id.as_str());
+            let b_pref = preferred_last_route_id == Some(b.route_id.as_str());
+            let a_backoff = backed_off_ids.get(a.route_id.as_str()).copied().unwrap_or(0);
+            let b_backoff = backed_off_ids.get(b.route_id.as_str()).copied().unwrap_or(0);
+            b_pref
+                .cmp(&a_pref)
+                .then_with(|| a_backoff.cmp(&b_backoff))
+                .then_with(|| b.score.total_cmp(&a.score))
+                .then_with(|| a.kind.rank().cmp(&b.kind.rank()))
+                .then_with(|| a.route_id.cmp(&b.route_id))
+        });
+        fallback
+    }
+
+    /// Return strictly higher-priority routes eligible for background recovery probing
+    /// while connected on `active_kind`, respecting global promotion interval, per-route
+    /// backoff, and flap promotion cooldowns.
+    pub fn higher_priority_probe_candidates(
+        &self,
+        active_kind: RouteKind,
+        candidates: &[MachineRouteCandidate],
+        now_ms: u64,
+        ignore_global_interval: bool,
+    ) -> Vec<RankedMachineRoute> {
+        if !ignore_global_interval {
+            if let Some(last_promo) = self.last_promotion_ms {
+                if now_ms.saturating_sub(last_promo) < self.config.min_promotion_interval_ms {
+                    return Vec::new();
+                }
+            }
+        }
+
+        let eligible: Vec<MachineRouteCandidate> = candidates
+            .iter()
+            .filter(|c| c.kind.rank() < active_kind.rank())
+            .filter(|c| {
+                self.routes.get(&c.route_id).is_none_or(|health| {
+                    !health.is_in_backoff(now_ms) && !health.is_in_promotion_cooldown(now_ms)
+                })
+            })
+            .cloned()
+            .collect();
+
+        if eligible.is_empty() {
+            return Vec::new();
+        }
+
+        rank_routes(&eligible)
+            .into_iter()
+            .filter(|r| r.healthy)
+            .collect()
+    }
+
+    /// Summarize the current failover status against the configured `candidates`.
+    pub fn status(
+        &self,
+        candidates: &[MachineRouteCandidate],
+        now_ms: u64,
+    ) -> Option<RouteFailoverStatus> {
+        let active_kind = self.active_route_kind?;
+        let preferred_kind = candidates
+            .iter()
+            .filter(|c| !route_violates_cleartext_policy(c))
+            .map(|c| c.kind)
+            .min_by_key(|k| k.rank());
+        let failed_over = preferred_kind.is_some_and(|pref| active_kind.rank() > pref.rank())
+            || self
+                .last_failover_from
+                .is_some_and(|from| active_kind.rank() > from.rank());
+        let backed_off_routes = candidates
+            .iter()
+            .filter(|c| {
+                self.routes
+                    .get(&c.route_id)
+                    .is_some_and(|h| h.is_in_backoff(now_ms))
+            })
+            .count();
+
+        Some(RouteFailoverStatus {
+            active_kind,
+            preferred_kind,
+            failed_over,
+            failover_count: self.failover_count,
+            from_kind: if failed_over {
+                self.last_failover_from.or(preferred_kind)
+            } else {
+                None
+            },
+            reason: if failed_over {
+                self.last_failover_reason.clone()
+            } else {
+                None
+            },
+            backed_off_routes,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -662,12 +1222,48 @@ mod tests {
             RouteKind::Lan
         );
         assert_eq!(
+            classify_endpoint_route_kind("ws://mac-mini.local:6768/machine/1", false),
+            RouteKind::Lan
+        );
+        assert_eq!(
             classify_endpoint_route_kind("http://100.101.102.103:6768", false),
             RouteKind::Tailscale
         );
         assert_eq!(
             classify_endpoint_route_kind("https://gpu.tail123.ts.net", false),
             RouteKind::Tailscale
+        );
+        assert_eq!(
+            classify_endpoint_route_kind("ws://[::1]:6768/machine/1", false),
+            RouteKind::Local
+        );
+        assert_eq!(
+            classify_endpoint_route_kind("ws://[fd7a:115c:a1e0::1]:6768/machine/1", false),
+            RouteKind::Tailscale
+        );
+        assert_eq!(
+            classify_endpoint_route_kind("ws://[fd7a:115c:beef::1]:6768/machine/1", false),
+            RouteKind::Lan
+        );
+        assert_eq!(
+            classify_endpoint_route_kind("ws://[fd12:3456::1]:6768/machine/1", false),
+            RouteKind::Lan
+        );
+        assert_eq!(
+            classify_endpoint_route_kind("ws://[fe80::1]:6768/machine/1", false),
+            RouteKind::Lan
+        );
+        assert_eq!(
+            classify_endpoint_route_kind("ws://[::ffff:100.64.0.2]:6768/machine/1", false),
+            RouteKind::Tailscale
+        );
+        assert_eq!(
+            classify_endpoint_route_kind("ws://[::ffff:192.168.1.5]:6768/machine/1", false),
+            RouteKind::Lan
+        );
+        assert_eq!(
+            classify_endpoint_route_kind("ws://[2001:db8::1]:6768/machine/1", false),
+            RouteKind::Direct
         );
         assert_eq!(
             classify_endpoint_route_kind("ssh://gpu-a100", false),
@@ -926,5 +1522,246 @@ mod tests {
         // Tampered patch rejected by SHA-256 checksum.
         let tampered = encoded.replace("feat/ssh-fleet", "feat/evil-branch");
         assert!(deserialize_thread_handoff(&tampered, now_ms + 1_000).is_err());
+    }
+
+    #[test]
+    fn failover_tracker_backs_off_failed_primary_and_ranks_secondary_then_tertiary() {
+        let candidates = vec![
+            MachineRouteCandidate {
+                route_id: "lan".into(),
+                kind: RouteKind::Lan,
+                endpoint: "ws://192.168.1.20:6768/machine/1".into(),
+                learned: false,
+                allows_cleartext_token: true,
+                observed_latency_ms: None,
+                observed_healthy: None,
+            },
+            MachineRouteCandidate {
+                route_id: "tailscale".into(),
+                kind: RouteKind::Tailscale,
+                endpoint: "ws://100.64.0.2:6768/machine/1".into(),
+                learned: false,
+                allows_cleartext_token: true,
+                observed_latency_ms: None,
+                observed_healthy: None,
+            },
+            MachineRouteCandidate {
+                route_id: "ssh".into(),
+                kind: RouteKind::SshTunnel,
+                endpoint: "ssh://ubuntu@gpu:22/6768".into(),
+                learned: false,
+                allows_cleartext_token: true,
+                observed_latency_ms: None,
+                observed_healthy: None,
+            },
+            MachineRouteCandidate {
+                route_id: "relay".into(),
+                kind: RouteKind::Relay,
+                endpoint: "relay://terminalx-relay".into(),
+                learned: false,
+                allows_cleartext_token: true,
+                observed_latency_ms: None,
+                observed_healthy: None,
+            },
+        ];
+
+        let mut tracker = RouteFailoverTracker::new(FailoverConfig {
+            base_backoff_ms: 5_000,
+            max_backoff_ms: 40_000,
+            ..FailoverConfig::default()
+        });
+
+        let initial: Vec<String> = tracker
+            .rank_for_dial(&candidates, None, 1_000)
+            .into_iter()
+            .map(|r| r.route_id)
+            .collect();
+        assert_eq!(initial, vec!["lan", "tailscale", "ssh", "relay"]);
+
+        // Primary LAN fails -> enters 5s backoff; next dial skips LAN and tries Tailscale first.
+        tracker.record_failure("lan", RouteKind::Lan, "timed out", 1_000);
+        assert_eq!(tracker.health("lan").unwrap().backoff_until_ms, Some(6_000));
+        let after_lan_fail: Vec<String> = tracker
+            .rank_for_dial(&candidates, Some("lan"), 1_500)
+            .into_iter()
+            .map(|r| r.route_id)
+            .collect();
+        assert_eq!(after_lan_fail, vec!["tailscale", "ssh", "relay"]);
+
+        // Secondary Tailscale also fails -> tertiary SSH tunnel is tried next.
+        tracker.record_failure("tailscale", RouteKind::Tailscale, "refused", 1_600);
+        let after_ts_fail: Vec<String> = tracker
+            .rank_for_dial(&candidates, Some("lan"), 1_700)
+            .into_iter()
+            .map(|r| r.route_id)
+            .collect();
+        assert_eq!(after_ts_fail, vec!["ssh", "relay"]);
+
+        // SSH tunnel succeeds -> failover status surfaces fallback from LAN with 2 backed-off routes.
+        tracker.record_success("ssh", RouteKind::SshTunnel, Some(19), false, 1_800);
+        let status = tracker.status(&candidates, 1_900).unwrap();
+        assert_eq!(status.active_kind, RouteKind::SshTunnel);
+        assert_eq!(status.preferred_kind, Some(RouteKind::Lan));
+        assert!(status.failed_over);
+        assert_eq!(status.failover_count, 1);
+        assert_eq!(status.from_kind, Some(RouteKind::Lan));
+        assert_eq!(status.backed_off_routes, 2);
+
+        // Exponential backoff doubles on repeated failures and clamps at max_backoff_ms.
+        tracker.record_failure("lan", RouteKind::Lan, "still down", 6_500);
+        assert_eq!(tracker.health("lan").unwrap().backoff_until_ms, Some(16_500)); // +10s
+        tracker.record_failure("lan", RouteKind::Lan, "still down", 17_000);
+        assert_eq!(tracker.health("lan").unwrap().backoff_until_ms, Some(37_000)); // +20s
+
+        // If every route enters backoff simultaneously, fallback ordering still produces candidates.
+        tracker.record_failure("ssh", RouteKind::SshTunnel, "ssh closed", 2_000);
+        tracker.record_failure("relay", RouteKind::Relay, "relay down", 2_100);
+        let all_backed_off: Vec<String> = tracker
+            .rank_for_dial(&candidates, Some("ssh"), 2_200)
+            .into_iter()
+            .map(|r| r.route_id)
+            .collect();
+        assert_eq!(all_backed_off.len(), 4);
+        assert_eq!(all_backed_off[0], "ssh", "preferred last-worked route tried first when all routes are backed off");
+    }
+
+    #[test]
+    fn failover_tracker_enforces_flap_protection_cooldown_and_recovers_after_stable_hold() {
+        let candidates = vec![
+            MachineRouteCandidate {
+                route_id: "lan".into(),
+                kind: RouteKind::Lan,
+                endpoint: "ws://192.168.1.20:6768/machine/1".into(),
+                learned: false,
+                allows_cleartext_token: true,
+                observed_latency_ms: None,
+                observed_healthy: None,
+            },
+            MachineRouteCandidate {
+                route_id: "tailscale".into(),
+                kind: RouteKind::Tailscale,
+                endpoint: "ws://100.64.0.2:6768/machine/1".into(),
+                learned: false,
+                allows_cleartext_token: true,
+                observed_latency_ms: None,
+                observed_healthy: None,
+            },
+        ];
+
+        let mut tracker = RouteFailoverTracker::new(FailoverConfig {
+            base_backoff_ms: 5_000,
+            max_backoff_ms: 60_000,
+            flap_window_ms: 15_000,
+            stable_hold_ms: 30_000,
+            promotion_cooldown_ms: 20_000,
+            max_promotion_cooldown_ms: 160_000,
+            min_promotion_interval_ms: 10_000,
+        });
+
+        // LAN connects then immediately drops after 2s (< flap_window_ms) -> flap_count = 1.
+        tracker.record_success("lan", RouteKind::Lan, Some(3), false, 1_000);
+        tracker.record_failure("lan", RouteKind::Lan, "reset", 3_000);
+        let lan_health = tracker.health("lan").unwrap();
+        assert_eq!(lan_health.flap_count, 1);
+        // Cooldown = 20_000 * 2^1 = 40_000 -> until 43_000.
+        assert_eq!(lan_health.promote_cooldown_until_ms, Some(43_000));
+
+        // Fail over to Tailscale.
+        tracker.record_success("tailscale", RouteKind::Tailscale, Some(14), false, 3_200);
+
+        // Even after LAN's 5s dial backoff expires (t = 10_000) and non-flapping backoffs clear,
+        // flap cooldown blocks premature promotion back to LAN.
+        tracker.clear_non_flapping_backoffs();
+        assert!(
+            tracker
+                .higher_priority_probe_candidates(RouteKind::Tailscale, &candidates, 10_000, false)
+                .is_empty(),
+            "flapping LAN must remain in promotion cooldown"
+        );
+
+        // Once cooldown elapses (t = 43_500), LAN becomes eligible for promotion again.
+        let eligible =
+            tracker.higher_priority_probe_candidates(RouteKind::Tailscale, &candidates, 43_500, false);
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].route_id, "lan");
+
+        // Promote back to LAN: failover status clears.
+        tracker.record_success("lan", RouteKind::Lan, Some(2), true, 44_000);
+        let promoted_status = tracker.status(&candidates, 44_100).unwrap();
+        assert!(!promoted_status.failed_over);
+        assert_eq!(promoted_status.active_kind, RouteKind::Lan);
+
+        // Staying stably connected past stable_hold_ms resets flap_count on heartbeat OK.
+        assert!(tracker.record_heartbeat_ok("lan", Some(2), 75_000));
+        assert_eq!(tracker.health("lan").unwrap().flap_count, 0);
+        assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 0);
+        assert_eq!(tracker.health("lan").unwrap().promote_cooldown_until_ms, None);
+    }
+
+    #[test]
+    fn flapping_endpoint_escalates_backoff_and_honors_earliest_deadline_until_stable() {
+        let candidates = vec![MachineRouteCandidate {
+            route_id: "lan".into(),
+            kind: RouteKind::Lan,
+            endpoint: "ws://192.168.1.20:6768/machine/1".into(),
+            learned: false,
+            allows_cleartext_token: true,
+            observed_latency_ms: None,
+            observed_healthy: None,
+        }];
+
+        let mut tracker = RouteFailoverTracker::new(FailoverConfig {
+            base_backoff_ms: 5_000,
+            max_backoff_ms: 40_000,
+            flap_window_ms: 15_000,
+            stable_hold_ms: 30_000,
+            promotion_cooldown_ms: 20_000,
+            max_promotion_cooldown_ms: 160_000,
+            min_promotion_interval_ms: 10_000,
+        });
+
+        // Flap #1: connects at t=1_000, drops 100ms later (< stable_hold_ms).
+        tracker.record_success("lan", RouteKind::Lan, Some(2), false, 1_000);
+        tracker.record_failure("lan", RouteKind::Lan, "reset", 1_100);
+        assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 1);
+        assert_eq!(tracker.health("lan").unwrap().flap_count, 1);
+        assert_eq!(
+            tracker.plan_dial(&candidates, Some("lan"), 1_200),
+            DialPlan::BackoffWait {
+                wait_ms: 900,
+                trying: vec![RouteKind::Lan],
+            }
+        );
+
+        // Flap #2: reconnects after backoff expires (t=2_200) -> consecutive_failures NOT reset yet!
+        tracker.record_success("lan", RouteKind::Lan, Some(2), false, 2_200);
+        assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 1);
+        tracker.record_failure("lan", RouteKind::Lan, "reset", 2_300);
+        assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 2);
+        assert_eq!(tracker.health("lan").unwrap().flap_count, 2);
+        // Backoff escalated to base_backoff_ms * 2^(2-1) = 10_000ms (until 12_300).
+        assert_eq!(
+            tracker.plan_dial(&candidates, Some("lan"), 2_400),
+            DialPlan::BackoffWait {
+                wait_ms: 9_900,
+                trying: vec![RouteKind::Lan],
+            }
+        );
+
+        // Flap #3: reconnects at t=12_400, drops 50ms later -> escalates to 20_000ms.
+        tracker.record_success("lan", RouteKind::Lan, Some(2), false, 12_400);
+        tracker.record_failure("lan", RouteKind::Lan, "reset", 12_450);
+        assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 3);
+        assert_eq!(
+            tracker.earliest_backoff_remaining_ms(&candidates, 12_500),
+            Some(19_950)
+        );
+
+        // Stable recovery: connects at t=33_000 and stays up past stable_hold_ms (30_000ms).
+        tracker.record_success("lan", RouteKind::Lan, Some(2), false, 33_000);
+        assert!(!tracker.mark_stable_if_held("lan", 50_000));
+        assert!(tracker.mark_stable_if_held("lan", 63_000));
+        assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 0);
+        assert_eq!(tracker.health("lan").unwrap().flap_count, 0);
     }
 }

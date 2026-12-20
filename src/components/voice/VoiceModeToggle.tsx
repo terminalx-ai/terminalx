@@ -2,8 +2,11 @@
  * Full-Duplex Voice Mode Composer Integration (PRO-617).
  *
  * Bridges `VoiceModeBar` and `createVoiceModeController` to:
- * - Tauri commands `voice_model_status` and `format_voice_speak_output`
- * - Browser SpeechRecognition + SpeechSynthesis playback with instant barge-in
+ * - Tauri commands `voice_model_status`, `prepare_voice_models_directory`,
+ *   `transcribe_voice_utterance`, and `format_voice_speak_output`
+ * - Desktop 16 kHz mono PCM microphone capture feeding local ONNX transcription
+ *   when verified local models and `sherpa-onnx-offline` runner are ready
+ * - Browser SpeechRecognition fallback + SpeechSynthesis playback with instant barge-in
  * - Completed agent replies and `<speak>` tool/tag directives
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,6 +15,11 @@ import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import type { Turn } from "@/lib/transcript";
+import {
+  createDesktopMicCapture,
+  type DesktopMicCaptureOptions,
+  type DesktopVoiceCapture,
+} from "@/lib/voiceCapture";
 import {
   createVoiceModeController,
   extractSpeakDirectives,
@@ -101,6 +109,8 @@ export interface UseVoiceModeSessionOptions {
   turns?: readonly Turn[];
   modelsDir?: string | null;
   onSubmitTranscript?: (transcript: string) => void;
+  /** Optional desktop PCM capture factory override (defaults to Web Audio capture). */
+  createMicCapture?: (options: DesktopMicCaptureOptions) => DesktopVoiceCapture;
 }
 
 export interface VoiceModeSession {
@@ -130,6 +140,7 @@ export function useVoiceModeSession({
   turns,
   modelsDir = null,
   onSubmitTranscript,
+  createMicCapture = createDesktopMicCapture,
 }: UseVoiceModeSessionOptions = {}): VoiceModeSession {
   const [open, setOpen] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
@@ -137,10 +148,35 @@ export function useVoiceModeSession({
   const [setupNote, setSetupNote] = useState<string | null>(null);
   const submitRef = useRef(onSubmitTranscript);
   submitRef.current = onSubmitTranscript;
+  const createMicCaptureRef = useRef(createMicCapture);
+  createMicCaptureRef.current = createMicCapture;
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const micCaptureRef = useRef<DesktopVoiceCapture | null>(null);
+  const captureGenRef = useRef(0);
+  const transcribeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const transcribePcmChunkRef = useRef<
+    ((
+      audioBase64: string,
+      sampleRateHz?: number,
+      captureGen?: number,
+    ) => Promise<VoiceUtteranceBridgeResult | null>) | null
+  >(null);
   const playbackCounterRef = useRef(0);
   const lastSpokenReplyKeyRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
+
+  const stopLocalMicCapture = useCallback(() => {
+    captureGenRef.current += 1;
+    transcribeQueueRef.current = Promise.resolve();
+    const capture = micCaptureRef.current;
+    micCaptureRef.current = null;
+    if (!capture) return;
+    try {
+      capture.stop();
+    } catch {
+      // Ignore teardown errors when desktop mic capture is already stopped.
+    }
+  }, []);
 
   const stopRecognition = useCallback(() => {
     const recognition = recognitionRef.current;
@@ -246,13 +282,82 @@ export function useVoiceModeSession({
     }
   }, [stopRecognition]);
 
+  const startLocalMicCapture = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    const current = controller.getState();
+    if (!current.enabled || current.isMuted) return;
+
+    stopRecognition();
+    stopLocalMicCapture();
+    const gen = ++captureGenRef.current;
+
+    const capture = createMicCaptureRef.current({
+      inputMode: current.inputMode,
+      pushToTalkActive: current.isPushToTalkPressed,
+      agentSpeaking: current.phase === "speaking",
+      muted: current.isMuted,
+      onLevel: (level) => {
+        if (!mountedRef.current || captureGenRef.current !== gen) return;
+        controller.dispatch({ type: "INPUT_LEVEL", level });
+      },
+      onSpeechOnset: () => {
+        if (!mountedRef.current || captureGenRef.current !== gen) return;
+        const latest = controller.getState();
+        if (!latest.enabled || latest.isMuted) return;
+        controller.handleUserSpeechOnset(1);
+      },
+      onUtterance: (utterance) => {
+        if (!mountedRef.current || captureGenRef.current !== gen) return;
+        void transcribePcmChunkRef.current?.(
+          utterance.audioBase64,
+          utterance.sampleRateHz,
+          gen,
+        );
+      },
+    });
+
+    micCaptureRef.current = capture;
+    void capture.start().catch((err) => {
+      if (!mountedRef.current || captureGenRef.current !== gen) {
+        try {
+          capture.stop();
+        } catch {
+          // Ignore stale capture cleanup errors.
+        }
+        return;
+      }
+      stopLocalMicCapture();
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Desktop microphone capture unavailable — using OS speech fallback.";
+      setSetupNote(message);
+      controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
+      const latest = controller.getState();
+      if (latest.enabled && !latest.isMuted && !recognitionRef.current) {
+        startRecognition();
+      }
+    });
+  }, [startRecognition, stopLocalMicCapture, stopRecognition]);
+
+  const stopAllCapture = useCallback(() => {
+    stopLocalMicCapture();
+    stopRecognition();
+  }, [stopLocalMicCapture, stopRecognition]);
+
   if (!controllerRef.current) {
     controllerRef.current = createVoiceModeController({
       onStartCapture: () => {
-        startRecognition();
+        const current = controllerRef.current?.getState();
+        if (current?.engine === "local-onnx") {
+          startLocalMicCapture();
+        } else {
+          startRecognition();
+        }
       },
       onStopCapture: () => {
-        stopRecognition();
+        stopAllCapture();
       },
       onCancelTts: () => {
         cancelBrowserTts();
@@ -298,10 +403,51 @@ export function useVoiceModeSession({
       mountedRef.current = false;
       unsubscribe();
       controller.stop();
-      stopRecognition();
+      stopAllCapture();
       cancelBrowserTts();
     };
-  }, [controller, stopRecognition, cancelBrowserTts]);
+  }, [controller, stopAllCapture, cancelBrowserTts]);
+
+  // Keep the active capture pipeline synchronized with engine and mute state.
+  useEffect(() => {
+    if (!state.enabled || state.isMuted) {
+      stopAllCapture();
+      return;
+    }
+    if (state.engine === "local-onnx") {
+      if (!micCaptureRef.current) {
+        startLocalMicCapture();
+      }
+    } else {
+      if (micCaptureRef.current) {
+        stopLocalMicCapture();
+      }
+      if (!recognitionRef.current) {
+        startRecognition();
+      }
+    }
+  }, [
+    state.enabled,
+    state.isMuted,
+    state.engine,
+    startLocalMicCapture,
+    stopLocalMicCapture,
+    startRecognition,
+    stopAllCapture,
+  ]);
+
+  // Synchronize live controller flags into active desktop PCM capture.
+  useEffect(() => {
+    micCaptureRef.current?.setAgentSpeaking(state.phase === "speaking");
+  }, [state.phase]);
+
+  useEffect(() => {
+    micCaptureRef.current?.setInputMode(state.inputMode);
+  }, [state.inputMode]);
+
+  useEffect(() => {
+    micCaptureRef.current?.setPushToTalkActive(state.isPushToTalkPressed);
+  }, [state.isPushToTalkPressed]);
 
   useEffect(() => {
     if (disabled && controller.getState().enabled) {
@@ -347,14 +493,14 @@ export function useVoiceModeSession({
         readiness: summary,
       });
       if (summary.localOnnxReady) {
-        setSetupNote("Local voice models found. Local voice isn't available yet, so your system's speech recognition is used.");
+        setSetupNote("Local ONNX models and runtime verified and active.");
       } else if (summary.vadReady && summary.sttReady && summary.runnerAvailable === false) {
         setSetupNote(
-          "Local voice isn't available yet, so your system's speech recognition is used.",
+          "ONNX weights verified, but `sherpa-onnx-offline` runtime binary was not found — using OS speech fallback.",
         );
       } else {
         setSetupNote(
-          "Local voice isn't available yet, so your system's speech recognition is used.",
+          `Models folder ready (${result.modelsRoot}) — using OS speech fallback until ONNX weights are installed.`,
         );
       }
     } catch (err) {
@@ -375,51 +521,78 @@ export function useVoiceModeSession({
   }, [controller, modelsDir]);
 
   const transcribePcmChunk = useCallback(
-    async (
+    (
       audioBase64: string,
       sampleRateHz = 16_000,
+      captureGen?: number,
     ): Promise<VoiceUtteranceBridgeResult | null> => {
-      const current = controller.getState();
-      if (!current.enabled || current.isMuted) return null;
-      try {
-        const result = await invokeTranscribeVoiceUtterance({
-          audioBase64,
-          sampleRateHz,
-          agentSpeaking: current.phase === "speaking",
-          modelsDir,
-        });
-        if (!mountedRef.current || !result || typeof result !== "object") return null;
+      const requestGen = captureGen ?? captureGenRef.current;
+      const run = async (): Promise<VoiceUtteranceBridgeResult | null> => {
+        if (!mountedRef.current || captureGenRef.current !== requestGen) return null;
+        const current = controller.getState();
+        if (!current.enabled || current.isMuted) return null;
+        try {
+          const result = await invokeTranscribeVoiceUtterance({
+            audioBase64,
+            sampleRateHz,
+            agentSpeaking: current.phase === "speaking",
+            modelsDir,
+          });
+          if (!mountedRef.current || captureGenRef.current !== requestGen) return null;
+          const afterState = controller.getState();
+          if (!afterState.enabled || afterState.isMuted) return null;
+          if (!result || typeof result !== "object") return null;
 
-        controller.dispatch({ type: "INPUT_LEVEL", level: result.rmsLevel });
+          controller.dispatch({ type: "INPUT_LEVEL", level: result.rmsLevel });
 
-        if (result.bargeInDetected) {
-          controller.handleUserSpeechOnset(1);
-        }
-
-        if (result.fallbackToBrowser) {
-          controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
-          if (result.fallbackReason) {
-            setSetupNote(result.fallbackReason);
+          if (result.bargeInDetected) {
+            controller.handleUserSpeechOnset(1);
           }
-          if (!recognitionRef.current && controller.getState().enabled && !controller.getState().isMuted) {
-            startRecognition();
+
+          if (result.fallbackToBrowser) {
+            stopLocalMicCapture();
+            controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
+            if (result.fallbackReason) {
+              setSetupNote(result.fallbackReason);
+            }
+            if (
+              !recognitionRef.current &&
+              controller.getState().enabled &&
+              !controller.getState().isMuted
+            ) {
+              startRecognition();
+            }
+            return result;
+          }
+
+          if (result.transcript?.trim()) {
+            controller.dispatch({ type: "SET_ENGINE", engine: "local-onnx" });
+            controller.handleFinalTranscript(result.transcript.trim());
           }
           return result;
+        } catch {
+          if (!mountedRef.current || captureGenRef.current !== requestGen) return null;
+          // Keep browser SpeechRecognition fallback active if local audio bridge fails.
+          stopLocalMicCapture();
+          controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
+          if (
+            !recognitionRef.current &&
+            controller.getState().enabled &&
+            !controller.getState().isMuted
+          ) {
+            startRecognition();
+          }
+          return null;
         }
+      };
 
-        if (result.transcript?.trim()) {
-          controller.dispatch({ type: "SET_ENGINE", engine: "local-onnx" });
-          controller.handleFinalTranscript(result.transcript.trim());
-        }
-        return result;
-      } catch {
-        // Keep browser SpeechRecognition fallback active if local audio bridge fails.
-        controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
-        return null;
-      }
+      const chained = transcribeQueueRef.current.then(run, run);
+      transcribeQueueRef.current = chained.catch(() => null);
+      return chained;
     },
-    [controller, modelsDir, startRecognition],
+    [controller, modelsDir, startRecognition, stopLocalMicCapture],
   );
+  transcribePcmChunkRef.current = transcribePcmChunk;
 
   const speakAgentReply = useCallback(
     async (text: string, toolCalls?: readonly AgentToolCallLike[]) => {
@@ -502,11 +675,15 @@ export function useVoiceModeSession({
   const toggleMute = useCallback(() => {
     const next = controller.toggleMute();
     if (next.isMuted) {
-      stopRecognition();
+      stopAllCapture();
     } else if (next.enabled) {
-      startRecognition();
+      if (next.engine === "local-onnx") {
+        startLocalMicCapture();
+      } else {
+        startRecognition();
+      }
     }
-  }, [controller, startRecognition, stopRecognition]);
+  }, [controller, startLocalMicCapture, startRecognition, stopAllCapture]);
 
   const interrupt = useCallback(() => {
     controller.interrupt(true);
@@ -515,16 +692,25 @@ export function useVoiceModeSession({
   const setInputMode = useCallback(
     (mode: VoiceInputMode) => {
       controller.setInputMode(mode);
+      micCaptureRef.current?.setInputMode(mode);
     },
     [controller],
   );
 
   const pushToTalkDown = useCallback(() => {
     controller.pushToTalkDown();
+    micCaptureRef.current?.setPushToTalkActive(true);
   }, [controller]);
 
   const pushToTalkUp = useCallback(() => {
+    const prev = controller.getState();
+    const shouldFlushLocal =
+      prev.enabled && !prev.isMuted && prev.isPushToTalkPressed && prev.engine === "local-onnx";
     controller.pushToTalkUp();
+    micCaptureRef.current?.setPushToTalkActive(false);
+    if (shouldFlushLocal) {
+      micCaptureRef.current?.flush();
+    }
   }, [controller]);
 
   return {
@@ -592,7 +778,8 @@ export function VoiceModeTray({ session }: { session: VoiceModeSession }) {
       onChangeInputMode={session.setInputMode}
       onPushToTalkDown={session.pushToTalkDown}
       onPushToTalkUp={session.pushToTalkUp}
-      // No local model setup or refresh: local voice can't transcribe yet.
+      onRefreshModels={() => void session.refreshModelStatus()}
+      onSetupModels={() => void session.setupModels()}
       onClose={session.toggleOpen}
       className="mb-2"
     />

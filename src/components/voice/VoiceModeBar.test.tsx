@@ -125,6 +125,16 @@ describe("VoiceModeBar", () => {
     fireEvent.pointerUp(pttBtn);
     expect(onPushToTalkDown).toHaveBeenCalledTimes(1);
     expect(onPushToTalkUp).toHaveBeenCalledTimes(1);
+
+    // Keyboard auto-repeat while holding Space/Enter must not re-fire onPushToTalkDown.
+    onPushToTalkDown.mockClear();
+    onPushToTalkUp.mockClear();
+    fireEvent.keyDown(pttBtn, { key: " ", repeat: false });
+    fireEvent.keyDown(pttBtn, { key: " ", repeat: true });
+    fireEvent.keyDown(pttBtn, { key: " ", repeat: true });
+    fireEvent.keyUp(pttBtn, { key: " " });
+    expect(onPushToTalkDown).toHaveBeenCalledTimes(1);
+    expect(onPushToTalkUp).toHaveBeenCalledTimes(1);
   });
 
   it("renders a dismiss control only when onClose is provided", () => {
@@ -155,14 +165,22 @@ describe("VoiceModeBar", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("offers no local model setup that can't complete, and says local voice isn't available yet", () => {
+  it("shows Setup ONNX when local models are missing and Refresh when Local ONNX is ready", () => {
     const onSetupModels = vi.fn();
     const onRefreshModels = vi.fn();
 
     const { rerender } = render(
       <VoiceModeBar
-        state={createInitialVoiceModeState({ engine: "os-speech" })}
-        setupNote="Models folder ready — using OS Speech fallback"
+        state={createInitialVoiceModeState({
+          engine: "os-speech",
+          modelReadiness: {
+            localOnnxReady: false,
+            vadReady: false,
+            sttReady: false,
+            modelsRoot: "/tmp/voice-models",
+          },
+        })}
+        setupNote="Models folder ready — using OS speech fallback"
         onToggleActive={vi.fn()}
         onToggleMute={vi.fn()}
         onInterrupt={vi.fn()}
@@ -171,12 +189,16 @@ describe("VoiceModeBar", () => {
       />,
     );
 
-    expect(screen.queryByTestId("voice-setup-models")).toBeNull();
+    const setupBtn = screen.getByTestId("voice-setup-models");
+    fireEvent.click(setupBtn);
+    expect(onSetupModels).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("voice-refresh-models")).toBeNull();
-    expect(screen.queryByText(/Setup ONNX/)).toBeNull();
+    expect(screen.getByTestId("voice-live-subtitle").textContent).toContain(
+      "OS speech fallback",
+    );
     const badge = screen.getByTestId("voice-engine-badge");
     expect(badge.textContent).toContain("OS speech");
-    expect(badge.getAttribute("title")).toContain("Local voice isn't available yet");
+    expect(badge.getAttribute("title")).toContain("local ONNX models not installed");
 
     rerender(
       <VoiceModeBar
@@ -186,6 +208,7 @@ describe("VoiceModeBar", () => {
             localOnnxReady: true,
             vadReady: true,
             sttReady: true,
+            runnerAvailable: true,
             activeVadModelId: "silero-vad-v5",
             activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
           },
@@ -199,8 +222,7 @@ describe("VoiceModeBar", () => {
     );
 
     expect(screen.queryByTestId("voice-setup-models")).toBeNull();
-    expect(screen.queryByTestId("voice-refresh-models")).toBeNull();
-    expect(onSetupModels).not.toHaveBeenCalled();
-    expect(onRefreshModels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("voice-refresh-models"));
+    expect(onRefreshModels).toHaveBeenCalledTimes(1);
   });
 });

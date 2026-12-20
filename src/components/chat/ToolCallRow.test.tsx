@@ -156,7 +156,7 @@ it("renders 1Password secret_request tool calls with SecretRequestCard and never
   };
   const { container } = render(<ToolCallRow call={call} />);
   expect(screen.getByTestId("secret-request-card")).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toBe("Approved — not passed to the command yet (preview)");
+  expect(screen.getByRole("status").textContent).toBe("Approved — bound for isolated child env injection");
   expect(container.textContent).toContain("op://Engineering/Stripe/api_key");
   expect(container.textContent).toContain("STRIPE_API_KEY");
   expect(container.textContent).not.toContain(leaked);

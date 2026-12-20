@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -68,10 +69,101 @@ pub struct SshTunnelStatus {
 
 struct ManagedSshTunnel {
     tunnel_id: String,
+    generation: u64,
     target: String,
     local_port: u16,
     remote_port: u16,
+    active_leases: usize,
     child: Child,
+}
+
+static NEXT_TUNNEL_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Generation-specific RAII ownership lease for a managed SSH tunnel.
+///
+/// Dropping the last lease for a tunnel generation immediately stops and reaps
+/// that tunnel generation without affecting any newer generation for the same key.
+pub struct SshTunnelLease {
+    tunnel_id: String,
+    generation: u64,
+    released: bool,
+    on_drop: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for SshTunnelLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshTunnelLease")
+            .field("tunnel_id", &self.tunnel_id)
+            .field("generation", &self.generation)
+            .field("released", &self.released)
+            .finish()
+    }
+}
+
+impl SshTunnelLease {
+    pub fn tunnel_id(&self) -> &str {
+        &self.tunnel_id
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[cfg(test)]
+    pub fn from_on_drop(
+        tunnel_id: impl Into<String>,
+        generation: u64,
+        on_drop: impl FnOnce() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            tunnel_id: tunnel_id.into(),
+            generation,
+            released: false,
+            on_drop: Some(Box::new(on_drop)),
+        }
+    }
+
+    /// Release this lease early (idempotent). If this was the last lease for its
+    /// tunnel generation, the underlying SSH tunnel process is stopped and reaped.
+    pub fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        if let Some(callback) = self.on_drop.take() {
+            callback();
+            return;
+        }
+        release_tunnel_lease(&self.tunnel_id, self.generation);
+    }
+}
+
+impl Drop for SshTunnelLease {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn release_tunnel_lease(tunnel_id: &str, generation: u64) -> bool {
+    let removed = {
+        let mut guard = registry()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let should_remove = match guard.get_mut(tunnel_id) {
+            Some(existing) if existing.generation == generation => {
+                existing.active_leases = existing.active_leases.saturating_sub(1);
+                existing.active_leases == 0
+            }
+            _ => false,
+        };
+        if should_remove {
+            guard.remove(tunnel_id)
+        } else {
+            None
+        }
+    };
+    // Drop (kill + wait child) outside the registry lock.
+    removed.is_some()
 }
 
 impl ManagedSshTunnel {
@@ -159,6 +251,31 @@ pub(crate) fn is_port_bind_race_stderr(stderr: &str) -> bool {
 /// Start a managed OpenSSH local port-forward tunnel (or reuse an existing healthy one for the
 /// same target and remote port) and verify the remote `terminalx-serve` endpoint responds.
 pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, String> {
+    start_ssh_tunnel_inner(req, None, false).map(|(status, _)| status)
+}
+
+/// Start (or reuse) a managed OpenSSH tunnel with a cancellation flag and a generation-specific
+/// RAII [`SshTunnelLease`] that stops and reaps the tunnel when all leases for that generation drop.
+pub fn start_ssh_tunnel_leased(
+    req: &StartSshTunnelRequest,
+    cancel: &AtomicBool,
+) -> Result<(SshTunnelStatus, SshTunnelLease), String> {
+    let (status, lease) = start_ssh_tunnel_inner(req, Some(cancel), true)?;
+    Ok((status, lease.expect("leased start must return a lease")))
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+fn start_ssh_tunnel_inner(
+    req: &StartSshTunnelRequest,
+    cancel: Option<&AtomicBool>,
+    leased: bool,
+) -> Result<(SshTunnelStatus, Option<SshTunnelLease>), String> {
+    if is_cancelled(cancel) {
+        return Err("SSH tunnel start cancelled".into());
+    }
     validate_ssh_target(&req.target)?;
     validate_remote_port(req.remote_port)?;
     if let Some(key) = req.identity_file.as_deref().filter(|k| !k.is_empty()) {
@@ -180,21 +297,41 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
     let key = tunnel_key(&req.target, req.ssh_port, req.remote_port);
 
     // Check if we already hold a healthy live tunnel for this target.
-    {
+    let stale_removed = {
         let mut guard = registry()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if is_cancelled(cancel) {
+            return Err("SSH tunnel start cancelled".into());
+        }
         if let Some(existing) = guard.get_mut(&key) {
             if existing.is_running() {
                 let status = existing.snapshot(Duration::from_millis(2_500));
                 if status.health.ok {
-                    return Ok(status);
+                    if is_cancelled(cancel) {
+                        return Err("SSH tunnel start cancelled".into());
+                    }
+                    let lease = if leased {
+                        existing.active_leases = existing.active_leases.saturating_add(1);
+                        Some(SshTunnelLease {
+                            tunnel_id: key.clone(),
+                            generation: existing.generation,
+                            released: false,
+                            on_drop: None,
+                        })
+                    } else {
+                        None
+                    };
+                    return Ok((status, lease));
                 }
             }
-            // Stale or unhealthy — drop (kills child) and recreate below.
-            guard.remove(&key);
+            // Stale or unhealthy — remove and drop outside the lock, then recreate below.
+            guard.remove(&key)
+        } else {
+            None
         }
-    }
+    };
+    drop(stale_removed);
 
     let ephemeral = req.local_port.is_none() || req.local_port == Some(0);
     let max_attempts = if ephemeral {
@@ -204,6 +341,9 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
     };
 
     for attempt in 0..max_attempts {
+        if is_cancelled(cancel) {
+            return Err("SSH tunnel start cancelled".into());
+        }
         let local_port = allocate_local_port(req.local_port)?;
         let ssh_args = build_ssh_tunnel_args_with_config(
             &req.target,
@@ -225,6 +365,11 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut retry_bind_race = false;
         let last_probe = loop {
+            if is_cancelled(cancel) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("SSH tunnel start cancelled".into());
+            }
             match child.try_wait() {
                 Ok(Some(exit_status)) => {
                     let stderr = read_child_stderr(&mut child);
@@ -264,6 +409,11 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
             }
 
             let probe = probe_health_over_loopback(local_port, Duration::from_millis(2_000));
+            if is_cancelled(cancel) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("SSH tunnel start cancelled".into());
+            }
             if probe.ok {
                 break Some(probe);
             }
@@ -313,19 +463,44 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
             health: probe,
         };
 
-        let managed = ManagedSshTunnel {
-            tunnel_id: key.clone(),
-            target: req.target.clone(),
-            local_port,
-            remote_port: req.remote_port,
-            child,
+        // Re-check cancellation under the registry lock so a late-completing spawn
+        // can never register a tunnel after the caller timed out or aborted.
+        let (lease, replaced) = {
+            let mut guard = registry()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if is_cancelled(cancel) {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("SSH tunnel start cancelled".into());
+            }
+            let generation = NEXT_TUNNEL_GENERATION.fetch_add(1, Ordering::SeqCst);
+            let managed = ManagedSshTunnel {
+                tunnel_id: key.clone(),
+                generation,
+                target: req.target.clone(),
+                local_port,
+                remote_port: req.remote_port,
+                active_leases: usize::from(leased),
+                child,
+            };
+            let replaced = guard.insert(key.clone(), managed);
+            let lease = if leased {
+                Some(SshTunnelLease {
+                    tunnel_id: key,
+                    generation,
+                    released: false,
+                    on_drop: None,
+                })
+            } else {
+                None
+            };
+            (lease, replaced)
         };
-        registry()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key, managed);
+        drop(replaced);
 
-        return Ok(status);
+        return Ok((status, lease));
     }
 
     Err(format!(
@@ -433,5 +608,116 @@ mod tests {
     fn stop_ssh_tunnel_returns_false_for_unknown_id() {
         assert!(!stop_ssh_tunnel("nonexistent@22:6768"));
         assert!(!stop_ssh_tunnel_for_transport("nonexistent", None, 6768));
+    }
+
+    #[test]
+    fn start_ssh_tunnel_leased_honors_cancelled_flag_without_registering() {
+        let cancel = AtomicBool::new(true);
+        let req = StartSshTunnelRequest {
+            target: "cancel-test-host".into(),
+            ssh_port: Some(22),
+            identity_file: None,
+            config_path: None,
+            remote_port: 6768,
+            local_port: None,
+        };
+        let err = start_ssh_tunnel_leased(&req, &cancel).unwrap_err();
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
+        assert!(!stop_ssh_tunnel(&tunnel_key("cancel-test-host", Some(22), 6768)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tunnel_lease_is_generation_specific_refcounted_and_reaps_on_last_drop() {
+        let key = format!("lease-test-{}@22:6768", uuid::Uuid::new_v4().simple());
+        let spawn_dummy = || {
+            Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn dummy sleep process")
+        };
+
+        // Insert generation 1 with 2 active leases.
+        let gen1 = NEXT_TUNNEL_GENERATION.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+            guard.insert(
+                key.clone(),
+                ManagedSshTunnel {
+                    tunnel_id: key.clone(),
+                    generation: gen1,
+                    target: "lease-test".into(),
+                    local_port: 41001,
+                    remote_port: 6768,
+                    active_leases: 2,
+                    child: spawn_dummy(),
+                },
+            );
+        }
+        let lease_1a = SshTunnelLease {
+            tunnel_id: key.clone(),
+            generation: gen1,
+            released: false,
+            on_drop: None,
+        };
+        let lease_1b = SshTunnelLease {
+            tunnel_id: key.clone(),
+            generation: gen1,
+            released: false,
+            on_drop: None,
+        };
+
+        // Dropping first lease decrements refcount to 1 and keeps generation 1 registered.
+        drop(lease_1a);
+        {
+            let guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.get(&key).expect("gen1 must stay alive with 1 lease left");
+            assert_eq!(entry.generation, gen1);
+            assert_eq!(entry.active_leases, 1);
+        }
+
+        // Replace with generation 2 + its own lease, then drop stale lease_1b.
+        let gen2 = NEXT_TUNNEL_GENERATION.fetch_add(1, Ordering::SeqCst);
+        let replaced = {
+            let mut guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+            guard.insert(
+                key.clone(),
+                ManagedSshTunnel {
+                    tunnel_id: key.clone(),
+                    generation: gen2,
+                    target: "lease-test".into(),
+                    local_port: 41002,
+                    remote_port: 6768,
+                    active_leases: 1,
+                    child: spawn_dummy(),
+                },
+            )
+        };
+        drop(replaced);
+        let lease_2 = SshTunnelLease {
+            tunnel_id: key.clone(),
+            generation: gen2,
+            released: false,
+            on_drop: None,
+        };
+
+        // Stale lease_1b must NOT stop or decrement generation 2.
+        drop(lease_1b);
+        {
+            let guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.get(&key).expect("gen2 must survive stale gen1 lease drop");
+            assert_eq!(entry.generation, gen2);
+            assert_eq!(entry.active_leases, 1);
+        }
+
+        // Dropping lease_2 removes and reaps generation 2 immediately.
+        drop(lease_2);
+        {
+            let guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+            assert!(!guard.contains_key(&key), "gen2 must be removed when its last lease drops");
+        }
     }
 }

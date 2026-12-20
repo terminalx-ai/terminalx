@@ -24,7 +24,7 @@ import type { MachineActivityEntry, MachineConnectionState, MachineHostView, Mac
 import type { MachineName } from "@/types/pairing";
 import { AddMachineDialog } from "./AddMachineDialog";
 import { StepRow } from "./HeadlessServerTab";
-import { MachineIcon, MachineStateMark, machineTone, toneText } from "./connectionStatus";
+import { MachineIcon, MachineStateMark, failoverSummary, isSshTunnelRoute, machineTone, toneText } from "./connectionStatus";
 import { PlatformIcon, keyLabel, osLabel, routeLabel, seenText, shortDate, soft } from "./machineText";
 import { runningText, useRunningSessions } from "./useRunningSessions";
 import { MachinePage } from "./MachinePage";
@@ -437,8 +437,9 @@ function cardLine(machine: PairedMachine, state: MachineConnectionState, running
       return `${machine.name} disconnected ${thisComputer}. Try again once it lets ${thisComputer} back.`;
     case "direct":
     case "relay": {
-      const route = state.state === "direct" && machine.ssh != null ? "SSH tunnel" : routeLabel(state.route.kind);
-      return [system, `TerminalX ${machine.version}`, route, running === null ? null : runningText(running)].filter(Boolean).join(" · ");
+      const route = state.state === "direct" && isSshTunnelRoute(state.route, machine) ? "SSH tunnel" : routeLabel(state.route.kind);
+      const failover = failoverSummary(state);
+      return [system, `TerminalX ${machine.version}`, route, failover, running === null ? null : runningText(running)].filter(Boolean).join(" · ");
     }
     default:
       return `${system} · TerminalX ${machine.version}`;

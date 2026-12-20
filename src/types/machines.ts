@@ -238,13 +238,24 @@ export interface PairedMachine {
  * (PRO-345)"). One supervisor per machine owns it.
  */
 
-/** How a route reaches the machine: a direct address on this network, a Tailscale address, or the relay. */
-export type MachineRouteKind = "lan" | "tailscale" | "relay";
+/** How a route reaches the machine, aligned with `ssh_fleet::federation::RouteKind`. */
+export type MachineRouteKind = "local" | "direct" | "lan" | "tailscale" | "ssh-tunnel" | "relay";
 
-/** One route as used: `endpoint` is the direct `ws://…/machine/1` address, null for the relay. */
+/** One route as used: `endpoint` is the direct `ws://…/machine/1` or `ssh://…` address, null for the relay. */
 export interface MachineRouteUsed {
   kind: MachineRouteKind;
   endpoint: string | null;
+}
+
+/** Active multi-route failover status reported by the machine connection supervisor. */
+export interface MachineRouteFailoverStatus {
+  activeKind: MachineRouteKind;
+  preferredKind?: MachineRouteKind | null;
+  failedOver: boolean;
+  failoverCount: number;
+  fromKind?: MachineRouteKind | null;
+  reason?: string | null;
+  backedOffRoutes: number;
 }
 
 export interface MachineRelayInfo {
@@ -282,6 +293,8 @@ export type MachineConnectionState =
       /** End-to-end round trip of the last `machine.describe`; null until measured. */
       rttMs: number | null;
       localNetworkDenied?: boolean;
+      /** Present when the connection failed over from a preferred route or has backed-off routes. */
+      failover?: MachineRouteFailoverStatus | null;
     }
   | {
       state: "reconnecting";

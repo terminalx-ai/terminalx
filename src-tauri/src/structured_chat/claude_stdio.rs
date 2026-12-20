@@ -973,6 +973,20 @@ impl ClaudeStdioDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let cmd = build_claude_command(config);
+        Self::spawn_with_command(config, cmd, on_event, on_exit)
+    }
+
+    pub fn spawn_with_command<F, E>(
+        config: &StructuredSessionConfig,
+        mut cmd: Command,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
         let session_key = format!("{}:{}", config.session_id, config.tab_id);
         let parser = Arc::new(Mutex::new(ClaudeStreamParser::with_permission_mode(
             session_key,
@@ -981,7 +995,6 @@ impl ClaudeStdioDriver {
         let alive = Arc::new(AtomicBool::new(true));
         let on_event = Arc::new(on_event);
 
-        let mut cmd = build_claude_command(config);
         let parser_for_reader = Arc::clone(&parser);
         let parser_for_exit = Arc::clone(&parser);
         let alive_for_exit = Arc::clone(&alive);

@@ -5,9 +5,9 @@
  * - Phases: `idle` | `listening` | `processing` | `speaking` | `interrupted`
  * - Instant barge-in cancellation of active TTS playback on user speech onset
  * - Mute and hands-free vs push-to-talk input modes
- * - Local ONNX (`silero_vad.onnx` + `sherpa-onnx`) vs OS Speech engine tracking.
- *   Local transcription isn't available yet: no capture loop feeds it audio, so
- *   model files on disk never switch the engine, and speech goes through the OS.
+ * - Local ONNX (`silero_vad.onnx` + `sherpa-onnx`) vs OS speech engine tracking,
+ *   switching to local ONNX when verified models and runtime are ready and
+ *   falling back cleanly to OS speech otherwise.
  * - Voice-only `speak` tool call and `<speak>` directive extraction
  */
 
@@ -24,10 +24,10 @@ export type VoiceInputMode = "hands-free" | "push-to-talk";
 
 export type VoiceEngineKind = "local-onnx" | "os-speech";
 
-/** Whether anything feeds microphone audio to the local engine. Not yet. */
-export const LOCAL_TRANSCRIPTION_AVAILABLE = false;
+/** Whether desktop microphone capture feeds PCM audio to the local ONNX engine. */
+export const LOCAL_TRANSCRIPTION_AVAILABLE = true;
 
-/** The engine readiness alone may choose: the local one only once it can transcribe. */
+/** Chooses the active engine from local ONNX readiness. */
 function engineForReadiness(localOnnxReady: boolean, current: VoiceEngineKind): VoiceEngineKind {
   if (!localOnnxReady) return "os-speech";
   return LOCAL_TRANSCRIPTION_AVAILABLE ? "local-onnx" : current;

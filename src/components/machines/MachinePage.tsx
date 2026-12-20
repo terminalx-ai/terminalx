@@ -39,7 +39,7 @@ import {
 } from "@/lib/sshFleet";
 import { useMachineUpdateEntry, useMachineVersion, type MachineVersionView } from "@/lib/machineUpdate";
 import type { MachineUpdateMethod, PairedMachine, SshMachineTransport } from "@/types/machines";
-import { MachineIcon, MachineStateMark, machineTone, routeText, toneText } from "./connectionStatus";
+import { MachineIcon, MachineStateMark, isSshTunnelRoute, machineTone, routeText, toneText } from "./connectionStatus";
 import { MachinePageAgents, pageCard, pageHeading } from "./MachinePageAgents";
 import { MachinePageProjects } from "./MachinePageProjects";
 import { MachinePageResources } from "./MachinePageResources";
@@ -86,7 +86,7 @@ export function machineMetaParts(view: MachineVersionView, method: MachineUpdate
   if (!machine) return null;
   const state = view.state;
   const route =
-    state.state === "direct" && machine.ssh != null
+    state.state === "direct" && isSshTunnelRoute(state.route, machine)
       ? "SSH tunnel"
       : state.state === "direct" || state.state === "relay"
         ? routeText(state.route).replace(/^Through TerminalX Relay$/, "through Relay").replace(/^Direct/, "direct")

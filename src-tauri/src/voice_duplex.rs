@@ -57,6 +57,8 @@ pub const DEFAULT_MAX_SPEECH_TOTAL_CHARS: usize = 1_200;
 /// Optional manifest file inside the local voice models directory mapping
 /// `modelId -> { relativeFilePath -> expectedSha256Hex }`.
 pub const VOICE_MANIFEST_FILENAME: &str = "manifest.json";
+/// Hard upper bound on `manifest.json` size (1 MiB) to prevent unbounded reads.
+pub const MAX_VOICE_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // 1. Local ONNX Model Catalog & SHA-256 Manifest Verifier
@@ -220,6 +222,11 @@ pub enum VoicePathError {
 }
 
 /// Built-in local ONNX catalog covering Silero VAD and sherpa-onnx STT/TTS bundles.
+///
+/// Individual `VoiceModelFileSpec` entries intentionally leave `expected_sha256: None` because
+/// upstream download URLs are not pinned in this catalog; callers downloading assets via
+/// [`download_and_verify_model_asset`] must supply a verified 64-character SHA-256 digest via
+/// `expectedSha256` or pre-populate it in `<models_root>/manifest.json`.
 pub fn default_voice_model_catalog() -> Vec<VoiceModelCatalogEntry> {
     vec![
         VoiceModelCatalogEntry {
@@ -575,10 +582,54 @@ pub fn is_valid_sha256_hex(digest: &str) -> bool {
     trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Loads `manifest.json` from `models_root` if present and valid.
+/// Loads `manifest.json` from `models_root` if present, confined inside `models_root`,
+/// not a symlink, regular file within [`MAX_VOICE_MANIFEST_BYTES`], and valid JSON.
 pub fn load_voice_manifest(models_root: &Path) -> Option<VoiceModelManifest> {
-    let path = models_root.join(VOICE_MANIFEST_FILENAME);
-    let raw = std::fs::read_to_string(path).ok()?;
+    if !models_root.exists() {
+        return None;
+    }
+    let raw_path = models_root.join(VOICE_MANIFEST_FILENAME);
+    let symlink_meta = std::fs::symlink_metadata(&raw_path).ok()?;
+    if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
+        return None;
+    }
+    if symlink_meta.len() > MAX_VOICE_MANIFEST_BYTES {
+        return None;
+    }
+
+    let confined = resolve_safe_model_path(models_root, VOICE_MANIFEST_FILENAME).ok()?;
+
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(&confined)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = File::open(&confined).ok()?;
+
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_VOICE_MANIFEST_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != symlink_meta.dev() || meta.ino() != symlink_meta.ino() {
+            return None;
+        }
+    }
+
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+    let mut reader = file.take(MAX_VOICE_MANIFEST_BYTES.saturating_add(1));
+    reader.read_to_end(&mut bytes).ok()?;
+    if (bytes.len() as u64) > MAX_VOICE_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8(bytes).ok()?;
     serde_json::from_str::<VoiceModelManifest>(&raw).ok()
 }
 
@@ -2104,12 +2155,28 @@ where
         })?;
 
     let parsed_url = url_policy.validate(raw_url)?;
+    let manifest_sha = load_voice_manifest(models_root)
+        .and_then(|manifest| {
+            manifest
+                .checksums
+                .get(&entry.id)
+                .and_then(|files| files.get(&spec.relative_path))
+                .cloned()
+        })
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let pinned_sha = expected_sha256
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
-        .or_else(|| spec.expected_sha256.as_ref().map(|s| s.trim().to_ascii_lowercase()))
+        .or(manifest_sha)
+        .or_else(|| {
+            spec.expected_sha256
+                .as_ref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+        })
         .ok_or_else(|| {
-            "a pinned 64-character SHA-256 checksum (`expectedSha256`) is required to download and verify model assets"
+            "a pinned 64-character SHA-256 checksum (`expectedSha256` or `manifest.json` entry) is required to download and verify model assets"
                 .to_string()
         })?;
     if !is_valid_sha256_hex(&pinned_sha) {
@@ -3590,5 +3657,276 @@ See details at [the release notes](https://example.com/docs/release) or https://
         assert!(w_args.iter().any(|a| a.starts_with("--whisper-encoder=")));
         assert!(w_args.iter().any(|a| a.starts_with("--whisper-decoder=")));
         assert!(w_args.iter().any(|a| a.starts_with("--tokens=")));
+    }
+
+    #[test]
+    fn download_and_verify_model_asset_resolves_pinned_sha256_from_manifest_json() {
+        use std::net::TcpListener;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = default_voice_model_catalog();
+        let payload = vec![0x5Au8; 2_048];
+        let expected_sha = sha256_bytes(&payload);
+
+        // Pre-populate manifest.json with a pinned SHA-256 for silero_vad.onnx.
+        let mut manifest = VoiceModelManifest {
+            version: 1,
+            checksums: BTreeMap::new(),
+        };
+        manifest
+            .checksums
+            .entry("silero-vad-v5".into())
+            .or_default()
+            .insert("silero_vad.onnx".into(), expected_sha.clone());
+        write_voice_manifest_atomic(tmp.path(), &manifest).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let good_body = payload.clone();
+        let bad_body = vec![0x99u8; 2_048];
+        let handle = std::thread::spawn(move || {
+            for body in [&good_body, &bad_body] {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let url = format!("http://{addr}/silero_vad.onnx");
+
+        // 1. Caller omits expected_sha256 -> resolves pinned digest from manifest.json and succeeds.
+        let status = download_and_verify_model_asset_with_policy(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            &url,
+            None,
+            DownloadUrlPolicy::TestLoopbackOnly,
+            MAX_MODEL_ASSET_DOWNLOAD_BYTES,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(status.readiness, VoiceModelReadiness::Ready);
+
+        // 2. Subsequent tampered download fails SHA-256 verification against manifest.json.
+        let err = download_and_verify_model_asset_with_policy(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            &url,
+            None,
+            DownloadUrlPolicy::TestLoopbackOnly,
+            MAX_MODEL_ASSET_DOWNLOAD_BYTES,
+            |_| {},
+        )
+        .unwrap_err();
+        handle.join().unwrap();
+        assert!(err.contains("SHA-256 mismatch"), "unexpected error: {err}");
+
+        // 3. Malformed digest in manifest.json is rejected cleanly before download.
+        manifest
+            .checksums
+            .get_mut("silero-vad-v5")
+            .unwrap()
+            .insert("silero_vad.onnx".into(), "not-a-valid-sha".into());
+        write_voice_manifest_atomic(tmp.path(), &manifest).unwrap();
+        let bad_hex_err = download_and_verify_model_asset_with_policy(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            &url,
+            None,
+            DownloadUrlPolicy::TestLoopbackOnly,
+            MAX_MODEL_ASSET_DOWNLOAD_BYTES,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(bad_hex_err.contains("valid 64-character hex digest"));
+    }
+
+    #[test]
+    fn utterance_bridge_transcribes_with_verified_models_and_runner_and_falls_back_on_runner_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = default_voice_model_catalog();
+
+        // Populate verified Silero VAD and Parakeet STT weights on disk.
+        let vad_dir = tmp.path().join("silero-vad-v5");
+        fs::create_dir_all(&vad_dir).unwrap();
+        let vad_bytes = vec![0xABu8; 2_048];
+        fs::write(vad_dir.join("silero_vad.onnx"), &vad_bytes).unwrap();
+
+        let stt_dir = tmp.path().join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8");
+        fs::create_dir_all(&stt_dir).unwrap();
+        let enc = vec![0x11u8; 2_048];
+        let dec = vec![0x22u8; 2_048];
+        let joi = vec![0x33u8; 2_048];
+        let tok = b"0 <blk>\n1 a\n2 b\n3 c\n".to_vec();
+        fs::write(stt_dir.join("encoder.int8.onnx"), &enc).unwrap();
+        fs::write(stt_dir.join("decoder.int8.onnx"), &dec).unwrap();
+        fs::write(stt_dir.join("joiner.int8.onnx"), &joi).unwrap();
+        fs::write(stt_dir.join("tokens.txt"), &tok).unwrap();
+
+        // Synthesize 350 ms of 16 kHz speech tone followed by silence.
+        let mut samples = Vec::with_capacity(12_000);
+        for i in 0..5_600 {
+            let angle = 2.0 * std::f32::consts::PI * 320.0 * (i as f32) / 16_000.0;
+            samples.push((angle.sin() * 14_000.0) as i16);
+        }
+        samples.extend(std::iter::repeat_n(0i16, 4_800));
+        let pcm_bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+
+        // Missing runner executable falls back cleanly to browser OS speech.
+        let missing_runner = tmp.path().join("nonexistent-sherpa-onnx-offline");
+        let fallback = process_voice_utterance_audio(
+            tmp.path(),
+            &catalog,
+            &pcm_bytes,
+            16_000,
+            true,
+            Some(&missing_runner),
+        )
+        .unwrap();
+        assert_eq!(fallback.engine, "os-speech");
+        assert!(fallback.fallback_to_browser);
+        assert!(fallback.transcript.is_none());
+        assert!(fallback.speech_detected);
+        assert!(fallback.barge_in_detected);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let runner_path = tmp.path().join("mock-sherpa-onnx-offline.sh");
+            fs::write(
+                &runner_path,
+                "#!/bin/sh\n\
+                 echo '{\"text\": \"Run the local ONNX suite\"}'\n\
+                 echo 'Elapsed seconds: 0.08'\n",
+            )
+            .unwrap();
+            let mut perms = fs::metadata(&runner_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&runner_path, perms).unwrap();
+
+            let readiness = inspect_voice_runtime(tmp.path(), &catalog, None, Some(&runner_path));
+            assert!(readiness.local_onnx_ready);
+            assert!(readiness.runner_available);
+            assert_eq!(
+                readiness.active_stt_model_id.as_deref(),
+                Some("parakeet-tdt-0.6b-v2-int8")
+            );
+
+            let result = process_voice_utterance_audio(
+                tmp.path(),
+                &catalog,
+                &pcm_bytes,
+                16_000,
+                true,
+                Some(&runner_path),
+            )
+            .unwrap();
+            assert_eq!(result.engine, "local-onnx");
+            assert!(!result.fallback_to_browser);
+            assert!(result.fallback_reason.is_none());
+            assert_eq!(
+                result.transcript.as_deref(),
+                Some("Run the local ONNX suite")
+            );
+            assert!(result.speech_detected);
+            assert!(result.barge_in_detected);
+            assert_eq!(
+                result.active_stt_model_id.as_deref(),
+                Some("parakeet-tdt-0.6b-v2-int8")
+            );
+        }
+    }
+
+    #[test]
+    fn load_voice_manifest_rejects_symlinks_and_oversized_files() {
+        let models_root = TempDir::new().unwrap();
+        let outside_dir = TempDir::new().unwrap();
+        let catalog = default_voice_model_catalog();
+
+        let payload = vec![0x77u8; 2_048];
+        let payload_sha = sha256_bytes(&payload);
+        let mut outside_manifest = VoiceModelManifest {
+            version: 1,
+            checksums: BTreeMap::new(),
+        };
+        outside_manifest
+            .checksums
+            .entry("silero-vad-v5".into())
+            .or_default()
+            .insert("silero_vad.onnx".into(), payload_sha.clone());
+        let outside_manifest_path = outside_dir.path().join("external-manifest.json");
+        fs::write(
+            &outside_manifest_path,
+            serde_json::to_string_pretty(&outside_manifest).unwrap(),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            // 1. Symlinked manifest.json pointing outside models_root must be rejected.
+            let manifest_link = models_root.path().join(VOICE_MANIFEST_FILENAME);
+            symlink(&outside_manifest_path, &manifest_link).unwrap();
+            assert!(
+                load_voice_manifest(models_root.path()).is_none(),
+                "symlinked manifest.json escaping models_root must not be loaded"
+            );
+
+            // Download must NOT accept hashes from a symlinked manifest.json.
+            let err = download_and_verify_model_asset(
+                models_root.path(),
+                &catalog,
+                "silero-vad-v5",
+                "silero_vad.onnx",
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1/silero_vad.onnx",
+                None,
+                |_| {},
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("SHA-256 checksum"),
+                "expected missing pinned checksum error when manifest.json is a symlink, got: {err}"
+            );
+
+            // 2. Intra-root symlinked manifest.json is also rejected.
+            fs::remove_file(&manifest_link).unwrap();
+            let sibling = models_root.path().join("other-manifest.json");
+            fs::write(
+                &sibling,
+                serde_json::to_string_pretty(&outside_manifest).unwrap(),
+            )
+            .unwrap();
+            symlink(&sibling, &manifest_link).unwrap();
+            assert!(
+                load_voice_manifest(models_root.path()).is_none(),
+                "intra-root symlinked manifest.json must not be loaded"
+            );
+            fs::remove_file(&manifest_link).unwrap();
+        }
+
+        // 3. Regular manifest.json exceeding MAX_VOICE_MANIFEST_BYTES must be rejected.
+        let oversized_path = models_root.path().join(VOICE_MANIFEST_FILENAME);
+        let pad = " ".repeat((MAX_VOICE_MANIFEST_BYTES as usize) + 64);
+        fs::write(&oversized_path, format!("{{\"version\":1,\"checksums\":{{}}}}{pad}")).unwrap();
+        assert!(
+            load_voice_manifest(models_root.path()).is_none(),
+            "oversized manifest.json exceeding MAX_VOICE_MANIFEST_BYTES must be rejected"
+        );
     }
 }

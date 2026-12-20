@@ -37,6 +37,17 @@ const inspectBrowserSnapshot = vi.fn(async () => ({
 }));
 const readBrowserComputedStyles = vi.fn(async () => ({ selector: "button.primary", styles: { padding: "8px" } }));
 const previewBrowserStyleTweak = vi.fn(async () => undefined);
+const inspectElementAtPagePoint = vi.fn<
+  (pageId: string, x: number, y: number, options?: { stripPathPrefix?: string | null }) => Promise<ElementAnnotationTarget | null>
+>(async () => null);
+const elementInfoAtPagePoint = vi.fn(async () => ({
+  selector: "button.primary",
+  tag: "button",
+  text: "Submit",
+  html: "<button>Submit</button>",
+  rect: { x: 10, y: 20, width: 100, height: 32 },
+}));
+const elementAtPagePoint = vi.fn(async () => "button.primary");
 
 const mockLastFrame = vi.hoisted(() => ({ value: null as { data: string; format: "png"; width: number; height: number } | null }));
 const browserStoreState = vi.hoisted(() => ({
@@ -94,14 +105,10 @@ vi.mock("@/lib/browser", async (importOriginal) => {
     previewBrowserStyleTweak: (...args: unknown[]) => previewBrowserStyleTweak(...(args as [])),
     isPanelBrowserPage: () => true,
     lastFrame: () => mockLastFrame.value,
-    elementAtPagePoint: vi.fn(async () => "button.primary"),
-    elementInfoAtPagePoint: vi.fn(async () => ({
-      selector: "button.primary",
-      tag: "button",
-      text: "Submit",
-      html: "<button>Submit</button>",
-      rect: { x: 10, y: 20, width: 100, height: 32 },
-    })),
+    inspectElementAtPagePoint: (...args: unknown[]) =>
+      inspectElementAtPagePoint(...(args as [string, number, number, { stripPathPrefix?: string | null }?])),
+    elementAtPagePoint: (...args: unknown[]) => elementAtPagePoint(...(args as [])),
+    elementInfoAtPagePoint: (...args: unknown[]) => elementInfoAtPagePoint(...(args as [])),
   };
 });
 
@@ -158,6 +165,11 @@ beforeEach(() => {
   openBrowserPage.mockClear();
   openBrowserTab.mockClear();
   openExternalWebUrl.mockClear();
+  inspectElementAtPagePoint.mockReset();
+  inspectElementAtPagePoint.mockResolvedValue(null);
+  elementInfoAtPagePoint.mockClear();
+  elementAtPagePoint.mockClear();
+  mockLastFrame.value = null;
   browserStoreState.screencast = {};
   browserStoreState.pageState = {};
   browserStoreState.consoleEntries = {};
@@ -1024,5 +1036,147 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("URL copied to clipboard");
+  });
+
+  it("resolves live screencast React-Fiber component, source file:line, owner stack, and ARIA via defaultScreencastInspect and injects into composer", async () => {
+    const injectedSpy = vi.fn();
+    const unsub = onDraftInjected("tab-agent-1", injectedSpy);
+
+    mockLastFrame.value = { data: "iVBORw0KGgo=", format: "png", width: 800, height: 600 };
+    browserStoreState.screencast["page-1"] = { state: "live" };
+
+    inspectElementAtPagePoint.mockResolvedValueOnce({
+      componentName: "CheckoutButton",
+      source: {
+        fileName: "src/components/CheckoutButton.tsx",
+        lineNumber: 42,
+        columnNumber: 8,
+      },
+      ownerStack: [
+        { name: "CheckoutButton", source: { fileName: "src/components/CheckoutButton.tsx", lineNumber: 42 } },
+        { name: "CheckoutPage", source: { fileName: "src/pages/CheckoutPage.tsx", lineNumber: 19 } },
+        { name: "App", source: { fileName: "src/App.tsx", lineNumber: 7 } },
+      ],
+      tagName: "button",
+      selector: '[data-testid="checkout-cta"]',
+      ariaRole: "button",
+      ariaName: "Pay now",
+      textPreview: "Pay now",
+      rect: { x: 100, y: 120, width: 160, height: 44 },
+    });
+
+    try {
+      const { container } = render(
+        <BrowserView
+          session={{ id: "sess-browser" }}
+          page={makePage("https://example.test/checkout")}
+          active
+        />,
+      );
+
+      // Give the screencast frame container real dimensions (400x300 = 0.5x scale of 800x600 page)
+      const frameImg = container.querySelector("img");
+      const frameBox = frameImg?.parentElement as HTMLElement;
+      expect(frameBox).toBeTruthy();
+      vi.spyOn(frameBox, "getBoundingClientRect").mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 300,
+        width: 400,
+        height: 300,
+        toJSON: () => ({}),
+      });
+
+      // Enable Inspect mode on the live screencast (using defaultScreencastInspect, no custom inspectPoint prop)
+      fireEvent.click(screen.getByTestId("browser-inspect-button"));
+      expect(screen.getByTestId("visual-annotator-overlay")).toBeTruthy();
+
+      // Click at (100, 75) in 400x300 client box -> maps to (200, 150) in 800x600 page CSS pixels
+      fireEvent.click(screen.getByTestId("visual-annotator-stage"), { clientX: 100, clientY: 75 });
+
+      await waitFor(() =>
+        expect(inspectElementAtPagePoint).toHaveBeenCalledWith("page-1", 200, 150, {
+          stripPathPrefix: "/repo",
+        }),
+      );
+
+      const heading = await screen.findByTestId("visual-annotator-editor-heading");
+      expect(heading.textContent).toBe("CheckoutButton (src/components/CheckoutButton.tsx:42)");
+      expect(screen.getByTestId("visual-annotator-owner-stack").textContent).toBe(
+        "App > CheckoutPage > CheckoutButton",
+      );
+      expect(screen.getByTestId("visual-annotator-editor").textContent).toContain('button "Pay now"');
+
+      // Add annotation note and emit to chat composer
+      const noteInput = screen.getByTestId("visual-annotator-note-input");
+      fireEvent.change(noteInput, { target: { value: "Add disabled state while submitting" } });
+      fireEvent.click(screen.getByTestId("visual-annotator-save"));
+      fireEvent.click(screen.getByTestId("visual-annotator-emit"));
+
+      await waitFor(() => expect(injectedSpy).toHaveBeenCalledTimes(1));
+      const draft = getDraft("tab-agent-1");
+      expect(draft).toContain("CheckoutButton (src/components/CheckoutButton.tsx:42)");
+      expect(draft).toContain('aria: button "Pay now"');
+      expect(draft).toContain("owners: App > CheckoutPage > CheckoutButton");
+      expect(draft).toContain("Note: Add disabled state while submitting");
+      expect(elementInfoAtPagePoint).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
+  });
+
+  it("falls back gracefully to elementInfoAtPagePoint when React-Fiber inspection returns null", async () => {
+    const injectedSpy = vi.fn();
+    const unsub = onDraftInjected("tab-agent-1", injectedSpy);
+
+    mockLastFrame.value = { data: "iVBORw0KGgo=", format: "png", width: 800, height: 600 };
+    browserStoreState.screencast["page-1"] = { state: "live" };
+    inspectElementAtPagePoint.mockResolvedValueOnce(null);
+
+    try {
+      const { container } = render(
+        <BrowserView
+          session={{ id: "sess-browser" }}
+          page={makePage("https://plain-html.test/")}
+          active
+        />,
+      );
+
+      const frameBox = container.querySelector("img")?.parentElement as HTMLElement;
+      vi.spyOn(frameBox, "getBoundingClientRect").mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        width: 800,
+        height: 600,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.click(screen.getByTestId("browser-inspect-button"));
+      fireEvent.click(screen.getByTestId("visual-annotator-stage"), { clientX: 50, clientY: 40 });
+
+      await waitFor(() => expect(elementInfoAtPagePoint).toHaveBeenCalledWith("page-1", 50, 40, false));
+      const heading = await screen.findByTestId("visual-annotator-editor-heading");
+      expect(heading.textContent).toBe("button.primary");
+
+      fireEvent.change(screen.getByTestId("visual-annotator-note-input"), {
+        target: { value: "Increase horizontal padding" },
+      });
+      fireEvent.click(screen.getByTestId("visual-annotator-save"));
+      fireEvent.click(screen.getByTestId("visual-annotator-emit"));
+
+      await waitFor(() => expect(injectedSpy).toHaveBeenCalledTimes(1));
+      const draft = getDraft("tab-agent-1");
+      expect(draft).toContain("button.primary");
+      expect(draft).toContain("Note: Increase horizontal padding");
+    } finally {
+      unsub();
+    }
   });
 });

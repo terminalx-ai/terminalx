@@ -517,9 +517,11 @@ export function getTabLog(sessionId: string, tabId: string): TabLog {
  * only its delivery/terminal event retires it. A successful command can merely
  * enqueue a reply, including for a local headless agent.
  */
+export type PermissionAnswerOutcome = "sent" | "sending" | "already_answered";
+
 export async function respondPermissionOnce(
   sessionId: string, tabId: string, requestId: string, send: () => Promise<void>,
-): Promise<"sent" | "sending" | "already_answered"> {
+): Promise<PermissionAnswerOutcome> {
   const k = key(sessionId, tabId);
   const log = getLog(k);
   const current = log.permissionResponses?.get(requestId);

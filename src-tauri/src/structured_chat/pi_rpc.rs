@@ -316,10 +316,23 @@ impl PiRpcDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let cmd = build_pi_command(config);
+        Self::spawn_with_command(config, cmd, on_event, on_exit)
+    }
+
+    pub fn spawn_with_command<F, E>(
+        config: &StructuredSessionConfig,
+        mut cmd: Command,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
         let protocol = Arc::new(Mutex::new(PiProtocol::new(config)));
         let alive = Arc::new(AtomicBool::new(true));
         let on_event = Arc::new(on_event);
-        let mut cmd = build_pi_command(config);
         let proto_reader = Arc::clone(&protocol);
         let alive_exit = Arc::clone(&alive);
 

@@ -378,6 +378,9 @@ impl Terminals {
                 retained.insert(id.clone(), History { id: id.clone(), cwd: pane.cwd.clone(), created: pane.created.clone(), title, renamed: renamed.contains(id), docked: docked.get(id).copied(), data: scrollback });
                 continue;
             }
+            if pane.has_secrets {
+                bail!("A terminal with injected 1Password secrets cannot be handed over to a replacement runtime.");
+            }
             let fd = pane.master.as_raw_fd().context("a terminal has no descriptor to hand over")?;
             // SAFETY: the pane keeps its master open while the panes are locked.
             let master = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().context("duplicate a terminal's descriptor")?;

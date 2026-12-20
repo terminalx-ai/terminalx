@@ -810,6 +810,7 @@ async fn privacy_child() {
         label: "Desk".into(),
         platform: std::env::consts::OS.into(),
         relay: None,
+        ssh: None,
     });
     let (events, _received) = tokio::sync::mpsc::unbounded_channel();
     let dialed = NetDialer.dial(target, Route::Direct { kind: RouteKind::Lan, endpoint }, false, 1, events).await;
