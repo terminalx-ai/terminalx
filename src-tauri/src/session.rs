@@ -14405,8 +14405,8 @@ impl Sink for TabSink {
         self.manager.on_acp_line_from(&self.rt, &line, &child, &self.epoch);
     }
     fn stderr_line(&self, line: String) {
-        let key = self.rt.lock().map(|r| r.key()).unwrap_or_default();
-        log::info!("[{key}] stderr: {line}");
+        let tab_id = self.rt.lock().map(|r| r.tab_id.clone()).unwrap_or_default();
+        log::info!("[tab:{tab_id}] stderr: {line}");
     }
     fn exited(&self, pid: u32, code: Option<i32>) {
         self.manager.on_exit(&self.rt, pid, code);

@@ -326,34 +326,29 @@ impl Host {
             let stdin = child.stdin.take().context("no stdin")?;
             let live = Arc::new(LiveChild { pid, epoch, stdin: Mutex::new(Some(stdin)), frame: Mutex::new(()), terminal: terminal.clone() });
             let out_sink = sink.clone();
-            let out_secrets = Arc::clone(&child_secrets);
+            let out_patterns = Arc::clone(&child_secrets);
             start.readers.push(start_reader(format!("stdout-{key}"), move || {
-                let end = read_stdout(stdout, |line| {
+                let end = read_stdout(stdout, |mut line| {
                     // Use ONLY this child's own credentials, and parse JSON protocol
                     // lines before scrubbing string values/keys so numeric secrets
                     // never corrupt JSON-RPC syntax.
-                    let line = if !out_secrets.is_empty() {
-                        crate::enterprise_secrets::scrub_json_line_with_secrets(&line, &out_secrets)
-                    } else {
-                        line
-                    };
+                    if !out_patterns.is_empty() {
+                        crate::enterprise_secrets::redact_json_line_in_place(&mut line, &out_patterns);
+                    }
                     out_sink.stdout_line(line);
                 });
                 out_sink.stdout_closed(end);
                 end
             })?);
             let err_sink = sink.clone();
-            let err_secrets = Arc::clone(&child_secrets);
+            let err_patterns = Arc::clone(&child_secrets);
             start.readers.push(start_reader(format!("stderr-{key}"), move || {
                 for line in BufReader::new(stderr).lines() {
                     match line {
-                        Ok(line) => {
-                            let line = if !err_secrets.is_empty() {
-                                let refs: Vec<&RedactedSecret> = err_secrets.iter().collect();
-                                crate::enterprise_secrets::scrub_secrets_from_text(&line, &refs)
-                            } else {
-                                line
-                            };
+                        Ok(mut line) => {
+                            if !err_patterns.is_empty() {
+                                crate::enterprise_secrets::redact_text_in_place(&mut line, &err_patterns);
+                            }
                             err_sink.stderr_line(line);
                         }
                         Err(_) => return ReaderEnd::ReadError,

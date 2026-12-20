@@ -463,16 +463,16 @@ impl Serialize for ChildEnvInjection {
     }
 }
 
-/// Replaces all occurrences of any active secret (and, for secrets >= 8 bytes,
+/// Replaces all occurrences of any active credential value (and, for values >= 8 bytes,
 /// their common base64 encodings) with `[REDACTED]`.
-pub fn scrub_secrets_from_text(text: &str, secrets: &[&RedactedSecret]) -> String {
-    if text.is_empty() || secrets.is_empty() {
+pub fn redact_values_from_text(text: &str, patterns: &[&RedactedSecret]) -> String {
+    if text.is_empty() || patterns.is_empty() {
         return text.to_string();
     }
 
-    let mut needles: Vec<String> = Vec::with_capacity(secrets.len() * 2);
-    for secret in secrets {
-        let raw = secret.expose_secret();
+    let mut needles: Vec<String> = Vec::with_capacity(patterns.len() * 2);
+    for pattern in patterns {
+        let raw = pattern.expose_secret();
         if raw.is_empty() {
             continue;
         }
@@ -485,20 +485,26 @@ pub fn scrub_secrets_from_text(text: &str, secrets: &[&RedactedSecret]) -> Strin
     }
 
     // Match longest needles first so shorter substrings do not leave partial
-    // remnants of a longer secret unredacted.
+    // remnants of a longer value unredacted.
     needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     needles.dedup();
 
-    let mut scrubbed = text.to_string();
+    let mut redacted = text.to_string();
     for needle in &needles {
-        if !needle.is_empty() && scrubbed.contains(needle.as_str()) {
-            scrubbed = scrubbed.replace(needle.as_str(), REDACTED_PLACEHOLDER);
+        if !needle.is_empty() && redacted.contains(needle.as_str()) {
+            redacted = redacted.replace(needle.as_str(), REDACTED_PLACEHOLDER);
         }
     }
     for needle in &mut needles {
         needle.zeroize();
     }
-    scrubbed
+    redacted
+}
+
+/// Replaces all occurrences of any active secret (and, for secrets >= 8 bytes,
+/// their common base64 encodings) with `[REDACTED]`.
+pub fn scrub_secrets_from_text(text: &str, secrets: &[&RedactedSecret]) -> String {
+    redact_values_from_text(text, secrets)
 }
 
 fn build_secret_needles(secrets: &[&RedactedSecret]) -> Vec<Zeroizing<Vec<u8>>> {
@@ -760,6 +766,34 @@ pub fn scrub_json_line_with_secrets(line: &str, secrets: &[RedactedSecret]) -> S
     }
     let refs: Vec<&RedactedSecret> = secrets.iter().collect();
     scrub_secrets_from_text(line, &refs)
+}
+
+/// Redacts any active credential values from `text` in place.
+pub fn redact_text_in_place(text: &mut String, patterns: &[RedactedSecret]) {
+    if text.is_empty() || patterns.is_empty() {
+        return;
+    }
+    let refs: Vec<&RedactedSecret> = patterns.iter().collect();
+    let redacted = redact_values_from_text(text, &refs);
+    if redacted != *text {
+        *text = redacted;
+    }
+}
+
+/// Redacts any active credential values from a protocol line in place, preserving JSON structure.
+pub fn redact_json_line_in_place(line: &mut String, patterns: &[RedactedSecret]) {
+    if line.is_empty() || patterns.is_empty() {
+        return;
+    }
+    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(line) {
+        if scrub_json_value_with_secrets(&mut parsed, patterns) {
+            if let Ok(serialized) = serde_json::to_string(&parsed) {
+                *line = serialized;
+            }
+        }
+        return;
+    }
+    redact_text_in_place(line, patterns);
 }
 
 // ---------------------------------------------------------------------------

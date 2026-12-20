@@ -14,7 +14,7 @@ fn string<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 
 pub fn execute(manager: &SessionManager, sink: &Arc<dyn EventSink>, command: &str, params: Value) -> Result<Value> {
     if let Some(method) = command.strip_prefix("runtime.secrets.") {
-        return secrets(manager, method, params);
+        return handle_vault_rpc(manager, method, params);
     }
     if let Some(method) = command.strip_prefix("runtime.session.") {
         return session(manager, method, params);
@@ -390,7 +390,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
 /// Runtime-owned 1Password secret handle operations. Raw secret bytes stay
 /// strictly inside the runtime's [`crate::enterprise_secrets::ApprovedSecretHandleStore`]
 /// and never cross local RPC.
-fn secrets(manager: &SessionManager, method: &str, params: Value) -> Result<Value> {
+fn handle_vault_rpc(manager: &SessionManager, method: &str, params: Value) -> Result<Value> {
     match method {
         "resolve" => {
             let parent_scopes: Option<Vec<String>> = match params.get("parentScopes") {
