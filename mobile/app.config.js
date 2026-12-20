@@ -1,4 +1,5 @@
 import { withEntitlementsPlist } from "expo/config-plugins";
+import { withLiveActivities } from "./plugins/with-live-activities.js";
 import { withSecurityHardening } from "./plugins/security-hardening.js";
 import { withSceneLifecycle } from "./plugins/with-scene-lifecycle.js";
 
@@ -35,7 +36,8 @@ export default ({ config }) => {
     ...buildOtaConfig({ isDevelopment }),
   };
   const withScene = withSceneLifecycle(withOta);
-  const hardened = withSecurityHardening(withScene, { isDevelopment });
+  const withLive = withLiveActivities(withScene);
+  const hardened = withSecurityHardening(withLive, { isDevelopment });
   // Explicitly align iOS APNs entitlement (`aps-environment`) and runtime
   // `extra.apnsEnvironment` with the build variant (`development` vs
   // `production`) so prebuilds, local archives, and push registration match.

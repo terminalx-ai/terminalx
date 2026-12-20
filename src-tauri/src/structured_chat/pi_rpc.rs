@@ -13,6 +13,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::structured_chat::acp::apply_ollama_env;
@@ -57,6 +58,15 @@ pub fn build_pi_command(config: &StructuredSessionConfig) -> Command {
     cmd
 }
 
+/// Serializable state snapshot of [`PiProtocol`] carried across Unix `exec()` handover.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiProtocolSnapshot {
+    pub session_id: Option<String>,
+    pub turn_active: bool,
+    pub discovered_models: Vec<DiscoveredModel>,
+}
+
 /// Pure, unit-testable Pi RPC NDJSON protocol machine.
 pub struct PiProtocol {
     session_id: Option<String>,
@@ -70,6 +80,22 @@ impl PiProtocol {
             session_id: config.provider_session_id.clone(),
             turn_active: false,
             discovered_models: Vec::new(),
+        }
+    }
+
+    pub fn snapshot(&self) -> PiProtocolSnapshot {
+        PiProtocolSnapshot {
+            session_id: self.session_id.clone(),
+            turn_active: self.turn_active,
+            discovered_models: self.discovered_models.clone(),
+        }
+    }
+
+    pub fn from_snapshot(snap: PiProtocolSnapshot) -> Self {
+        Self {
+            session_id: snap.session_id,
+            turn_active: snap.turn_active,
+            discovered_models: snap.discovered_models,
         }
     }
 
@@ -322,7 +348,7 @@ impl PiRpcDriver {
 
     pub fn spawn_with_command<F, E>(
         config: &StructuredSessionConfig,
-        mut cmd: Command,
+        cmd: Command,
         on_event: F,
         on_exit: E,
     ) -> anyhow::Result<Self>
@@ -330,14 +356,84 @@ impl PiRpcDriver {
         F: Fn(StructuredEvent) + Send + Sync + 'static,
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
+        let (mut cmd, sandbox_guard) =
+            crate::structured_chat::provider::wrap_command_with_os_sandbox(
+                &config.cwd,
+                cmd,
+                "Pi",
+            )?;
         let protocol = Arc::new(Mutex::new(PiProtocol::new(config)));
         let alive = Arc::new(AtomicBool::new(true));
         let on_event = Arc::new(on_event);
         let proto_reader = Arc::clone(&protocol);
         let alive_exit = Arc::clone(&alive);
 
-        let child = StdioChild::spawn(
+        let child = StdioChild::spawn_with_guard(
             &mut cmd,
+            sandbox_guard,
+            move |line| {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    return;
+                };
+                let events = proto_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .parse_frame(&value);
+                for ev in events {
+                    on_event(ev);
+                }
+            },
+            move |code, stderr| {
+                alive_exit.store(false, Ordering::SeqCst);
+                on_exit(code, stderr);
+            },
+        )?;
+
+        Ok(Self {
+            child,
+            protocol,
+            alive,
+        })
+    }
+
+    /// Re-attach to a live Pi RPC child whose pipes survived Unix `exec()` handover.
+    #[cfg(unix)]
+    pub fn adopt<F, E>(
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: PiProtocolSnapshot,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        let driver = Self::adopt_paused(pipes, snapshot, on_event, on_exit)?;
+        driver.child.resume_io();
+        Ok(driver)
+    }
+
+    /// Re-attach to a live Pi RPC child behind a closed I/O gate. Call
+    /// [`StructuredProvider::resume_adopted`] once the session is registered.
+    #[cfg(unix)]
+    pub fn adopt_paused<F, E>(
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: PiProtocolSnapshot,
+        on_event: F,
+        on_exit: E,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+        E: FnOnce(Option<i32>, String) + Send + 'static,
+    {
+        let protocol = Arc::new(Mutex::new(PiProtocol::from_snapshot(snapshot)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let on_event = Arc::new(on_event);
+        let proto_reader = Arc::clone(&protocol);
+        let alive_exit = Arc::clone(&alive);
+
+        let child = StdioChild::adopt_paused(
+            pipes,
             move |line| {
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
                     return;
@@ -453,6 +549,29 @@ impl StructuredProvider for PiRpcDriver {
 
     fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst) && self.child.is_alive()
+    }
+
+    fn child_pid(&self) -> Option<u32> {
+        self.is_alive().then_some(self.child.pid)
+    }
+
+    #[cfg(unix)]
+    fn freeze_for_handover(
+        &self,
+        within: std::time::Duration,
+    ) -> anyhow::Result<crate::structured_chat::handover::FrozenProviderDriver> {
+        let pipes = self.child.freeze_for_handover(within)?;
+        let protocol = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
+        Ok(crate::structured_chat::handover::FrozenProviderDriver::Pi { pipes, protocol })
+    }
+
+    #[cfg(unix)]
+    fn thaw_after_handover(&self) {
+        self.child.thaw_after_handover();
     }
 }
 

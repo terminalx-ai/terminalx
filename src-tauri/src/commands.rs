@@ -8597,6 +8597,200 @@ pub async fn structured_chat_command_output(
     .map_err(err)?
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudePrewarmResponse {
+    pub outcome: crate::structured_chat::claude_prewarm::PrewarmOutcome,
+    pub stats: crate::structured_chat::claude_prewarm::ClaudePrewarmStats,
+}
+
+fn build_claude_prewarm_config(
+    cwd: String,
+    model: Option<String>,
+    permission_mode: Option<String>,
+    effort: Option<String>,
+    account_key: Option<String>,
+) -> crate::structured_chat::provider::StructuredSessionConfig {
+    let mut env = std::collections::BTreeMap::new();
+    if let Ok(root) = crate::store::root() {
+        env.insert(
+            "TERMINALX_HOME".to_string(),
+            root.to_string_lossy().into_owned(),
+        );
+    }
+    env.insert("PATH".to_string(), crate::binpath::login_path());
+    if std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
+        env.insert("CLAUDE_CODE_ENABLE_TODO_TOOLS".to_string(), "1".to_string());
+    }
+    let normalized_permission_mode =
+        crate::store::index::permission_mode_or_default(permission_mode.as_deref());
+    let resolved_binary = crate::binpath::resolve(
+        crate::structured_chat::provider::ProviderKind::Claude.default_binary(),
+    );
+    crate::structured_chat::provider::StructuredSessionConfig {
+        session_id: "prewarm".to_string(),
+        tab_id: "standby".to_string(),
+        provider: crate::structured_chat::provider::ProviderKind::Claude,
+        cwd: std::path::PathBuf::from(cwd),
+        binary: resolved_binary,
+        model: model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned),
+        effort: effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_owned),
+        permission_mode: Some(normalized_permission_mode),
+        provider_session_id: None,
+        account_key: account_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "local".to_string()),
+        env,
+        extra_args: Vec::new(),
+        ollama: None,
+        custom_route: None,
+        auth_method: None,
+        api_key: None,
+        gcp_project: None,
+        gcp_location: None,
+        system_prompt_append: None,
+        mcp_servers: Vec::new(),
+    }
+}
+
+/// Pre-warm a bounded standby Claude Code `stream-json` process for an empty
+/// new-chat draft so pressing Enter claims an initialized process instantly.
+#[tauri::command]
+pub async fn prewarm_claude_standby(
+    state: State<'_, AppState>,
+    cwd: String,
+    model: Option<String>,
+    permission_mode: Option<String>,
+    effort: Option<String>,
+    account_key: Option<String>,
+) -> CmdResult<ClaudePrewarmResponse> {
+    let trimmed_cwd = cwd.trim().to_string();
+    if trimmed_cwd.is_empty() {
+        return Err("cwd is required for Claude standby pre-warm".into());
+    }
+    let manager = state.manager();
+    let sessions = if manager.is_none() {
+        state.sessions().ok()
+    } else {
+        None
+    };
+    let fallback_engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(manager) = manager {
+            let (outcome, stats) = manager
+                .prewarm_claude_standby(
+                    &trimmed_cwd,
+                    model,
+                    permission_mode,
+                    effort,
+                    account_key,
+                )
+                .map_err(err)?;
+            return Ok(ClaudePrewarmResponse { outcome, stats });
+        }
+        if let Some(sessions) = sessions {
+            if let Some((outcome, stats)) = sessions
+                .prewarm_claude_standby(
+                    &trimmed_cwd,
+                    model.as_deref(),
+                    permission_mode.as_deref(),
+                    effort.as_deref(),
+                    account_key.as_deref(),
+                )
+                .map_err(err)?
+            {
+                return Ok(ClaudePrewarmResponse { outcome, stats });
+            }
+        }
+        let cfg = build_claude_prewarm_config(
+            trimmed_cwd,
+            model,
+            permission_mode,
+            effort,
+            account_key,
+        );
+        let outcome = fallback_engine.prewarm_claude_standby(&cfg).map_err(err)?;
+        Ok(ClaudePrewarmResponse {
+            outcome,
+            stats: fallback_engine.claude_prewarm_stats(),
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Immediately cancel and reap either a specific standby Claude process (when
+/// `cwd` is provided) or all parked standby Claude processes (when omitted).
+#[tauri::command]
+pub async fn cancel_claude_prewarm(
+    state: State<'_, AppState>,
+    cwd: Option<String>,
+    model: Option<String>,
+    permission_mode: Option<String>,
+    effort: Option<String>,
+    account_key: Option<String>,
+) -> CmdResult<usize> {
+    let manager = state.manager();
+    let sessions = if manager.is_none() {
+        state.sessions().ok()
+    } else {
+        None
+    };
+    let fallback_engine = std::sync::Arc::clone(&state.structured_chat);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(manager) = manager {
+            return Ok(manager.cancel_claude_prewarm(
+                cwd.as_deref(),
+                model,
+                permission_mode,
+                effort,
+                account_key,
+            ));
+        }
+        if let Some(sessions) = sessions {
+            if let Some(cancelled) = sessions
+                .cancel_claude_prewarm(
+                    cwd.as_deref(),
+                    model.as_deref(),
+                    permission_mode.as_deref(),
+                    effort.as_deref(),
+                    account_key.as_deref(),
+                )
+                .map_err(err)?
+            {
+                return Ok(cancelled);
+            }
+        }
+        let key = cwd
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .map(|c| {
+                let cfg = build_claude_prewarm_config(
+                    c,
+                    model,
+                    permission_mode,
+                    effort,
+                    account_key,
+                );
+                crate::structured_chat::claude_prewarm_key_for_config(&cfg)
+            });
+        Ok(fallback_engine.cancel_claude_prewarm(key.as_ref()))
+    })
+    .await
+    .map_err(err)?
+}
+
 // ---------------------------------------------------------------- Multi-harness
 
 #[tauri::command]

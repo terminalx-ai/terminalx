@@ -274,6 +274,6 @@ describe("Phase 3 notification event kinds (PRO-639 & PRO-640)", () => {
       automation: { automationId: "auto-3", runId: "ar-2", scope: "local" },
     });
     expect(parsedAuto?.automation).toEqual({ automationId: "auto-3", runId: "ar-2", scope: "local" });
-    expect(mapNotificationEventToLiveState(parsedAuto!)).toBe("done");
+    expect(mapNotificationEventToLiveState(parsedAuto!)).toBe("error");
   });
 });

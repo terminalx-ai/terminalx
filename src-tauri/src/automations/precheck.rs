@@ -249,13 +249,29 @@ pub fn execute(command: &str, timeout: Duration, dir: &Path, set: &[(String, Str
         .arg("-c")
         .arg(command)
         .current_dir(dir)
-        .envs(set.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .envs(set.iter().map(|(name, value)| (name, value)));
     for name in unset {
         process.env_remove(name);
     }
+    let sandbox_profile = crate::os_sandbox::resolve_active_profile_for_workspace(dir);
+    let sandbox_ctx = crate::os_sandbox::SandboxLaunchContext::new(dir.to_path_buf());
+    let (mut process, mut sandbox_guard) = match crate::os_sandbox::wrap_std_command(
+        process,
+        &sandbox_profile,
+        &sandbox_ctx,
+    ) {
+        Ok(wrapped) => wrapped.into_parts(),
+        Err(error) => {
+            return failed(
+                format!("Security profile `{}` blocked precheck: {error}", sandbox_profile.id),
+                started.elapsed().as_millis() as u64,
+            );
+        }
+    };
+    process
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -269,8 +285,19 @@ pub fn execute(command: &str, timeout: Duration, dir: &Path, set: &[(String, Str
     #[cfg(windows)]
     let spawned = crate::win::process::spawn_tied(&mut process, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => return failed(format!("The first check could not start in {}: {error}", dir.display()), started.elapsed().as_millis() as u64),
+        Ok(child) => {
+            // Release parent-side pipe descriptors (e.g. Linux seccomp BPF pipe)
+            // immediately after spawn while keeping Seatbelt profile files alive
+            // until this precheck finishes.
+            if let Some(guard) = sandbox_guard.as_mut() {
+                guard.on_child_spawned();
+            }
+            child
+        }
+        Err(error) => {
+            drop(sandbox_guard);
+            return failed(format!("The first check could not start in {}: {error}", dir.display()), started.elapsed().as_millis() as u64);
+        }
     };
     let stdout = capture(child.stdout.take(), STDOUT_CAP, true);
     let stderr = capture(child.stderr.take(), STDERR_CAP, false);

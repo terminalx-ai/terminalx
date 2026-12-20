@@ -468,6 +468,19 @@ impl Registry {
         !queue.items.is_empty() || queue.in_flight != 0
     }
 
+    /// Returns whether any live mobile connection grant, active mobile terminal
+    /// driver lease, or queued mobile prompt is currently active.
+    pub fn has_active_links(&self) -> bool {
+        if self.has_pending() {
+            return true;
+        }
+        self.prune();
+        let state = self.0.lock().unwrap();
+        !state.connections.is_empty()
+            || !state.drivers.is_empty()
+            || !state.forwarded.is_empty()
+    }
+
     fn waiting(&self, session: &str, tab: &str) -> Vec<QueuePreview> {
         let queue = self.1.lock().unwrap();
         let mut items: Vec<_> = queue.items.iter().chain(&queue.preview_in_flight)

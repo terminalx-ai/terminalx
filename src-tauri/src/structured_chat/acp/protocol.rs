@@ -13,6 +13,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::structured_chat::acp::dialect::{
@@ -32,7 +33,7 @@ use crate::structured_chat::runtime_request::{RuntimeQuestionItem, RuntimeReques
 /// `status: "pending"` without sending an `elicitation/create` request.
 pub const TOOL_ASK_REQUEST_PREFIX: &str = "tool-ask:";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingToolQuestion {
     call_id: String,
     request_id: String,
@@ -46,17 +47,58 @@ pub struct AcpParseOutput {
     pub outbound_frames: Vec<Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum OpenAttempt {
     Resume,
     Load,
     New,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct QueuedPrompt {
     text: String,
     images: Vec<PromptImage>,
+}
+
+/// Serializable state snapshot of [`AcpProtocol`] carried across `exec()` handover.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpProtocolSnapshot {
+    pub session_key: String,
+    pub session_id: Option<String>,
+    pub next_id: u64,
+    pub pending_init_id: Option<u64>,
+    pub pending_auth_id: Option<u64>,
+    pending_open_id: Option<(u64, OpenAttempt)>,
+    pub pending_config_ids: VecDeque<u64>,
+    pub pending_prompt_id: Option<u64>,
+    in_flight_prompts: VecDeque<(u64, QueuedPrompt)>,
+    queued_prompts: VecDeque<QueuedPrompt>,
+    pub pending_requests: HashMap<String, (Value, DialectRequest)>,
+    pending_tool_question: Option<PendingToolQuestion>,
+    pub ask_tool_call_ids: HashSet<String>,
+    pub cancel_retry_attempted: bool,
+    pub session_rebuild_attempted: bool,
+    pub suppress_cancelled_turn_end: bool,
+    pub initialized: bool,
+    pub session_opened: bool,
+    pub init_result: Value,
+    pub supports_load_session: bool,
+    pub supports_resume_session: bool,
+    pub supports_additional_directories: bool,
+    pub supports_image_prompt: bool,
+    pub advertised_modes: Vec<String>,
+    pub active_native_mode: Option<String>,
+    pub model_config_id: String,
+    pub thinking_config_id: String,
+    pub discovered_models: Vec<DiscoveredModel>,
+    pub last_assistant_text: String,
+    pub last_usage_flushed_text: Option<String>,
+    pub text_block_seq: u64,
+    pub active_text_block_id: Option<String>,
+    pub committed_assistant_text_in_turn: bool,
+    pub had_tool_call_in_turn: bool,
+    pub turn_usage: Option<StructuredUsage>,
 }
 
 /// Pure JSON-RPC 2.0 ACP v1/v2 protocol machine.
@@ -141,6 +183,94 @@ impl AcpProtocol {
             committed_assistant_text_in_turn: false,
             had_tool_call_in_turn: false,
             turn_usage: None,
+        }
+    }
+
+    /// Export protocol state for in-place runtime handover.
+    pub fn snapshot(&self) -> AcpProtocolSnapshot {
+        AcpProtocolSnapshot {
+            session_key: self.session_key.clone(),
+            session_id: self.session_id.clone(),
+            next_id: self.next_id,
+            pending_init_id: self.pending_init_id,
+            pending_auth_id: self.pending_auth_id,
+            pending_open_id: self.pending_open_id,
+            pending_config_ids: self.pending_config_ids.clone(),
+            pending_prompt_id: self.pending_prompt_id,
+            in_flight_prompts: self.in_flight_prompts.clone(),
+            queued_prompts: self.queued_prompts.clone(),
+            pending_requests: self.pending_requests.clone(),
+            pending_tool_question: self.pending_tool_question.clone(),
+            ask_tool_call_ids: self.ask_tool_call_ids.clone(),
+            cancel_retry_attempted: self.cancel_retry_attempted,
+            session_rebuild_attempted: self.session_rebuild_attempted,
+            suppress_cancelled_turn_end: self.suppress_cancelled_turn_end,
+            initialized: self.initialized,
+            session_opened: self.session_opened,
+            init_result: self.init_result.clone(),
+            supports_load_session: self.supports_load_session,
+            supports_resume_session: self.supports_resume_session,
+            supports_additional_directories: self.supports_additional_directories,
+            supports_image_prompt: self.supports_image_prompt,
+            advertised_modes: self.advertised_modes.clone(),
+            active_native_mode: self.active_native_mode.clone(),
+            model_config_id: self.model_config_id.clone(),
+            thinking_config_id: self.thinking_config_id.clone(),
+            discovered_models: self.discovered_models.clone(),
+            last_assistant_text: self.last_assistant_text.clone(),
+            last_usage_flushed_text: self.last_usage_flushed_text.clone(),
+            text_block_seq: self.text_block_seq,
+            active_text_block_id: self.active_text_block_id.clone(),
+            committed_assistant_text_in_turn: self.committed_assistant_text_in_turn,
+            had_tool_call_in_turn: self.had_tool_call_in_turn,
+            turn_usage: self.turn_usage.clone(),
+        }
+    }
+
+    /// Restore protocol state from a handover snapshot.
+    pub fn from_snapshot(
+        config: &StructuredSessionConfig,
+        snap: AcpProtocolSnapshot,
+    ) -> Self {
+        let dialect = dialect_for(&config.provider);
+        Self {
+            session_key: snap.session_key,
+            config: config.clone(),
+            dialect,
+            session_id: snap.session_id,
+            next_id: snap.next_id,
+            pending_init_id: snap.pending_init_id,
+            pending_auth_id: snap.pending_auth_id,
+            pending_open_id: snap.pending_open_id,
+            pending_config_ids: snap.pending_config_ids,
+            pending_prompt_id: snap.pending_prompt_id,
+            in_flight_prompts: snap.in_flight_prompts,
+            queued_prompts: snap.queued_prompts,
+            pending_requests: snap.pending_requests,
+            pending_tool_question: snap.pending_tool_question,
+            ask_tool_call_ids: snap.ask_tool_call_ids,
+            cancel_retry_attempted: snap.cancel_retry_attempted,
+            session_rebuild_attempted: snap.session_rebuild_attempted,
+            suppress_cancelled_turn_end: snap.suppress_cancelled_turn_end,
+            initialized: snap.initialized,
+            session_opened: snap.session_opened,
+            init_result: snap.init_result,
+            supports_load_session: snap.supports_load_session,
+            supports_resume_session: snap.supports_resume_session,
+            supports_additional_directories: snap.supports_additional_directories,
+            supports_image_prompt: snap.supports_image_prompt,
+            advertised_modes: snap.advertised_modes,
+            active_native_mode: snap.active_native_mode,
+            model_config_id: snap.model_config_id,
+            thinking_config_id: snap.thinking_config_id,
+            discovered_models: snap.discovered_models,
+            last_assistant_text: snap.last_assistant_text,
+            last_usage_flushed_text: snap.last_usage_flushed_text,
+            text_block_seq: snap.text_block_seq,
+            active_text_block_id: snap.active_text_block_id,
+            committed_assistant_text_in_turn: snap.committed_assistant_text_in_turn,
+            had_tool_call_in_turn: snap.had_tool_call_in_turn,
+            turn_usage: snap.turn_usage,
         }
     }
 

@@ -638,6 +638,69 @@ impl Sessions {
         let ready: Option<bool> = self.tab("toTerminal", session, tab, json!({"transitionId":transition_id,"deferUntilIdle":true}))?;
         Ok(ready.unwrap_or(true))
     }
+
+    /// Pre-warm a standby Claude process inside the owning detached runtime's
+    /// `SessionManager::structured_chat` engine. Returns `Ok(None)` when the
+    /// detached runtime predates this RPC operation.
+    pub fn prewarm_claude_standby(
+        &self,
+        cwd: &str,
+        model: Option<&str>,
+        permission_mode: Option<&str>,
+        effort: Option<&str>,
+        account_key: Option<&str>,
+    ) -> Result<Option<(
+        crate::structured_chat::claude_prewarm::PrewarmOutcome,
+        crate::structured_chat::claude_prewarm::ClaudePrewarmStats,
+    )>> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Reply {
+            outcome: crate::structured_chat::claude_prewarm::PrewarmOutcome,
+            stats: crate::structured_chat::claude_prewarm::ClaudePrewarmStats,
+        }
+        match self.call::<Reply>(
+            "runtime.session.prewarmClaudeStandby",
+            json!({
+                "cwd": cwd,
+                "model": model,
+                "permissionMode": permission_mode,
+                "effort": effort,
+                "accountKey": account_key,
+            }),
+        ) {
+            Ok(reply) => Ok(Some((reply.outcome, reply.stats))),
+            Err(error) if unsupported(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Cancel a specific or all parked standby Claude processes inside the
+    /// owning detached runtime. Returns `Ok(None)` when the detached runtime
+    /// predates this RPC operation.
+    pub fn cancel_claude_prewarm(
+        &self,
+        cwd: Option<&str>,
+        model: Option<&str>,
+        permission_mode: Option<&str>,
+        effort: Option<&str>,
+        account_key: Option<&str>,
+    ) -> Result<Option<usize>> {
+        match self.call::<usize>(
+            "runtime.session.cancelClaudePrewarm",
+            json!({
+                "cwd": cwd,
+                "model": model,
+                "permissionMode": permission_mode,
+                "effort": effort,
+                "accountKey": account_key,
+            }),
+        ) {
+            Ok(cancelled) => Ok(Some(cancelled)),
+            Err(error) if unsupported(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// The tab as the runtime makes it, transport included: a native Codex tab

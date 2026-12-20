@@ -1261,6 +1261,121 @@
       ],
       "type": "string"
     },
+    "securityProfiles": {
+      "additionalProperties": false,
+      "description": "Opt-in local OS-level sandboxing (macOS Seatbelt, Linux bwrap + seccomp) and declarative security profiles.",
+      "properties": {
+        "defaultProfile": {
+          "description": "Default security profile applied to local sessions and child processes (`unrestricted`, `workspace-network`, `workspace-strict`, or a custom profile id). Defaults to `unrestricted`.",
+          "type": "string"
+        },
+        "enforcementOverride": {
+          "description": "Optional global enforcement override (`off`, `warn`, or `enforce`) that takes precedence over each profile's own enforcement setting.",
+          "enum": [
+            "off",
+            "warn",
+            "enforce",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profiles": {
+          "description": "Custom declarative security profiles with filesystem write confinement, sensitive read denies, network allow/deny rules, git push guards, and MCP server allowlists.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "allowedDomains": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "allowedMcpServers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "blockGitPush": {
+                "type": "boolean"
+              },
+              "builtin": {
+                "type": "boolean"
+              },
+              "confineWritesToWorkspace": {
+                "type": "boolean"
+              },
+              "deniedDomains": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "deniedReadPaths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "description": {
+                "type": "string"
+              },
+              "enforcement": {
+                "enum": [
+                  "off",
+                  "warn",
+                  "enforce"
+                ],
+                "type": "string"
+              },
+              "id": {
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "networkMode": {
+                "enum": [
+                  "allow",
+                  "deny",
+                  "allowlist"
+                ],
+                "type": "string"
+              },
+              "writablePaths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "projectProfiles": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Per-project security profile assignments keyed by workspace or repository path.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "statusBar": {
       "additionalProperties": false,
       "properties": {

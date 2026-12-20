@@ -1384,6 +1384,77 @@ pub(crate) fn refresh_due_in(deps: &Deps, http: &dyn probe::Http) {
     }
 }
 
+/// Resolve a fresh OAuth/Bearer access token for a configured MCP server entry
+/// on behalf of the shared loopback MCP gateway, triggering a coalesced PKCE
+/// refresh via [`oauth::refresh`] whenever the grant is due or `force_refresh`
+/// is set (for example after an upstream 401).
+///
+/// Enforces exact destination URL binding: refuses to resolve or refresh
+/// credentials if `destination_url` does not match the registered server's
+/// configured target URL.
+pub(crate) fn resolve_gateway_bearer_token(
+    registry_id: &str,
+    destination_url: &str,
+    force_refresh: bool,
+) -> Result<Option<String>> {
+    let deps = deps()?;
+    resolve_gateway_bearer_token_in(
+        &deps,
+        registry_id,
+        destination_url,
+        force_refresh,
+        &probe::Ureq::new(),
+    )
+}
+
+pub(crate) fn resolve_gateway_bearer_token_in(
+    deps: &Deps,
+    registry_id: &str,
+    destination_url: &str,
+    force_refresh: bool,
+    http: &dyn probe::Http,
+) -> Result<Option<String>> {
+    let dest = destination_url.trim();
+    if dest.is_empty() {
+        return Ok(None);
+    }
+    let (server, should_refresh) = {
+        let _lock = lock();
+        let state = read_state(deps)?;
+        let rows = installed(&state);
+        let Some(server) = rows.iter().find(|row| row.key == registry_id).cloned() else {
+            return Ok(None);
+        };
+        if !server.live() || server.target.trim() != dest {
+            return Ok(None);
+        }
+        let now = chrono::Utc::now().timestamp();
+        let due = state
+            .grants
+            .get(&server.key)
+            .is_some_and(|grant| force_refresh || oauth::due(grant, now));
+        (server, due)
+    };
+
+    if should_refresh && server.auth == Auth::Oauth {
+        let _ = refresh_in(deps, &server.key, http);
+    }
+
+    let is_usable = {
+        let _lock = lock();
+        let state = read_state(deps)?;
+        let rows = installed(&state);
+        rows.iter()
+            .find(|row| row.key == server.key)
+            .is_some_and(|row| row.target.trim() == dest && usable(&state, row))
+    };
+    if !is_usable || !matches!(server.auth, Auth::Oauth | Auth::Bearer) {
+        return Ok(None);
+    }
+    let values = deps.vars.values()?;
+    Ok(values.get(&token_var(&server.key, &server.target)).cloned())
+}
+
 /// The production dependencies, built for each call (homes follow the environment).
 pub(crate) fn deps() -> Result<Deps> {
     Deps::current()

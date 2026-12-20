@@ -39,13 +39,18 @@ pub const DEFAULT_CODEX_POOL_MAX_SERVERS: usize = 5;
 pub const DEFAULT_CODEX_POOL_IDLE_TTL: Duration = Duration::from_secs(180);
 
 /// Deterministic pool key partitioning shared `codex app-server` instances by
-/// `(account_key, env_hash, provider_config_hash)`.
+/// `(account_key, env_hash, provider_config_hash, sandbox_profile_id)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexPoolKey {
     pub account_key: String,
     pub env_hash: String,
     pub provider_config_hash: String,
+    /// Active OS sandbox security profile ID so a warm Codex process spawned
+    /// under `unrestricted` is never handed to a `workspace-strict` workspace
+    /// (or vice-versa).
+    #[serde(default)]
+    pub sandbox_profile_id: String,
 }
 
 /// Environment variables that carry a tab's TerminalX identity, credentials,
@@ -73,21 +78,35 @@ pub const TAB_IDENTITY_ENV_KEYS: &[&str] = &[
 
 impl CodexPoolKey {
     /// Derive a deterministic pool key from a structured session configuration.
-    /// The whole spawn environment is part of the key (see
-    /// [`TAB_IDENTITY_ENV_KEYS`]), so a warm server is only reused by a launch
-    /// with exactly the same identity, token, ports and provider settings.
+    /// The whole spawn environment and the active OS sandbox security profile
+    /// for `config.cwd` are part of the key (see [`TAB_IDENTITY_ENV_KEYS`]), so
+    /// a warm server is only reused by a launch with matching identity, token,
+    /// ports, provider settings, and OS sandbox profile.
     pub fn from_config(config: &StructuredSessionConfig) -> Self {
+        let profile = crate::os_sandbox::resolve_active_profile_for_workspace(&config.cwd);
+        Self::from_config_with_profile(config, &profile)
+    }
+
+    /// Derive a deterministic pool key using an explicit [`SecurityProfile`]
+    /// (useful for tests and explicit profile resolution).
+    pub fn from_config_with_profile(
+        config: &StructuredSessionConfig,
+        profile: &crate::os_sandbox::SecurityProfile,
+    ) -> Self {
         let env_hash = hash_pool_env_map(&config.env);
         let resolved_bin = resolve_command_binary(config.binary.as_ref(), "codex");
-        let provider_config_hash = hash_provider_config(
+        let provider_config_hash = hash_provider_config_with_sandbox(
             &resolved_bin.to_string_lossy(),
             &config.extra_args,
             config.ollama.as_ref(),
+            profile,
+            &config.cwd,
         );
         Self {
             account_key: config.account_key.clone(),
             env_hash,
             provider_config_hash,
+            sandbox_profile_id: profile.id.clone(),
         }
     }
 }
@@ -133,6 +152,33 @@ pub fn hash_provider_config(
             hasher.update(model.as_bytes());
         }
     }
+    hex_encode(&hasher.finalize())
+}
+
+fn hash_provider_config_with_sandbox(
+    binary: &str,
+    extra_args: &[String],
+    ollama: Option<&crate::structured_chat::provider::OllamaOverrideConfig>,
+    profile: &crate::os_sandbox::SecurityProfile,
+    cwd: &std::path::Path,
+) -> String {
+    let base = hash_provider_config(binary, extra_args, ollama);
+    if profile.is_noop() {
+        return base;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(base.as_bytes());
+    hasher.update([0]);
+    hasher.update(profile.id.as_bytes());
+    hasher.update([0]);
+    if let Ok(encoded) = serde_json::to_vec(profile) {
+        hasher.update(encoded);
+        hasher.update([0]);
+    }
+    // Sandboxed processes bind the workspace directory as their writable root,
+    // so never share a sandboxed Codex process across distinct workspace paths.
+    let canonical_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    hasher.update(canonical_cwd.to_string_lossy().as_bytes());
     hex_encode(&hasher.finalize())
 }
 
@@ -423,6 +469,65 @@ impl<S> CodexServerPool<S> {
         evicted
     }
 
+    /// Snapshot every currently registered server in the pool along with its
+    /// key, server ID, and active lease count.
+    pub fn snapshot_entries(&self) -> Vec<(CodexPoolKey, u64, Arc<S>, usize)> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, e)| (k.clone(), e.server_id, Arc::clone(&e.server), e.active_leases))
+            .collect()
+    }
+
+    /// Insert an adopted live server into the pool after an in-place `exec()`
+    /// handover, advancing `next_server_id` past `server_id`.
+    pub fn insert_adopted(
+        &self,
+        key: CodexPoolKey,
+        server_id: u64,
+        server: Arc<S>,
+        active_leases: usize,
+        now: Instant,
+    ) {
+        let mut next = self.next_server_id.load(Ordering::Relaxed);
+        while next <= server_id {
+            match self.next_server_id.compare_exchange_weak(
+                next,
+                server_id.saturating_add(1),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => next = actual,
+            }
+        }
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(
+            key,
+            PoolEntry {
+                server_id,
+                server,
+                active_leases,
+                last_used: now,
+            },
+        );
+    }
+
+    /// Acquire a lease pointing directly to an already-adopted server by `key`.
+    pub fn lease_adopted(&self, key: &CodexPoolKey, now: Instant) -> Option<PoolLease<S>> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.get_mut(key)?;
+        entry.active_leases += 1;
+        entry.last_used = now;
+        Some(PoolLease {
+            key: key.clone(),
+            server_id: entry.server_id,
+            server: Arc::clone(&entry.server),
+            reused: true,
+        })
+    }
+
     /// Snapshot current pool statistics.
     pub fn stats(&self) -> CodexPoolStats {
         let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -446,10 +551,42 @@ pub struct CodexParseOutput {
     pub outbound_frames: Vec<Value>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CodexMessage {
     text: String,
     committed: bool,
+}
+
+/// Serializable state snapshot of [`CodexProtocol`] carried across Unix `exec()` handover.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexProtocolSnapshot {
+    pub session_key: String,
+    pub cwd: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+    pub thread_id: Option<String>,
+    pub active_turn_id: Option<String>,
+    pub next_rpc_id: u64,
+    pub pending_thread_req_id: Option<u64>,
+    pub pending_turn_req_ids: Vec<u64>,
+    pub pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
+    pub awaiting_completion: bool,
+    messages: Vec<(String, CodexMessage)>,
+    pub pending_requests: HashMap<String, (Value, String, Value)>,
+    pub initialized: bool,
+}
+
+/// Serializable state snapshot of a [`SharedCodexServer`] carried across Unix `exec()` handover.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexServerSnapshot {
+    pub pool_key: CodexPoolKey,
+    pub initialized: bool,
+    pub queued: Vec<Value>,
+    pub next_rpc_id: u64,
 }
 
 impl CodexMessage {
@@ -532,6 +669,56 @@ impl CodexProtocol {
 
     pub fn permission_mode(&self) -> Option<&str> {
         self.permission_mode.as_deref()
+    }
+
+    /// Export protocol state for in-place runtime handover.
+    pub fn snapshot(&self) -> CodexProtocolSnapshot {
+        CodexProtocolSnapshot {
+            session_key: self.session_key.clone(),
+            cwd: self.cwd.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            permission_mode: self.permission_mode.clone(),
+            thread_id: self.thread_id.clone(),
+            active_turn_id: self.active_turn_id.clone(),
+            next_rpc_id: self.next_rpc_id,
+            pending_thread_req_id: self.pending_thread_req_id,
+            pending_turn_req_ids: self.pending_turn_req_ids.iter().copied().collect(),
+            pending_prompt: self.pending_prompt.clone(),
+            awaiting_completion: self.awaiting_completion,
+            messages: self
+                .messages
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            pending_requests: self.pending_requests.clone(),
+            initialized: self.initialized,
+        }
+    }
+
+    /// Restore protocol state from a handover snapshot.
+    pub fn from_snapshot(
+        snap: CodexProtocolSnapshot,
+        shared_rpc_ids: Option<Arc<AtomicU64>>,
+    ) -> Self {
+        Self {
+            session_key: snap.session_key,
+            cwd: snap.cwd,
+            model: snap.model,
+            effort: snap.effort,
+            permission_mode: snap.permission_mode,
+            thread_id: snap.thread_id,
+            active_turn_id: snap.active_turn_id,
+            next_rpc_id: snap.next_rpc_id,
+            shared_rpc_ids,
+            pending_thread_req_id: snap.pending_thread_req_id,
+            pending_turn_req_ids: snap.pending_turn_req_ids.into_iter().collect(),
+            pending_prompt: snap.pending_prompt,
+            awaiting_completion: snap.awaiting_completion,
+            messages: snap.messages.into_iter().collect(),
+            pending_requests: snap.pending_requests,
+            initialized: snap.initialized,
+        }
     }
 
     /// Update the active permission mode live without restarting the pooled
@@ -1293,10 +1480,25 @@ pub struct SharedCodexServer {
 impl SharedCodexServer {
     pub fn spawn(config: &StructuredSessionConfig) -> anyhow::Result<Self> {
         let cmd = build_codex_app_server_command(config);
-        Self::spawn_with_command(cmd)
+        Self::spawn_with_command_for_cwd(&config.cwd, cmd)
     }
 
-    pub fn spawn_with_command(mut cmd: Command) -> anyhow::Result<Self> {
+    pub fn spawn_with_command(cmd: Command) -> anyhow::Result<Self> {
+        let cwd = cmd
+            .get_current_dir()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| {
+                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+            });
+        Self::spawn_with_command_for_cwd(&cwd, cmd)
+    }
+
+    pub fn spawn_with_command_for_cwd(
+        cwd: &std::path::Path,
+        cmd: Command,
+    ) -> anyhow::Result<Self> {
+        let (mut cmd, sandbox_guard) =
+            crate::structured_chat::provider::wrap_command_with_os_sandbox(cwd, cmd, "Codex")?;
         let alive = Arc::new(AtomicBool::new(true));
         let init_state = Arc::new(Mutex::new(ServerInitState {
             initialized: false,
@@ -1312,30 +1514,33 @@ impl SharedCodexServer {
         let init_for_reader = Arc::clone(&init_state);
         let stdin_for_reader = Arc::clone(&stdin_slot);
 
-        let child = StdioChild::spawn(
+        let child = StdioChild::spawn_paused_with_guard(
             &mut cmd,
+            sandbox_guard,
             move |line| {
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
                     return;
                 };
                 // Complete the one-time server `initialize` handshake (id == 1)
                 // and flush any frames queued by tabs opened while booting.
+                // Check stdin availability BEFORE dequeuing queued frames so
+                // nothing is ever dropped if stdin has not been installed yet.
                 if value["id"].as_u64() == Some(1) && value.get("method").is_none() {
-                    let flushed = {
-                        let mut st = init_for_reader.lock().unwrap_or_else(|e| e.into_inner());
-                        if !st.initialized {
-                            st.initialized = true;
-                            Some(std::mem::take(&mut st.queued))
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(queued) = flushed {
-                        if let Some(stdin) = stdin_for_reader
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone()
-                        {
+                    if let Some(stdin) = stdin_for_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        let flushed = {
+                            let mut st = init_for_reader.lock().unwrap_or_else(|e| e.into_inner());
+                            if !st.initialized {
+                                st.initialized = true;
+                                Some(std::mem::take(&mut st.queued))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(queued) = flushed {
                             let _ = stdin.write_json(&json!({ "method": "initialized" }));
                             for frame in queued {
                                 let _ = stdin.write_json(&frame);
@@ -1368,6 +1573,7 @@ impl SharedCodexServer {
         )?;
 
         *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+        child.resume_io();
 
         // Kick off `initialize` immediately so pre-warmed servers finish
         // booting before any tab claims them.
@@ -1395,6 +1601,142 @@ impl SharedCodexServer {
             listeners,
             next_listener_id: AtomicU64::new(1),
         })
+    }
+
+    /// Re-attach to a live `codex app-server` child whose pipe descriptors
+    /// survived Unix `exec()` handover.
+    #[cfg(unix)]
+    pub fn adopt(
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: CodexServerSnapshot,
+    ) -> anyhow::Result<Self> {
+        let server = Self::adopt_paused(pipes, snapshot)?;
+        server.resume_adopted();
+        Ok(server)
+    }
+
+    /// Re-attach to a live `codex app-server` child behind a closed I/O gate so
+    /// all multiplexed [`PooledCodexDriver`] listeners and pending request
+    /// tables can be subscribed before buffered stdout frames are dispatched.
+    #[cfg(unix)]
+    pub fn adopt_paused(
+        pipes: crate::structured_chat::provider::AdoptedStdioPipes,
+        snapshot: CodexServerSnapshot,
+    ) -> anyhow::Result<Self> {
+        let alive = Arc::new(AtomicBool::new(true));
+        let init_state = Arc::new(Mutex::new(ServerInitState {
+            initialized: snapshot.initialized,
+            queued: snapshot.queued,
+        }));
+        let listeners: RpcListenerMap = Arc::new(Mutex::new(HashMap::new()));
+        let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
+            Arc::new(Mutex::new(None));
+
+        let listeners_for_reader = Arc::clone(&listeners);
+        let listeners_for_exit = Arc::clone(&listeners);
+        let alive_for_exit = Arc::clone(&alive);
+        let init_for_reader = Arc::clone(&init_state);
+        let stdin_for_reader = Arc::clone(&stdin_slot);
+
+        let child = StdioChild::adopt_paused(
+            pipes,
+            move |line| {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    return;
+                };
+                if value["id"].as_u64() == Some(1) && value.get("method").is_none() {
+                    if let Some(stdin) = stdin_for_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        let flushed = {
+                            let mut st = init_for_reader.lock().unwrap_or_else(|e| e.into_inner());
+                            if !st.initialized {
+                                st.initialized = true;
+                                Some(std::mem::take(&mut st.queued))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(queued) = flushed {
+                            let _ = stdin.write_json(&json!({ "method": "initialized" }));
+                            for frame in queued {
+                                let _ = stdin.write_json(&frame);
+                            }
+                        }
+                    }
+                    return;
+                }
+                let cbs: Vec<RpcListener> = listeners_for_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .cloned()
+                    .collect();
+                for cb in cbs {
+                    cb(Some(&value));
+                }
+            },
+            move |_code, _stderr| {
+                alive_for_exit.store(false, Ordering::SeqCst);
+                let listeners = std::mem::take(
+                    &mut *listeners_for_exit.lock().unwrap_or_else(|e| e.into_inner()),
+                );
+                for cb in listeners.into_values() {
+                    cb(None);
+                }
+            },
+        )?;
+
+        *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+
+        Ok(Self {
+            child,
+            alive,
+            init_state,
+            rpc_ids: Arc::new(AtomicU64::new(snapshot.next_rpc_id.max(2))),
+            listeners,
+            next_listener_id: AtomicU64::new(1),
+        })
+    }
+
+    /// Release the initial pause gate installed by [`Self::adopt_paused`].
+    #[cfg(unix)]
+    pub fn resume_adopted(&self) {
+        self.child.resume_io();
+    }
+
+    /// Underlying OS process ID of the `codex app-server` child.
+    pub fn pid(&self) -> u32 {
+        self.child.pid
+    }
+
+    /// Freeze this shared Codex server for Unix `exec()` handover.
+    #[cfg(unix)]
+    pub fn freeze_for_handover(
+        &self,
+        pool_key: CodexPoolKey,
+        within: Duration,
+    ) -> anyhow::Result<(
+        crate::structured_chat::provider::FrozenStdioPipes,
+        CodexServerSnapshot,
+    )> {
+        let pipes = self.child.freeze_for_handover(within)?;
+        let st = self.init_state.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = CodexServerSnapshot {
+            pool_key,
+            initialized: st.initialized,
+            queued: st.queued.clone(),
+            next_rpc_id: self.rpc_ids.load(Ordering::Relaxed),
+        };
+        Ok((pipes, snapshot))
+    }
+
+    /// Resume pipe I/O after a handover is cancelled or `exec()` fails.
+    #[cfg(unix)]
+    pub fn thaw_after_handover(&self) {
+        self.child.thaw_after_handover();
     }
 
     pub fn is_alive(&self) -> bool {
@@ -1505,7 +1847,7 @@ impl PooledCodexDriver {
     where
         F: Fn(StructuredEvent) + Send + Sync + 'static,
     {
-        let server = Arc::new(SharedCodexServer::spawn_with_command(cmd)?);
+        let server = Arc::new(SharedCodexServer::spawn_with_command_for_cwd(&config.cwd, cmd)?);
         let lease = PoolLease {
             key: CodexPoolKey::from_config(config),
             server_id: 0,
@@ -1561,6 +1903,48 @@ impl PooledCodexDriver {
             closed: AtomicBool::new(false),
             dedicated,
         })
+    }
+
+    /// Re-attach a tab's Codex driver onto an adopted pooled server without
+    /// re-sending `thread/start` or `thread/resume`.
+    #[cfg(unix)]
+    pub fn adopt<F>(
+        pool: Arc<CodexServerPool<SharedCodexServer>>,
+        lease: PoolLease<SharedCodexServer>,
+        snapshot: CodexProtocolSnapshot,
+        on_event: F,
+    ) -> Self
+    where
+        F: Fn(StructuredEvent) + Send + Sync + 'static,
+    {
+        let proto = CodexProtocol::from_snapshot(snapshot, Some(lease.server.rpc_id_counter()));
+        let protocol = Arc::new(Mutex::new(proto));
+        let proto_for_cb = Arc::clone(&protocol);
+        let server_for_cb = Arc::clone(&lease.server);
+        let on_event = Arc::new(on_event);
+
+        let listener_id = lease.server.subscribe(Arc::new(move |frame| {
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let parsed = {
+                let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
+                p.receive(frame, now_ms)
+            };
+            for out_frame in parsed.outbound_frames {
+                let _ = server_for_cb.send(&out_frame);
+            }
+            for ev in parsed.events {
+                on_event(ev);
+            }
+        }));
+
+        Self {
+            pool,
+            lease,
+            listener_id,
+            protocol,
+            closed: AtomicBool::new(false),
+            dedicated: false,
+        }
     }
 
     pub fn capabilities_static() -> ProviderCapabilities {
@@ -1704,6 +2088,32 @@ impl StructuredProvider for PooledCodexDriver {
         !self.closed.load(Ordering::SeqCst) && self.lease.server.is_alive()
     }
 
+    fn child_pid(&self) -> Option<u32> {
+        self.is_alive().then_some(self.lease.server.pid())
+    }
+
+    #[cfg(unix)]
+    fn freeze_for_handover(
+        &self,
+        _within: Duration,
+    ) -> anyhow::Result<crate::structured_chat::handover::FrozenProviderDriver> {
+        if self.dedicated {
+            anyhow::bail!("dedicated credential-scoped Codex server cannot be handed over");
+        }
+        let protocol = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
+        Ok(
+            crate::structured_chat::handover::FrozenProviderDriver::PooledCodex {
+                server_id: self.lease.server_id,
+                pool_key: self.lease.key.clone(),
+                protocol: Box::new(protocol),
+            },
+        )
+    }
+
     fn has_confirmed_turn(&self) -> bool {
         self.protocol.lock().unwrap_or_else(|e| e.into_inner()).has_confirmed_turn()
     }
@@ -1729,6 +2139,7 @@ mod tests {
             account_key: account.into(),
             env_hash: env.into(),
             provider_config_hash: cfg.into(),
+            sandbox_profile_id: crate::os_sandbox::PRESET_UNRESTRICTED.into(),
         }
     }
 
@@ -2479,5 +2890,59 @@ mod tests {
         let steer_id = steer["id"].as_u64().unwrap();
         proto.parse_frame(&json!({"id": steer_id, "result": {"turnId": "turn-42"}}), 4);
         assert_eq!(proto.active_turn_id(), Some("turn-42"));
+    }
+
+    #[test]
+    fn codex_pool_key_partitions_by_active_sandbox_profile_and_workspace() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let make_cfg = |cwd: std::path::PathBuf| StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            provider: ProviderKind::Codex,
+            cwd,
+            binary: Some(std::path::PathBuf::from("/usr/local/bin/codex")),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: BTreeMap::new(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+
+        let cfg_a = make_cfg(dir_a.path().to_path_buf());
+        let cfg_b = make_cfg(dir_b.path().to_path_buf());
+        let unrestricted = crate::os_sandbox::SecurityProfile::unrestricted();
+        let strict = crate::os_sandbox::SecurityProfile::workspace_strict();
+        let network = crate::os_sandbox::SecurityProfile::workspace_network();
+
+        let k_unrestricted = CodexPoolKey::from_config_with_profile(&cfg_a, &unrestricted);
+        let k_strict_a = CodexPoolKey::from_config_with_profile(&cfg_a, &strict);
+        let k_strict_b = CodexPoolKey::from_config_with_profile(&cfg_b, &strict);
+        let k_network_a = CodexPoolKey::from_config_with_profile(&cfg_a, &network);
+
+        assert_eq!(k_unrestricted.sandbox_profile_id, crate::os_sandbox::PRESET_UNRESTRICTED);
+        assert_eq!(k_strict_a.sandbox_profile_id, crate::os_sandbox::PRESET_WORKSPACE_STRICT);
+        assert_ne!(
+            k_unrestricted, k_strict_a,
+            "warm Codex server spawned under unrestricted must never match workspace-strict"
+        );
+        assert_ne!(
+            k_strict_a, k_network_a,
+            "distinct sandbox profiles must partition CodexPoolKey"
+        );
+        assert_ne!(
+            k_strict_a, k_strict_b,
+            "sandboxed Codex server bound to workspace A must never be handed to workspace B"
+        );
     }
 }

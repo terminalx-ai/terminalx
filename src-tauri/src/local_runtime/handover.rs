@@ -231,6 +231,13 @@ pub struct Record {
     /// way is counted once, for its whole time.
     #[serde(default)]
     pub activity: Vec<crate::store::activity::CarriedTab>,
+    /// Live pooled `codex app-server` children carried across Unix `exec()`.
+    #[serde(default)]
+    pub structured_codex_servers:
+        Vec<crate::structured_chat::handover::StructuredCodexServerEnvelope>,
+    /// Live structured stdio agent sessions carried across Unix `exec()`.
+    #[serde(default)]
+    pub structured_agents: Vec<crate::structured_chat::handover::StructuredAgentEnvelope>,
     /// The window's process (pid, start time) this runtime knew (PRO-468):
     /// its frames held across the exec are answered as the window's.
     #[serde(default)]
@@ -546,32 +553,63 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
     // No Local VM work is live but what the reader agreed to cut, and none
     // starts until the exec or until the handover is off.
     let _vm = crate::local_vm::supervisor::prepare_handover(settle, agreed).map_err(|error| Unsettled(format!("{error:#}")))?;
+    struct BridgeThawGuard<'a>(&'a crate::hooks::Bridge);
+    impl Drop for BridgeThawGuard<'_> {
+        fn drop(&mut self) {
+            self.0.thaw();
+        }
+    }
+    struct TerminalsThawGuard<'a>(&'a crate::pty::Terminals);
+    impl Drop for TerminalsThawGuard<'_> {
+        fn drop(&mut self) {
+            self.0.thaw();
+        }
+    }
+    struct StructuredThawGuard<'a>(&'a crate::structured_chat::StructuredChatEngine);
+    impl Drop for StructuredThawGuard<'_> {
+        fn drop(&mut self) {
+            self.0.thaw_after_handover();
+        }
+    }
+
     // No frame is answered from here on, once those under way are: what
     // they wait for (a pipeline step, the admission lock) is not held yet.
     runtime.bridge.freeze(settle).map_err(|error| Unsettled(format!("{error:#}")))?;
-    let thawed = || runtime.bridge.thaw();
+    let _bridge_thaw = BridgeThawGuard(&runtime.bridge);
     // No pipeline step starts, and none is running.
-    let Some(steps) = crate::issue_pipeline::engine::pause_steps(settle) else {
-        thawed();
+    let Some(_steps) = crate::issue_pipeline::engine::pause_steps(settle) else {
         return Err(Unsettled("An issue pipeline step is under way".into()).into());
     };
     // No turn, start or send is admitted. Whatever holds admission is not
     // waited on for longer than the rest: every hook is held meanwhile.
-    let Some(admission) = crate::issue_pipeline::admission::lock_by(std::time::Instant::now() + settle) else {
-        drop(steps);
-        thawed();
+    let Some(_admission) = crate::issue_pipeline::admission::lock_by(std::time::Instant::now() + settle) else {
         return Err(Unsettled("A prompt or an agent's start is being admitted".into()).into());
     };
     let terminals = match runtime.terminals.freeze(settle) {
         Ok(terminals) => terminals,
         Err(error) => {
-            drop((admission, steps));
-            thawed();
             #[cfg(target_os = "linux")]
             if error.is::<crate::pty::SupervisedTerminals>() { return Err(error); }
             return Err(Unsettled(format!("{error:#}")).into());
         }
     };
+    let _terminals_thaw = TerminalsThawGuard(&runtime.terminals);
+    // Quiesce new structured launches and freeze/drain all live structured
+    // readers BEFORE acquiring tab mutexes in `hold_tabs`: reader callbacks
+    // acquire tab mutexes, so draining readers while holding tab locks would
+    // deadlock. `_structured_thaw` guarantees thaw on every abort/error path.
+    let structured = match runtime.manager.structured_chat().freeze_for_handover(settle) {
+        Ok(structured) => structured,
+        Err(error) => {
+            if let Some(unadoptable) = error
+                .downcast_ref::<crate::structured_chat::handover::UnadoptableStructuredSessions>()
+            {
+                return Err(Unkept(unadoptable.0).into());
+            }
+            return Err(Unsettled(format!("{error:#}")).into());
+        }
+    };
+    let _structured_thaw = StructuredThawGuard(runtime.manager.structured_chat());
     let path = runtime.home.join("run").join(format!("handover-{}.json", std::process::id()));
     let outcome = runtime.manager.hold_tabs(settle, |held| -> Result<()> {
         // Started since what had to be stopped was named: asked about first.
@@ -586,7 +624,7 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         let mut terminals = terminals;
         #[cfg(target_os = "linux")]
         runtime.terminals.refresh_frozen(&mut terminals);
-        let (record, kept) = Record::of(runtime, hooks, terminals, held.tabs)?;
+        let (record, kept) = Record::of(runtime, hooks, terminals, held.tabs, structured)?;
         // It holds the agents' hook tokens: none of it is left behind.
         if let Err(error) = write(&path, &record) {
             let _ = std::fs::remove_file(&path);
@@ -622,7 +660,13 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
             // told this one was going ahead, and has seen it not happen.
             anyhow::bail!("A terminal was closed as the handover began; it was called off");
         }
-        log::info!("the runtime hands {} terminal(s) and {} agent tab(s) to {}", record.panes.len(), record.tabs.len(), binary.path.display());
+        log::info!(
+            "the runtime hands {} terminal(s), {} agent tab(s), and {} structured agent(s) to {}",
+            record.panes.len(),
+            record.tabs.len(),
+            record.structured_agents.len(),
+            binary.path.display()
+        );
         log::logger().flush();
         let error = exec(binary, &path);
         // Still this runtime: the descriptors go back to being its own.
@@ -632,16 +676,19 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         let _ = std::fs::remove_file(&path);
         Err(error.context(format!("start {}", binary.path.display())))
     });
-    runtime.terminals.thaw();
-    drop((admission, steps));
-    thawed();
     outcome?
 }
 
 impl Record {
     /// The record of what was frozen, and the descriptors it names, which
     /// must stay open across the exec.
-    fn of(runtime: &Runtime, hooks: crate::hooks::Frozen, terminals: crate::pty::Frozen, tabs: Vec<TabRecord>) -> Result<(Self, Vec<OwnedFd>)> {
+    fn of(
+        runtime: &Runtime,
+        hooks: crate::hooks::Frozen,
+        terminals: crate::pty::Frozen,
+        tabs: Vec<TabRecord>,
+        structured: crate::structured_chat::handover::FrozenStructuredRuntime,
+    ) -> Result<(Self, Vec<OwnedFd>)> {
         let mut kept: Vec<OwnedFd> = Vec::new();
         let mut keep = |fd: OwnedFd| -> RawFd {
             let raw = fd.as_raw_fd();
@@ -669,10 +716,12 @@ impl Record {
         }).collect();
         #[cfg(target_os = "linux")]
         let supervised = terminals.supervised.into_iter().map(|(id, state, fd)| SupervisedRecord { id, supervisor: SupervisorRecord { state, fd: keep(fd) } }).collect();
+        let (structured_codex_servers, structured_agents) = structured.into_envelopes(&mut keep)?;
         // Read with every tab held: no transition is recorded meanwhile.
         let activity = crate::store::activity::carried();
         let record = Self { format: FORMAT, from: env!("CARGO_PKG_VERSION").into(), pid: std::process::id(), owner, control, frames, decisions,
             panes, retained: terminals.retained, groups: terminals.groups, #[cfg(target_os = "linux")] supervised, tabs, activity,
+            structured_codex_servers, structured_agents,
             window: crate::local_runtime::window::known_window() };
         Ok((record, kept))
     }
@@ -1263,6 +1312,14 @@ pub fn read(path: &Path) -> Result<Adopted> {
     named.extend(record.frames.iter().map(|frame| frame.fd));
     named.extend(record.decisions.iter().map(|decision| decision.fd));
     named.extend(record.panes.iter().map(|pane| pane.fd));
+    named.extend(record.structured_codex_servers.iter().flat_map(|srv| [srv.pipes.stdin_fd, srv.pipes.stdout_fd, srv.pipes.stderr_fd]));
+    named.extend(
+        record
+            .structured_agents
+            .iter()
+            .filter_map(|agent| agent.pipes.as_ref())
+            .flat_map(|pipes| [pipes.stdin_fd, pipes.stdout_fd, pipes.stderr_fd]),
+    );
     #[cfg(target_os = "linux")]
     {
         named.extend(record.panes.iter().filter_map(|pane| pane.supervisor.as_ref()).map(|supervisor| supervisor.fd));
@@ -1651,5 +1708,90 @@ mod tests {
         })
         .unwrap();
         releaser.join().unwrap();
+    }
+
+    #[test]
+    fn record_roundtrips_structured_agents_and_future_version_envelopes_preserve_fds() {
+        use std::os::fd::IntoRawFd;
+        use crate::structured_chat::handover::{
+            decode_agent_envelope, DecodedStructuredAgent, StructuredAgentEnvelope,
+            StructuredPipeFds, STRUCTURED_RECORD_VERSION,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handover-structured.json");
+        let open_null = || std::fs::File::open("/dev/null").unwrap().into_raw_fd();
+        let (owner, own) = (open_null(), open_null());
+        let (s_in, s_out, s_err) = (open_null(), open_null(), open_null());
+        let (f_in, f_out, f_err) = (open_null(), open_null(), open_null());
+
+        let record = Record {
+            format: FORMAT,
+            from: env!("CARGO_PKG_VERSION").into(),
+            pid: std::process::id(),
+            owner,
+            control: ControlRecord {
+                socket: PathBuf::from("/nowhere"),
+                token: "t".into(),
+                own,
+                published: None,
+            },
+            frames: Vec::new(),
+            decisions: Vec::new(),
+            panes: Vec::new(),
+            retained: Vec::new(),
+            groups: Vec::new(),
+            #[cfg(target_os = "linux")]
+            supervised: Vec::new(),
+            tabs: Vec::new(),
+            activity: Vec::new(),
+            structured_codex_servers: Vec::new(),
+            structured_agents: vec![
+                StructuredAgentEnvelope {
+                    version: STRUCTURED_RECORD_VERSION,
+                    session_id: "s1".into(),
+                    tab_id: "t1".into(),
+                    session_key: "s1:t1".into(),
+                    provider: "claude".into(),
+                    pipes: Some(StructuredPipeFds {
+                        pid: 12345,
+                        stdin_fd: s_in,
+                        stdout_fd: s_out,
+                        stderr_fd: s_err,
+                    }),
+                    payload: json!({ "placeholder": true }),
+                },
+                StructuredAgentEnvelope {
+                    version: 99,
+                    session_id: "s2".into(),
+                    tab_id: "t2".into(),
+                    session_key: "s2:t2".into(),
+                    provider: "future-provider".into(),
+                    pipes: Some(StructuredPipeFds {
+                        pid: 23456,
+                        stdin_fd: f_in,
+                        stdout_fd: f_out,
+                        stderr_fd: f_err,
+                    }),
+                    payload: json!({ "futureSchema": "v99" }),
+                },
+            ],
+            window: None,
+        };
+
+        write(&path, &record).unwrap();
+        let mut adopted = read(&path).unwrap();
+        assert_eq!(adopted.record.structured_agents.len(), 2);
+        assert!(matches!(
+            decode_agent_envelope(&adopted.record.structured_agents[1]),
+            DecodedStructuredAgent::DrainOnly { .. }
+        ));
+
+        // Verify every structured pipe FD was taken over with FD_CLOEXEC restored.
+        for fd in [s_in, s_out, s_err, f_in, f_out, f_err] {
+            let owned = adopted.take(fd).expect("structured pipe fd tracked");
+            let flags = unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0 && (flags & libc::FD_CLOEXEC) != 0, "CLOEXEC restored on fd {fd}");
+        }
     }
 }

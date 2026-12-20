@@ -15,5 +15,6 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
 
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
-  s.source_files = '*.swift'
+  s.source_files = ['LiveActivityAttributes.swift', 'TxLiveActivitiesModule.swift']
+  s.exclude_files = 'TerminalXAgentActivityWidget.swift'
 end

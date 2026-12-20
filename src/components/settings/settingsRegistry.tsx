@@ -45,6 +45,7 @@ export const SETTINGS_SECTIONS = {
   swarm: { title: "Swarm", group: "Agents & environment", entry: "swarm.enabledByDefault", subtitle: "Persistent Swarm defaults for new sessions and consecutive tasks." },
   orchestrator: { title: "Orchestrator", group: "Agents & environment", entry: "orchestrator.requireApproval", subtitle: "How a lead session splits a goal across workers." },
   environment: { title: "Environment", group: "Agents & environment", entry: "environment.variables", subtitle: `Variables for new agent and shell tabs, kept in ${secretStoreShort}.` },
+  securitySandbox: { title: "Security & Sandbox", group: "Agents & environment", entry: "securitySandbox.profile", subtitle: "Kernel-enforced filesystem, network, and git boundaries for local agent execution." },
   // PRO-239, designs 10.09–10.18 + opt-in Executor MCP Gateway.
   mcp: { title: "MCP", group: "Agents & environment", entry: "mcp.gatewayEnabled", subtitle: "Opt-in Executor MCP Gateway and MCP servers your agents can call alongside TerminalX’s built-in tools." },
   localVms: { title: "Local VMs", group: "Agents & environment", entry: "localVms.tasks", subtitle: "Virtual machines an agent can use as its computer." },
@@ -642,6 +643,30 @@ export const SETTINGS_ROWS = [
     description: `Variables for new local agent and shell tabs. Repository values override user values. All values are stored in ${secretStoreShort} on ${thisComputer}.`,
     searchTerms: ["environment", "variables", "env", "dotenv", "secrets", "keychain", "repository", "overrides", "import"], scope: "user",
     storage: { kind: "system", location: `${secretStore} (values); $TERMINALX_HOME/environment.json (names and revisions)` }, layout: "content",
+  }),
+  defineSetting({
+    id: "securitySandbox.runtime", section: "securitySandbox", title: "OS sandbox runtime",
+    description: "Host kernel sandbox backend availability (macOS Seatbelt or Linux bwrap + seccomp) and command dry-run verification.",
+    searchTerms: ["security", "sandbox", "seatbelt", "bwrap", "seccomp", "runtime", "kernel", "sandbox-exec"], scope: "user",
+    storage: { kind: "system", location: "Host OS sandbox backend" }, layout: "content", hideDescription: true,
+  }),
+  defineSetting({
+    id: "securitySandbox.profile", section: "securitySandbox", title: "Security profile",
+    description: "Active security preset (Workspace Strict, Workspace + Network, or Unrestricted) applied to local agent turns and subagent shells.",
+    searchTerms: ["security", "sandbox", "profile", "preset", "workspace strict", "workspace network", "unrestricted", "isolation"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.defaultProfile" }, layout: "content", hideDescription: true,
+  }),
+  defineSetting({
+    id: "securitySandbox.enforcement", section: "securitySandbox", title: "Sandbox enforcement",
+    description: "Global enforcement override (Off, Warn, or Enforce) for OS sandbox confinement and policy checks.",
+    searchTerms: ["security", "sandbox", "enforcement", "off", "warn", "enforce", "policy"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.enforcementOverride" }, layout: "content", hideDescription: true,
+  }),
+  defineSetting({
+    id: "securitySandbox.policy", section: "securitySandbox", title: "Declarative policy rules",
+    description: "Writable paths, denied sensitive credential paths, network egress mode and domains, Git push guard, and MCP server allowlist.",
+    searchTerms: ["security", "sandbox", "writable paths", "denied paths", "ssh", "aws", "network", "egress", "allowlist", "domains", "git push guard", "mcp allowlist"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.profiles" }, layout: "content", hideDescription: true,
   }),
   defineSetting({
     id: "mcp.gatewayEnabled", section: "mcp", title: "Enable Executor MCP Gateway",

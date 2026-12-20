@@ -672,6 +672,7 @@ describe("Centered Onyx Settings modal and row links", () => {
       "Notifications",
       "Models",
       "Environment",
+      "Security & Sandbox",
       "Browser",
       "Bots",
     ]);

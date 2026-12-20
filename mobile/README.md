@@ -1,6 +1,14 @@
 # TerminalX mobile
 
-The phone companion, for iPhone and Android, is an Expo development build. It connects to one paired computer at a time and keeps sessions on that computer as the source of truth.
+The phone companion, for iPhone and Android, connects to one paired computer at a time and keeps sessions on that computer as the source of truth.
+
+- **iOS**: Available on **TestFlight** alongside local Expo development builds and standalone iOS Simulator builds.
+- **Android**: Currently distributed via local development and internal APK builds (Google Play Store general availability is not yet published).
+
+## Native live status & voice capabilities
+
+- **iOS Live Activities & Android 16 Live Updates**: `plugins/with-live-activities.js` configures `NSSupportsLiveActivities` and `NSSupportsLiveActivitiesFrequentUpdates` in iOS `Info.plist` and declares `POST_NOTIFICATIONS` / `POST_PROMOTED_NOTIFICATIONS` in `AndroidManifest.xml` (safely ignored on older Android API levels). `modules/tx-live-activities/` provides the shared `TxAgentActivityAttributes`, WidgetKit `ActivityConfiguration` (`TerminalXAgentActivityWidget.swift`), and Android 16 promoted-ongoing notification builder (`TxLiveActivitiesModule.kt`).
+- **Two-way voice (`src/voice/twoWayVoice.ts`)**: Probes optional `expo-two-way-audio` native linkage at runtime and falls back cleanly to OS speech recognition (`expo-speech-recognition`) in Expo Go, simulator builds, and test runners when the optional native audio package is not linked.
 
 ## Development
 

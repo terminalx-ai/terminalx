@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::process::Command;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::structured_chat::provider::{
@@ -47,7 +48,7 @@ pub enum SessionLossDisposition {
 
 /// Dialect-classified interactive request produced from an inbound JSON-RPC
 /// request (`session/request_permission` or `elicitation/create`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DialectRequest {
     /// User question(s) — never auto-approved even in full-access mode.
     Questions {

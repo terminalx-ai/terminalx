@@ -16,13 +16,34 @@ import type {
   WorkspaceRpcClient as LegacyWorkspaceRpcClient,
 } from "@terminalx/portable/workspace";
 import {
+  DEFAULT_TRANSCRIPT_TAIL_LIMIT,
+  DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES,
+  TRANSCRIPT_CHAIN_GENESIS_SEED,
+  TailFirstTranscriptSync,
   WORKSPACE_RPC_PROTOCOL,
   WorkspaceRpcClient,
   WorkspaceRpcClientError,
+  canonicalJsonString,
+  computeEventChainHash,
+  computeTranscriptChainHash,
+  extendEventChainHash,
+  extendTranscriptItemChainHash,
+  normalizeTailOrTranscriptResponse,
+  sha256Hex,
+  transcriptChainGenesisHash,
+  transcriptItemFromTailEvent,
+  verifyTailPageLink,
   workspaceRpcTargetKey,
+  type EventsNamespace,
   type ResumableStreamHandle,
   type SnapshotResyncResult,
+  type StructuredChatGetTranscriptParams,
+  type StructuredChatTranscript,
   type StructuredChatTranscriptItem,
+  type TailFirstTranscriptSyncOptions,
+  type TailFirstTranscriptSyncState,
+  type TailPageLinkVerification,
+  type TranscriptHydrationMode,
   type WorkspaceRpcClientOptions,
   type WorkspaceRpcConnectionState,
   type WorkspaceRpcCursorGapFrame,
@@ -32,17 +53,42 @@ import {
   type WorkspaceRpcSubscribeParams,
   type WorkspaceRpcTarget,
   type WorkspaceRpcTransport,
+  type WorkspaceTailEventEnvelope,
+  type WorkspaceTailParams,
+  type WorkspaceTailResponse,
 } from "../../packages/portable/src/workspaceRpcClient";
 import type { ReplicaCache, WorkspaceReplicaSnapshot } from "@/lib/replicaCache";
 
 export {
+  DEFAULT_TRANSCRIPT_TAIL_LIMIT,
+  DEFAULT_TRANSCRIPT_TAIL_MAX_BYTES,
+  TRANSCRIPT_CHAIN_GENESIS_SEED,
+  TailFirstTranscriptSync,
   WORKSPACE_RPC_PROTOCOL,
   WorkspaceRpcClient,
   WorkspaceRpcClientError,
+  canonicalJsonString,
+  computeEventChainHash,
+  computeTranscriptChainHash,
+  extendEventChainHash,
+  extendTranscriptItemChainHash,
+  normalizeTailOrTranscriptResponse,
+  sha256Hex,
+  transcriptChainGenesisHash,
+  transcriptItemFromTailEvent,
+  verifyTailPageLink,
   workspaceRpcTargetKey,
 };
 export type {
+  EventsNamespace,
   ResumableStreamHandle,
+  StructuredChatGetTranscriptParams,
+  StructuredChatTranscript,
+  StructuredChatTranscriptItem,
+  TailFirstTranscriptSyncOptions,
+  TailFirstTranscriptSyncState,
+  TailPageLinkVerification,
+  TranscriptHydrationMode,
   WorkspaceRpcClientOptions,
   WorkspaceRpcConnectionState,
   WorkspaceRpcCursorGapFrame,
@@ -52,6 +98,9 @@ export type {
   WorkspaceRpcSubscribeParams,
   WorkspaceRpcTarget,
   WorkspaceRpcTransport,
+  WorkspaceTailEventEnvelope,
+  WorkspaceTailParams,
+  WorkspaceTailResponse,
 };
 
 // ---------------------------------------------------------------------------
@@ -735,12 +784,19 @@ export interface UseUnifiedSessionStreamOptions<TPayload = unknown> {
   initialAfterSequence?: number;
   strictContiguousSequence?: boolean;
   replicaCache?: ReplicaCache | null;
+  /** Maximum items per tail hydration/pagination page (default: 12). */
+  tailLimit?: number;
+  /** Maximum byte budget per tail hydration/pagination page (default: 24 KiB). */
+  tailMaxBytes?: number;
+  /** Enable tail-first hydration via `TailFirstTranscriptSync` (default: true for `structuredChat`). */
+  enableTailHydration?: boolean;
   /** Optional explicit snapshot loader invoked automatically on `cursorGap`. */
   fetchSnapshot?: (
     gap: WorkspaceRpcCursorGapFrame,
   ) => Promise<{ snapshotSeq: number; events?: WorkspaceRpcEventFrame<TPayload>[] }>;
   onEvent?: (event: WorkspaceRpcEventFrame<TPayload>) => void;
   onCursorGap?: (gap: WorkspaceRpcCursorGapFrame) => void;
+  onDivergence?: TailFirstTranscriptSyncOptions["onDivergence"];
 }
 
 export interface UseUnifiedSessionStreamResult<TPayload = unknown> {
@@ -749,17 +805,24 @@ export interface UseUnifiedSessionStreamResult<TPayload = unknown> {
   cursor: number;
   status: "idle" | "hydrating" | "streaming" | "resyncing" | "error";
   isStale: boolean;
+  hasMoreHistory: boolean;
+  historyGap: boolean;
+  loadingOlder: boolean;
+  divergenceDetected: boolean;
   gapCount: number;
   resyncCount: number;
   error: Error | null;
   reconnect: () => Promise<void>;
+  loadOlder: () => Promise<{ loaded: number; diverged: boolean }>;
+  resyncTail: () => Promise<void>;
 }
 
 /**
  * React hook subscribing to a resumable `afterSequence` session event stream
  * across local, SSH, and cloud workspaces. Supports instant stale-while-revalidate
- * hydration from `ReplicaCache` before catch-up completes, automatic `cursorGap`
- * snapshot resync, and reconnect deduplication.
+ * hydration from `ReplicaCache`, hash-chained tail-first hydration and backward
+ * pagination via `TailFirstTranscriptSync`, automatic `cursorGap` snapshot
+ * resync, divergence recovery, and reconnect deduplication.
  */
 export function useUnifiedSessionStream<TPayload = unknown>(
   client: WorkspaceRpcClient | null,
@@ -772,9 +835,13 @@ export function useUnifiedSessionStream<TPayload = unknown>(
     initialAfterSequence = 0,
     strictContiguousSequence = false,
     replicaCache = null,
+    tailLimit,
+    tailMaxBytes,
+    enableTailHydration = true,
     fetchSnapshot,
     onEvent,
     onCursorGap,
+    onDivergence,
   } = options;
 
   const [events, setEvents] = useState<WorkspaceRpcEventFrame<TPayload>[]>([]);
@@ -782,25 +849,68 @@ export function useUnifiedSessionStream<TPayload = unknown>(
   const [cursor, setCursor] = useState<number>(initialAfterSequence);
   const [status, setStatus] = useState<UseUnifiedSessionStreamResult<TPayload>["status"]>("idle");
   const [isStale, setIsStale] = useState<boolean>(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState<boolean>(false);
+  const [historyGap, setHistoryGap] = useState<boolean>(false);
+  const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
+  const [divergenceDetected, setDivergenceDetected] = useState<boolean>(false);
   const [gapCount, setGapCount] = useState<number>(0);
   const [resyncCount, setResyncCount] = useState<number>(0);
   const [error, setError] = useState<Error | null>(null);
 
   const handleRef = useRef<ResumableStreamHandle | null>(null);
+  const tailSyncRef = useRef<TailFirstTranscriptSync | null>(null);
   const fetchSnapshotRef = useRef(fetchSnapshot);
   fetchSnapshotRef.current = fetchSnapshot;
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
   const onCursorGapRef = useRef(onCursorGap);
   onCursorGapRef.current = onCursorGap;
+  const onDivergenceRef = useRef(onDivergence);
+  onDivergenceRef.current = onDivergence;
+
+  const applyTailSyncState = useCallback(
+    (
+      syncState: TailFirstTranscriptSyncState,
+      workspaceKey: string,
+      transcriptKey: string,
+      sid: string,
+      tid?: string,
+    ) => {
+      const items = [...syncState.items];
+      setCachedTranscript(items);
+      setHasMoreHistory(syncState.hasMore);
+      setHistoryGap(syncState.historyGap);
+      setDivergenceDetected(syncState.divergenceDetected);
+      setLoadingOlder(syncState.loading);
+      if (replicaCache && (items.length > 0 || syncState.lastSeq > 0)) {
+        void replicaCache.patch(workspaceKey, {
+          lastSeq: syncState.lastSeq,
+          transcripts: {
+            [transcriptKey]: {
+              sessionId: sid,
+              tabId: tid,
+              items,
+              lastSeq: syncState.lastSeq,
+            },
+          },
+        });
+      }
+    },
+    [replicaCache],
+  );
 
   useEffect(() => {
     if (!client || !sessionId) {
+      tailSyncRef.current = null;
       setEvents([]);
       setCachedTranscript([]);
       setCursor(initialAfterSequence);
       setStatus("idle");
       setIsStale(false);
+      setHasMoreHistory(false);
+      setHistoryGap(false);
+      setLoadingOlder(false);
+      setDivergenceDetected(false);
       setError(null);
       return;
     }
@@ -841,27 +951,72 @@ export function useUnifiedSessionStream<TPayload = unknown>(
     setError(null);
     setGapCount(0);
     setResyncCount(0);
+    setHasMoreHistory(false);
+    setHistoryGap(false);
+    setLoadingOlder(false);
+    setDivergenceDetected(false);
     setStatus("hydrating");
 
     const workspaceKey = client.targetKey;
     const transcriptKey = tabId ? `${sessionId}:${tabId}` : sessionId;
+    const tailSync =
+      channelKind === "structuredChat"
+        ? new TailFirstTranscriptSync(client, {
+            sessionId,
+            tabId,
+            tailLimit,
+            tailMaxBytes,
+            onDivergence: (info) => {
+              onDivergenceRef.current?.(info);
+            },
+          })
+        : null;
+    tailSyncRef.current = tailSync;
 
     const start = async () => {
       let startCursor = initialAfterSequence;
+      let hydratedFromReplica = false;
 
       if (replicaCache) {
         const snapshot = await replicaCache.get(workspaceKey);
         if (cancelled) return;
         const transcript = snapshot?.transcripts[transcriptKey] ?? snapshot?.transcripts[sessionId];
         if (transcript) {
+          hydratedFromReplica = true;
           setCachedTranscript(transcript.items);
           setIsStale(true);
           startCursor = Math.max(startCursor, transcript.lastSeq, snapshot?.lastSeq ?? 0);
           setCursor(startCursor);
+          if (tailSync) {
+            const seeded = tailSync.seedFromCache(transcript.items, startCursor);
+            setHasMoreHistory(seeded.hasMore);
+            setHistoryGap(seeded.historyGap);
+          }
         } else if (snapshot) {
           setIsStale(true);
           startCursor = Math.max(startCursor, snapshot.lastSeq);
           setCursor(startCursor);
+        }
+      }
+
+      // Cold-open tail-first hydration via `events.tail` (with automatic
+      // fallback to `structuredChat.getTranscript` on older runtimes).
+      if (tailSync && enableTailHydration && !hydratedFromReplica && startCursor === 0) {
+        try {
+          const tailState = await tailSync.hydrateTail();
+          if (cancelled) return;
+          const hasRecoveredEvents =
+            tailState.items.length > 0 || (tailState.lastSeq > 0 && !tailState.oversizedItem);
+          if (hasRecoveredEvents) {
+            applyTailSyncState(tailState, workspaceKey, transcriptKey, sessionId, tabId);
+            startCursor = Math.max(startCursor, tailState.lastSeq);
+            setCursor(startCursor);
+          } else if (tailState.oversizedItem && tailState.items.length === 0) {
+            // Preserve the pre-event cursor so live/resync recovery does not skip the oversized event.
+            applyTailSyncState(tailState, workspaceKey, transcriptKey, sessionId, tabId);
+          }
+        } catch {
+          // Graceful fallback: live subscription still proceeds if tail RPC is unavailable.
         }
       }
 
@@ -908,7 +1063,21 @@ export function useUnifiedSessionStream<TPayload = unknown>(
             return { snapshotSeq: snap.snapshotSeq };
           }
 
-          // Default resync via unified structuredChat.getTranscript
+          // Default resync via TailFirstTranscriptSync (`events.tail` with
+          // automatic fallback to `structuredChat.getTranscript`).
+          if (tailSync) {
+            const syncState = await tailSync.resync();
+            if (!cancelled) {
+              applyTailSyncState(syncState, workspaceKey, transcriptKey, sessionId, tabId);
+              setEvents([]);
+              setCursor(syncState.lastSeq);
+              setResyncCount((c) => c + 1);
+              setIsStale(false);
+              setStatus("streaming");
+            }
+            return { snapshotSeq: syncState.lastSeq };
+          }
+
           const transcript = await client.structuredChat.getTranscript({ sessionId, tabId });
           if (!cancelled) {
             setCachedTranscript(transcript.items);
@@ -972,17 +1141,66 @@ export function useUnifiedSessionStream<TPayload = unknown>(
     return () => {
       cancelled = true;
       clearPendingBatch();
+      tailSyncRef.current = null;
       if (handleRef.current) {
         handleRef.current.unsubscribe();
         handleRef.current = null;
       }
     };
-  }, [client, sessionId, channelKind, tabId, initialAfterSequence, strictContiguousSequence, replicaCache]);
+  }, [
+    client,
+    sessionId,
+    channelKind,
+    tabId,
+    initialAfterSequence,
+    strictContiguousSequence,
+    replicaCache,
+    tailLimit,
+    tailMaxBytes,
+    enableTailHydration,
+    applyTailSyncState,
+  ]);
 
   const reconnect = useCallback(async () => {
     if (!handleRef.current) return;
     await handleRef.current.reconnect();
   }, []);
+
+  const loadOlder = useCallback(async (): Promise<{ loaded: number; diverged: boolean }> => {
+    const sync = tailSyncRef.current;
+    if (!sync || !client || !sessionId) {
+      return { loaded: 0, diverged: false };
+    }
+    const workspaceKey = client.targetKey;
+    const transcriptKey = tabId ? `${sessionId}:${tabId}` : sessionId;
+    setLoadingOlder(true);
+    try {
+      const result = await sync.loadOlder();
+      if (result.diverged) {
+        // Automatic divergence recovery: re-hydrate fresh tail slice cleanly.
+        const recovered = await sync.resync();
+        applyTailSyncState(recovered, workspaceKey, transcriptKey, sessionId, tabId);
+        setCursor((prev) => Math.max(prev, recovered.lastSeq));
+        return { loaded: 0, diverged: true };
+      }
+      applyTailSyncState(result.state, workspaceKey, transcriptKey, sessionId, tabId);
+      return { loaded: result.loaded, diverged: false };
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [client, sessionId, tabId, applyTailSyncState]);
+
+  const resyncTail = useCallback(async () => {
+    const sync = tailSyncRef.current;
+    if (!sync || !client || !sessionId) return;
+    const workspaceKey = client.targetKey;
+    const transcriptKey = tabId ? `${sessionId}:${tabId}` : sessionId;
+    setStatus("resyncing");
+    const recovered = await sync.resync();
+    applyTailSyncState(recovered, workspaceKey, transcriptKey, sessionId, tabId);
+    setCursor((prev) => Math.max(prev, recovered.lastSeq));
+    setStatus("streaming");
+  }, [client, sessionId, tabId, applyTailSyncState]);
 
   return {
     events,
@@ -990,9 +1208,15 @@ export function useUnifiedSessionStream<TPayload = unknown>(
     cursor,
     status,
     isStale,
+    hasMoreHistory,
+    historyGap,
+    loadingOlder,
+    divergenceDetected,
     gapCount,
     resyncCount,
     error,
     reconnect,
+    loadOlder,
+    resyncTail,
   };
 }

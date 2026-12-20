@@ -36,6 +36,7 @@ import {
   Search,
   Server,
   Settings,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   UserRound,
@@ -104,6 +105,7 @@ export type PrimarySettingsTab =
   | "notifications"
   | "models"
   | "environment"
+  | "securitySandbox"
   | "browser"
   | "bots"
   | "project"
@@ -134,6 +136,7 @@ export const PRIMARY_SETTINGS_TABS: readonly PrimarySettingsTabSpec[] = [
   { id: "notifications", label: "Notifications", icon: Bell, defaultSection: "notifications", sections: ["notifications"] },
   { id: "models", label: "Models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "swarm", "stats", "transcription", "mcp", "orchestrator", "localVms"] },
   { id: "environment", label: "Environment", icon: KeyRound, defaultSection: "environment", sections: ["environment"] },
+  { id: "securitySandbox", label: "Security & Sandbox", icon: ShieldCheck, defaultSection: "securitySandbox", sections: ["securitySandbox"] },
   { id: "browser", label: "Browser", icon: Globe, defaultSection: "general", dedicated: "browser", sections: [] },
   { id: "bots", label: "Bots", icon: Bot, defaultSection: "general", dedicated: "bots", sections: [] },
   { id: "project", label: "Project", icon: FolderGit2, defaultSection: "repositories", sections: ["repositories", "git", "projects"] },
@@ -191,6 +194,7 @@ const SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
   swarm: Network,
   orchestrator: Network,
   environment: KeyRound,
+  securitySandbox: ShieldCheck,
   mcp: Server,
   localVms: Monitor,
   transcription: Mic,
@@ -273,6 +277,7 @@ const MAIN_SETTINGS_TAB_IDS: readonly PrimarySettingsTab[] = [
   "notifications",
   "models",
   "environment",
+  "securitySandbox",
   "browser",
   "bots",
 ];

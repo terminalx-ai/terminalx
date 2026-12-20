@@ -4720,6 +4720,34 @@ export const structuredChat = {
     invoke<Record<string, unknown> | null>("structured_chat_command_output", { sessionId, tabId, callId }),
   discoverModels: (harness: string, accountKey?: string, forceRefresh = false) =>
     invoke<DiscoveredProviderModel[]>("structured_chat_discover_models", { harness, accountKey, forceRefresh }),
+  prewarmClaudeStandby: (params: {
+    cwd: string;
+    model?: string | null;
+    permissionMode?: string | null;
+    effort?: string | null;
+    accountKey?: string | null;
+  }) =>
+    invoke<Record<string, unknown>>("prewarm_claude_standby", {
+      cwd: params.cwd,
+      model: params.model ?? null,
+      permissionMode: params.permissionMode ?? null,
+      effort: params.effort ?? null,
+      accountKey: params.accountKey ?? null,
+    }),
+  cancelClaudePrewarm: (params?: {
+    cwd?: string | null;
+    model?: string | null;
+    permissionMode?: string | null;
+    effort?: string | null;
+    accountKey?: string | null;
+  }) =>
+    invoke<number>("cancel_claude_prewarm", {
+      cwd: params?.cwd ?? null,
+      model: params?.model ?? null,
+      permissionMode: params?.permissionMode ?? null,
+      effort: params?.effort ?? null,
+      accountKey: params?.accountKey ?? null,
+    }),
 };
 
 /** Google Antigravity (`agy acp`) terminal-free auth, config & usage commands. */

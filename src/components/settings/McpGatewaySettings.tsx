@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, ChevronRight, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2, Wifi } from "@/icons";
+import { Check, ChevronRight, KeyRound, Network, Plus, RefreshCw, ShieldAlert, Trash2, Wifi } from "@/icons";
+import { McpGatewayApprovalModal } from "@/components/mcp/McpGatewayApprovalModal";
+import {
+  hasMcpGatewayApprovalHost,
+  openMcpGatewayApproval,
+  subscribeMcpGatewayApprovalUpdates,
+} from "@/components/mcp/McpGatewayApprovalHost";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
@@ -9,15 +15,19 @@ import {
   DEFAULT_MCP_GATEWAY_ENDPOINT_URL,
   DEFAULT_MCP_GATEWAY_SERVER_NAME,
   MCP_GATEWAY_MODE_OPTIONS,
+  isLoopbackMcpGatewayStatus,
+  isPendingMcpAdditionList,
   mcpGateway,
   validateGatewayEndpointUrl,
   validateGatewayProfileName,
   validateGatewayServerName,
+  type LoopbackMcpGatewayStatus,
   type McpGatewayConfigView,
   type McpGatewayMode,
   type McpGatewayProfileOverride,
   type McpGatewaySettings as McpGatewaySettingsData,
   type McpGatewayTestResult,
+  type PendingMcpAdditionView,
 } from "@/lib/mcpGateway";
 import { RegisteredSetting } from "./settingsRegistry";
 
@@ -267,7 +277,9 @@ export function McpGatewaySettings() {
     : Boolean(view?.hasDefaultToken);
 
   return (
-    <section aria-label="Executor MCP Gateway" className="flex flex-col gap-3 rounded-lg border border-hairline p-4">
+    <div className="flex flex-col gap-4">
+      <SharedLoopbackGatewayCard />
+      <section aria-label="Executor MCP Gateway" className="flex flex-col gap-3 rounded-lg border border-hairline p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -570,6 +582,316 @@ export function McpGatewaySettings() {
             </div>
           </details>
         </div>
+      )}
+      </section>
+    </div>
+  );
+}
+
+function formatTransportKind(kind: string): string {
+  const normalized = kind.trim().toLowerCase();
+  if (normalized === "stdio") return "stdio (1 proc)";
+  if (normalized === "sse") return "SSE";
+  if (normalized === "http") return "Streamable HTTP";
+  return kind || "MCP";
+}
+
+function SharedLoopbackGatewayCard() {
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "unavailable">("loading");
+  const [loopback, setLoopback] = useState<LoopbackMcpGatewayStatus | null>(null);
+  const [pendingAdditions, setPendingAdditions] = useState<PendingMcpAdditionView[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [localReviewProposal, setLocalReviewProposal] = useState<PendingMcpAdditionView | null>(null);
+
+  const loadLoopback = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    try {
+      const [statusRes, pendingRes] = await Promise.allSettled([
+        mcpGateway.loopbackStatus(),
+        mcpGateway.listPendingAdditions(),
+      ]);
+      const validStatus =
+        statusRes.status === "fulfilled" && isLoopbackMcpGatewayStatus(statusRes.value)
+          ? statusRes.value
+          : null;
+      const validPending =
+        pendingRes.status === "fulfilled" && isPendingMcpAdditionList(pendingRes.value)
+          ? pendingRes.value.filter((item) => item.status === "pending")
+          : [];
+
+      if (validStatus) {
+        setLoopback(validStatus);
+        setPendingAdditions(validPending);
+        setLoadState("ready");
+      } else {
+        setLoopback(null);
+        setPendingAdditions(validPending);
+        setLoadState("unavailable");
+      }
+    } finally {
+      if (isManual) setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const [statusRes, pendingRes] = await Promise.allSettled([
+        mcpGateway.loopbackStatus(),
+        mcpGateway.listPendingAdditions(),
+      ]);
+      if (!live) return;
+      const validStatus =
+        statusRes.status === "fulfilled" && isLoopbackMcpGatewayStatus(statusRes.value)
+          ? statusRes.value
+          : null;
+      const validPending =
+        pendingRes.status === "fulfilled" && isPendingMcpAdditionList(pendingRes.value)
+          ? pendingRes.value.filter((item) => item.status === "pending")
+          : [];
+
+      if (validStatus) {
+        setLoopback(validStatus);
+        setPendingAdditions(validPending);
+        setLoadState("ready");
+      } else {
+        setLoopback(null);
+        setPendingAdditions(validPending);
+        setLoadState("unavailable");
+      }
+    })();
+
+    const unsubscribe = subscribeMcpGatewayApprovalUpdates(() => {
+      if (live) void loadLoopback(false);
+    });
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, [loadLoopback]);
+
+  const loopbackHostLabel =
+    loopback?.boundPort != null ? `127.0.0.1:${loopback.boundPort}` : "127.0.0.1";
+
+  const handleReview = (addition: PendingMcpAdditionView) => {
+    if (hasMcpGatewayApprovalHost()) {
+      openMcpGatewayApproval(addition, loopbackHostLabel);
+      return;
+    }
+    setLocalReviewProposal(addition);
+  };
+
+  const sharedServerCount = loopback
+    ? Math.max(loopback.poolStats.registeredServers, loopback.upstreams.length)
+    : 0;
+  const activeSessionCount = loopback ? loopback.activeTokens : 0;
+
+  return (
+    <section
+      aria-label="Shared Loopback MCP Gateway"
+      className="flex flex-col gap-3 rounded-card border border-hairline bg-card p-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <div
+            className={cn(
+              "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-hairline",
+              loopback?.running ? "bg-add/15 text-add" : "bg-veil-raised text-muted-foreground",
+            )}
+          >
+            <Network aria-hidden className="size-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                Shared Loopback MCP Gateway
+              </h3>
+              <span
+                data-testid="loopback-gateway-state"
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-3xs font-medium",
+                  loadState === "ready" && loopback?.running
+                    ? "bg-add/15 text-add"
+                    : "bg-veil-strong text-muted-foreground",
+                )}
+              >
+                {loadState === "loading"
+                  ? "Checking…"
+                  : loadState === "unavailable"
+                    ? "Unavailable"
+                    : loopback?.running
+                      ? "Running"
+                      : "Standby"}
+              </span>
+              {loadState === "ready" && (
+                <span
+                  data-testid="loopback-gateway-address"
+                  className="inline-flex items-center rounded-full border border-hairline bg-veil-raised px-2 py-0.5 font-mono text-3xs text-secondary-foreground"
+                >
+                  {loopbackHostLabel}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {loadState === "loading" && "Checking local loopback MCP gateway status…"}
+              {loadState === "unavailable" &&
+                "Loopback MCP gateway status is available in the TerminalX desktop runtime."}
+              {loadState === "ready" && loopback && (
+                <>
+                  {sharedServerCount} shared {sharedServerCount === 1 ? "server" : "servers"} ·{" "}
+                  {activeSessionCount} active {activeSessionCount === 1 ? "session" : "sessions"} ·
+                  0 duplicate processes
+                </>
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-veil-card px-2.5 py-1 text-3xs font-medium text-secondary-foreground">
+            <KeyRound aria-hidden className="size-3 text-info" />
+            <span>Centralized OAuth PKCE</span>
+          </span>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            disabled={refreshing}
+            aria-label="Refresh loopback gateway status"
+            onClick={() => void loadLoopback(true)}
+          >
+            <RefreshCw aria-hidden className={cn(refreshing && "animate-spin")} />
+          </Button>
+        </div>
+      </div>
+
+      {loadState === "ready" && loopback && (
+        <>
+          <div className="grid grid-cols-3 gap-2 rounded-lg border border-hairline bg-surface-subtle p-3">
+            <div>
+              <div
+                data-testid="loopback-shared-upstreams-count"
+                className="font-mono text-sm font-semibold tabular-nums text-foreground"
+              >
+                {sharedServerCount}
+              </div>
+              <div className="text-3xs text-faint">Shared Upstreams</div>
+            </div>
+            <div>
+              <div
+                data-testid="loopback-active-sessions-count"
+                className="font-mono text-sm font-semibold tabular-nums text-foreground"
+              >
+                {activeSessionCount}
+              </div>
+              <div className="text-3xs text-faint">Active Sessions</div>
+            </div>
+            <div>
+              <div className="font-mono text-sm font-semibold tabular-nums text-info">
+                PKCE
+              </div>
+              <div className="text-3xs text-faint">OAuth Broker</div>
+            </div>
+          </div>
+
+          {pendingAdditions.length > 0 && (
+            <div
+              data-testid="loopback-pending-additions"
+              className="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3"
+            >
+              <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                <ShieldAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
+                <span>
+                  {pendingAdditions.length} pending MCP{" "}
+                  {pendingAdditions.length === 1 ? "addition" : "additions"} awaiting approval
+                </span>
+              </div>
+              <ul className="flex flex-col gap-1.5">
+                {pendingAdditions.map((addition) => (
+                  <li
+                    key={addition.approvalId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-card px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                      <span className="font-mono font-medium text-foreground">
+                        {addition.name}
+                      </span>
+                      <span className="rounded border border-hairline bg-veil-raised px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+                        {formatTransportKind(addition.transportKind)}
+                      </span>
+                      <span className="min-w-0 truncate font-mono text-2xs text-faint">
+                        {addition.target}
+                      </span>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="accent"
+                      onClick={() => handleReview(addition)}
+                    >
+                      Review
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {loopback.upstreams.length > 0 ? (
+            <div className="overflow-hidden rounded-lg border border-hairline">
+              <div className="flex items-center justify-between border-b border-hairline bg-veil-card px-3 py-2 text-3xs font-semibold uppercase tracking-wider text-faint">
+                <span>Pooled Upstream MCP Servers</span>
+                <span>Transport · Attached Sessions</span>
+              </div>
+              <ul className="divide-y divide-hairline text-xs">
+                {loopback.upstreams.map((upstream) => (
+                  <li
+                    key={upstream.serverId}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "size-2 shrink-0 rounded-full",
+                          upstream.transportKind === "stdio" && !upstream.stdioRunning
+                            ? "bg-faint"
+                            : "bg-add",
+                        )}
+                      />
+                      <span className="truncate font-mono font-medium text-foreground">
+                        {upstream.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2.5 text-2xs text-muted-foreground">
+                      <span className="rounded border border-hairline bg-veil-raised px-2 py-0.5 font-mono">
+                        {formatTransportKind(upstream.transportKind)}
+                      </span>
+                      <span className="font-mono tabular-nums text-faint">
+                        {upstream.refcount} {upstream.refcount === 1 ? "session" : "sessions"}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="rounded-lg border border-dashed border-hairline px-3.5 py-2.5 text-xs text-muted-foreground">
+              No shared upstream MCP servers are active yet. Servers pool automatically here as agent sessions connect.
+            </p>
+          )}
+        </>
+      )}
+
+      {localReviewProposal && (
+        <McpGatewayApprovalModal
+          open
+          proposal={localReviewProposal}
+          gatewayHostLabel={loopbackHostLabel}
+          pendingCount={pendingAdditions.length}
+          onResolved={() => {
+            setLocalReviewProposal(null);
+            void loadLoopback(false);
+          }}
+        />
       )}
     </section>
   );

@@ -227,7 +227,7 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
           tabs: [{ id: "tab-1", harness: "claude", status: "idle" }],
         }),
       ),
-    ).toBe("done");
+    ).toBe("error");
 
     // Older Mac without rowStatus falls back to tabs
     expect(
@@ -270,7 +270,8 @@ describe("PRO-628 state mapping & Superdesign 28.01-28.03 alignment", () => {
     expect(mapNotificationEventToLiveState({ ...base, kind: "question" })).toBe("needs_answer");
     expect(mapNotificationEventToLiveState({ ...base, kind: "bot_question" })).toBe("needs_answer");
     expect(mapNotificationEventToLiveState({ ...base, kind: "finished" })).toBe("done");
-    expect(mapNotificationEventToLiveState({ ...base, kind: "failed" })).toBe("done");
+    expect(mapNotificationEventToLiveState({ ...base, kind: "failed" })).toBe("error");
+    expect(mapNotificationEventToLiveState({ ...base, kind: "automation_failed" })).toBe("error");
     expect(mapNotificationEventToLiveState({ ...base, kind: "pr_merged" })).toBeNull();
   });
 });

@@ -162,6 +162,7 @@ pub mod artifacts;
 pub mod artifact_preview;
 pub mod environment_recipes;
 pub mod enterprise_secrets;
+pub mod os_sandbox;
 pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
 mod artifacts_commands;
@@ -387,6 +388,8 @@ pub struct AppState {
     pub simulator: Arc<simulator::SimulatorRuntime>,
     /// Unified pure-Rust structured chat engine (PRO-606).
     pub structured_chat: Arc<structured_chat::StructuredChatEngine>,
+    /// Centralized shared loopback MCP gateway (Phase 2).
+    pub mcp_gateway: Arc<mcp_gateway::LoopbackMcpGateway>,
     manager: std::sync::Mutex<Option<session::SessionManager>>,
     runtime: std::sync::Mutex<Option<Arc<local_runtime::desktop::Desktop>>>,
     runtime_error: std::sync::Mutex<String>,
@@ -552,6 +555,7 @@ pub fn run() {
         structured_chat: Arc::new(structured_chat::StructuredChatEngine::with_secret_handles(
             secret_handle_store.clone(),
         )),
+        mcp_gateway: Arc::new(mcp_gateway::LoopbackMcpGateway::new()),
         manager: std::sync::Mutex::new(None),
         runtime: std::sync::Mutex::new(None),
         runtime_error: std::sync::Mutex::new("The background runtime is not attached.".into()),
@@ -1794,6 +1798,8 @@ pub fn run() {
             commands::structured_chat_replay,
             commands::structured_chat_command_output,
             commands::structured_chat_discover_models,
+            commands::prewarm_claude_standby,
+            commands::cancel_claude_prewarm,
             commands::antigravity_sign_in_start,
             commands::antigravity_sign_in_complete,
             commands::antigravity_sign_in_cancel,
@@ -1845,6 +1851,12 @@ pub fn run() {
             enterprise_secrets::check_secret_provider_status,
             enterprise_secrets::resolve_approved_secret_env,
             enterprise_secrets::revoke_secret_handle,
+            os_sandbox::policy::os_sandbox_status,
+            os_sandbox::policy::list_security_profiles,
+            os_sandbox::policy::validate_security_profile,
+            os_sandbox::policy::preview_security_profile_command,
+            os_sandbox::policy::security_profiles_settings,
+            os_sandbox::policy::set_security_profiles_settings,
             release_hardening::commands::evaluate_release_rollout,
             release_hardening::commands::plan_remote_update,
             transfer::commands::transfer_pack_local,
@@ -1858,6 +1870,12 @@ pub fn run() {
             mcp_gateway::mcp_gateway_set_token,
             mcp_gateway::mcp_gateway_clear_token,
             mcp_gateway::mcp_gateway_test_connection,
+            mcp_gateway::mcp_gateway_loopback_status,
+            mcp_gateway::mcp_gateway_issue_session_token,
+            mcp_gateway::mcp_gateway_revoke_session_token,
+            mcp_gateway::mcp_gateway_propose_addition,
+            mcp_gateway::mcp_gateway_list_pending_additions,
+            mcp_gateway::mcp_gateway_decide_addition,
             skills_sync::skills_lock_status,
             skills_sync::skills_lock_sync,
             design_context::project_context_files,
@@ -1970,6 +1988,7 @@ pub fn run() {
                 state.browser.shutdown();
                 state.simulator.shutdown_all_streams();
                 state.structured_chat.shutdown_all();
+                state.mcp_gateway.shutdown();
             }
         });
 }
@@ -2088,6 +2107,11 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_set_token"
             | "mcp_gateway_clear_token"
             | "mcp_gateway_test_connection"
+            | "mcp_gateway_issue_session_token"
+            | "mcp_gateway_revoke_session_token"
+            | "mcp_gateway_propose_addition"
+            | "mcp_gateway_decide_addition"
+            | "set_security_profiles_settings"
             | "skills_lock_sync"
     )
 }
@@ -2167,6 +2191,11 @@ mod navigation_guard_tests {
             "mcp_gateway_set_token",
             "mcp_gateway_clear_token",
             "mcp_gateway_test_connection",
+            "mcp_gateway_issue_session_token",
+            "mcp_gateway_revoke_session_token",
+            "mcp_gateway_propose_addition",
+            "mcp_gateway_decide_addition",
+            "set_security_profiles_settings",
             "skills_lock_sync",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");

@@ -123,7 +123,7 @@ enum Command {
 
 fn parse(args: &[String]) -> Result<Command> {
     let mut options =
-        Options { idle_grace_seconds: crate::local_runtime::IDLE_GRACE.as_secs(), project_root: None, data_dir: None, runtime_kind: RuntimeKind::Local, self_test: false, relay_link: None, log_file: None, adopt: None };
+        Options { idle_grace_seconds: crate::local_runtime::idle::DEFAULT_IDLE_REST.as_secs(), project_root: None, data_dir: None, runtime_kind: RuntimeKind::Local, self_test: false, relay_link: None, log_file: None, adopt: None };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -477,20 +477,24 @@ fn run(options: Options) -> Result<()> {
                             lifetime.turned();
                         }
                         if runtime.lifetime.as_ref().is_some_and(|lifetime| lifetime.should_exit_checked(|| {
-                            // An explicitly configured relay server is a
-                            // standing service, not a detached desktop owner.
-                            options.relay_link.is_some()
-                                // Hosting operating computers is a standing
-                                // service, and a connected computer is a client.
-                                || crate::machine_host::installed().is_some_and(|host| host.keeps_runtime())
-                                || runtime.manager.has_background_work()
-                                || local_vm_busy()
-                                || runtime.manager.idle_process_roots().is_none()
-                                || crate::issue_pipeline::engine::holding() != 0
-                                // An enabled schedule/issue watcher is an
-                                // explicit standing task, including between
-                                // runs. Never abandon its next dispatch.
-                                || crate::store::automations::list().map_or(true, |automations| automations.iter().any(|automation| automation.enabled))
+                            let snapshot = crate::local_runtime::idle::IdleRestSnapshot {
+                                open_desktop_windows: lifetime.window.available(),
+                                active_ptys: runtime.manager.has_active_ptys(),
+                                active_structured_agents: runtime.manager.has_active_structured_agents(),
+                                // An enabled schedule/automation or held issue pipeline is a
+                                // standing task, including between runs. Never abandon it.
+                                active_schedules_or_automations: crate::issue_pipeline::engine::holding() != 0
+                                    || crate::store::automations::list().map_or(true, |automations| automations.iter().any(|automation| automation.enabled)),
+                                // An explicitly configured relay server, machine host, or live
+                                // mobile link keeps the runtime alive.
+                                active_relays_or_remote_links: options.relay_link.is_some()
+                                    || crate::machine_host::installed().is_some_and(|host| host.keeps_runtime())
+                                    || runtime.manager.mobile.has_active_links(),
+                                active_background_work: runtime.manager.has_background_work()
+                                    || local_vm_busy()
+                                    || runtime.manager.idle_process_roots().is_none(),
+                            };
+                            !snapshot.is_idle()
                         }, || {
                             let Some(roots) = runtime.manager.idle_process_roots() else { return false };
                             match crate::local_runtime::idle::safe(&roots) {
@@ -693,12 +697,15 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     // The sessions whose agents were handed over still running.
     #[cfg(unix)]
     let going_on: std::collections::HashSet<String> = adopted.as_ref().map(|adopted| adopted.record.tabs.iter()
-        .filter(|tab| tab.cli.is_some()).map(|tab| tab.session_id.clone()).collect()).unwrap_or_default();
+        .filter(|tab| tab.cli.is_some() || tab.structured.is_some()).map(|tab| tab.session_id.clone()).collect()).unwrap_or_default();
     #[cfg(not(unix))]
     let going_on: std::collections::HashSet<String> = std::collections::HashSet::new();
     let handed_over = adopted_any(&adopted);
-    let lifetime = (options.runtime_kind == RuntimeKind::Local && !guest_mode)
-        .then(|| crate::local_runtime::Lifetime::starting(Duration::from_secs(options.idle_grace_seconds)));
+    let lifetime = (options.runtime_kind == RuntimeKind::Local && !guest_mode).then(|| {
+        crate::local_runtime::Lifetime::starting(crate::local_runtime::idle::clamp_idle_rest(
+            Duration::from_secs(options.idle_grace_seconds),
+        ))
+    });
     let project_root = match &options.project_root {
         Some(root) => Some(register_boot_project_root(root)?),
         None => None,
@@ -904,10 +911,23 @@ type TakenOver = (crate::hooks::Adopted, Vec<crate::session::handover::Wait>, Ha
 fn take_over(adopted: &mut crate::local_runtime::handover::Adopted, sink: &Arc<BroadcastSink>, terminals: &Arc<crate::pty::Terminals>,
     manager: &crate::session::SessionManager) -> Result<TakenOver> {
     let record = &mut adopted.record;
-    log::info!("taking over {} terminal(s) and {} agent tab(s) from runtime {}", record.panes.len(), record.tabs.len(), record.from);
+    log::info!(
+        "taking over {} terminal(s), {} agent tab(s), and {} structured agent(s) from runtime {}",
+        record.panes.len(),
+        record.tabs.len(),
+        record.structured_agents.len(),
+        record.from
+    );
     // Before anything here starts a child of its own.
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut kept: std::collections::HashSet<u32> = record.panes.iter().filter_map(|pane| pane.pid).collect();
+    kept.extend(record.structured_codex_servers.iter().map(|srv| srv.pipes.pid));
+    kept.extend(
+        record
+            .structured_agents
+            .iter()
+            .filter_map(|agent| agent.pipes.as_ref())
+            .map(|pipes| pipes.pid),
+    );
     // Supervisors are this process's children too, and theirs to reap (#467).
     #[cfg(target_os = "linux")]
     kept.extend(record.panes.iter().filter_map(|pane| pane.supervisor.as_ref()).chain(record.supervised.iter().map(|launch| &launch.supervisor)).map(|supervisor| supervisor.state.supervisor()));
@@ -918,6 +938,8 @@ fn take_over(adopted: &mut crate::local_runtime::handover::Adopted, sink: &Arc<B
     #[cfg(target_os = "linux")]
     let supervised = std::mem::take(&mut record.supervised);
     let tabs = std::mem::take(&mut record.tabs);
+    let structured_codex_servers = std::mem::take(&mut record.structured_codex_servers);
+    let structured_agents = std::mem::take(&mut record.structured_agents);
     let frames = std::mem::take(&mut record.frames);
     let decisions = std::mem::take(&mut record.decisions);
     // Before any tab taken over can record a change.
@@ -949,13 +971,84 @@ fn take_over(adopted: &mut crate::local_runtime::handover::Adopted, sink: &Arc<B
             log::error!("take over the supervised launch of {id}: {error:#}; its supervisor, its channel let go, ends what it runs");
         }
     }
+    // Determine which structured agents can be fully adopted vs. drain_only
+    // before restoring tabs so each adopted tab attaches cleanly to its live
+    // structured session with zero event gap.
+    let adoptable_codex_servers: std::collections::HashSet<u64> = structured_codex_servers
+        .iter()
+        .filter(|srv| {
+            matches!(
+                crate::structured_chat::handover::decode_codex_server_envelope(srv),
+                crate::structured_chat::handover::DecodedCodexServer::V1(_)
+            )
+        })
+        .map(|srv| srv.server_id)
+        .collect();
+    let mut adoptable_structured: std::collections::HashSet<String> = structured_agents
+        .iter()
+        .filter(|env| {
+            crate::structured_chat::handover::is_envelope_adoptable(env, &adoptable_codex_servers)
+        })
+        .map(|env| {
+            if !env.session_key.is_empty() {
+                env.session_key.clone()
+            } else {
+                crate::structured_chat::tab_key(&env.session_id, &env.tab_id)
+            }
+        })
+        .collect();
+    // Tabs whose opaque structured metadata cannot be decoded (e.g. an unknown
+    // future provider or task-call variant) degrade cleanly to `drain_only`.
+    let mut force_drain_sessions: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for tab in &tabs {
+        if tab.structured.is_some() && tab.decode_structured().is_none() {
+            let key = crate::structured_chat::tab_key(&tab.session_id, &tab.tab_id);
+            adoptable_structured.remove(&key);
+            force_drain_sessions.insert(key);
+        }
+    }
     let mut waits = Vec::new();
     for tab in tabs {
         let name = format!("{}/{}", tab.session_id, tab.tab_id);
-        match manager.adopt_tab(tab) {
+        match manager.adopt_tab_with_structured(tab, &adoptable_structured) {
             Ok(waiting) => waits.extend(waiting),
             Err(error) => log::error!("take over the agent tab {name}: {error:#}; it starts afresh when next opened"),
         }
+    }
+    let mut adopted_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if !structured_codex_servers.is_empty() || !structured_agents.is_empty() {
+        match manager.adopt_structured_handover_with_forced_drains(
+            structured_codex_servers,
+            structured_agents,
+            &force_drain_sessions,
+            |fd| adopted.take(fd),
+        ) {
+            Ok(report) => {
+                if !report.adopted_sessions.is_empty()
+                    || !report.drained_sessions.is_empty()
+                    || !report.drained_servers.is_empty()
+                {
+                    log::info!(
+                        "structured handover complete: {} adopted, {} drain_only session(s), {} drain_only server(s)",
+                        report.adopted_sessions.len(),
+                        report.drained_sessions.len(),
+                        report.drained_servers.len()
+                    );
+                }
+                adopted_sessions = report.adopted_sessions;
+            }
+            Err(error) => log::error!("take over structured agents: {error:#}"),
+        }
+    }
+    // Reconcile all restored structured tabs against the set of sessions
+    // actually adopted so any per-envelope adoption failure never leaves a
+    // ghost open turn or orphaned permission card.
+    let reconciled = manager.reconcile_adopted_structured_tabs(&adopted_sessions);
+    if reconciled > 0 {
+        log::warn!(
+            "structured handover reconciled {reconciled} unadopted structured tab(s) back to idle"
+        );
     }
     let sockets = crate::hooks::Adopted {
         own: adopted.take(own)?,

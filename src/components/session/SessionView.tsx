@@ -102,6 +102,14 @@ import { ZenModeBar } from "@/components/layout/ZenModeHint";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { registerProjectSearch } from "@/lib/projectSearch";
 import { isOptimisticSessionId } from "@/lib/optimisticSession";
+import { openSettingRow } from "@/lib/settingsLinks";
+import {
+  describeSessionSandboxPill,
+  isActiveSandboxProfile,
+  resolveActiveSecurityProfileForWorkspace,
+  useOsSandboxStatus,
+  useSecurityProfilesSettings,
+} from "@/lib/osSandbox";
 import type { FileSource } from "@/lib/workspaceFiles";
 
 const RunView = lazy(() => import("@/components/orchestration/RunView").then((m) => ({ default: m.RunView })));
@@ -1170,6 +1178,20 @@ export const SessionView = memo(function SessionView({
       read: cloud.client?.hasCapability("machine/8") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
     }} />
     : null;
+  const securityProfilesSettings = useSecurityProfilesSettings(local && !cloud && !compact && !optimistic);
+  const activeSandboxProfile = useMemo(() => {
+    if (!local || cloud || compact || optimistic || !securityProfilesSettings) return null;
+    const resolved = resolveActiveSecurityProfileForWorkspace(
+      securityProfilesSettings,
+      session.cwd || session.projectPath,
+    );
+    return isActiveSandboxProfile(resolved) ? resolved : null;
+  }, [local, cloud, compact, optimistic, securityProfilesSettings, session.cwd, session.projectPath]);
+  const osSandboxStatus = useOsSandboxStatus(Boolean(activeSandboxProfile));
+  const sandboxPill = useMemo(
+    () => (activeSandboxProfile ? describeSessionSandboxPill(activeSandboxProfile, osSandboxStatus) : null),
+    [activeSandboxProfile, osSandboxStatus],
+  );
   return (
     <TerminalChatProvider session={local && !cloud ? session : undefined}>
     <div className="relative flex h-full min-h-0 min-w-0 flex-1">
@@ -1430,6 +1452,61 @@ export const SessionView = memo(function SessionView({
             {runOffered && <RunPill run={run} onOpen={() => showRunView(session.id, true)} />}
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
             {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
+            {/* Subtle compact OS sandbox pill: rendered ONLY when a non-unrestricted profile is active with enforcement != off. */}
+            {sandboxPill && (
+              <WithTooltip label={sandboxPill.tooltip}>
+                <button
+                  type="button"
+                  data-testid="session-sandbox-pill"
+                  data-sandbox-state={sandboxPill.state}
+                  aria-label={sandboxPill.ariaLabel}
+                  onClick={() => openSettingRow("securitySandbox.profile")}
+                  className={cn(
+                    "mr-1 inline-flex h-6 max-w-52 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-2xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    sandboxPill.dotTone === "error"
+                      ? "border-pill-error-border bg-pill-error-bg text-pill-error-fg hover:bg-pill-error-bg/80"
+                      : "border-hairline-strong bg-card text-secondary-foreground hover:bg-selected hover:text-foreground",
+                    HEADER_TIGHT,
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      sandboxPill.dotTone === "error"
+                        ? "bg-destructive"
+                        : sandboxPill.dotTone === "warn"
+                          ? "bg-warning"
+                          : sandboxPill.dotTone === "ok"
+                            ? "bg-add"
+                            : "bg-muted-foreground",
+                    )}
+                  />
+                  <span className={cn("shrink-0", sandboxPill.dotTone === "error" ? "opacity-80" : "text-faint")}>
+                    Sandbox:
+                  </span>
+                  <span
+                    className={cn(
+                      "truncate font-medium",
+                      sandboxPill.dotTone === "error" ? "text-pill-error-fg" : "text-foreground",
+                    )}
+                  >
+                    {sandboxPill.label}
+                  </span>
+                  {sandboxPill.statusBadge && (
+                    <span
+                      data-testid="session-sandbox-pill-status"
+                      className={cn(
+                        "shrink-0 font-medium",
+                        sandboxPill.dotTone === "error" ? "text-pill-error-fg" : "text-warning",
+                      )}
+                    >
+                      · {sandboxPill.statusBadge}
+                    </span>
+                  )}
+                </button>
+              </WithTooltip>
+            )}
             {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal (tucked behind showLegacyHeaderActions). */}
             {/* The calm header keeps Open In as one quiet icon, so ⇧⌘O still has its menu to open. */}
             {local && !cloud && !compact && !session.worktreeRemoved && (

@@ -2463,6 +2463,31 @@ impl ApprovedSecretHandleStore {
         self.has_scrub_targets.load(Ordering::Acquire)
     }
 
+    /// Returns whether any non-expired credential handle applies to `(session_id, tab_id)`
+    /// (exact tab scope, session-wide scope, or unscoped global redaction handle).
+    /// Used by handover admission to ensure sessions with live redaction snapshots are
+    /// never handed over across `exec()`.
+    pub fn has_active_redaction_scope(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        now_ms: u64,
+    ) -> bool {
+        if !self.has_scrub_targets() {
+            return false;
+        }
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
+        map.values().any(|entry| match &entry.scope {
+            None => true,
+            Some(scope) => {
+                scope.session_id == session_id
+                    && (scope.tab_id.is_none() || scope.tab_id.as_deref() == tab_id)
+            }
+        })
+    }
+
     fn refresh_scrub_flag(&self, map: &HashMap<String, StoredSecretHandle>) {
         self.has_scrub_targets
             .store(!map.is_empty(), Ordering::Release);

@@ -39,6 +39,53 @@ export interface McpGatewayTestResult {
 
 export const DEFAULT_MCP_GATEWAY_ENDPOINT_URL = "http://127.0.0.1:4788/mcp";
 export const DEFAULT_MCP_GATEWAY_SERVER_NAME = "executor";
+export const DEFAULT_MCP_GATEWAY_MIN_ARM_MS = 400;
+
+export function hasTauriMcpGatewayRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
+  );
+}
+
+export function isMcpGatewayNotArmedError(err: unknown): boolean {
+  const text = (err instanceof Error ? err.message : typeof err === "string" ? err : String(err)).toLowerCase();
+  return (
+    text.includes("not_armed_yet") ||
+    text.includes("arming_delay_not_elapsed") ||
+    text.includes("arming delay")
+  );
+}
+
+export type McpGatewayStaleProposalErrorCode =
+  | "proposal_expired"
+  | "proposal_not_found"
+  | "proposal_already_resolved";
+
+export function getMcpGatewayStaleProposalErrorCode(
+  err: unknown,
+): McpGatewayStaleProposalErrorCode | null {
+  const text = (
+    err instanceof Error ? err.message : typeof err === "string" ? err : String(err)
+  ).toLowerCase();
+  if (text.includes("proposal_expired") || text.includes("approval_expired")) {
+    return "proposal_expired";
+  }
+  if (text.includes("proposal_not_found") || text.includes("approval_not_found")) {
+    return "proposal_not_found";
+  }
+  if (
+    text.includes("proposal_already_resolved") ||
+    text.includes("approval_already_resolved")
+  ) {
+    return "proposal_already_resolved";
+  }
+  return null;
+}
+
+export function isMcpGatewayStaleProposalError(err: unknown): boolean {
+  return getMcpGatewayStaleProposalErrorCode(err) !== null;
+}
 
 export const MCP_GATEWAY_MODE_OPTIONS: readonly { value: McpGatewayMode; label: string }[] = [
   { value: "local", label: "Local" },
@@ -144,4 +191,120 @@ export const mcpGateway = {
       mode: params?.mode ?? null,
       profile: params?.profile?.trim() || null,
     }),
+  loopbackStatus: () => invoke<LoopbackMcpGatewayStatus>("mcp_gateway_loopback_status"),
+  issueSessionToken: (sessionId: string, ttlMs?: number) =>
+    invoke<IssuedGatewaySessionToken>("mcp_gateway_issue_session_token", {
+      sessionId,
+      ttlMs: ttlMs ?? null,
+    }),
+  revokeSessionToken: (sessionId: string) =>
+    invoke<{ sessionId: string; revokedTokens: number; releasedLeases: number }>(
+      "mcp_gateway_revoke_session_token",
+      { sessionId },
+    ),
+  proposeAddition: (proposal: PendingMcpAdditionProposal) =>
+    invoke<PendingMcpAdditionView>("mcp_gateway_propose_addition", { proposal }),
+  listPendingAdditions: () =>
+    invoke<PendingMcpAdditionView[]>("mcp_gateway_list_pending_additions"),
+  decideAddition: (approvalId: string, decision: "approve" | "reject") =>
+    invoke<PendingMcpAdditionView>("mcp_gateway_decide_addition", { approvalId, decision }),
 };
+
+export function decideMcpGatewayAddition(
+  approvalId: string,
+  decision: "approve" | "reject",
+): Promise<PendingMcpAdditionView> {
+  return mcpGateway.decideAddition(approvalId, decision);
+}
+
+export function isLoopbackMcpGatewayStatus(value: unknown): value is LoopbackMcpGatewayStatus {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<LoopbackMcpGatewayStatus>;
+  return (
+    typeof candidate.running === "boolean" &&
+    typeof candidate.activeTokens === "number" &&
+    typeof candidate.pendingAdditions === "number" &&
+    typeof candidate.minArmMs === "number" &&
+    Boolean(candidate.poolStats && typeof candidate.poolStats === "object") &&
+    Array.isArray(candidate.upstreams)
+  );
+}
+
+export function isPendingMcpAdditionList(value: unknown): value is PendingMcpAdditionView[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as Partial<PendingMcpAdditionView>).approvalId === "string" &&
+        typeof (item as Partial<PendingMcpAdditionView>).name === "string",
+    )
+  );
+}
+
+export interface PooledUpstreamSummary {
+  serverId: string;
+  name: string;
+  transportKind: "http" | "sse" | "stdio" | string;
+  refcount: number;
+  stdioRunning: boolean;
+  stdioPid?: number | null;
+  totalRequests: number;
+}
+
+export interface UpstreamPoolStats {
+  registeredServers: number;
+  liveStdioProcesses: number;
+  totalSessionLeases: number;
+  totalRequests: number;
+  stdioSpawns: number;
+  oauthRefreshRetries: number;
+  idleReaps: number;
+}
+
+export interface LoopbackMcpGatewayStatus {
+  running: boolean;
+  endpointUrl?: string | null;
+  boundPort?: number | null;
+  activeTokens: number;
+  pendingAdditions: number;
+  minArmMs: number;
+  poolStats: UpstreamPoolStats;
+  upstreams: PooledUpstreamSummary[];
+}
+
+export interface IssuedGatewaySessionToken {
+  tokenId: string;
+  sessionId: string;
+  bearerToken: string;
+  issuedAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface PendingMcpAdditionProposal {
+  name: string;
+  transportKind: "http" | "sse" | "stdio";
+  target: string;
+  serverId?: string | null;
+  requestedBySession?: string | null;
+  source?: string | null;
+  requestedScopes?: string[] | null;
+}
+
+export interface PendingMcpAdditionView {
+  approvalId: string;
+  serverId?: string;
+  name: string;
+  transportKind: string;
+  target: string;
+  requestedBySession?: string | null;
+  source?: string | null;
+  requestedScopes?: string[] | null;
+  status: "pending" | "approved" | "rejected" | "expired";
+  createdAtMs: number;
+  armedAtMs: number;
+  expiresAtMs: number;
+  remainingArmMs: number;
+  minArmMs: number;
+}

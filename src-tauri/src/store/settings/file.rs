@@ -139,6 +139,7 @@ pub(super) static TEMPLATE: LazyLock<Value> = LazyLock::new(|| {
     value["orchestrator"]["swarmDefaultWorkers"] = Value::Null;
     value["orchestrator"]["swarmDefaultTarget"] = Value::Null;
     value["mcpGateway"]["defaultProfile"] = Value::Null;
+    value["securityProfiles"]["enforcementOverride"] = Value::Null;
     value["preferences"] = PREFERENCE_DEFAULTS.clone();
     value
 });
@@ -150,6 +151,7 @@ pub(super) static DYNAMIC_MAPS: LazyLock<BTreeMap<&str, Value>> = LazyLock::new(
     ("orchestrator.projects", serde_json::json!({"requireApproval": false, "pieceLimit": 0, "workerMode": "", "reviewDiffLines": 0, "triesPerPiece": 0, "effortCeiling": "", "budgetDollars": 0.5, "budgetPoints": 0.5, "windowCeiling": 0.5, "swarmEnabledByDefault": false, "swarmDefaultWorkers": 0, "swarmCoordinatorModel": "", "swarmWorkerModel": "", "swarmWorkspaceMode": "", "swarmMaxMembers": 0, "swarmDefaultTarget": ""})),
     ("mcpGateway.projectProfiles", serde_json::json!({"enabled": false, "profile": "", "endpointUrl": ""})),
     ("mcpGateway.accountProfiles", serde_json::json!({"enabled": false, "profile": "", "endpointUrl": ""})),
+    ("securityProfiles.projectProfiles", Value::String(String::new())),
     ("preferences.shortcuts", serde_json::json!([""])),
 ]));
 
@@ -912,6 +914,7 @@ pub fn install(app: &tauri::AppHandle) -> Result<()> {
             let _ = ui.emit(crate::keep_awake::KEEP_AWAKE_EVENT, &keep_awake);
             let _ = ui.emit("experimental_settings_changed", &settings.experimental.clone().supported_only());
             let _ = ui.emit("merged_cleanup_settings", &settings.merged_cleanup);
+            let _ = ui.emit("security_profiles_changed", &settings.security_profiles);
             let (floating_changed, claims_changed) = {
                 let mut before = applied.lock().unwrap_or_else(|e| e.into_inner());
                 let floating_changed = settings.floating != before.floating;

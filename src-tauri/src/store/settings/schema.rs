@@ -55,6 +55,8 @@ pub(crate) enum Rule {
     /// Ordered fallback agents (`super::AgentFailoverTarget`): each an object
     /// with `harness` string and optional `model` / `effort`.
     FailoverChain,
+    /// User-defined OS sandbox security profiles (`crate::os_sandbox::SecurityProfile`).
+    SecurityProfiles,
 }
 
 pub(crate) struct Constraint {
@@ -214,6 +216,13 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     Constraint { key: "mcpGateway.accountProfiles.*.enabled", rule: Rule::BoolOrNull, why: "expected true or false" },
     Constraint { key: "mcpGateway.accountProfiles.*.profile", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "mcpGateway.accountProfiles.*.endpointUrl", rule: Rule::StringOrNull, why: "expected a string or null" },
+    // Local OS-level sandboxing and declarative security profiles (default: unrestricted / off).
+    one_of_or_null("securityProfiles.enforcementOverride", &crate::os_sandbox::ENFORCEMENT_MODES),
+    Constraint {
+        key: "securityProfiles.profiles",
+        rule: Rule::SecurityProfiles,
+        why: "expected a list of valid custom security profiles",
+    },
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {
@@ -283,6 +292,36 @@ impl Rule {
                                 _ => false,
                             })
                     })
+                })
+            }),
+            Rule::SecurityProfiles => value.as_array().is_some_and(|items| {
+                let mut seen = std::collections::HashSet::new();
+                items.iter().all(|item| {
+                    let Some(obj) = item.as_object() else { return false };
+                    if obj.keys().any(|k| {
+                        !matches!(
+                            k.as_str(),
+                            "id"
+                                | "name"
+                                | "description"
+                                | "builtin"
+                                | "enforcement"
+                                | "confineWritesToWorkspace"
+                                | "writablePaths"
+                                | "deniedReadPaths"
+                                | "networkMode"
+                                | "allowedDomains"
+                                | "deniedDomains"
+                                | "blockGitPush"
+                                | "allowedMcpServers"
+                        )
+                    }) {
+                        return false;
+                    }
+                    let Ok(profile) = serde_json::from_value::<crate::os_sandbox::SecurityProfile>(item.clone()) else {
+                        return false;
+                    };
+                    seen.insert(profile.id.clone()) && profile.validate_custom().valid
                 })
             }),
         }
@@ -377,6 +416,29 @@ pub(crate) mod generator {
                             "harness": {"type": "string"},
                             "model": {"type": "string"},
                             "effort": {"type": ["string", "null"]}
+                        }
+                    }
+                }),
+                Rule::SecurityProfiles => json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "name"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"},
+                            "name": {"type": "string", "minLength": 1, "maxLength": 120},
+                            "description": {"type": "string"},
+                            "builtin": {"type": "boolean"},
+                            "enforcement": {"type": "string", "enum": crate::os_sandbox::ENFORCEMENT_MODES},
+                            "confineWritesToWorkspace": {"type": "boolean"},
+                            "writablePaths": {"type": "array", "items": {"type": "string"}},
+                            "deniedReadPaths": {"type": "array", "items": {"type": "string"}},
+                            "networkMode": {"type": "string", "enum": crate::os_sandbox::NETWORK_MODES},
+                            "allowedDomains": {"type": "array", "items": {"type": "string"}},
+                            "deniedDomains": {"type": "array", "items": {"type": "string"}},
+                            "blockGitPush": {"type": "boolean"},
+                            "allowedMcpServers": {"type": ["array", "null"], "items": {"type": "string"}}
                         }
                     }
                 }),

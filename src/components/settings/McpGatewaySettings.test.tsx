@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountStatus } from "@/lib/api";
 import {
@@ -6,9 +6,12 @@ import {
   DEFAULT_MCP_GATEWAY_SERVER_NAME,
   validateGatewayEndpointUrl,
   validateGatewayServerName,
+  type LoopbackMcpGatewayStatus,
   type McpGatewayConfigView,
   type McpGatewayTestResult,
+  type PendingMcpAdditionView,
 } from "@/lib/mcpGateway";
+import { resetMcpGatewayApprovalStoreForTests } from "@/components/mcp/McpGatewayApprovalHost";
 import { McpGatewaySettings } from "./McpGatewaySettings";
 import { McpSettings } from "./McpSettings";
 
@@ -52,10 +55,56 @@ function makeView(overrides: Partial<McpGatewayConfigView["config"]> = {}, extra
 
 let currentView: McpGatewayConfigView;
 let testResponse: McpGatewayTestResult;
+let loopbackResponse: LoopbackMcpGatewayStatus | Error | null;
+let pendingAdditionsResponse: PendingMcpAdditionView[];
+
+function makeLoopbackStatus(overrides: Partial<LoopbackMcpGatewayStatus> = {}): LoopbackMcpGatewayStatus {
+  return {
+    running: true,
+    endpointUrl: "http://127.0.0.1:48210",
+    boundPort: 48210,
+    activeTokens: 6,
+    pendingAdditions: 0,
+    minArmMs: 400,
+    poolStats: {
+      registeredServers: 2,
+      liveStdioProcesses: 1,
+      totalSessionLeases: 5,
+      totalRequests: 42,
+      stdioSpawns: 1,
+      oauthRefreshRetries: 0,
+      idleReaps: 0,
+    },
+    upstreams: [
+      {
+        serverId: "srv-github",
+        name: "github-enterprise",
+        transportKind: "http",
+        refcount: 4,
+        stdioRunning: false,
+        stdioPid: null,
+        totalRequests: 30,
+      },
+      {
+        serverId: "srv-pg",
+        name: "postgres-readonly",
+        transportKind: "stdio",
+        refcount: 2,
+        stdioRunning: true,
+        stdioPid: 9123,
+        totalRequests: 12,
+      },
+    ],
+    ...overrides,
+  };
+}
 
 beforeEach(() => {
   accountState.status = { state: "signed-out" } as AccountStatus;
   currentView = makeView();
+  loopbackResponse = null;
+  pendingAdditionsResponse = [];
+  resetMcpGatewayApprovalStoreForTests();
   testResponse = {
     status: "connected",
     endpointUrl: DEFAULT_MCP_GATEWAY_ENDPOINT_URL,
@@ -101,6 +150,30 @@ beforeEach(() => {
       }
       case "mcp_gateway_test_connection":
         return testResponse;
+      case "mcp_gateway_loopback_status":
+        if (loopbackResponse instanceof Error) throw loopbackResponse;
+        return loopbackResponse ?? currentView;
+      case "mcp_gateway_list_pending_additions":
+        return pendingAdditionsResponse;
+      case "mcp_gateway_decide_addition": {
+        const { approvalId, decision } = args as { approvalId: string; decision: "approve" | "reject" };
+        const found = pendingAdditionsResponse.find((item) => item.approvalId === approvalId);
+        pendingAdditionsResponse = pendingAdditionsResponse.filter((item) => item.approvalId !== approvalId);
+        return {
+          ...(found ?? {
+            approvalId,
+            name: "unknown",
+            transportKind: "http",
+            target: "https://example.com/mcp",
+            createdAtMs: 0,
+            armedAtMs: 400,
+            expiresAtMs: 300_000,
+            remainingArmMs: 0,
+            minArmMs: 400,
+          }),
+          status: decision === "approve" ? "approved" : "rejected",
+        };
+      }
       case "mcp_servers":
         return { servers: [], callbackUrl: "http://127.0.0.1:47219/mcp/oauth/callback", problems: [] };
       default:
@@ -254,6 +327,96 @@ describe("McpGatewaySettings", () => {
         { config: expect.objectContaining({ projectProfiles: {} }) },
       ]),
     );
+  });
+});
+
+describe("Shared Loopback MCP Gateway card", () => {
+  it("shows live loopback address, upstream count, active sessions, OAuth PKCE badge, and pooled upstreams", async () => {
+    loopbackResponse = makeLoopbackStatus();
+    render(<McpGatewaySettings />);
+
+    const card = await screen.findByRole("region", { name: "Shared Loopback MCP Gateway" });
+    expect(await within(card).findByText("127.0.0.1:48210")).toBeTruthy();
+    expect(within(card).getByTestId("loopback-gateway-state").textContent).toBe("Running");
+    expect(within(card).getByTestId("loopback-shared-upstreams-count").textContent).toBe("2");
+    expect(within(card).getByTestId("loopback-active-sessions-count").textContent).toBe("6");
+    expect(within(card).getByText("Centralized OAuth PKCE")).toBeTruthy();
+    expect(within(card).getByText("github-enterprise")).toBeTruthy();
+    expect(within(card).getByText("postgres-readonly")).toBeTruthy();
+    expect(within(card).getByText("Streamable HTTP")).toBeTruthy();
+    expect(within(card).getByText("stdio (1 proc)")).toBeTruthy();
+  });
+
+  it("lists pending additions with a direct Review trigger that opens the approval modal", async () => {
+    loopbackResponse = makeLoopbackStatus({ pendingAdditions: 1 });
+    pendingAdditionsResponse = [
+      {
+        approvalId: "mcp-add-review-1",
+        name: "deploy-audit-mcp",
+        transportKind: "http",
+        target: "https://mcp.example-ops.dev/v1/stream",
+        requestedBySession: "payments-api",
+        source: "Agent proposal",
+        status: "pending",
+        createdAtMs: 1_700_000_000_000,
+        armedAtMs: 1_700_000_000_400,
+        expiresAtMs: 1_700_000_300_000,
+        remainingArmMs: 0,
+        minArmMs: 400,
+      },
+    ];
+
+    render(<McpGatewaySettings />);
+    const card = await screen.findByRole("region", { name: "Shared Loopback MCP Gateway" });
+    expect(await within(card).findByText("deploy-audit-mcp")).toBeTruthy();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Review" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("mcp-approval-server-name").textContent).toBe("deploy-audit-mcp");
+
+    // Deny works immediately at 0 ms and removes the pending entry.
+    fireEvent.click(within(dialog).getByRole("button", { name: /Deny/i }));
+    await waitFor(() =>
+      expect(calls).toContainEqual([
+        "mcp_gateway_decide_addition",
+        { approvalId: "mcp-add-review-1", decision: "reject" },
+      ]),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(within(card).queryByTestId("loopback-pending-additions")).toBeNull());
+  });
+
+  it("renders graceful empty state when no upstream servers are active", async () => {
+    loopbackResponse = makeLoopbackStatus({
+      running: false,
+      boundPort: null,
+      endpointUrl: null,
+      activeTokens: 0,
+      poolStats: {
+        registeredServers: 0,
+        liveStdioProcesses: 0,
+        totalSessionLeases: 0,
+        totalRequests: 0,
+        stdioSpawns: 0,
+        oauthRefreshRetries: 0,
+        idleReaps: 0,
+      },
+      upstreams: [],
+    });
+
+    render(<McpGatewaySettings />);
+    const card = await screen.findByRole("region", { name: "Shared Loopback MCP Gateway" });
+    expect(await within(card).findByText("Standby")).toBeTruthy();
+    expect(within(card).getByText(/No shared upstream MCP servers are active yet/i)).toBeTruthy();
+  });
+
+  it("renders graceful unavailable state when loopback RPC fails outside Tauri", async () => {
+    loopbackResponse = new Error("Tauri runtime unavailable");
+
+    render(<McpGatewaySettings />);
+    const card = await screen.findByRole("region", { name: "Shared Loopback MCP Gateway" });
+    expect(await within(card).findByText("Unavailable")).toBeTruthy();
+    expect(within(card).getByText(/available in the TerminalX desktop runtime/i)).toBeTruthy();
   });
 });
 

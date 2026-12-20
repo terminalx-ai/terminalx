@@ -207,7 +207,7 @@ struct State {
     starting: bool,
     leases: HashMap<String, Arc<Attachment>>,
     requests: usize,
-    idle_since: Option<Instant>,
+    idle: idle::IdleRestTracker,
     stop_requested: bool,
     stop_failed: bool,
     exiting: bool,
@@ -243,7 +243,6 @@ pub struct Lifetime {
     pub(crate) window: window::Registry,
     epoch: String,
     stream_socket: std::sync::OnceLock<std::path::PathBuf>,
-    grace: Duration,
     state: Mutex<State>,
     /// When the owner's loop last finished a pass, once it is running. A
     /// window's watchdog reads its age from `status`: a loop that stopped
@@ -274,16 +273,17 @@ fn unavailable() -> ControlError {
 
 impl Lifetime {
     pub fn new(grace: Duration) -> Arc<Self> {
+        let mut idle = idle::IdleRestTracker::new(grace);
+        idle.arm(Instant::now());
         Arc::new(Self {
             window: window::Registry::default(),
             epoch: uuid::Uuid::new_v4().to_string(),
             stream_socket: std::sync::OnceLock::new(),
-            grace,
             turned: Mutex::new(None),
             fd_guard: Mutex::new(fd_limit::FdHeadroomGuard::default()),
             state: Mutex::new(State {
                 starting: false,
-                leases: HashMap::new(), requests: 0, idle_since: Some(Instant::now()),
+                leases: HashMap::new(), requests: 0, idle,
                 stop_requested: false, stop_failed: false, exiting: false,
             }),
         })
@@ -298,7 +298,7 @@ impl Lifetime {
     pub(crate) fn ready(&self) {
         let mut state = self.state.lock().unwrap();
         state.starting = false;
-        state.idle_since = Some(Instant::now());
+        state.idle.arm(Instant::now());
         self.turned();
     }
 
@@ -351,7 +351,7 @@ impl Lifetime {
         // with its own to bring this runtime along with an update, and offers
         // a phone only the features named in the second.
         json!({ "protocol": PROTOCOL, "epoch": self.epoch, "attachedClients": state.leases.len(),
-            "stopping": state.stop_requested || state.exiting, "idleGraceSeconds": self.grace.as_secs(),
+            "stopping": state.stop_requested || state.exiting, "idleGraceSeconds": state.idle.rest_after().as_secs(),
             "eventSocket": self.stream_socket.get(), "streamVersion": STREAM_VERSION, "nativeTray": native_tray(), "loopAgeMs": loop_age,
             "fdUsage": fd_usage,
             "version": env!("CARGO_PKG_VERSION"), "mobileFeatures": mobile::features(), "handover": handover_format() })
@@ -384,7 +384,7 @@ impl Lifetime {
         }
         let lease = uuid::Uuid::new_v4().to_string();
         state.leases.insert(lease.clone(), Arc::new(Attachment(Mutex::new(Some(Instant::now() + HELD)))));
-        state.idle_since = None;
+        state.idle.reset();
         Ok(lease)
     }
 
@@ -395,8 +395,8 @@ impl Lifetime {
         if let Some(attachment) = state.leases.remove(lease) {
             attachment.revoke();
         }
-        if state.leases.is_empty() && state.idle_since.is_none() {
-            state.idle_since = Some(Instant::now());
+        if state.leases.is_empty() {
+            state.idle.arm_if_unset(Instant::now());
         }
     }
 
@@ -436,7 +436,7 @@ impl Lifetime {
                 }
                 let lease = uuid::Uuid::new_v4().to_string();
                 state.leases.insert(lease.clone(), Arc::new(Attachment(Mutex::new(Some(now + LEASE_TIME)))));
-                state.idle_since = None;
+                state.idle.reset();
                 Ok(json!({ "protocol": PROTOCOL, "epoch": self.epoch, "lease": lease,
                     "leaseSeconds": LEASE_TIME.as_secs(), "heartbeatSeconds": 5 }))
             }
@@ -452,7 +452,7 @@ impl Lifetime {
                     attachment.revoke();
                     state.leases.remove(lease);
                     if state.leases.is_empty() {
-                        state.idle_since = Some(now);
+                        state.idle.arm(now);
                     }
                 }
                 Ok(json!({ "ok": true }))
@@ -524,17 +524,17 @@ impl Lifetime {
         }
         let had_clients = !state.leases.is_empty();
         state.leases.retain(|_, attachment| attachment.valid_at(now));
-        if !state.leases.is_empty() || busy() {
-            state.idle_since = None;
+        if !state.leases.is_empty() || self.window.available() || busy() {
+            state.idle.reset();
             return false;
         }
-        if had_clients { state.idle_since = Some(now); }
-        let since = *state.idle_since.get_or_insert(now);
-        if now.saturating_duration_since(since) >= self.grace {
-            if !confirm() {
-                state.idle_since = Some(now);
-                return false;
-            }
+        if had_clients {
+            state.idle.arm(now);
+        }
+        if matches!(
+            state.idle.evaluate(now, &idle::IdleRestSnapshot::default(), confirm),
+            idle::IdleRestDecision::ExitNow
+        ) {
             state.exiting = true;
         }
         state.exiting

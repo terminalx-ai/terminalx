@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { LocalRuntimeNotice } from "@/components/LocalRuntimeNotice";
 import { StartupDiagnostics } from "@/components/StartupDiagnostics";
 import { ConfirmDialogHost } from "@/components/ui/ConfirmDialog";
+import { McpGatewayApprovalHost } from "@/components/mcp/McpGatewayApprovalHost";
 import { TransferProjectDialogHost } from "@/components/transfer/transferDialogStore";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppShell } from "@/components/layout/AppShell";
@@ -31,6 +32,7 @@ export default function App() {
       ) : (
         <>
           <AppShell />
+          <McpGatewayApprovalHost />
           <Suspense fallback={null}>
             <IssueConfirmation />
             <SupportReportDialog />

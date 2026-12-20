@@ -57,6 +57,17 @@ pub struct SpoolCursorSnapshot {
     pub retained_bytes: usize,
 }
 
+/// Full serializable spool state carried across in-place `exec()` handover so
+/// in-flight unacknowledged streaming events replay seamlessly without gaps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpoolHandoverSnapshot {
+    pub head_seq: u64,
+    pub acked_seq: u64,
+    #[serde(default)]
+    pub unacked_events: Vec<SpooledEvent>,
+}
+
 struct SpoolEntry {
     item: SpooledEvent,
     approx_bytes: usize,
@@ -107,6 +118,72 @@ impl ProviderRelaySpool {
                 max_bytes: max_bytes.max(1),
                 max_events: max_events.max(1),
                 ring: VecDeque::new(),
+            }),
+        }
+    }
+
+    /// Export the spool's monotonic cursor and all currently retained
+    /// unacknowledged events for in-place runtime handover.
+    pub fn export_handover(&self) -> SpoolHandoverSnapshot {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let head_seq = guard.next_seq.saturating_sub(1);
+        let acked_seq = guard.acked_seq.min(head_seq);
+        let unacked_events = guard
+            .ring
+            .iter()
+            .filter(|entry| entry.item.seq > acked_seq && entry.item.seq <= head_seq)
+            .map(|entry| entry.item.clone())
+            .collect();
+        SpoolHandoverSnapshot {
+            head_seq,
+            acked_seq,
+            unacked_events,
+        }
+    }
+
+    /// Restore a spool from a [`SpoolHandoverSnapshot`], preserving exact
+    /// sequence numbers, `acked_seq`, and buffered unacknowledged events
+    /// within the configured retention bounds.
+    pub fn from_handover(
+        snapshot: SpoolHandoverSnapshot,
+        max_events: usize,
+        max_bytes: usize,
+    ) -> Self {
+        let max_events = max_events.max(1);
+        let max_bytes = max_bytes.max(1);
+        let mut events = snapshot.unacked_events;
+        events.sort_by_key(|ev| ev.seq);
+        events.dedup_by_key(|ev| ev.seq);
+        let max_event_seq = events.last().map(|ev| ev.seq).unwrap_or(0);
+        let head_seq = snapshot.head_seq.max(max_event_seq);
+        let acked_seq = snapshot.acked_seq.min(head_seq);
+
+        let mut ring = VecDeque::new();
+        let mut total_bytes: usize = 0;
+        for item in events {
+            if item.seq <= acked_seq || item.seq > head_seq {
+                continue;
+            }
+            let approx_bytes = serde_json::to_vec(&item).map(|v| v.len()).unwrap_or(64);
+            total_bytes = total_bytes.saturating_add(approx_bytes);
+            ring.push_back(SpoolEntry { item, approx_bytes });
+            while ring.len() > max_events || (ring.len() > 1 && total_bytes > max_bytes) {
+                if let Some(evicted) = ring.pop_front() {
+                    total_bytes = total_bytes.saturating_sub(evicted.approx_bytes);
+                } else {
+                    break;
+                }
+            }
+        }
+
+        Self {
+            state: Mutex::new(SpoolState {
+                next_seq: head_seq.saturating_add(1).max(1),
+                acked_seq,
+                total_bytes,
+                max_bytes,
+                max_events,
+                ring,
             }),
         }
     }
@@ -518,5 +595,58 @@ mod tests {
         assert!(finished.finished);
         assert_eq!(finished.text, snap.text);
         assert!(hub.snapshot(&key).unwrap().finished);
+    }
+
+    #[test]
+    fn relay_spool_handover_snapshot_preserves_cursor_and_replays_unacked_events_without_gaps() {
+        let spool = ProviderRelaySpool::new(32, 64 * 1024);
+        for i in 1..=5u64 {
+            spool.push(
+                StructuredEvent::TokenDelta {
+                    text: format!("chunk-{i}"),
+                    block_id: Some("b1".into()),
+                },
+                i * 100,
+            );
+        }
+        let cursor = spool.ack(2);
+        assert_eq!((cursor.head_seq, cursor.acked_seq, cursor.retained_events), (5, 2, 3));
+
+        let exported = spool.export_handover();
+        assert_eq!(exported.head_seq, 5);
+        assert_eq!(exported.acked_seq, 2);
+        assert_eq!(
+            exported.unacked_events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+
+        let wire = serde_json::to_string(&exported).unwrap();
+        let decoded: SpoolHandoverSnapshot = serde_json::from_str(&wire).unwrap();
+        let restored = ProviderRelaySpool::from_handover(decoded, 32, 64 * 1024);
+
+        let replay = restored.replay_unacked();
+        assert!(!replay.gap_detected);
+        assert_eq!(replay.head_seq, 5);
+        assert_eq!(replay.acked_seq, 2);
+        assert_eq!(
+            replay.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+
+        let e6 = restored.push(
+            StructuredEvent::TokenDelta {
+                text: "chunk-6".into(),
+                block_id: Some("b1".into()),
+            },
+            600,
+        );
+        assert_eq!(e6.seq, 6);
+
+        let after_2 = restored.replay_since(2);
+        assert!(!after_2.gap_detected);
+        assert_eq!(
+            after_2.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![3, 4, 5, 6]
+        );
     }
 }

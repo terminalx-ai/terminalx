@@ -90,6 +90,9 @@ pub struct Settings {
     /// Opt-in Executor (`executor.sh`) MCP Gateway settings. Off by default;
     /// auth tokens live strictly in the OS Keychain, never in settings.json.
     pub mcp_gateway: McpGatewaySettings,
+    /// Opt-in local OS-level sandboxing (macOS Seatbelt, Linux bwrap + seccomp)
+    /// and declarative security profiles. Defaults to `unrestricted` (`off`).
+    pub security_profiles: crate::os_sandbox::SecurityProfilesSettings,
 }
 
 pub const MCP_GATEWAY_MODES: [&str; 3] = ["local", "self_hosted", "cloud"];
@@ -1463,6 +1466,7 @@ impl Default for Settings {
             port_forwarding: PortForwardingSettings::default(),
             terminal: TerminalSettings::default(),
             mcp_gateway: McpGatewaySettings::default(),
+            security_profiles: crate::os_sandbox::SecurityProfilesSettings::default(),
         }
     }
 }
@@ -1508,6 +1512,7 @@ impl std::fmt::Debug for Settings {
             .field("port_forwarding", &self.port_forwarding)
             .field("terminal", &self.terminal)
             .field("mcp_gateway", &self.mcp_gateway)
+            .field("security_profiles", &self.security_profiles)
             .finish()
     }
 }
