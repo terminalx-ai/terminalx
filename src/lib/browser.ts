@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from "react";
 import type { PageElement } from "@/lib/browserAnnotations";
+import {
+  normalizeElementAnnotationTarget,
+  type ElementAnnotationTarget,
+} from "@/lib/reactFiberAnnotator";
 import * as tauriCore from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { decodeBinaryBrowserFrame } from "@/lib/browserFrameProtocol";
@@ -689,6 +693,31 @@ export async function elementInfoAtPagePoint(pageId: string, x: number, y: numbe
     // While hovering only where it is and its selector are needed: its HTML is not read.
     const result = await tauriCore.invoke<PageElement | null>("browser_element_info", { pageId, x, y, full });
     return result && typeof result.tag === "string" && result.rect ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Inspect the element at `(x, y)` CSS pixels on the live page via CDP
+ * `Runtime.evaluate`, returning React 18/19 Fiber component name, source
+ * `file:line`, owner stack, ARIA role/name, selector, and bounding rect.
+ */
+export async function inspectElementAtPagePoint(
+  pageId: string,
+  x: number,
+  y: number,
+  options?: { stripPathPrefix?: string | null },
+): Promise<ElementAnnotationTarget | null> {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  try {
+    const result = await tauriCore.invoke<unknown>("browser_inspect_element", {
+      pageId,
+      x,
+      y,
+      stripPathPrefix: options?.stripPathPrefix ?? null,
+    });
+    return normalizeElementAnnotationTarget(result);
   } catch {
     return null;
   }

@@ -925,6 +925,588 @@ pub async fn browser_element_info(state: State<'_, crate::AppState>, page_id: St
     .map_err(err)?
 }
 
+/// React-Fiber source location recovered from `_debugSource` (React 18) or
+/// `_debugStack` / `debugStack` (React 19).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FiberSourceLocation {
+    pub file_name: String,
+    pub line_number: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_number: Option<u32>,
+}
+
+/// One component frame in the React owner/return stack.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FiberOwnerFrame {
+    pub name: String,
+    pub source: Option<FiberSourceLocation>,
+}
+
+/// Inspected element metadata returned by `browser_inspect_element`, matching
+/// `ElementAnnotationTarget` in `src/lib/reactFiberAnnotator.ts`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedPageElement {
+    pub component_name: Option<String>,
+    pub source: Option<FiberSourceLocation>,
+    pub owner_stack: Vec<FiberOwnerFrame>,
+    pub selector: String,
+    pub tag_name: String,
+    pub aria_role: Option<String>,
+    pub aria_name: Option<String>,
+    pub text_preview: Option<String>,
+    pub rect: ElementRect,
+}
+
+const INSPECT_COMPONENT_MAX: usize = 120;
+const INSPECT_FILE_MAX: usize = 400;
+const INSPECT_ROLE_MAX: usize = 60;
+const INSPECT_ARIA_NAME_MAX: usize = 120;
+const INSPECT_TEXT_MAX: usize = 120;
+const INSPECT_MAX_OWNERS: usize = 8;
+
+/// Bounded, CSP/error-resilient JS IIFE evaluated via CDP `Runtime.evaluate`
+/// to resolve React 18/19 fiber component metadata, `_debugSource`/`_debugStack`,
+/// owner stack, ARIA role/name, CSS selector, and bounding rect at `(__X__, __Y__)`.
+const INSPECT_ELEMENT_SCRIPT: &str = r##"(() => {
+  try {
+    const cfg = { x: __X__, y: __Y__, maxDepth: 48, maxOwnerFrames: 8, stripPathPrefix: __STRIP_PREFIX__ };
+    const INTERNAL = new Set([
+      "Anonymous", "anonymous", "default", "_default", "Fragment", "Profiler", "StrictMode", "Suspense",
+      "SuspenseList", "ContextProvider", "ContextConsumer", "Provider", "Consumer",
+      "Offscreen", "Activity", "Lazy", "Portal", "ForwardRef", "Memo"
+    ]);
+    const IMPLICIT_ROLES = {
+      a: "link", area: "link", article: "article", aside: "complementary",
+      button: "button", dialog: "dialog", footer: "contentinfo", form: "form",
+      h1: "heading", h2: "heading", h3: "heading", h4: "heading", h5: "heading", h6: "heading",
+      header: "banner", img: "img", li: "listitem", main: "main", nav: "navigation",
+      ol: "list", option: "option", progress: "progressbar", section: "region",
+      select: "combobox", summary: "button", table: "table", textarea: "textbox", ul: "list"
+    };
+
+    const collapse = (text, maxLen = 80) => {
+      if (!text) return null;
+      const compact = String(text).replace(/\s+/g, " ").trim();
+      if (!compact) return null;
+      return compact.length > maxLen ? compact.slice(0, maxLen - 1) + "\u2026" : compact;
+    };
+
+    const normalizePath = (fileName) => {
+      let norm = String(fileName).replace(/\\/g, "/").trim();
+      norm = norm.replace(/[?#].*$/, "");
+      const viteFs = norm.match(/^https?:\/\/[^/]+\/@fs(\/.*)$/i);
+      if (viteFs) {
+        norm = viteFs[1];
+      } else if (/^webpack-internal:\/\/\//i.test(norm)) {
+        norm = norm.replace(/^webpack-internal:\/\/\/(?:\.\/)?/i, "");
+      } else if (/^webpack:\/\/[^/]*\//i.test(norm)) {
+        norm = norm.replace(/^webpack:\/\/[^/]*\/(?:\.\/)?/i, "");
+      } else if (/^file:\/\//i.test(norm)) {
+        norm = norm.replace(/^file:\/\/\/([A-Za-z]:\/)/i, "$1").replace(/^file:\/\//i, "");
+      } else if (/^https?:\/\/[^/]+\//i.test(norm)) {
+        norm = norm.replace(/^https?:\/\/[^/]+\//i, "");
+      }
+      try { if (norm.includes("%")) norm = decodeURIComponent(norm); } catch {}
+      if (!cfg.stripPathPrefix) return norm;
+      const prefix = String(cfg.stripPathPrefix).replace(/\\/g, "/").replace(/\/+$/, "");
+      return prefix && norm.startsWith(prefix + "/") ? norm.slice(prefix.length + 1) : norm;
+    };
+
+    const isInternalFrame = (line, rawFile) => {
+      const ll = line.toLowerCase();
+      const lf = rawFile.toLowerCase();
+      return (
+        !rawFile ||
+        rawFile.startsWith("<") ||
+        lf === "native" ||
+        lf.startsWith("chrome-extension://") ||
+        lf.startsWith("devtools://") ||
+        lf.includes("/node_modules/") ||
+        lf.includes("\\node_modules\\") ||
+        lf.includes("react-jsx-dev-runtime") ||
+        lf.includes("react_jsx-dev-runtime") ||
+        lf.includes("react-jsx-runtime") ||
+        lf.includes("react_jsx-runtime") ||
+        lf.includes("react-dom") ||
+        ll.includes("react-stack-top-frame") ||
+        /\bjsxdev(?:impl)?\b/.test(ll) ||
+        /\bjsxwithvalidation\b/.test(ll)
+      );
+    };
+
+    const parseStack = (stackInput) => {
+      const text =
+        typeof stackInput === "string"
+          ? stackInput
+          : stackInput && typeof stackInput === "object" && typeof stackInput.stack === "string"
+            ? stackInput.stack
+            : null;
+      if (!text) return null;
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length && i < 24; i += 1) {
+        const line = lines[i] ? lines[i].trim() : "";
+        if (!line || /^error(?::|$)/i.test(line)) continue;
+        const m =
+          line.match(/^at\s+(?:.+?\s+\()?(.+?):(\d+)(?::(\d+))?\)?$/) ||
+          line.match(/^(?:[^@\s]*@)?(.+?):(\d+)(?::(\d+))?$/);
+        if (!m) continue;
+        const rawFile = m[1] ? m[1].trim() : "";
+        const lineNumber = Number(m[2]);
+        const colRaw = m[3] != null ? Number(m[3]) : null;
+        if (!Number.isFinite(lineNumber) || lineNumber < 1) continue;
+        if (isInternalFrame(line, rawFile)) continue;
+        const fileName = normalizePath(rawFile);
+        if (!fileName) continue;
+        const out = { fileName, lineNumber: Math.trunc(lineNumber) };
+        if (colRaw != null && Number.isFinite(colRaw) && colRaw >= 0) {
+          out.columnNumber = Math.trunc(colRaw);
+        }
+        return out;
+      }
+      return null;
+    };
+
+    const readSource = (fiber) => {
+      if (!fiber || typeof fiber !== "object") return null;
+      const raw = fiber._debugSource;
+      if (
+        raw &&
+        typeof raw === "object" &&
+        typeof raw.fileName === "string" &&
+        raw.fileName.trim() &&
+        typeof raw.lineNumber === "number" &&
+        Number.isFinite(raw.lineNumber) &&
+        raw.lineNumber >= 1
+      ) {
+        const out = { fileName: normalizePath(raw.fileName), lineNumber: Math.trunc(raw.lineNumber) };
+        if (typeof raw.columnNumber === "number" && Number.isFinite(raw.columnNumber) && raw.columnNumber >= 0) {
+          out.columnNumber = Math.trunc(raw.columnNumber);
+        }
+        return out;
+      }
+      return parseStack(fiber._debugStack) || parseStack(fiber.debugStack) || parseStack(fiber.debugLocation);
+    };
+
+    const readName = (t) => {
+      if (!t || typeof t === "string") return null;
+      if (typeof t === "function" || typeof t === "object") {
+        const direct =
+          (typeof t.displayName === "string" && t.displayName.trim()) ||
+          (typeof t.name === "string" && t.name.trim()) ||
+          (t.render && typeof t.render.displayName === "string" && t.render.displayName.trim()) ||
+          (t.render && typeof t.render.name === "string" && t.render.name.trim()) ||
+          (t.type && typeof t.type.displayName === "string" && t.type.displayName.trim()) ||
+          (t.type && typeof t.type.name === "string" && t.type.name.trim()) ||
+          (t.type && t.type.render && typeof t.type.render.displayName === "string" && t.type.render.displayName.trim()) ||
+          (t.type && t.type.render && typeof t.type.render.name === "string" && t.type.render.name.trim()) ||
+          null;
+        return direct && !INTERNAL.has(direct) ? direct : null;
+      }
+      return null;
+    };
+
+    const readFiberName = (fiber) => {
+      if (!fiber || typeof fiber !== "object") return null;
+      const fromType = readName(fiber.type) || readName(fiber.elementType);
+      if (fromType) return fromType;
+      if (fiber.type == null && typeof fiber.name === "string") {
+        const trimmed = fiber.name.trim();
+        if (trimmed && !INTERNAL.has(trimmed)) return trimmed;
+      }
+      return null;
+    };
+
+    const escapeIdent = (v) =>
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(v)
+        : String(v).replace(/([^\w-])/g, "\\$1");
+
+    const buildSelector = (el) => {
+      const id = el.getAttribute("id") && el.getAttribute("id").trim();
+      if (id) return "#" + escapeIdent(id);
+      const tid = el.getAttribute("data-testid") && el.getAttribute("data-testid").trim();
+      if (tid) return '[data-testid="' + tid.replace(/"/g, '\\"') + '"]';
+      const segs = [];
+      let cur = el;
+      let d = 0;
+      while (cur && d < 5) {
+        const tag = cur.tagName.toLowerCase();
+        if (tag === "html" || tag === "body") break;
+        const cid = cur.getAttribute("id") && cur.getAttribute("id").trim();
+        if (cid) { segs.unshift("#" + escapeIdent(cid)); break; }
+        let part = tag;
+        const cls = Array.from(cur.classList || []).filter((c) => c && !c.startsWith("tx-") && !c.includes(":") && c.length <= 32).slice(0, 2);
+        if (cls.length) part += cls.map((c) => "." + escapeIdent(c)).join("");
+        const parent = cur.parentElement;
+        if (parent) {
+          const sibs = Array.from(parent.children).filter((ch) => ch.tagName === cur.tagName);
+          if (sibs.length > 1) part += ":nth-of-type(" + (sibs.indexOf(cur) + 1) + ")";
+        }
+        segs.unshift(part);
+        cur = parent;
+        d += 1;
+      }
+      return segs.join(" > ") || el.tagName.toLowerCase();
+    };
+
+    const resolveRole = (el) => {
+      const explicit = el.getAttribute("role") && el.getAttribute("role").trim();
+      if (explicit) {
+        const first = explicit.split(/\s+/)[0];
+        if (first) return first;
+      }
+      const tag = el.tagName.toLowerCase();
+      if ((tag === "a" || tag === "area") && !el.hasAttribute("href")) return null;
+      if (tag === "input") {
+        const t = (el.getAttribute("type") || "text").toLowerCase();
+        if (t === "checkbox") return "checkbox";
+        if (t === "radio") return "radio";
+        if (t === "button" || t === "submit" || t === "reset") return "button";
+        if (t === "search") return "searchbox";
+        if (t === "number") return "spinbutton";
+        if (t === "range") return "slider";
+        return "textbox";
+      }
+      if (tag === "select") {
+        const size = Number(el.getAttribute("size") || "0");
+        return el.hasAttribute("multiple") || (Number.isFinite(size) && size > 1) ? "listbox" : "combobox";
+      }
+      return IMPLICIT_ROLES[tag] || null;
+    };
+
+    const resolveAriaName = (el) => {
+      const direct = collapse(el.getAttribute("aria-label"));
+      if (direct) return direct;
+      const labelledBy = el.getAttribute("aria-labelledby") && el.getAttribute("aria-labelledby").trim();
+      if (labelledBy) {
+        const root = typeof el.getRootNode === "function" ? el.getRootNode() : null;
+        const lookupRoot = root && typeof root.getElementById === "function" ? root : el.ownerDocument;
+        if (lookupRoot) {
+          const parts = labelledBy.split(/\s+/).map((id) => {
+            const node = lookupRoot.getElementById(id);
+            return node && node.textContent ? node.textContent.trim() : "";
+          }).filter(Boolean);
+          if (parts.length) return collapse(parts.join(" "));
+        }
+      }
+      const tag = el.tagName.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") {
+        if (el.labels && el.labels.length) {
+          const joined = Array.from(el.labels).map((l) => (l && l.textContent ? l.textContent.trim() : "")).filter(Boolean).join(" ");
+          const c = collapse(joined);
+          if (c) return c;
+        }
+        const wrap = typeof el.closest === "function" ? el.closest("label") : null;
+        if (wrap) {
+          const c = collapse(wrap.textContent);
+          if (c) return c;
+        }
+      }
+      const alt = collapse(el.getAttribute("alt"));
+      if (alt) return alt;
+      const title = collapse(el.getAttribute("title"));
+      if (title) return title;
+      const placeholder = collapse(el.getAttribute("placeholder"));
+      if (placeholder) return placeholder;
+      if (tag === "input") {
+        const t = (el.getAttribute("type") || "text").toLowerCase();
+        if (t === "button" || t === "submit" || t === "reset") {
+          const val = collapse(el.getAttribute("value"));
+          if (val) return val;
+        }
+      }
+      return collapse(el.textContent);
+    };
+
+    let el = null;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (typeof document.elementFromPoint === "function") {
+      let doc = document;
+      let curX = cfg.x;
+      let curY = cfg.y;
+      for (let depth = 0; depth < 6; depth += 1) {
+        const hit = typeof doc.elementFromPoint === "function" ? doc.elementFromPoint(curX, curY) : null;
+        if (!hit || hit.nodeType !== 1) break;
+        el = hit;
+        let shadow = el.shadowRoot;
+        let sDepth = 0;
+        while (shadow && typeof shadow.elementFromPoint === "function" && sDepth < 6) {
+          const inner = shadow.elementFromPoint(curX, curY);
+          if (!inner || inner === el || inner.nodeType !== 1) break;
+          el = inner;
+          shadow = el.shadowRoot;
+          sDepth += 1;
+        }
+        if (el.tagName && el.tagName.toLowerCase() === "iframe") {
+          try {
+            const childDoc = el.contentDocument;
+            if (!childDoc || typeof childDoc.elementFromPoint !== "function") break;
+            const fRect = el.getBoundingClientRect();
+            const nextX = curX - fRect.left;
+            const nextY = curY - fRect.top;
+            const inside = childDoc.elementFromPoint(nextX, nextY);
+            if (!inside || inside.nodeType !== 1) break;
+            offsetX += fRect.left;
+            offsetY += fRect.top;
+            curX = nextX;
+            curY = nextY;
+            doc = childDoc;
+            continue;
+          } catch {
+            break;
+          }
+        }
+        break;
+      }
+    }
+    if (!el || el.nodeType !== 1 || !el.tagName) return null;
+
+    let startFiber = null;
+    try {
+      for (const key of Object.keys(el)) {
+        if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
+          const val = el[key];
+          if (val && typeof val === "object") { startFiber = val; break; }
+        }
+      }
+    } catch {
+      startFiber = null;
+    }
+
+    let componentName = null;
+    let source = startFiber ? readSource(startFiber) : null;
+    const ownerStack = [];
+
+    if (startFiber) {
+      const seenOwners = new WeakSet();
+      let owner = startFiber._debugOwner || startFiber.owner;
+      let oSteps = 0;
+      while (owner && typeof owner === "object" && oSteps < cfg.maxDepth) {
+        if (seenOwners.has(owner)) break;
+        seenOwners.add(owner);
+        oSteps += 1;
+        const name = readFiberName(owner);
+        const src = readSource(owner);
+        if (name) {
+          if (!componentName) componentName = name;
+          if (ownerStack.length < cfg.maxOwnerFrames) ownerStack.push({ name, source: src });
+        }
+        if (!source && src) source = src;
+        owner = owner._debugOwner || owner.owner;
+      }
+
+      const seenReturn = new WeakSet();
+      let cur = startFiber;
+      let steps = 0;
+      while (cur && typeof cur === "object" && steps < cfg.maxDepth) {
+        if (seenReturn.has(cur)) break;
+        seenReturn.add(cur);
+        steps += 1;
+        const name = readFiberName(cur);
+        const src = readSource(cur);
+        if (!source && src) source = src;
+        if (name) {
+          if (!componentName) componentName = name;
+          if (
+            ownerStack.length < cfg.maxOwnerFrames &&
+            !ownerStack.some((f) => f.name === name && (f.source ? f.source.lineNumber : null) === (src ? src.lineNumber : null))
+          ) {
+            ownerStack.push({ name, source: src });
+          }
+        }
+        cur = cur.return;
+      }
+    }
+
+    const r = typeof el.getBoundingClientRect === "function"
+      ? el.getBoundingClientRect()
+      : { left: 0, top: 0, width: 0, height: 0 };
+
+    return JSON.stringify({
+      componentName,
+      source,
+      ownerStack,
+      selector: buildSelector(el),
+      tagName: el.tagName.toLowerCase(),
+      ariaRole: resolveRole(el),
+      ariaName: resolveAriaName(el),
+      textPreview: collapse(el.textContent),
+      rect: {
+        x: r.left + offsetX,
+        y: r.top + offsetY,
+        width: r.width,
+        height: r.height,
+      },
+    });
+  } catch {
+    return null;
+  }
+})()"##;
+
+pub(crate) fn build_inspect_element_script(x: f64, y: f64, strip_path_prefix: Option<&str>) -> String {
+    let prefix_json = match strip_path_prefix.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(prefix) => serde_json::to_string(prefix).unwrap_or_else(|_| "null".into()),
+        None => "null".into(),
+    };
+    INSPECT_ELEMENT_SCRIPT
+        .replace("__X__", &format!("{x:.2}"))
+        .replace("__Y__", &format!("{y:.2}"))
+        .replace("__STRIP_PREFIX__", &prefix_json)
+}
+
+fn clean_inline(text: &str, max: usize) -> Option<String> {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c })
+        .collect();
+    let compact = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        None
+    } else {
+        Some(cut(&compact, max))
+    }
+}
+
+fn parse_fiber_source(val: Option<&Value>) -> Option<FiberSourceLocation> {
+    let obj = val?.as_object()?;
+    let file_name = clean_inline(obj.get("fileName")?.as_str()?, INSPECT_FILE_MAX)?;
+    let line_raw = obj.get("lineNumber")?.as_u64()?;
+    if line_raw == 0 || line_raw > u32::MAX as u64 {
+        return None;
+    }
+    let column_number = obj
+        .get("columnNumber")
+        .and_then(Value::as_u64)
+        .filter(|&c| c <= u32::MAX as u64)
+        .map(|c| c as u32);
+    Some(FiberSourceLocation {
+        file_name,
+        line_number: line_raw as u32,
+        column_number,
+    })
+}
+
+pub(crate) fn parse_inspected_page_element(returned: &Value) -> Option<InspectedPageElement> {
+    let raw = extract_eval_string(returned);
+    if raw.is_empty() {
+        return None;
+    }
+    let found: Value = serde_json::from_str(&raw).ok()?;
+    let tag_raw = found.get("tagName")?.as_str()?.trim();
+    if tag_raw.is_empty()
+        || tag_raw.len() > ELEMENT_TAG_MAX
+        || !tag_raw.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | ':'))
+    {
+        return None;
+    }
+    let tag_name = tag_raw.to_ascii_lowercase();
+    let rect_obj = found.get("rect")?;
+    let number = |key: &str| rect_obj.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+    let rect = ElementRect {
+        x: number("x")?,
+        y: number("y")?,
+        width: number("width")?.max(0.0),
+        height: number("height")?.max(0.0),
+    };
+    let selector = found
+        .get("selector")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_inline(s, ELEMENT_SELECTOR_MAX))
+        .unwrap_or_else(|| tag_name.clone());
+    let component_name = found
+        .get("componentName")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_inline(s, INSPECT_COMPONENT_MAX));
+    let source = parse_fiber_source(found.get("source"));
+    let mut owner_stack = Vec::new();
+    if let Some(items) = found.get("ownerStack").and_then(Value::as_array) {
+        for item in items {
+            if owner_stack.len() >= INSPECT_MAX_OWNERS {
+                break;
+            }
+            if let Some(name) = item
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(|s| clean_inline(s, INSPECT_COMPONENT_MAX))
+            {
+                owner_stack.push(FiberOwnerFrame {
+                    name,
+                    source: parse_fiber_source(item.get("source")),
+                });
+            }
+        }
+    }
+    let aria_role = found
+        .get("ariaRole")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_inline(s, INSPECT_ROLE_MAX));
+    let aria_name = found
+        .get("ariaName")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_inline(s, INSPECT_ARIA_NAME_MAX));
+    let text_preview = found
+        .get("textPreview")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_inline(s, INSPECT_TEXT_MAX));
+
+    Some(InspectedPageElement {
+        component_name,
+        source,
+        owner_stack,
+        selector,
+        tag_name,
+        aria_role,
+        aria_name,
+        text_preview,
+        rect,
+    })
+}
+
+/// Inspect the DOM element at CSS pixel `(x, y)` on the live page via CDP
+/// `Runtime.evaluate`, resolving React 18/19 fiber component name, source
+/// `file:line`, owner stack, ARIA role/name, selector, and bounding rect.
+/// Returns `Ok(None)` cleanly if the point cannot be inspected.
+#[tauri::command]
+pub async fn browser_inspect_element(
+    state: State<'_, crate::AppState>,
+    page_id: String,
+    x: f64,
+    y: f64,
+    strip_path_prefix: Option<String>,
+) -> CmdResult<Option<InspectedPageElement>> {
+    if !x.is_finite() || !y.is_finite() {
+        return Ok(None);
+    }
+    let rt = runtime(&state);
+    let expression = build_inspect_element_script(x, y, strip_path_prefix.as_deref());
+    if rt.screencasts.is_live(&page_id) {
+        match rt.screencasts.eval_live(&page_id, &expression).await {
+            Ok(returned) => return Ok(parse_inspected_page_element(&returned)),
+            Err(e) if e.code == "browser_preview_not_live" => {}
+            Err(_) => return Ok(None),
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(page) = rt.pages.get(&page_id) else { return Ok(None) };
+        let Ok(target) = rt.target(page) else { return Ok(None) };
+        let Ok(returned) = super::cdp::call_on_page(
+            &rt,
+            &target,
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "returnByValue": true }),
+        ) else {
+            return Ok(None);
+        };
+        Ok(parse_inspected_page_element(&returned))
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Resolve a concise CSS selector for the DOM element at CSS pixel `(x, y)` on
 /// the given page (PRO-250 annotation overlay). Returns `Ok(None)` when nothing
 /// matches or evaluation is unavailable.
@@ -1308,5 +1890,130 @@ mod tests {
         let read_script = build_read_styles_script("button.primary").unwrap();
         assert!(read_script.contains(r#"const selector = "button.primary";"#));
         assert!(build_read_styles_script("").is_err());
+    }
+
+    #[test]
+    fn inspect_element_script_embeds_coords_and_prefix_safely_and_covers_react18_19_and_aria() {
+        let script = build_inspect_element_script(123.456, 78.9, Some("/Users/dev/my \"repo\""));
+        assert!(script.contains("x: 123.46, y: 78.90"));
+        assert!(script.contains(r#"stripPathPrefix: "/Users/dev/my \"repo\"""#));
+        assert!(script.contains("__reactFiber$"));
+        assert!(script.contains("__reactInternalInstance$"));
+        assert!(script.contains("_debugSource"));
+        assert!(script.contains("_debugStack"));
+        assert!(script.contains("aria-labelledby"));
+        assert!(script.contains("contentDocument"));
+
+        let no_prefix = build_inspect_element_script(10.0, 20.0, None);
+        assert!(no_prefix.contains("stripPathPrefix: null"));
+    }
+
+    #[test]
+    fn parse_inspected_page_element_reads_react_fiber_owner_stack_and_aria() {
+        let payload = json!({
+            "componentName": "CheckoutButton",
+            "source": {
+                "fileName": "src/components/CheckoutButton.tsx",
+                "lineNumber": 42,
+                "columnNumber": 8
+            },
+            "ownerStack": [
+                {
+                    "name": "CheckoutButton",
+                    "source": { "fileName": "src/components/CheckoutButton.tsx", "lineNumber": 42, "columnNumber": 8 }
+                },
+                {
+                    "name": "CheckoutPage",
+                    "source": { "fileName": "src/pages/CheckoutPage.tsx", "lineNumber": 19 }
+                }
+            ],
+            "selector": "[data-testid=\"pay-now\"]",
+            "tagName": "BUTTON",
+            "ariaRole": "button",
+            "ariaName": "Pay now",
+            "textPreview": "Pay now",
+            "rect": { "x": 100.5, "y": 200.25, "width": 140, "height": 40 }
+        });
+
+        let expected = InspectedPageElement {
+            component_name: Some("CheckoutButton".into()),
+            source: Some(FiberSourceLocation {
+                file_name: "src/components/CheckoutButton.tsx".into(),
+                line_number: 42,
+                column_number: Some(8),
+            }),
+            owner_stack: vec![
+                FiberOwnerFrame {
+                    name: "CheckoutButton".into(),
+                    source: Some(FiberSourceLocation {
+                        file_name: "src/components/CheckoutButton.tsx".into(),
+                        line_number: 42,
+                        column_number: Some(8),
+                    }),
+                },
+                FiberOwnerFrame {
+                    name: "CheckoutPage".into(),
+                    source: Some(FiberSourceLocation {
+                        file_name: "src/pages/CheckoutPage.tsx".into(),
+                        line_number: 19,
+                        column_number: None,
+                    }),
+                },
+            ],
+            selector: "[data-testid=\"pay-now\"]".into(),
+            tag_name: "button".into(),
+            aria_role: Some("button".into()),
+            aria_name: Some("Pay now".into()),
+            text_preview: Some("Pay now".into()),
+            rect: ElementRect { x: 100.5, y: 200.25, width: 140.0, height: 40.0 },
+        };
+
+        // Works for both `eval_live` (`{"result": "<json>"}`) and `cdp::call_on_page` (`{"result": {"value": "<json>"}}`).
+        assert_eq!(parse_inspected_page_element(&returned(payload.clone())), Some(expected.clone()));
+        assert_eq!(
+            parse_inspected_page_element(&json!({ "result": { "value": payload.to_string() } })),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn parse_inspected_page_element_supports_plain_html_fallback_and_enforces_bounds() {
+        let owners: Vec<Value> = (0..15)
+            .map(|i| json!({ "name": format!("Comp{i}\nLine"), "source": null }))
+            .collect();
+        let plain = json!({
+            "componentName": null,
+            "source": { "fileName": "src/a.tsx", "lineNumber": 0 },
+            "ownerStack": owners,
+            "selector": "",
+            "tagName": "h2",
+            "ariaRole": "heading",
+            "ariaName": "x".repeat(INSPECT_ARIA_NAME_MAX + 50),
+            "textPreview": "Hello\u{2028}World",
+            "rect": { "x": 10, "y": 20, "width": -4, "height": 28 }
+        });
+        let parsed = parse_inspected_page_element(&returned(plain)).unwrap();
+        assert_eq!(parsed.component_name, None);
+        assert_eq!(parsed.source, None, "lineNumber 0 is invalid and ignored");
+        assert_eq!(parsed.owner_stack.len(), INSPECT_MAX_OWNERS);
+        assert_eq!(parsed.owner_stack[0].name, "Comp0 Line");
+        assert_eq!(parsed.selector, "h2", "empty selector falls back to tag name");
+        assert_eq!(parsed.aria_role.as_deref(), Some("heading"));
+        assert_eq!(parsed.aria_name.as_ref().unwrap().chars().count(), INSPECT_ARIA_NAME_MAX);
+        assert_eq!(parsed.text_preview.as_deref(), Some("Hello World"));
+        assert_eq!(parsed.rect.width, 0.0);
+    }
+
+    #[test]
+    fn parse_inspected_page_element_rejects_malformed_payloads() {
+        for bad in [
+            json!({ "result": null }),
+            json!({ "result": "not json" }),
+            json!({ "result": r#"{"tagName":"","rect":{"x":0,"y":0,"width":10,"height":10}}"# }),
+            json!({ "result": r#"{"tagName":"div onclick=x","rect":{"x":0,"y":0,"width":10,"height":10}}"# }),
+            json!({ "result": r#"{"tagName":"div"}"# }),
+        ] {
+            assert_eq!(parse_inspected_page_element(&bad), None, "{bad}");
+        }
     }
 }

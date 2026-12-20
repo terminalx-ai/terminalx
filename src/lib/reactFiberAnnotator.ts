@@ -77,19 +77,32 @@ interface DebugSourceLike {
   columnNumber?: unknown;
 }
 
+interface DebugStackLike {
+  stack?: unknown;
+}
+
 interface FiberTypeLike {
   displayName?: unknown;
   name?: unknown;
   render?: { displayName?: unknown; name?: unknown } | null;
-  type?: { displayName?: unknown; name?: unknown } | null;
+  type?: {
+    displayName?: unknown;
+    name?: unknown;
+    render?: { displayName?: unknown; name?: unknown } | null;
+  } | null;
 }
 
 interface FiberNodeLike {
   type?: unknown;
   elementType?: unknown;
+  name?: unknown;
   return?: FiberNodeLike | null;
   _debugOwner?: FiberNodeLike | null;
+  owner?: FiberNodeLike | null;
   _debugSource?: DebugSourceLike | null;
+  _debugStack?: DebugStackLike | string | null;
+  debugStack?: DebugStackLike | string | null;
+  debugLocation?: DebugStackLike | string | null;
 }
 
 const DEFAULT_MAX_DEPTH = 48;
@@ -98,6 +111,7 @@ const MAX_TEXT_PREVIEW = 80;
 
 const IMPLICIT_ROLES: Record<string, string> = {
   a: "link",
+  area: "link",
   article: "article",
   aside: "complementary",
   button: "button",
@@ -116,8 +130,11 @@ const IMPLICIT_ROLES: Record<string, string> = {
   main: "main",
   nav: "navigation",
   ol: "list",
+  option: "option",
+  progress: "progressbar",
   section: "region",
   select: "combobox",
+  summary: "button",
   table: "table",
   textarea: "textbox",
   ul: "list",
@@ -125,18 +142,48 @@ const IMPLICIT_ROLES: Record<string, string> = {
 
 const INTERNAL_COMPONENT_NAMES = new Set([
   "Anonymous",
+  "anonymous",
+  "default",
+  "_default",
   "Fragment",
   "Profiler",
   "StrictMode",
   "Suspense",
+  "SuspenseList",
   "ContextProvider",
   "ContextConsumer",
   "Provider",
   "Consumer",
+  "Offscreen",
+  "Activity",
+  "Lazy",
+  "Portal",
+  "ForwardRef",
+  "Memo",
 ]);
 
 function normalizeSourcePath(fileName: string, stripPathPrefix?: string): string {
-  const normalized = fileName.replace(/\\/g, "/").trim();
+  let normalized = fileName.replace(/\\/g, "/").trim();
+  // Strip Vite/dev-server query strings or hashes when coming from stack URLs.
+  normalized = normalized.replace(/[?#].*$/, "");
+  // Unwrap Vite /@fs/ absolute paths, webpack-internal, file://, and dev-server origins.
+  const viteFs = normalized.match(/^https?:\/\/[^/]+\/@fs(\/.*)$/i);
+  if (viteFs) {
+    normalized = viteFs[1];
+  } else if (/^webpack-internal:\/\/\//i.test(normalized)) {
+    normalized = normalized.replace(/^webpack-internal:\/\/\/(?:\.\/)?/i, "");
+  } else if (/^webpack:\/\/[^/]*\//i.test(normalized)) {
+    normalized = normalized.replace(/^webpack:\/\/[^/]*\/(?:\.\/)?/i, "");
+  } else if (/^file:\/\//i.test(normalized)) {
+    normalized = normalized.replace(/^file:\/\/\/([A-Za-z]:\/)/i, "$1").replace(/^file:\/\//i, "");
+  } else if (/^https?:\/\/[^/]+\//i.test(normalized)) {
+    normalized = normalized.replace(/^https?:\/\/[^/]+\//i, "");
+  }
+  try {
+    if (normalized.includes("%")) normalized = decodeURIComponent(normalized);
+  } catch {
+    // Keep raw path if URI decoding fails
+  }
   if (!stripPathPrefix) return normalized;
   const cleanPrefix = stripPathPrefix.replace(/\\/g, "/").replace(/\/+$/, "");
   if (cleanPrefix && normalized.startsWith(`${cleanPrefix}/`)) {
@@ -145,25 +192,103 @@ function normalizeSourcePath(fileName: string, stripPathPrefix?: string): string
   return normalized;
 }
 
+function isInternalStackFrame(line: string, rawFile: string): boolean {
+  const lowerLine = line.toLowerCase();
+  const lowerFile = rawFile.toLowerCase();
+  return (
+    !rawFile ||
+    rawFile.startsWith("<") ||
+    lowerFile === "native" ||
+    lowerFile.startsWith("chrome-extension://") ||
+    lowerFile.startsWith("devtools://") ||
+    lowerFile.includes("/node_modules/") ||
+    lowerFile.includes("\\node_modules\\") ||
+    lowerFile.includes("react-jsx-dev-runtime") ||
+    lowerFile.includes("react_jsx-dev-runtime") ||
+    lowerFile.includes("react-jsx-runtime") ||
+    lowerFile.includes("react_jsx-runtime") ||
+    lowerFile.includes("react-dom") ||
+    lowerLine.includes("react-stack-top-frame") ||
+    /\bjsxdev(?:impl)?\b/.test(lowerLine) ||
+    /\bjsxwithvalidation\b/.test(lowerLine)
+  );
+}
+
+function parseDebugStack(
+  stackInput: DebugStackLike | string | null | undefined,
+  stripPathPrefix?: string,
+): FiberSourceLocation | null {
+  const stackText =
+    typeof stackInput === "string"
+      ? stackInput
+      : stackInput && typeof stackInput === "object" && typeof stackInput.stack === "string"
+        ? stackInput.stack
+        : null;
+  if (!stackText) return null;
+
+  const lines = stackText.split(/\r?\n/);
+  for (let i = 0; i < lines.length && i < 24; i += 1) {
+    const line = lines[i]?.trim();
+    if (!line || /^error(?::|$)/i.test(line)) continue;
+
+    // Chrome/V8: "at Component (url:line:col)" or "at url:line:col"
+    // Firefox/Safari: "Component@url:line:col"
+    const match =
+      line.match(/^at\s+(?:.+?\s+\()?(.+?):(\d+)(?::(\d+))?\)?$/) ??
+      line.match(/^(?:[^@\s]*@)?(.+?):(\d+)(?::(\d+))?$/);
+    if (!match) continue;
+
+    const rawFile = match[1]?.trim() ?? "";
+    const lineNumber = Number(match[2]);
+    const colRaw = match[3] != null ? Number(match[3]) : null;
+    if (!Number.isFinite(lineNumber) || lineNumber < 1) continue;
+    if (isInternalStackFrame(line, rawFile)) continue;
+
+    const fileName = normalizeSourcePath(rawFile, stripPathPrefix);
+    if (!fileName) continue;
+
+    const columnNumber =
+      colRaw != null && Number.isFinite(colRaw) && colRaw >= 0 ? Math.trunc(colRaw) : null;
+    return {
+      fileName,
+      lineNumber: Math.trunc(lineNumber),
+      ...(columnNumber != null ? { columnNumber } : {}),
+    };
+  }
+  return null;
+}
+
 function readDebugSource(
   fiber: FiberNodeLike | null | undefined,
   stripPathPrefix?: string,
 ): FiberSourceLocation | null {
   const raw = fiber?._debugSource;
-  if (!raw || typeof raw !== "object") return null;
-  if (typeof raw.fileName !== "string" || !raw.fileName.trim()) return null;
-  if (typeof raw.lineNumber !== "number" || !Number.isFinite(raw.lineNumber) || raw.lineNumber < 1) {
-    return null;
+  if (raw && typeof raw === "object") {
+    if (
+      typeof raw.fileName === "string" &&
+      raw.fileName.trim() &&
+      typeof raw.lineNumber === "number" &&
+      Number.isFinite(raw.lineNumber) &&
+      raw.lineNumber >= 1
+    ) {
+      const col =
+        typeof raw.columnNumber === "number" && Number.isFinite(raw.columnNumber) && raw.columnNumber >= 0
+          ? Math.trunc(raw.columnNumber)
+          : null;
+      return {
+        fileName: normalizeSourcePath(raw.fileName, stripPathPrefix),
+        lineNumber: Math.trunc(raw.lineNumber),
+        ...(col != null ? { columnNumber: col } : {}),
+      };
+    }
   }
-  const col =
-    typeof raw.columnNumber === "number" && Number.isFinite(raw.columnNumber) && raw.columnNumber >= 0
-      ? Math.trunc(raw.columnNumber)
-      : null;
-  return {
-    fileName: normalizeSourcePath(raw.fileName, stripPathPrefix),
-    lineNumber: Math.trunc(raw.lineNumber),
-    ...(col != null ? { columnNumber: col } : {}),
-  };
+
+  // React 19 dev builds removed `_debugSource` in favor of `_debugStack` / `debugStack` / `debugLocation`.
+  return (
+    parseDebugStack(fiber?._debugStack, stripPathPrefix) ??
+    parseDebugStack(fiber?.debugStack, stripPathPrefix) ??
+    parseDebugStack(fiber?.debugLocation, stripPathPrefix)
+  );
 }
 
 function readComponentName(typeValue: unknown): string | null {
@@ -177,9 +302,25 @@ function readComponentName(typeValue: unknown): string | null {
       (typeof candidate.render?.name === "string" && candidate.render.name.trim()) ||
       (typeof candidate.type?.displayName === "string" && candidate.type.displayName.trim()) ||
       (typeof candidate.type?.name === "string" && candidate.type.name.trim()) ||
+      (typeof candidate.type?.render?.displayName === "string" && candidate.type.render.displayName.trim()) ||
+      (typeof candidate.type?.render?.name === "string" && candidate.type.render.name.trim()) ||
       null;
     if (!direct || INTERNAL_COMPONENT_NAMES.has(direct)) return null;
     return direct;
+  }
+  return null;
+}
+
+function readFiberComponentName(fiber: FiberNodeLike | null | undefined): string | null {
+  if (!fiber || typeof fiber !== "object") return null;
+  const fromType = readComponentName(fiber.type) ?? readComponentName(fiber.elementType);
+  if (fromType) return fromType;
+  // React 19 ComponentInfo (e.g. RSC `_debugOwner`) exposes `name` directly without `type`.
+  if (fiber.type == null && typeof fiber.name === "string") {
+    const trimmed = fiber.name.trim();
+    if (trimmed && !INTERNAL_COMPONENT_NAMES.has(trimmed)) {
+      return trimmed;
+    }
   }
   return null;
 }
@@ -266,17 +407,28 @@ export function buildElementSelector(element: Element): string {
 
 function resolveAriaRole(element: Element): string | null {
   const explicit = element.getAttribute("role")?.trim();
-  if (explicit) return explicit;
+  if (explicit) {
+    const first = explicit.split(/\s+/)[0];
+    if (first) return first;
+  }
 
   const tag = element.tagName.toLowerCase();
-  if (tag === "a" && !element.hasAttribute("href")) return null;
+  if ((tag === "a" || tag === "area") && !element.hasAttribute("href")) return null;
   if (tag === "input") {
     const inputType = (element.getAttribute("type") ?? "text").toLowerCase();
     if (inputType === "checkbox") return "checkbox";
     if (inputType === "radio") return "radio";
     if (inputType === "button" || inputType === "submit" || inputType === "reset") return "button";
     if (inputType === "search") return "searchbox";
+    if (inputType === "number") return "spinbutton";
+    if (inputType === "range") return "slider";
     return "textbox";
+  }
+  if (tag === "select") {
+    const size = Number(element.getAttribute("size") ?? "0");
+    return element.hasAttribute("multiple") || (Number.isFinite(size) && size > 1)
+      ? "listbox"
+      : "combobox";
   }
   return IMPLICIT_ROLES[tag] ?? null;
 }
@@ -293,14 +445,39 @@ function resolveAriaName(element: Element): string | null {
   if (directLabel) return directLabel;
 
   const labelledBy = element.getAttribute("aria-labelledby")?.trim();
-  if (labelledBy && element.ownerDocument) {
-    const parts = labelledBy
-      .split(/\s+/)
-      .map((id) => element.ownerDocument.getElementById(id)?.textContent ?? "")
-      .map((part) => part.trim())
-      .filter(Boolean);
-    if (parts.length > 0) {
-      return collapseWhitespace(parts.join(" "));
+  if (labelledBy) {
+    const root = typeof element.getRootNode === "function" ? element.getRootNode() : null;
+    const lookupRoot =
+      root && typeof (root as Document | ShadowRoot).getElementById === "function"
+        ? (root as Document | ShadowRoot)
+        : element.ownerDocument;
+    if (lookupRoot) {
+      const parts = labelledBy
+        .split(/\s+/)
+        .map((id) => lookupRoot.getElementById(id)?.textContent ?? "")
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (parts.length > 0) {
+        return collapseWhitespace(parts.join(" "));
+      }
+    }
+  }
+
+  const tag = element.tagName.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") {
+    const labels = (element as HTMLInputElement).labels;
+    if (labels && labels.length > 0) {
+      const joined = Array.from(labels)
+        .map((label) => label.textContent?.trim() ?? "")
+        .filter(Boolean)
+        .join(" ");
+      const collapsed = collapseWhitespace(joined);
+      if (collapsed) return collapsed;
+    }
+    const wrappingLabel = typeof element.closest === "function" ? element.closest("label") : null;
+    if (wrappingLabel) {
+      const collapsed = collapseWhitespace(wrappingLabel.textContent);
+      if (collapsed) return collapsed;
     }
   }
 
@@ -312,6 +489,14 @@ function resolveAriaName(element: Element): string | null {
 
   const placeholder = collapseWhitespace(element.getAttribute("placeholder"));
   if (placeholder) return placeholder;
+
+  if (tag === "input") {
+    const inputType = (element.getAttribute("type") ?? "text").toLowerCase();
+    if (inputType === "button" || inputType === "submit" || inputType === "reset") {
+      const value = collapseWhitespace(element.getAttribute("value"));
+      if (value) return value;
+    }
+  }
 
   return collapseWhitespace(element.textContent);
 }
@@ -331,7 +516,8 @@ function readBoundingRect(element: Element): ElementBoundingRect {
 
 /**
  * Walk React Fiber metadata attached to `element` and return component name,
- * `_debugSource`, owner stack, CSS selector, ARIA role/name, and bounding rect.
+ * `_debugSource` / `_debugStack`, owner stack, CSS selector, ARIA role/name,
+ * and bounding rect.
  */
 export function extractFiberSourceFromElement(
   element: Element | null | undefined,
@@ -352,9 +538,9 @@ export function extractFiberSourceFromElement(
     // 1. Immediate host element source (often points to the JSX call site inside the owner component).
     source = readDebugSource(startingFiber, stripPathPrefix);
 
-    // 2. Walk `_debugOwner` first for accurate logical React component ownership.
+    // 2. Walk `_debugOwner` / React 19 `owner` first for accurate logical React component ownership.
     const seenOwners = new WeakSet<object>();
-    let ownerCursor: FiberNodeLike | null | undefined = startingFiber._debugOwner;
+    let ownerCursor: FiberNodeLike | null | undefined = startingFiber._debugOwner ?? startingFiber.owner;
     let ownerSteps = 0;
 
     while (ownerCursor && typeof ownerCursor === "object" && ownerSteps < maxDepth) {
@@ -362,7 +548,7 @@ export function extractFiberSourceFromElement(
       seenOwners.add(ownerCursor);
       ownerSteps += 1;
 
-      const name = readComponentName(ownerCursor.type) ?? readComponentName(ownerCursor.elementType);
+      const name = readFiberComponentName(ownerCursor);
       const frameSource = readDebugSource(ownerCursor, stripPathPrefix);
 
       if (name) {
@@ -375,7 +561,7 @@ export function extractFiberSourceFromElement(
         source = frameSource;
       }
 
-      ownerCursor = ownerCursor._debugOwner;
+      ownerCursor = ownerCursor._debugOwner ?? ownerCursor.owner;
     }
 
     // 3. Walk `.return` tree to fill missing component name / source / ancestor stack.
@@ -388,7 +574,7 @@ export function extractFiberSourceFromElement(
       seenReturn.add(cursor);
       steps += 1;
 
-      const name = readComponentName(cursor.type) ?? readComponentName(cursor.elementType);
+      const name = readFiberComponentName(cursor);
       const nodeSource = readDebugSource(cursor, stripPathPrefix);
 
       if (!source && nodeSource) {
@@ -422,10 +608,87 @@ export function extractFiberSourceFromElement(
 }
 
 /**
- * Build a self-contained JavaScript IIFE suitable for Chrome DevTools Protocol
- * `Runtime.evaluate({ expression, returnByValue: true })`.
+ * Validate and normalize an untrusted element-inspection payload (e.g. from CDP
+ * or Tauri IPC) into a well-typed `ElementAnnotationTarget`. Never throws.
+ */
+export function normalizeElementAnnotationTarget(raw: unknown): ElementAnnotationTarget | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const rawRect = obj.rect;
+  if (!rawRect || typeof rawRect !== "object") return null;
+  const r = rawRect as Record<string, unknown>;
+  const x = typeof r.x === "number" && Number.isFinite(r.x) ? r.x : null;
+  const y = typeof r.y === "number" && Number.isFinite(r.y) ? r.y : null;
+  const width = typeof r.width === "number" && Number.isFinite(r.width) ? Math.max(0, r.width) : null;
+  const height = typeof r.height === "number" && Number.isFinite(r.height) ? Math.max(0, r.height) : null;
+  if (x === null || y === null || width === null || height === null) return null;
+
+  const tagName =
+    typeof obj.tagName === "string" && obj.tagName.trim()
+      ? obj.tagName.trim().toLowerCase()
+      : "element";
+  const selector =
+    typeof obj.selector === "string" && obj.selector.trim() ? obj.selector.trim() : tagName;
+
+  const parseSource = (value: unknown): FiberSourceLocation | null => {
+    if (!value || typeof value !== "object") return null;
+    const s = value as Record<string, unknown>;
+    if (typeof s.fileName !== "string" || !s.fileName.trim()) return null;
+    if (typeof s.lineNumber !== "number" || !Number.isFinite(s.lineNumber) || s.lineNumber < 1) {
+      return null;
+    }
+    const col =
+      typeof s.columnNumber === "number" && Number.isFinite(s.columnNumber) && s.columnNumber >= 0
+        ? Math.trunc(s.columnNumber)
+        : null;
+    return {
+      fileName: s.fileName.trim(),
+      lineNumber: Math.trunc(s.lineNumber),
+      ...(col != null ? { columnNumber: col } : {}),
+    };
+  };
+
+  const componentName =
+    typeof obj.componentName === "string" && obj.componentName.trim()
+      ? obj.componentName.trim()
+      : null;
+  const source = parseSource(obj.source);
+
+  const ownerStack: FiberOwnerFrame[] = [];
+  if (Array.isArray(obj.ownerStack)) {
+    for (const item of obj.ownerStack) {
+      if (ownerStack.length >= DEFAULT_MAX_OWNER_FRAMES) break;
+      if (!item || typeof item !== "object") continue;
+      const frame = item as Record<string, unknown>;
+      if (typeof frame.name !== "string" || !frame.name.trim()) continue;
+      ownerStack.push({
+        name: frame.name.trim(),
+        source: parseSource(frame.source),
+      });
+    }
+  }
+
+  return {
+    componentName,
+    source,
+    ownerStack,
+    selector,
+    tagName,
+    ariaRole: typeof obj.ariaRole === "string" && obj.ariaRole.trim() ? obj.ariaRole.trim() : null,
+    ariaName: typeof obj.ariaName === "string" && obj.ariaName.trim() ? obj.ariaName.trim() : null,
+    textPreview:
+      typeof obj.textPreview === "string" && obj.textPreview.trim() ? obj.textPreview.trim() : null,
+    rect: { x, y, width, height },
+  };
+}
+
+/**
+ * Build a self-contained, CSP/error-resilient JavaScript IIFE suitable for
+ * Chrome DevTools Protocol `Runtime.evaluate({ expression, returnByValue: true })`.
  *
- * When `x` and `y` are given, inspects `document.elementFromPoint(x, y)`.
+ * When `x` and `y` are given, inspects `document.elementFromPoint(x, y)` (descending
+ * into open shadow roots and same-origin iframes, with zero-throw fallback on
+ * cross-origin iframes).
  * When `selector` is given, inspects `document.querySelector(selector)`.
  * Otherwise inspects `document.activeElement`.
  */
@@ -440,203 +703,373 @@ export function buildCdpInspectorScript(options: CdpInspectorScriptOptions = {})
   };
 
   return `(() => {
-  const cfg = ${JSON.stringify(config)};
-  const INTERNAL = new Set(${JSON.stringify(Array.from(INTERNAL_COMPONENT_NAMES))});
-  const IMPLICIT_ROLES = ${JSON.stringify(IMPLICIT_ROLES)};
+  try {
+    const cfg = ${JSON.stringify(config)};
+    const INTERNAL = new Set(${JSON.stringify(Array.from(INTERNAL_COMPONENT_NAMES))});
+    const IMPLICIT_ROLES = ${JSON.stringify(IMPLICIT_ROLES)};
 
-  const collapse = (text, maxLen = ${MAX_TEXT_PREVIEW}) => {
-    if (!text) return null;
-    const compact = String(text).replace(/\\s+/g, " ").trim();
-    if (!compact) return null;
-    return compact.length > maxLen ? compact.slice(0, maxLen - 1) + "…" : compact;
-  };
+    const collapse = (text, maxLen = ${MAX_TEXT_PREVIEW}) => {
+      if (!text) return null;
+      const compact = String(text).replace(/\\s+/g, " ").trim();
+      if (!compact) return null;
+      return compact.length > maxLen ? compact.slice(0, maxLen - 1) + "…" : compact;
+    };
 
-  const normalizePath = (fileName) => {
-    const norm = String(fileName).replace(/\\\\/g, "/").trim();
-    if (!cfg.stripPathPrefix) return norm;
-    const prefix = String(cfg.stripPathPrefix).replace(/\\\\/g, "/").replace(/\\/+$/, "");
-    return prefix && norm.startsWith(prefix + "/") ? norm.slice(prefix.length + 1) : norm;
-  };
-
-  const readSource = (fiber) => {
-    const raw = fiber && fiber._debugSource;
-    if (!raw || typeof raw !== "object") return null;
-    if (typeof raw.fileName !== "string" || !raw.fileName.trim()) return null;
-    if (typeof raw.lineNumber !== "number" || !Number.isFinite(raw.lineNumber) || raw.lineNumber < 1) return null;
-    const out = { fileName: normalizePath(raw.fileName), lineNumber: Math.trunc(raw.lineNumber) };
-    if (typeof raw.columnNumber === "number" && Number.isFinite(raw.columnNumber) && raw.columnNumber >= 0) {
-      out.columnNumber = Math.trunc(raw.columnNumber);
-    }
-    return out;
-  };
-
-  const readName = (t) => {
-    if (!t || typeof t === "string") return null;
-    if (typeof t === "function" || typeof t === "object") {
-      const direct =
-        (typeof t.displayName === "string" && t.displayName.trim()) ||
-        (typeof t.name === "string" && t.name.trim()) ||
-        (t.render && typeof t.render.displayName === "string" && t.render.displayName.trim()) ||
-        (t.render && typeof t.render.name === "string" && t.render.name.trim()) ||
-        (t.type && typeof t.type.displayName === "string" && t.type.displayName.trim()) ||
-        (t.type && typeof t.type.name === "string" && t.type.name.trim()) ||
-        null;
-      return direct && !INTERNAL.has(direct) ? direct : null;
-    }
-    return null;
-  };
-
-  const escapeIdent = (v) =>
-    typeof CSS !== "undefined" && typeof CSS.escape === "function"
-      ? CSS.escape(v)
-      : String(v).replace(/([^\\w-])/g, "\\\\$1");
-
-  const buildSelector = (el) => {
-    const id = el.getAttribute("id") && el.getAttribute("id").trim();
-    if (id) return "#" + escapeIdent(id);
-    const tid = el.getAttribute("data-testid") && el.getAttribute("data-testid").trim();
-    if (tid) return '[data-testid="' + tid.replace(/"/g, '\\\\"') + '"]';
-    const segs = [];
-    let cur = el;
-    let d = 0;
-    while (cur && d < 5) {
-      const tag = cur.tagName.toLowerCase();
-      if (tag === "html" || tag === "body") break;
-      const cid = cur.getAttribute("id") && cur.getAttribute("id").trim();
-      if (cid) { segs.unshift("#" + escapeIdent(cid)); break; }
-      let part = tag;
-      const cls = Array.from(cur.classList || []).filter((c) => c && !c.startsWith("tx-") && !c.includes(":") && c.length <= 32).slice(0, 2);
-      if (cls.length) part += cls.map((c) => "." + escapeIdent(c)).join("");
-      const parent = cur.parentElement;
-      if (parent) {
-        const sibs = Array.from(parent.children).filter((ch) => ch.tagName === cur.tagName);
-        if (sibs.length > 1) part += ":nth-of-type(" + (sibs.indexOf(cur) + 1) + ")";
+    const normalizePath = (fileName) => {
+      let norm = String(fileName).replace(/\\\\/g, "/").trim();
+      norm = norm.replace(/[?#].*$/, "");
+      const viteFs = norm.match(/^https?:\\/\\/[^/]+\\/@fs(\\/.*)$/i);
+      if (viteFs) {
+        norm = viteFs[1];
+      } else if (/^webpack-internal:\\/\\/\\//i.test(norm)) {
+        norm = norm.replace(/^webpack-internal:\\/\\/\\/(?:\\.\\/)?/i, "");
+      } else if (/^webpack:\\/\\/[^/]*\\//i.test(norm)) {
+        norm = norm.replace(/^webpack:\\/\\/[^/]*\\/(?:\\.\\/)?/i, "");
+      } else if (/^file:\\/\\//i.test(norm)) {
+        norm = norm.replace(/^file:\\/\\/\\/([A-Za-z]:\\/)/i, "$1").replace(/^file:\\/\\//i, "");
+      } else if (/^https?:\\/\\/[^/]+\\//i.test(norm)) {
+        norm = norm.replace(/^https?:\\/\\/[^/]+\\//i, "");
       }
-      segs.unshift(part);
-      cur = parent;
-      d += 1;
-    }
-    return segs.join(" > ") || el.tagName.toLowerCase();
-  };
+      try { if (norm.includes("%")) norm = decodeURIComponent(norm); } catch {}
+      if (!cfg.stripPathPrefix) return norm;
+      const prefix = String(cfg.stripPathPrefix).replace(/\\\\/g, "/").replace(/\\/+$/, "");
+      return prefix && norm.startsWith(prefix + "/") ? norm.slice(prefix.length + 1) : norm;
+    };
 
-  const resolveRole = (el) => {
-    const explicit = el.getAttribute("role") && el.getAttribute("role").trim();
-    if (explicit) return explicit;
-    const tag = el.tagName.toLowerCase();
-    if (tag === "a" && !el.hasAttribute("href")) return null;
-    if (tag === "input") {
-      const t = (el.getAttribute("type") || "text").toLowerCase();
-      if (t === "checkbox") return "checkbox";
-      if (t === "radio") return "radio";
-      if (t === "button" || t === "submit" || t === "reset") return "button";
-      if (t === "search") return "searchbox";
-      return "textbox";
-    }
-    return IMPLICIT_ROLES[tag] || null;
-  };
+    const isInternalFrame = (line, rawFile) => {
+      const ll = line.toLowerCase();
+      const lf = rawFile.toLowerCase();
+      return (
+        !rawFile ||
+        rawFile.startsWith("<") ||
+        lf === "native" ||
+        lf.startsWith("chrome-extension://") ||
+        lf.startsWith("devtools://") ||
+        lf.includes("/node_modules/") ||
+        lf.includes("\\\\node_modules\\\\") ||
+        lf.includes("react-jsx-dev-runtime") ||
+        lf.includes("react_jsx-dev-runtime") ||
+        lf.includes("react-jsx-runtime") ||
+        lf.includes("react_jsx-runtime") ||
+        lf.includes("react-dom") ||
+        ll.includes("react-stack-top-frame") ||
+        /\\bjsxdev(?:impl)?\\b/.test(ll) ||
+        /\\bjsxwithvalidation\\b/.test(ll)
+      );
+    };
 
-  const resolveAriaName = (el) => {
-    const direct = collapse(el.getAttribute("aria-label"));
-    if (direct) return direct;
-    const labelledBy = el.getAttribute("aria-labelledby") && el.getAttribute("aria-labelledby").trim();
-    if (labelledBy && el.ownerDocument) {
-      const parts = labelledBy.split(/\\s+/).map((id) => {
-        const node = el.ownerDocument.getElementById(id);
-        return node && node.textContent ? node.textContent.trim() : "";
-      }).filter(Boolean);
-      if (parts.length) return collapse(parts.join(" "));
-    }
-    return (
-      collapse(el.getAttribute("alt")) ||
-      collapse(el.getAttribute("title")) ||
-      collapse(el.getAttribute("placeholder")) ||
-      collapse(el.textContent)
-    );
-  };
-
-  let el = null;
-  if (cfg.x !== null && cfg.y !== null && typeof document.elementFromPoint === "function") {
-    el = document.elementFromPoint(cfg.x, cfg.y);
-  } else if (cfg.selector) {
-    el = document.querySelector(cfg.selector);
-  } else {
-    el = document.activeElement;
-  }
-  if (!el || el.nodeType !== 1) return null;
-
-  let startFiber = null;
-  for (const key of Object.keys(el)) {
-    if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
-      const val = el[key];
-      if (val && typeof val === "object") { startFiber = val; break; }
-    }
-  }
-
-  let componentName = null;
-  let source = startFiber ? readSource(startFiber) : null;
-  const ownerStack = [];
-
-  if (startFiber) {
-    const seenOwners = new WeakSet();
-    let owner = startFiber._debugOwner;
-    let oSteps = 0;
-    while (owner && typeof owner === "object" && oSteps < cfg.maxDepth) {
-      if (seenOwners.has(owner)) break;
-      seenOwners.add(owner);
-      oSteps += 1;
-      const name = readName(owner.type) || readName(owner.elementType);
-      const src = readSource(owner);
-      if (name) {
-        if (!componentName) componentName = name;
-        if (ownerStack.length < cfg.maxOwnerFrames) ownerStack.push({ name, source: src });
+    const parseStack = (stackInput) => {
+      const text =
+        typeof stackInput === "string"
+          ? stackInput
+          : stackInput && typeof stackInput === "object" && typeof stackInput.stack === "string"
+            ? stackInput.stack
+            : null;
+      if (!text) return null;
+      const lines = text.split(/\\r?\\n/);
+      for (let i = 0; i < lines.length && i < 24; i += 1) {
+        const line = lines[i] ? lines[i].trim() : "";
+        if (!line || /^error(?::|$)/i.test(line)) continue;
+        const m =
+          line.match(/^at\\s+(?:.+?\\s+\\()?(.+?):(\\d+)(?::(\\d+))?\\)?$/) ||
+          line.match(/^(?:[^@\\s]*@)?(.+?):(\\d+)(?::(\\d+))?$/);
+        if (!m) continue;
+        const rawFile = m[1] ? m[1].trim() : "";
+        const lineNumber = Number(m[2]);
+        const colRaw = m[3] != null ? Number(m[3]) : null;
+        if (!Number.isFinite(lineNumber) || lineNumber < 1) continue;
+        if (isInternalFrame(line, rawFile)) continue;
+        const fileName = normalizePath(rawFile);
+        if (!fileName) continue;
+        const out = { fileName, lineNumber: Math.trunc(lineNumber) };
+        if (colRaw != null && Number.isFinite(colRaw) && colRaw >= 0) {
+          out.columnNumber = Math.trunc(colRaw);
+        }
+        return out;
       }
-      if (!source && src) source = src;
-      owner = owner._debugOwner;
-    }
+      return null;
+    };
 
-    const seenReturn = new WeakSet();
-    let cur = startFiber;
-    let steps = 0;
-    while (cur && typeof cur === "object" && steps < cfg.maxDepth) {
-      if (seenReturn.has(cur)) break;
-      seenReturn.add(cur);
-      steps += 1;
-      const name = readName(cur.type) || readName(cur.elementType);
-      const src = readSource(cur);
-      if (!source && src) source = src;
-      if (name) {
-        if (!componentName) componentName = name;
-        if (
-          ownerStack.length < cfg.maxOwnerFrames &&
-          !ownerStack.some((f) => f.name === name && (f.source ? f.source.lineNumber : null) === (src ? src.lineNumber : null))
-        ) {
-          ownerStack.push({ name, source: src });
+    const readSource = (fiber) => {
+      if (!fiber || typeof fiber !== "object") return null;
+      const raw = fiber._debugSource;
+      if (
+        raw &&
+        typeof raw === "object" &&
+        typeof raw.fileName === "string" &&
+        raw.fileName.trim() &&
+        typeof raw.lineNumber === "number" &&
+        Number.isFinite(raw.lineNumber) &&
+        raw.lineNumber >= 1
+      ) {
+        const out = { fileName: normalizePath(raw.fileName), lineNumber: Math.trunc(raw.lineNumber) };
+        if (typeof raw.columnNumber === "number" && Number.isFinite(raw.columnNumber) && raw.columnNumber >= 0) {
+          out.columnNumber = Math.trunc(raw.columnNumber);
+        }
+        return out;
+      }
+      return parseStack(fiber._debugStack) || parseStack(fiber.debugStack) || parseStack(fiber.debugLocation);
+    };
+
+    const readName = (t) => {
+      if (!t || typeof t === "string") return null;
+      if (typeof t === "function" || typeof t === "object") {
+        const direct =
+          (typeof t.displayName === "string" && t.displayName.trim()) ||
+          (typeof t.name === "string" && t.name.trim()) ||
+          (t.render && typeof t.render.displayName === "string" && t.render.displayName.trim()) ||
+          (t.render && typeof t.render.name === "string" && t.render.name.trim()) ||
+          (t.type && typeof t.type.displayName === "string" && t.type.displayName.trim()) ||
+          (t.type && typeof t.type.name === "string" && t.type.name.trim()) ||
+          (t.type && t.type.render && typeof t.type.render.displayName === "string" && t.type.render.displayName.trim()) ||
+          (t.type && t.type.render && typeof t.type.render.name === "string" && t.type.render.name.trim()) ||
+          null;
+        return direct && !INTERNAL.has(direct) ? direct : null;
+      }
+      return null;
+    };
+
+    const readFiberName = (fiber) => {
+      if (!fiber || typeof fiber !== "object") return null;
+      const fromType = readName(fiber.type) || readName(fiber.elementType);
+      if (fromType) return fromType;
+      if (fiber.type == null && typeof fiber.name === "string") {
+        const trimmed = fiber.name.trim();
+        if (trimmed && !INTERNAL.has(trimmed)) return trimmed;
+      }
+      return null;
+    };
+
+    const escapeIdent = (v) =>
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(v)
+        : String(v).replace(/([^\\w-])/g, "\\\\$1");
+
+    const buildSelector = (el) => {
+      const id = el.getAttribute("id") && el.getAttribute("id").trim();
+      if (id) return "#" + escapeIdent(id);
+      const tid = el.getAttribute("data-testid") && el.getAttribute("data-testid").trim();
+      if (tid) return '[data-testid="' + tid.replace(/"/g, '\\\\"') + '"]';
+      const segs = [];
+      let cur = el;
+      let d = 0;
+      while (cur && d < 5) {
+        const tag = cur.tagName.toLowerCase();
+        if (tag === "html" || tag === "body") break;
+        const cid = cur.getAttribute("id") && cur.getAttribute("id").trim();
+        if (cid) { segs.unshift("#" + escapeIdent(cid)); break; }
+        let part = tag;
+        const cls = Array.from(cur.classList || []).filter((c) => c && !c.startsWith("tx-") && !c.includes(":") && c.length <= 32).slice(0, 2);
+        if (cls.length) part += cls.map((c) => "." + escapeIdent(c)).join("");
+        const parent = cur.parentElement;
+        if (parent) {
+          const sibs = Array.from(parent.children).filter((ch) => ch.tagName === cur.tagName);
+          if (sibs.length > 1) part += ":nth-of-type(" + (sibs.indexOf(cur) + 1) + ")";
+        }
+        segs.unshift(part);
+        cur = parent;
+        d += 1;
+      }
+      return segs.join(" > ") || el.tagName.toLowerCase();
+    };
+
+    const resolveRole = (el) => {
+      const explicit = el.getAttribute("role") && el.getAttribute("role").trim();
+      if (explicit) {
+        const first = explicit.split(/\\s+/)[0];
+        if (first) return first;
+      }
+      const tag = el.tagName.toLowerCase();
+      if ((tag === "a" || tag === "area") && !el.hasAttribute("href")) return null;
+      if (tag === "input") {
+        const t = (el.getAttribute("type") || "text").toLowerCase();
+        if (t === "checkbox") return "checkbox";
+        if (t === "radio") return "radio";
+        if (t === "button" || t === "submit" || t === "reset") return "button";
+        if (t === "search") return "searchbox";
+        if (t === "number") return "spinbutton";
+        if (t === "range") return "slider";
+        return "textbox";
+      }
+      if (tag === "select") {
+        const size = Number(el.getAttribute("size") || "0");
+        return el.hasAttribute("multiple") || (Number.isFinite(size) && size > 1) ? "listbox" : "combobox";
+      }
+      return IMPLICIT_ROLES[tag] || null;
+    };
+
+    const resolveAriaName = (el) => {
+      const direct = collapse(el.getAttribute("aria-label"));
+      if (direct) return direct;
+      const labelledBy = el.getAttribute("aria-labelledby") && el.getAttribute("aria-labelledby").trim();
+      if (labelledBy) {
+        const root = typeof el.getRootNode === "function" ? el.getRootNode() : null;
+        const lookupRoot = root && typeof root.getElementById === "function" ? root : el.ownerDocument;
+        if (lookupRoot) {
+          const parts = labelledBy.split(/\\s+/).map((id) => {
+            const node = lookupRoot.getElementById(id);
+            return node && node.textContent ? node.textContent.trim() : "";
+          }).filter(Boolean);
+          if (parts.length) return collapse(parts.join(" "));
         }
       }
-      cur = cur.return;
+      const tag = el.tagName.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") {
+        if (el.labels && el.labels.length) {
+          const joined = Array.from(el.labels).map((l) => (l && l.textContent ? l.textContent.trim() : "")).filter(Boolean).join(" ");
+          const c = collapse(joined);
+          if (c) return c;
+        }
+        const wrap = typeof el.closest === "function" ? el.closest("label") : null;
+        if (wrap) {
+          const c = collapse(wrap.textContent);
+          if (c) return c;
+        }
+      }
+      const alt = collapse(el.getAttribute("alt"));
+      if (alt) return alt;
+      const title = collapse(el.getAttribute("title"));
+      if (title) return title;
+      const placeholder = collapse(el.getAttribute("placeholder"));
+      if (placeholder) return placeholder;
+      if (tag === "input") {
+        const t = (el.getAttribute("type") || "text").toLowerCase();
+        if (t === "button" || t === "submit" || t === "reset") {
+          const val = collapse(el.getAttribute("value"));
+          if (val) return val;
+        }
+      }
+      return collapse(el.textContent);
+    };
+
+    let el = null;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (cfg.x !== null && cfg.y !== null && typeof document.elementFromPoint === "function") {
+      let doc = document;
+      let curX = cfg.x;
+      let curY = cfg.y;
+      for (let depth = 0; depth < 6; depth += 1) {
+        const hit = typeof doc.elementFromPoint === "function" ? doc.elementFromPoint(curX, curY) : null;
+        if (!hit || hit.nodeType !== 1) break;
+        el = hit;
+        let shadow = el.shadowRoot;
+        let sDepth = 0;
+        while (shadow && typeof shadow.elementFromPoint === "function" && sDepth < 6) {
+          const inner = shadow.elementFromPoint(curX, curY);
+          if (!inner || inner === el || inner.nodeType !== 1) break;
+          el = inner;
+          shadow = el.shadowRoot;
+          sDepth += 1;
+        }
+        if (el.tagName && el.tagName.toLowerCase() === "iframe") {
+          try {
+            const childDoc = el.contentDocument;
+            if (!childDoc || typeof childDoc.elementFromPoint !== "function") break;
+            const fRect = el.getBoundingClientRect();
+            const nextX = curX - fRect.left;
+            const nextY = curY - fRect.top;
+            const inside = childDoc.elementFromPoint(nextX, nextY);
+            if (!inside || inside.nodeType !== 1) break;
+            offsetX += fRect.left;
+            offsetY += fRect.top;
+            curX = nextX;
+            curY = nextY;
+            doc = childDoc;
+            continue;
+          } catch {
+            break;
+          }
+        }
+        break;
+      }
+    } else if (cfg.selector) {
+      el = document.querySelector(cfg.selector);
+    } else {
+      el = document.activeElement;
     }
+    if (!el || el.nodeType !== 1) return null;
+
+    let startFiber = null;
+    try {
+      for (const key of Object.keys(el)) {
+        if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
+          const val = el[key];
+          if (val && typeof val === "object") { startFiber = val; break; }
+        }
+      }
+    } catch {
+      startFiber = null;
+    }
+
+    let componentName = null;
+    let source = startFiber ? readSource(startFiber) : null;
+    const ownerStack = [];
+
+    if (startFiber) {
+      const seenOwners = new WeakSet();
+      let owner = startFiber._debugOwner || startFiber.owner;
+      let oSteps = 0;
+      while (owner && typeof owner === "object" && oSteps < cfg.maxDepth) {
+        if (seenOwners.has(owner)) break;
+        seenOwners.add(owner);
+        oSteps += 1;
+        const name = readFiberName(owner);
+        const src = readSource(owner);
+        if (name) {
+          if (!componentName) componentName = name;
+          if (ownerStack.length < cfg.maxOwnerFrames) ownerStack.push({ name, source: src });
+        }
+        if (!source && src) source = src;
+        owner = owner._debugOwner || owner.owner;
+      }
+
+      const seenReturn = new WeakSet();
+      let cur = startFiber;
+      let steps = 0;
+      while (cur && typeof cur === "object" && steps < cfg.maxDepth) {
+        if (seenReturn.has(cur)) break;
+        seenReturn.add(cur);
+        steps += 1;
+        const name = readFiberName(cur);
+        const src = readSource(cur);
+        if (!source && src) source = src;
+        if (name) {
+          if (!componentName) componentName = name;
+          if (
+            ownerStack.length < cfg.maxOwnerFrames &&
+            !ownerStack.some((f) => f.name === name && (f.source ? f.source.lineNumber : null) === (src ? src.lineNumber : null))
+          ) {
+            ownerStack.push({ name, source: src });
+          }
+        }
+        cur = cur.return;
+      }
+    }
+
+    const rawRect = typeof el.getBoundingClientRect === "function"
+      ? el.getBoundingClientRect()
+      : { left: 0, top: 0, width: 0, height: 0 };
+
+    return {
+      componentName,
+      source,
+      ownerStack,
+      selector: buildSelector(el),
+      tagName: el.tagName.toLowerCase(),
+      ariaRole: resolveRole(el),
+      ariaName: resolveAriaName(el),
+      textPreview: collapse(el.textContent),
+      rect: {
+        x: Math.round(rawRect.left + offsetX),
+        y: Math.round(rawRect.top + offsetY),
+        width: Math.round(rawRect.width),
+        height: Math.round(rawRect.height),
+      },
+    };
+  } catch {
+    return null;
   }
-
-  const rawRect = typeof el.getBoundingClientRect === "function"
-    ? el.getBoundingClientRect()
-    : { left: 0, top: 0, width: 0, height: 0 };
-
-  return {
-    componentName,
-    source,
-    ownerStack,
-    selector: buildSelector(el),
-    tagName: el.tagName.toLowerCase(),
-    ariaRole: resolveRole(el),
-    ariaName: resolveAriaName(el),
-    textPreview: collapse(el.textContent),
-    rect: {
-      x: Math.round(rawRect.left),
-      y: Math.round(rawRect.top),
-      width: Math.round(rawRect.width),
-      height: Math.round(rawRect.height),
-    },
-  };
 })()`;
 }
 

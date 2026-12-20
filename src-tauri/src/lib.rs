@@ -1737,6 +1737,7 @@ pub fn run() {
             browser::ui::browser_import_cookies,
             browser::ui::browser_element_at,
             browser::ui::browser_element_info,
+            browser::ui::browser_inspect_element,
             browser::ui::browser_full_screenshot,
             browser::ui::browser_clear_site_data,
             browser::ui::browser_devtools_url,
