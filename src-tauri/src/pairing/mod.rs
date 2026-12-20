@@ -325,10 +325,11 @@ impl PairingManager {
                         break;
                     }
                     let Some(context) = manager.account.context() else { continue };
-                    // Use existing host key only: never create/write a new
-                    // macOS Keychain key for an unpaired desktop.
-                    let Ok(keypair) = manager.host_key(false) else { continue };
-                    let relay_host_id = keypair.host_id();
+                    // Prefer the in-memory host id (cached public key or live relay)
+                    // so locked macOS Keychains never drop push notifications when the
+                    // user steps away. Fall back to reading an existing Keychain key
+                    // without ever creating one for an unpaired desktop.
+                    let Some(relay_host_id) = manager.cached_relay_host_id() else { continue };
                     let host_label = PairingManager::host_name(&context.user_id);
                     let payload = crate::phone::cloud_push::build_push_payload(
                         &relay_host_id,
@@ -336,11 +337,20 @@ impl PairingManager {
                         &event,
                     );
                     let api_base_url = crate::account::api_base_url();
-                    let _ = crate::phone::cloud_push::send_push_notify(
+                    let outcome = crate::phone::cloud_push::send_push_notify(
                         &api_base_url,
                         &context.access_token,
                         &payload,
                     );
+                    if outcome == crate::phone::cloud_push::CloudPushOutcome::Unauthorized {
+                        if let Some(refreshed) = manager.account.refresh_rejected(&context) {
+                            let _ = crate::phone::cloud_push::send_push_notify(
+                                &api_base_url,
+                                &refreshed.access_token,
+                                &payload,
+                            );
+                        }
+                    }
                 }
             });
         self.phone.mobile.attach_cloud_push(Arc::new(move |event| {
@@ -818,6 +828,20 @@ impl PairingManager {
             .ok_or_else(|| anyhow!("host identity is unavailable"))?;
         *self.host_public.lock().unwrap() = Some(*keypair.public());
         Ok(keypair)
+    }
+
+    /// Returns the desktop's relay host id from in-memory state (live relay or
+    /// cached host public key), falling back to reading an existing Keychain
+    /// key without ever creating one. Avoids repeated macOS Keychain reads when
+    /// the screen is locked.
+    pub(super) fn cached_relay_host_id(&self) -> Option<String> {
+        if let Some(relay) = self.current_relay() {
+            return Some(relay.relay_host_id);
+        }
+        if let Some(public) = *self.host_public.lock().unwrap() {
+            return Some(crate::relay_e2ee::host_id_of(&public));
+        }
+        self.host_key(false).ok().map(|keypair| keypair.host_id())
     }
 
     fn record_relay_diagnostic(

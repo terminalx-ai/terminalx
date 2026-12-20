@@ -137,15 +137,31 @@ pub(crate) fn build_push_payload(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloudPushOutcome {
+    Sent,
+    Unauthorized,
+    RateLimited,
+    HttpStatus(u16),
+    TransportError,
+}
+
+impl CloudPushOutcome {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn is_sent(self) -> bool {
+        matches!(self, Self::Sent)
+    }
+}
+
 pub(crate) fn send_push_notify(
     api_base_url: &str,
     access_token: &str,
     payload: &CloudPushNotifyPayload,
-) -> bool {
+) -> CloudPushOutcome {
     let url = format!("{}{}", api_base_url.trim_end_matches('/'), PUSH_NOTIFY_PATH);
     let body = match serde_json::to_value(payload) {
         Ok(body) => body,
-        Err(_) => return false,
+        Err(_) => return CloudPushOutcome::TransportError,
     };
     match push_agent()
         .post(&url)
@@ -155,13 +171,29 @@ pub(crate) fn send_push_notify(
     {
         Ok(response) => {
             discard_response_body(response);
-            true
+            CloudPushOutcome::Sent
         }
-        Err(ureq::Error::Status(_, response)) => {
+        Err(ureq::Error::Status(status, response)) => {
             discard_response_body(response);
-            false
+            match status {
+                401 => {
+                    log::debug!("cloud push notify rejected with HTTP 401 (will retry after token refresh)");
+                    CloudPushOutcome::Unauthorized
+                }
+                429 => {
+                    log::warn!("cloud push notify rate limited (HTTP 429)");
+                    CloudPushOutcome::RateLimited
+                }
+                other => {
+                    log::warn!("cloud push notify failed with HTTP {other}");
+                    CloudPushOutcome::HttpStatus(other)
+                }
+            }
         }
-        Err(ureq::Error::Transport(_)) => false,
+        Err(ureq::Error::Transport(err)) => {
+            log::warn!("cloud push notify transport error: {}", err.kind());
+            CloudPushOutcome::TransportError
+        }
     }
 }
 
@@ -270,8 +302,9 @@ mod tests {
                 tab_id: Some("tab-3".into()),
             },
         );
-        let ok = send_push_notify(&format!("http://{addr}"), "desktop-access-tok", &payload);
-        assert!(ok);
+        let outcome = send_push_notify(&format!("http://{addr}"), "desktop-access-tok", &payload);
+        assert_eq!(outcome, CloudPushOutcome::Sent);
+        assert!(outcome.is_sent());
 
         let captured = server.join().unwrap();
         assert!(captured.starts_with("POST /v1/desktop/push/notify HTTP/1.1"));
@@ -282,16 +315,42 @@ mod tests {
     }
 
     #[test]
-    fn returns_false_on_non_2xx_push_notify_response() {
+    fn classifies_non_2xx_push_notify_responses() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            stream
-                .write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
-                .unwrap();
+            for response in [
+                b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".as_slice(),
+                b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".as_slice(),
+                b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_bytes = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req_bytes.extend_from_slice(&buf[..n]);
+                    if let Some(sep) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&req_bytes[..sep]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if req_bytes.len() >= sep + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
+                stream.write_all(response).unwrap();
+            }
         });
 
         let payload = build_push_payload(
@@ -303,7 +362,18 @@ mod tests {
                 tab_id: None,
             },
         );
-        assert!(!send_push_notify(&format!("http://{addr}"), "tok", &payload));
+        assert_eq!(
+            send_push_notify(&format!("http://{addr}"), "tok", &payload),
+            CloudPushOutcome::RateLimited
+        );
+        assert_eq!(
+            send_push_notify(&format!("http://{addr}"), "tok", &payload),
+            CloudPushOutcome::Unauthorized
+        );
+        assert_eq!(
+            send_push_notify(&format!("http://{addr}"), "tok", &payload),
+            CloudPushOutcome::HttpStatus(503)
+        );
         server.join().unwrap();
     }
 }

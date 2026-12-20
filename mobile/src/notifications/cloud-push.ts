@@ -45,7 +45,7 @@ function registerUrl(origin: string): string {
   return new URL(PUSH_REGISTER_PATH, `${origin.replace(/\/+$/, "")}/`).toString();
 }
 
-export async function registerCloudPushToken(params: {
+async function sendRegisterRequest(params: {
   origin: string;
   accessToken: string;
   relayDeviceId: string;
@@ -54,12 +54,12 @@ export async function registerCloudPushToken(params: {
   apnsEnvironment?: CloudApnsEnvironment;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
-}): Promise<boolean> {
+}): Promise<{ ok: boolean; status: number | null }> {
   const fetchImpl = params.fetchImpl ?? fetch;
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort();
   if (params.signal) {
-    if (params.signal.aborted) return false;
+    if (params.signal.aborted) return { ok: false, status: null };
     params.signal.addEventListener("abort", onExternalAbort, { once: true });
   }
   const timer = setTimeout(() => controller.abort(), PUSH_REQUEST_TIMEOUT_MS);
@@ -79,22 +79,35 @@ export async function registerCloudPushToken(params: {
       redirect: "error",
       signal: controller.signal,
     });
-    return response.ok;
+    return { ok: response.ok, status: response.status };
   } catch {
-    return false;
+    return { ok: false, status: null };
   } finally {
     clearTimeout(timer);
     params.signal?.removeEventListener("abort", onExternalAbort);
   }
 }
 
-export async function unregisterCloudPushToken(params: {
+export async function registerCloudPushToken(params: {
+  origin: string;
+  accessToken: string;
+  relayDeviceId: string;
+  platform: CloudPushPlatform;
+  pushToken: string;
+  apnsEnvironment?: CloudApnsEnvironment;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  return (await sendRegisterRequest(params)).ok;
+}
+
+async function sendUnregisterRequest(params: {
   origin: string;
   accessToken: string;
   relayDeviceId: string;
   platform?: CloudPushPlatform;
   fetchImpl?: typeof fetch;
-}): Promise<boolean> {
+}): Promise<{ ok: boolean; status: number | null }> {
   const fetchImpl = params.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PUSH_REQUEST_TIMEOUT_MS);
@@ -112,12 +125,22 @@ export async function unregisterCloudPushToken(params: {
       redirect: "error",
       signal: controller.signal,
     });
-    return response.ok;
+    return { ok: response.ok, status: response.status };
   } catch {
-    return false;
+    return { ok: false, status: null };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function unregisterCloudPushToken(params: {
+  origin: string;
+  accessToken: string;
+  relayDeviceId: string;
+  platform?: CloudPushPlatform;
+  fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  return (await sendUnregisterRequest(params)).ok;
 }
 
 export async function syncCloudPushRegistration(options: {
@@ -127,6 +150,7 @@ export async function syncCloudPushRegistration(options: {
   platform?: CloudPushPlatform | null;
   apnsEnvironment?: CloudApnsEnvironment;
   fetchImpl?: typeof fetch;
+  onUnauthorized?: () => Promise<string | null>;
   isAllowed?: () => Promise<boolean>;
   getPermission?: () => Promise<PermissionState>;
   getDevicePushToken?: () => Promise<string | null>;
@@ -198,7 +222,7 @@ export async function syncCloudPushRegistration(options: {
     const cacheKey = `${options.session.user.userId}:${relayDeviceId}:${platform}:${apnsEnvironment ?? ""}:${pushToken}`;
     if (lastRegisteredKey === cacheKey) return true;
 
-    const ok = await registerCloudPushToken({
+    let result = await sendRegisterRequest({
       origin,
       accessToken: options.session.accessToken,
       relayDeviceId,
@@ -208,8 +232,28 @@ export async function syncCloudPushRegistration(options: {
       fetchImpl: options.fetchImpl,
       signal: controller.signal,
     });
-    if (ok && epoch === syncEpoch) lastRegisteredKey = cacheKey;
-    return ok && epoch === syncEpoch;
+    if (result.status === 401 && epoch === syncEpoch && options.onUnauthorized) {
+      const refreshedToken = await options.onUnauthorized().catch(() => null);
+      if (
+        refreshedToken &&
+        refreshedToken !== options.session.accessToken &&
+        epoch === syncEpoch &&
+        !controller.signal.aborted
+      ) {
+        result = await sendRegisterRequest({
+          origin,
+          accessToken: refreshedToken,
+          relayDeviceId,
+          platform,
+          pushToken,
+          apnsEnvironment,
+          fetchImpl: options.fetchImpl,
+          signal: controller.signal,
+        });
+      }
+    }
+    if (result.ok && epoch === syncEpoch) lastRegisteredKey = cacheKey;
+    return result.ok && epoch === syncEpoch;
   })();
 
   activeSyncPromises.add(run);
@@ -227,6 +271,7 @@ export async function unregisterCloudPushRegistration(options: {
   sessionEndpoint?: string;
   platform?: CloudPushPlatform | null;
   fetchImpl?: typeof fetch;
+  onUnauthorized?: () => Promise<string | null>;
   readInstallationId?: (userId: string) => Promise<string | null>;
 }): Promise<boolean> {
   const run = (async (): Promise<boolean> => {
@@ -250,13 +295,26 @@ export async function unregisterCloudPushRegistration(options: {
     )(options.session.user.userId).catch(() => null);
     if (!relayDeviceId) return false;
 
-    return unregisterCloudPushToken({
+    let result = await sendUnregisterRequest({
       origin,
       accessToken: options.session.accessToken,
       relayDeviceId,
       ...(platform ? { platform } : {}),
       fetchImpl: options.fetchImpl,
     });
+    if (result.status === 401 && options.onUnauthorized) {
+      const refreshedToken = await options.onUnauthorized().catch(() => null);
+      if (refreshedToken && refreshedToken !== options.session.accessToken) {
+        result = await sendUnregisterRequest({
+          origin,
+          accessToken: refreshedToken,
+          relayDeviceId,
+          ...(platform ? { platform } : {}),
+          fetchImpl: options.fetchImpl,
+        });
+      }
+    }
+    return result.ok;
   })();
 
   pendingUnregister = run;

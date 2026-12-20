@@ -147,6 +147,32 @@ export default function SessionScreen() {
   const { palette } = useTheme();
   const summary = app.sessions.find((item) => item.id === sessionId);
   const tabId = params.tabId ?? summary?.tabs[0]?.id ?? "";
+  const activeHostId = params.hostId ?? app.activeHost?.id ?? null;
+  const activeRelayHostId = app.activeHost?.relay?.relayHostId ?? null;
+  useEffect(() => {
+    if (!sessionId) return;
+    let active = true;
+    const target = {
+      hostId: activeHostId,
+      relayHostId: activeRelayHostId,
+      sessionId,
+      tabId: tabId || null,
+    };
+    void import("@mobile/notifications/local")
+      .then((mod) => {
+        if (active) mod.setActiveNotificationTarget(target);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      void import("@mobile/notifications/local")
+        .then((mod) => {
+          const current = mod.getActiveNotificationTarget();
+          if (current?.sessionId === sessionId) mod.setActiveNotificationTarget(null);
+        })
+        .catch(() => undefined);
+    };
+  }, [activeHostId, activeRelayHostId, sessionId, tabId]);
   const [view, setView] = useState<"chat" | "terminal">("chat");
   // An older Mac, or one whose runtime is older than its app (#730), neither
   // sizes its terminal output nor opens a tab's terminal: it gets no Terminal

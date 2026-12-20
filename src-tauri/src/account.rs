@@ -1033,6 +1033,25 @@ impl AccountManager {
         self.cached_context()
     }
 
+    /// Force a token rotation after an upstream HTTP 401 rejected `rejected`,
+    /// returning the refreshed context if a newer access token is available.
+    pub(crate) fn refresh_rejected(&self, rejected: &AccountContext) -> Option<AccountContext> {
+        if crate::data_privacy::enabled() {
+            return None;
+        }
+        self.ensure_loaded();
+        self.adopt_runtime_rotation();
+        if let Some((_, changed)) =
+            self.rotate_if_needed(Some((rejected.generation, &rejected.access_token)))
+        {
+            if changed {
+                self.announce();
+            }
+        }
+        self.cached_context()
+            .filter(|next| next.access_token != rejected.access_token)
+    }
+
     fn cached_context(&self) -> Option<AccountContext> {
         let inner = self.inner.lock().unwrap();
         inner.session.as_ref().map(|session| AccountContext {

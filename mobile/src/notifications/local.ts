@@ -8,6 +8,7 @@ import { readHosts } from "../store/hosts";
 import { hostDisplayName, FALLBACK_HOST_LABEL } from "../store/host-name";
 import type { HostConnection } from "../transport/connection";
 import { present, shouldShow, subscribeFilter, type HostNotification, type SubscribeFilter } from "./filter";
+import { getLiveNotificationHosts, setLiveNotificationHosts } from "./live-hosts";
 import { deliveryOn } from "./model";
 import { readNativeNotificationData } from "./native-data";
 import { notificationPermission, requestNotificationPermission, type PermissionState } from "./permissions";
@@ -21,6 +22,7 @@ import {
 /** The session/thread currently open on screen, used for exact foreground push suppression. */
 export interface ActiveNotificationTarget {
   hostId?: string | null;
+  relayHostId?: string | null;
   sessionId: string | null;
   tabId?: string | null;
   threadId?: string | null;
@@ -35,6 +37,8 @@ const SUPPRESS_FOREGROUND: Notifications.NotificationBehavior = {
 
 let activeNotificationTarget: ActiveNotificationTarget | null = null;
 
+export { getLiveNotificationHosts, setLiveNotificationHosts };
+
 /**
  * Updates which session/thread is currently focused on screen.
  * When a session becomes active, any already-delivered OS notifications for
@@ -46,6 +50,7 @@ export function setActiveNotificationTarget(target: ActiveNotificationTarget | n
   if (target?.sessionId || target?.threadId) {
     void dismissDeliveredNotificationsForSession({
       hostId: target.hostId ?? undefined,
+      relayHostId: target.relayHostId ?? undefined,
       sessionId: target.sessionId ?? undefined,
       tabId: target.tabId ?? undefined,
       threadId: target.threadId ?? undefined,
@@ -62,16 +67,27 @@ function readDataString(data: Record<string, unknown> | undefined, key: string):
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+function isRemotePushNotification(request: { trigger?: unknown }): boolean {
+  const trigger = request.trigger;
+  return Boolean(trigger && typeof trigger === "object" && "type" in trigger && (trigger as { type?: unknown }).type === "push");
+}
+
 /**
  * Computes foreground notification behavior for an incoming notification.
  *
- * Notifications for OTHER sessions/threads are NOT suppressed when the app is
- * foregrounded — only notifications targeting the exact active session/thread
- * currently on screen are suppressed.
+ * - Remote APNs/FCM pushes for a host that ALREADY has a live foreground
+ *   WebSocket notification stream are suppressed so the user only sees the
+ *   rich E2EE local notification (never duplicate banners).
+ * - Remote pushes from OTHER machines (not currently connected over WebSocket)
+ *   still show immediately in the foreground.
+ * - Notifications for OTHER sessions/threads are NOT suppressed when the app is
+ *   foregrounded — only notifications targeting the exact active session/thread
+ *   currently on screen are suppressed.
  */
 export function foregroundNotificationBehavior(
   notification: Notifications.Notification,
   activeTarget: ActiveNotificationTarget | null,
+  liveHosts: ReadonlySet<string> = getLiveNotificationHosts(),
 ): Notifications.NotificationBehavior {
   const data = readNativeNotificationData(notification.request);
   const content = notification.request.content as { threadIdentifier?: unknown };
@@ -79,11 +95,23 @@ export function foregroundNotificationBehavior(
     ? content.threadIdentifier
     : null;
   const silent = data?.silent === true;
+  const notifHostIds = [readDataString(data, "hostId"), readDataString(data, "relayHostId")].filter(
+    (id): id is string => id !== null,
+  );
+
+  // Deduplicate metadata-only remote APNs/FCM pushes while this host's live E2EE
+  // notification stream is actively delivering in the foreground.
+  if (
+    isRemotePushNotification(notification.request) &&
+    liveHosts.size > 0 &&
+    notifHostIds.some((id) => liveHosts.has(id))
+  ) {
+    return SUPPRESS_FOREGROUND;
+  }
 
   if (activeTarget) {
     const notifSessionId = readDataString(data, "sessionId");
-    const notifHostId = readDataString(data, "hostId");
-    const notifTabId = readDataString(data, "tabId");
+    const notifTabId = readDataString(data, "tabId") ?? readDataString(data, "paneKey");
 
     // Exact threadId match (when both specify a thread identifier).
     if (activeTarget.threadId && threadIdentifier && activeTarget.threadId === threadIdentifier) {
@@ -92,7 +120,13 @@ export function foregroundNotificationBehavior(
 
     // Exact active session match: require sessionId to match, plus hostId/tabId whenever both sides specify them.
     if (activeTarget.sessionId && notifSessionId && activeTarget.sessionId === notifSessionId) {
-      const hostMatches = !activeTarget.hostId || !notifHostId || activeTarget.hostId === notifHostId;
+      const targetHostIds = [activeTarget.hostId, activeTarget.relayHostId].filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      );
+      const hostMatches =
+        targetHostIds.length === 0 ||
+        notifHostIds.length === 0 ||
+        targetHostIds.some((id) => notifHostIds.includes(id));
       const tabMatches = !activeTarget.tabId || !notifTabId || activeTarget.tabId === notifTabId;
       if (hostMatches && tabMatches) {
         return SUPPRESS_FOREGROUND;

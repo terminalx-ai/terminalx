@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readNativeNotificationData } from "./native-data";
 import { intentOf } from "../notification-actions";
+import { notificationMatchesAcknowledgement } from "./dismissal";
 import {
   resetCloudPushRegistrationForTests,
   syncCloudPushRegistration,
@@ -263,5 +264,86 @@ describe("cloud push registration", () => {
     releaseDelete!();
     await Promise.all([delPromise, postPromise]);
     expect(order).toEqual(["DELETE:start", "DELETE:end", "POST:start", "POST:end"]);
+  });
+
+  it("retries POST and DELETE once after refreshing an expired token on HTTP 401", async () => {
+    const seenAuthHeaders: string[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      seenAuthHeaders.push(`${init?.method}:${headers.Authorization}`);
+      if (headers.Authorization === "Bearer mobile-access-token") {
+        return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const synced = await syncCloudPushRegistration({
+      session: SESSION,
+      sessionEndpoint: "https://login.terminalx.ai/v1/auth/session",
+      platform: "ios",
+      apnsEnvironment: "production",
+      fetchImpl,
+      onUnauthorized: async () => "fresh-mobile-token",
+      isAllowed: async () => true,
+      getPermission: async () => "granted",
+      getDevicePushToken: async () => TOKEN_A,
+      getInstallationId: async () => "inst-uuid-1",
+    });
+    expect(synced).toBe(true);
+
+    const unregistered = await unregisterCloudPushRegistration({
+      session: SESSION,
+      sessionEndpoint: "https://login.terminalx.ai/v1/auth/session",
+      platform: "ios",
+      fetchImpl,
+      onUnauthorized: async () => "fresh-mobile-token",
+      readInstallationId: async () => "inst-uuid-1",
+    });
+    expect(unregistered).toBe(true);
+
+    expect(seenAuthHeaders).toEqual([
+      "POST:Bearer mobile-access-token",
+      "POST:Bearer fresh-mobile-token",
+      "DELETE:Bearer mobile-access-token",
+      "DELETE:Bearer fresh-mobile-token",
+    ]);
+  });
+
+  it("matches remote APNs notifications by relayHostId and paneKey for tray dismissal", () => {
+    const remoteApns = {
+      date: Date.now(),
+      request: {
+        identifier: "apns-remote-1",
+        content: { title: "Approval needed", body: "Open TerminalX", data: {} },
+        trigger: {
+          type: "push",
+          payload: {
+            hostId: "relayHash1234567",
+            relayHostId: "relayHash1234567",
+            sessionId: "sess-42",
+            paneKey: "tab-7",
+            eventKind: "approval",
+          },
+        },
+      },
+    } as any;
+
+    expect(
+      notificationMatchesAcknowledgement(remoteApns, {
+        hostId: "lan-local-uuid",
+        relayHostId: "relayHash1234567",
+        sessionId: "sess-42",
+        tabId: "tab-7",
+      }),
+    ).toBe(true);
+
+    expect(
+      notificationMatchesAcknowledgement(remoteApns, {
+        hostId: "lan-local-uuid",
+        relayHostId: "relayHash1234567",
+        sessionId: "sess-42",
+        tabId: "different-tab",
+      }),
+    ).toBe(false);
   });
 });

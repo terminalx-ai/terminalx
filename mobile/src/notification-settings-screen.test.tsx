@@ -58,7 +58,7 @@ function primitives() {
   };
 }
 
-import { NotificationsPage, DELIVERY_NOTE } from "./ui/notifications/NotificationsPage";
+import { NotificationsPage, DELIVERY_NOTE, SIGNED_OUT_DELIVERY_NOTE } from "./ui/notifications/NotificationsPage";
 import { SessionNotificationsSheet } from "./ui/notifications/SessionNotifications";
 import { loadNotificationSettings, resetNotificationSettingsForTests, SETTINGS_KEY } from "./notifications/store";
 import { defaultSettings } from "./notifications/model";
@@ -102,6 +102,10 @@ describe("the Notifications page (22.07 frames 2 and 3)", () => {
     const headings = [...container.querySelectorAll("h2")].map((item) => item.textContent);
     expect(headings).toEqual(["NOTIFY ME WHEN AN AGENT", "PULL REQUESTS", "WHICH SESSIONS", "MACHINES", "QUIET HOURS", "ON THE LOCK SCREEN"]);
     expect(toggle("Allow notifications")!.checked).toBe(true);
+    expect(text()).toContain(SIGNED_OUT_DELIVERY_NOTE);
+    fake.app = { ...fake.app, session: { user: { userId: "u1", email: "dev@terminalx.ai" } } };
+    await render(<NotificationsPage />);
+    await settle();
     expect(text()).toContain(DELIVERY_NOTE);
     const on = (label: string) => toggle(label)!.checked;
     expect([on("Asks a question"), on("Needs approval"), on("Finishes its task"), on("Fails or stops on an error"), on("Reaches a usage limit")]).toEqual([true, true, true, true, false]);

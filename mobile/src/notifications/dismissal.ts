@@ -23,6 +23,7 @@ export interface NotificationDismissalIdentity {
 
 export interface CrossDeviceAcknowledgement {
   hostId?: string | null;
+  relayHostId?: string | null;
   sessionId?: string | null;
   tabId?: string | null;
   threadId?: string | null;
@@ -185,7 +186,7 @@ function readStringField(record: Record<string, unknown> | undefined, key: strin
  */
 export function notificationMatchesAcknowledgement(
   notification: Notifications.Notification,
-  ack: Pick<CrossDeviceAcknowledgement, "hostId" | "sessionId" | "tabId" | "threadId" | "notificationId">,
+  ack: Pick<CrossDeviceAcknowledgement, "hostId" | "relayHostId" | "sessionId" | "tabId" | "threadId" | "notificationId">,
 ): boolean {
   const data = readNativeNotificationData(notification.request);
   const content = notification.request.content as { threadIdentifier?: unknown };
@@ -200,8 +201,10 @@ export function notificationMatchesAcknowledgement(
   }
 
   const notifSessionId = readStringField(data, "sessionId");
-  const notifHostId = readStringField(data, "hostId");
-  const notifTabId = readStringField(data, "tabId");
+  const notifHostIds = [readStringField(data, "hostId"), readStringField(data, "relayHostId")].filter(
+    (id): id is string => id !== null,
+  );
+  const notifTabId = readStringField(data, "tabId") ?? readStringField(data, "paneKey");
 
   if (!ack.sessionId) return false;
 
@@ -212,7 +215,13 @@ export function notificationMatchesAcknowledgement(
       (threadIdentifier === ack.sessionId || threadIdentifier.endsWith(`:${ack.sessionId}`)));
   if (!sessionMatches) return false;
 
-  if (ack.hostId && notifHostId && notifHostId !== ack.hostId) return false;
+  const ackHostIds = [ack.hostId, ack.relayHostId].filter(
+    (id): id is string => typeof id === "string" && id.length > 0,
+  );
+  if (ackHostIds.length > 0 && notifHostIds.length > 0) {
+    const anyHostMatch = ackHostIds.some((id) => notifHostIds.includes(id));
+    if (!anyHostMatch) return false;
+  }
   if (ack.tabId && notifTabId && notifTabId !== ack.tabId) return false;
 
   return true;
@@ -223,7 +232,7 @@ export function notificationMatchesAcknowledgement(
  * to an acknowledged session/thread. Returns the identifiers that were cleared.
  */
 export async function dismissDeliveredNotificationsForSession(
-  ack: Pick<CrossDeviceAcknowledgement, "hostId" | "sessionId" | "tabId" | "threadId" | "notificationId">,
+  ack: Pick<CrossDeviceAcknowledgement, "hostId" | "relayHostId" | "sessionId" | "tabId" | "threadId" | "notificationId">,
 ): Promise<string[]> {
   if (
     typeof Notifications.getPresentedNotificationsAsync !== "function" ||

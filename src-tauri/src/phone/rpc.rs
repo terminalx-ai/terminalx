@@ -115,6 +115,10 @@ struct MobileNotification {
     /// chat, so a phone that does not know the kind opens that chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot_question: Option<BotQuestionNotice>,
+    /// For a `run_approval_gate` (PRO-639): which orchestrator run is waiting
+    /// for plan approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run: Option<RunApprovalNotice>,
 }
 
 /// The kinds of notice a phone can be sent (#990). A phone's filter names
@@ -131,6 +135,8 @@ enum NoticeKind {
     PrMerged,
     /// A bot asks its owner a question on one of its work items (PRO-479).
     BotQuestion,
+    /// An orchestrator run is waiting at its plan approval gate (PRO-639).
+    RunApprovalGate,
 }
 
 impl NoticeKind {
@@ -144,12 +150,13 @@ impl NoticeKind {
             Self::PrChecksFailed => "pr_checks_failed",
             Self::PrMerged => "pr_merged",
             Self::BotQuestion => "bot_question",
+            Self::RunApprovalGate => "run_approval_gate",
         }
     }
 
     /// Whether the notice waits on the person: what `needsMe` sends.
     fn needs_me(self) -> bool {
-        matches!(self, Self::Question | Self::Approval | Self::BotQuestion)
+        matches!(self, Self::Question | Self::Approval | Self::BotQuestion | Self::RunApprovalGate)
     }
 }
 
@@ -190,6 +197,14 @@ struct BotQuestionNotice {
     answers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recommended: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunApprovalNotice {
+    run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece_id: Option<String>,
 }
 
 /// The notices a phone asked for (#990), held only by the subscription that
@@ -282,6 +297,12 @@ struct MobileClient {
     invalidations: Arc<super::Invalidations>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NotificationBroadcast {
+    live_clients: usize,
+    admitted_clients: usize,
+}
+
 pub(crate) struct MobileRuntime {
     sink: OnceLock<Arc<dyn EventSink>>,
     clients: Mutex<HashMap<String, MobileClient>>,
@@ -303,6 +324,8 @@ pub(crate) struct MobileRuntime {
     /// Bots' questions already noticed, by bot, item and question (PRO-479).
     /// Only questions asked since `started` are noticed at all.
     bot_notices: Mutex<VecDeque<String>>,
+    /// Orchestrator run approval gates already noticed, by `run_id/state`.
+    run_notices: Mutex<VecDeque<String>>,
     /// Whether Bots was on when last looked at: a change tells phones to read
     /// their capabilities again.
     bots_on: std::sync::atomic::AtomicBool,
@@ -314,8 +337,9 @@ pub(crate) struct MobileRuntime {
     /// The desktop's own Codex model list, so a phone choosing a model for a
     /// new session sees what the new-session view offers.
     codex_models: OnceLock<Arc<crate::harness::codex::models::Cache>>,
-    /// Metadata-only APNs/FCM cloud push hook fired when no live phone client
-    /// received a published notification over Relay/LAN.
+    /// Metadata-only APNs/FCM cloud push hook fired for published notifications
+    /// whenever no live client is attached or any attached client's filter admits it
+    /// (so backgrounded mobile sockets and sibling devices still receive pushes).
     cloud_push: OnceLock<Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>>,
     /// Host-side workspace transfer job manager (PRO-637): packs and streams
     /// host-to-host without ever sending raw bundles through the phone.
@@ -346,6 +370,7 @@ impl MobileRuntime {
             turns: Mutex::new(HashMap::new()),
             pipeline_notices: Mutex::new(VecDeque::new()),
             bot_notices: Mutex::new(VecDeque::new()),
+            run_notices: Mutex::new(VecDeque::new()),
             bots_on: std::sync::atomic::AtomicBool::new(crate::bots::enabled()),
             started: Utc::now(),
             notes: Mutex::new(()),
@@ -457,9 +482,11 @@ impl MobileRuntime {
             }
         }));
         let runtime = Arc::downgrade(self);
-        sink.listen(crate::orchestration::RUN_EVENT, Box::new(move |_| {
-            if let Some(runtime) = runtime.upgrade() {
-                runtime.invalidate(super::Invalidation::Runs);
+        sink.listen(crate::orchestration::RUN_EVENT, Box::new(move |payload| {
+            let Some(runtime) = runtime.upgrade() else { return };
+            runtime.invalidate(super::Invalidation::Runs);
+            if let Some(notification) = runtime.run_approval_notification(payload) {
+                runtime.publish(runtime.sink.get().map(|sink| &**sink), notification);
             }
         }));
         // Read-only visual snapshot cache fed by desktop browser/simulator frames (PRO-643).
@@ -548,12 +575,13 @@ impl MobileRuntime {
 
     /// `notifications.event` to each connection whose subscription's filter
     /// admits it; to every connection that named none, as before filters.
-    /// Returns how many live mobile connections remain attached after pruning
-    /// closed/overflowed clients (so a connected phone whose filter muted this
-    /// notice is not bypassed by a remote APNs/FCM push).
-    fn broadcast_notification(&self, notification: &MobileNotification) -> usize {
+    /// Returns both how many live mobile connections remain attached after
+    /// pruning closed/overflowed clients and how many of them admitted this
+    /// notification.
+    fn broadcast_notification(&self, notification: &MobileNotification) -> NotificationBroadcast {
         let value = json!({ "method": "notifications.event", "params": notification });
         let mut clients = self.clients.lock().unwrap();
+        let mut admitted_clients = 0usize;
         clients.retain(|_, client| {
             if client.sender.is_closed() {
                 return false;
@@ -562,6 +590,7 @@ impl MobileRuntime {
                 return true;
             }
             if client.sender.try_send(value.clone()).is_ok() {
+                admitted_clients += 1;
                 true
             } else {
                 client.overflowed.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -569,7 +598,10 @@ impl MobileRuntime {
                 false
             }
         });
-        clients.len()
+        NotificationBroadcast {
+            live_clients: clients.len(),
+            admitted_clients,
+        }
     }
 
     /// Every connection is told once, however many come before it reads it (#1282).
@@ -623,6 +655,7 @@ impl MobileRuntime {
             question: None,
             approval: None,
             bot_question: None,
+            run: None,
         }
     }
 
@@ -734,7 +767,10 @@ impl MobileRuntime {
             NoticeKind::Finished => format!("{name} finished"),
             NoticeKind::Failed => format!("{name} stopped on an error"),
             NoticeKind::UsageLimit => format!("{name} reached a usage limit"),
-            NoticeKind::PrChecksFailed | NoticeKind::PrMerged | NoticeKind::BotQuestion => unreachable!("agent events make no pull request or bot notice"),
+            NoticeKind::PrChecksFailed
+            | NoticeKind::PrMerged
+            | NoticeKind::BotQuestion
+            | NoticeKind::RunApprovalGate => unreachable!("agent events make no pull request, bot, or run notice"),
         };
         let mut notification = self.notification(kind, title, body, &event.session_id, &event.tab_id, session_title);
         notification.question = question;
@@ -808,9 +844,71 @@ impl MobileRuntime {
                     answers: question.answers.clone(),
                     recommended: question.recommended.filter(|index| *index < question.answers.len()),
                 }),
+                run: None,
             });
         }
         notices
+    }
+
+    /// Notice emitted once when an orchestrator run enters `awaitingApproval`
+    /// so mobile devices receive both live notifications and APNs/FCM pushes.
+    fn run_approval_notification(&self, payload: &str) -> Option<MobileNotification> {
+        let value: Value = serde_json::from_str(payload).ok()?;
+        let state = value.get("state").and_then(Value::as_str)?;
+        if state != "awaitingApproval" {
+            return None;
+        }
+        let run_id = value.get("id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty())?;
+        let key = format!("{run_id}/{state}");
+        {
+            let mut sent = self.run_notices.lock().unwrap();
+            if sent.contains(&key) {
+                return None;
+            }
+            sent.push_back(key);
+            while sent.len() > NOTIFICATION_LIMIT {
+                sent.pop_front();
+            }
+        }
+        let goal = value
+            .get("goal")
+            .and_then(Value::as_str)
+            .map(collapse_notification_text)
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "Open TerminalX to review and approve the plan.".to_string());
+        let session_id = value
+            .pointer("/lead/sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let tab_id = value
+            .pointer("/lead/tabId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let session_title = session_id
+            .as_deref()
+            .and_then(|id| index::get(id).ok().map(|session| session.title))
+            .filter(|title| !title.trim().is_empty());
+        Some(MobileNotification {
+            seq: self.next_seq(),
+            epoch: self.notification_epoch.clone(),
+            title: "Run plan needs approval".to_string(),
+            body: goal,
+            session_id,
+            tab_id,
+            kind: NoticeKind::RunApprovalGate,
+            session_title,
+            question: None,
+            approval: None,
+            bot_question: None,
+            run: Some(RunApprovalNotice {
+                run_id: run_id.to_string(),
+                piece_id: None,
+            }),
+        })
     }
 
     /// Whether this is the first notice of this tab's ask by its request id.
@@ -835,11 +933,21 @@ impl MobileRuntime {
         if let Some(sink) = sink {
             sink.emit("mobile_notification", &notification);
         }
-        let delivered = self.broadcast_notification(&notification);
-        if delivered == 0 {
+        let broadcast = self.broadcast_notification(&notification);
+        // Send APNs/FCM cloud push whenever no mobile client is connected OR at
+        // least one connected client's filter admits this notification. Why:
+        // - Backgrounded iOS clients keep their WebSocket open briefly/indefinitely
+        //   while suspended, so `live_clients > 0` does not mean a user saw it.
+        // - Users with multiple mobile devices (e.g. iPhone + iPad) need APNs
+        //   fan-out to reach every registered device, not just one open socket.
+        // - Only when live clients are connected and EVERY connected client's
+        //   filter explicitly muted this notice do we suppress cloud push.
+        if broadcast.live_clients == 0 || broadcast.admitted_clients > 0 {
             if let Some(cloud_push) = self.cloud_push.get() {
                 let kind = match notification.kind {
-                    NoticeKind::Approval => super::cloud_push::CloudPushEventKind::Approval,
+                    NoticeKind::Approval | NoticeKind::RunApprovalGate => {
+                        super::cloud_push::CloudPushEventKind::Approval
+                    }
                     NoticeKind::Question | NoticeKind::BotQuestion => {
                         super::cloud_push::CloudPushEventKind::Question
                     }
@@ -6458,7 +6566,7 @@ mod tests {
     }
 
     fn of(kind: NoticeKind, session: &str) -> MobileNotification {
-        MobileNotification { seq: 1, epoch: "e".into(), title: "t".into(), body: "b".into(), session_id: Some(session.into()), tab_id: Some("tab".into()), kind, session_title: None, question: None, approval: None, bot_question: None }
+        MobileNotification { seq: 1, epoch: "e".into(), title: "t".into(), body: "b".into(), session_id: Some(session.into()), tab_id: Some("tab".into()), kind, session_title: None, question: None, approval: None, bot_question: None, run: None }
     }
 
     fn filter(value: Value) -> NotificationFilter {
@@ -9090,5 +9198,103 @@ mod tests {
         assert_eq!(snap_big["truncated"], true);
         assert!(snap_big["dataBase64"].is_null());
         assert_eq!(snap_big["inlineLimitBytes"], 512 * 1024);
+    }
+
+    #[test]
+    fn cloud_push_fires_for_disconnected_and_admitted_live_clients_and_respects_mute_filter() {
+        let runtime = Arc::new(MobileRuntime::new());
+        let pushed = Arc::new(Mutex::new(Vec::<super::super::cloud_push::CloudPushEvent>::new()));
+        let sink = Arc::new(crate::sink::BroadcastSink::new(16));
+        runtime.configure(sink.clone()).unwrap();
+        {
+            let pushed = pushed.clone();
+            runtime.attach_cloud_push(Arc::new(move |event| {
+                pushed.lock().unwrap().push(event);
+            }));
+        }
+
+        // 1. No live mobile clients attached: cloud push fires immediately.
+        let notice = runtime.notification(
+            NoticeKind::Approval,
+            "Agent needs approval".into(),
+            "Run: git push".into(),
+            "sess-1",
+            "tab-1",
+            None,
+        );
+        runtime.publish(Some(sink.as_ref()), notice);
+        assert_eq!(pushed.lock().unwrap().len(), 1);
+        assert_eq!(pushed.lock().unwrap()[0].kind, super::super::cloud_push::CloudPushEventKind::Approval);
+
+        // 2. Live mobile client attached whose filter admits approval (e.g., backgrounded
+        //    iOS socket or sibling device like an iPad): BOTH WebSocket AND cloud push fire.
+        let (tx, mut rx) = mpsc::channel(8);
+        let filter: ConnectionFilter = Arc::new(Mutex::new(Some((
+            "sub-1".into(),
+            NotificationFilter {
+                kinds: Some(vec!["approval".into(), "question".into()]),
+                sessions: Some(SessionScope::All),
+                overrides: HashMap::new(),
+            },
+        ))));
+        runtime.register_client(
+            "phone-1",
+            tx,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            filter.clone(),
+            Arc::new(super::super::Invalidations::default()),
+        );
+        let notice2 = runtime.notification(
+            NoticeKind::Question,
+            "Agent needs your answer".into(),
+            "Deploy now?".into(),
+            "sess-1",
+            "tab-1",
+            None,
+        );
+        runtime.publish(Some(sink.as_ref()), notice2);
+        assert!(rx.try_recv().is_ok(), "live WebSocket client receives the notification");
+        assert_eq!(
+            pushed.lock().unwrap().len(),
+            2,
+            "cloud push also fires so backgrounded sockets and sibling devices are notified immediately"
+        );
+        assert_eq!(pushed.lock().unwrap()[1].kind, super::super::cloud_push::CloudPushEventKind::Question);
+
+        // 3. Every connected client explicitly muted/filtered out this notification:
+        //    neither WebSocket nor cloud push bypasses the user's filter.
+        let muted_notice = runtime.notification(
+            NoticeKind::Finished,
+            "Agent finished".into(),
+            "Done".into(),
+            "sess-1",
+            "tab-1",
+            None,
+        );
+        runtime.publish(Some(sink.as_ref()), muted_notice);
+        assert!(rx.try_recv().is_err(), "filtered notice is not sent over WebSocket");
+        assert_eq!(
+            pushed.lock().unwrap().len(),
+            2,
+            "cloud push does not bypass explicit mute/kind filters when live clients rejected it"
+        );
+
+        // 4. Orchestrator run entering `awaitingApproval` publishes `run_approval_gate`
+        //    and triggers cloud push with `Approval` (deduplicated per run/state).
+        runtime.unregister_client("phone-1");
+        let run_payload = json!({
+            "id": "run-42",
+            "state": "awaitingApproval",
+            "goal": "Ship mobile push notifications",
+            "lead": { "sessionId": "sess-lead", "tabId": "tab-lead" }
+        });
+        let event_sink: &dyn EventSink = sink.as_ref();
+        event_sink.emit(crate::orchestration::RUN_EVENT, &run_payload);
+        event_sink.emit(crate::orchestration::RUN_EVENT, &run_payload);
+        let events = pushed.lock().unwrap();
+        assert_eq!(events.len(), 3, "run_approval_gate triggers once and deduplicates repeats");
+        assert_eq!(events[2].kind, super::super::cloud_push::CloudPushEventKind::Approval);
+        assert_eq!(events[2].session_id.as_deref(), Some("sess-lead"));
+        assert_eq!(events[2].tab_id.as_deref(), Some("tab-lead"));
     }
 }
