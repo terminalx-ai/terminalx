@@ -8,6 +8,7 @@
  * process receives the zeroized env var with automatic output scrubbing.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { PermissionAnswerOutcome } from "@/lib/agentEvents";
 import type { PendingAsk } from "@/lib/transcript";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,7 +30,10 @@ export interface SecretRequestApprovalProps {
   blockedReason?: string | null;
   aside?: ReactNode;
   meta?: string | null;
-  onAnswer: (optionId: string, secretHandleId?: string) => void | Promise<void>;
+  onAnswer: (
+    optionId: string,
+    secretHandleId?: string,
+  ) => void | Promise<void | PermissionAnswerOutcome>;
 }
 
 export function SecretRequestApproval({
@@ -42,19 +46,25 @@ export function SecretRequestApproval({
 }: SecretRequestApprovalProps) {
   const [cardState, setCardState] = useState<SecretRequestCardState>("pending");
   const [resolving, setResolving] = useState(false);
+  const [closedElsewhere, setClosedElsewhere] = useState(false);
   const [attemptKey, setAttemptKey] = useState(0);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [resolvedHandle, setResolvedHandle] = useState<ResolvedSecretHandleMetadata | null>(null);
 
   const mountedRef = useRef(true);
   const answeredRef = useRef(false);
+  const inFlightHandoverRef = useRef(false);
   const latestHandleIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (!answeredRef.current && latestHandleIdRef.current) {
+      // Do not revoke a handle whose permission response is already in flight:
+      // the backend may have accepted it and emitted `permission_decided`
+      // (which unmounts this card) before the IPC promise resolves. Its
+      // settlement handler decides whether ownership transferred or needs revoke.
+      if (!answeredRef.current && !inFlightHandoverRef.current && latestHandleIdRef.current) {
         const orphanHandleId = latestHandleIdRef.current;
         latestHandleIdRef.current = null;
         void invokeRevokeSecretHandle(orphanHandleId).catch(() => {});
@@ -66,7 +76,7 @@ export function SecretRequestApproval({
   const scopes = useMemo(() => extractSecretRequestScopes(ask), [ask]);
 
   const handleApprove = useCallback(() => {
-    if (!requestData || busy || resolving || blockedReason) return;
+    if (!requestData || busy || resolving || blockedReason || closedElsewhere) return;
     setValidationError(null);
     setResolving(true);
     void validateSecretApproval(requestData, scopes)
@@ -89,10 +99,32 @@ export function SecretRequestApproval({
         }
         const handleId = result.resolvedHandle.handleId;
         latestHandleIdRef.current = handleId;
+        inFlightHandoverRef.current = true;
         try {
-          await onAnswer(resolveSecretRequestOptionId(ask, "approve"), handleId);
-          // Ownership of `handleId` has transferred to the backend session/runtime.
+          const outcome = await onAnswer(resolveSecretRequestOptionId(ask, "approve"), handleId);
+          inFlightHandoverRef.current = false;
           latestHandleIdRef.current = null;
+          if (outcome === "already_answered" || outcome === "sending") {
+            // Permission delivery did not transfer ownership to the backend:
+            // immediately revoke our duplicate/untransferred handle.
+            void invokeRevokeSecretHandle(handleId).catch(() => {});
+            if (outcome === "already_answered") {
+              answeredRef.current = true;
+              if (mountedRef.current) {
+                setClosedElsewhere(true);
+                setResolvedHandle(null);
+                setCardState("pending");
+                setValidationError("This secret request was already answered or is no longer open.");
+              }
+            } else if (mountedRef.current) {
+              setResolvedHandle(null);
+              setCardState("pending");
+              setValidationError("An approval for this secret request is already in progress.");
+              setAttemptKey((n) => n + 1);
+            }
+            return;
+          }
+          // Ownership of `handleId` has transferred to the backend session/runtime.
           answeredRef.current = true;
           if (mountedRef.current) {
             setResolvedHandle(result.resolvedHandle);
@@ -100,6 +132,7 @@ export function SecretRequestApproval({
           }
         } catch (error) {
           // Permission delivery failed: immediately revoke the orphaned handle.
+          inFlightHandoverRef.current = false;
           latestHandleIdRef.current = null;
           void invokeRevokeSecretHandle(handleId).catch(() => {});
           if (mountedRef.current) {
@@ -121,10 +154,10 @@ export function SecretRequestApproval({
           setResolving(false);
         }
       });
-  }, [requestData, scopes, busy, resolving, blockedReason, ask, onAnswer]);
+  }, [requestData, scopes, busy, resolving, blockedReason, closedElsewhere, ask, onAnswer]);
 
   const handleDeny = useCallback(() => {
-    if (!requestData || busy || resolving || blockedReason) return;
+    if (!requestData || busy || resolving || blockedReason || closedElsewhere) return;
     setValidationError(null);
     if (latestHandleIdRef.current) {
       const handleId = latestHandleIdRef.current;
@@ -135,12 +168,12 @@ export function SecretRequestApproval({
     setCardState("denied");
     answeredRef.current = true;
     void onAnswer(resolveSecretRequestOptionId(ask, "deny"));
-  }, [requestData, busy, resolving, blockedReason, ask, onAnswer]);
+  }, [requestData, busy, resolving, blockedReason, closedElsewhere, ask, onAnswer]);
 
   if (!requestData) return null;
 
   const effectiveBusy = busy || resolving;
-  const interactive = !effectiveBusy && !blockedReason;
+  const interactive = !effectiveBusy && !blockedReason && !closedElsewhere;
   const providerLabel =
     resolvedHandle?.provider === "1password-connect"
       ? "1Password Connect"

@@ -5,6 +5,7 @@ import type { PendingAsk } from "@/lib/transcript";
 import { PermissionCard, QuestionCard } from "@/components/chat/AskCards";
 import { PlanCard } from "@/components/chat/PlanCard";
 import { SecretRequestApproval } from "./SecretRequestApproval";
+import type { PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { Button } from "@/components/ui/button";
 import { OnyxSelect } from "@/components/ui/select";
@@ -55,7 +56,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     option: string,
     message?: string,
     secretHandleId?: string,
-  ) => void | Promise<void>;
+  ) => void | Promise<void | PermissionAnswerOutcome>;
   onQuestions: (id: string, answers: Record<string, string>) => void | Promise<void>;
   onRetry: (model?: string) => void;
   onStop: () => void;

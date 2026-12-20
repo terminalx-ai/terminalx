@@ -117,4 +117,134 @@ describe("SecretRequestApproval (live handle handoff)", () => {
     });
     expect(onAnswer).not.toHaveBeenCalled();
   });
+
+  it("does NOT revoke an accepted handle if unmounted while onAnswer is still in flight", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "parse_op_secret_ref") return { vault: "Engineering", item: "Stripe", field: "api_key" };
+      if (command === "resolve_approved_secret_env") {
+        return {
+          handleId: "h-inflight-ok",
+          requestId: "sec-1",
+          envVar: "STRIPE_API_KEY",
+          opUri: "op://Engineering/Stripe/api_key",
+          provider: "1password-cli",
+          expiresAtMs: Date.now() + 60_000,
+          injectedIntoChildEnv: false,
+        };
+      }
+      if (command === "revoke_secret_handle") return true;
+      return null;
+    });
+    let resolveAnswer!: (outcome: "sent") => void;
+    const onAnswer = vi.fn().mockImplementation(
+      () =>
+        new Promise<"sent">((res) => {
+          resolveAnswer = res;
+        }),
+    );
+    const { unmount } = render(<SecretRequestApproval ask={ask} onAnswer={onAnswer} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("allow", "h-inflight-ok"));
+    // Simulate permission_decided arriving and unmounting the card before IPC resolves.
+    unmount();
+    expect(invoke).not.toHaveBeenCalledWith("revoke_secret_handle", expect.anything());
+    resolveAnswer("sent");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invoke).not.toHaveBeenCalledWith("revoke_secret_handle", expect.anything());
+  });
+
+  it("revokes the handle if unmounted while onAnswer is in flight and onAnswer rejects", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "parse_op_secret_ref") return { vault: "Engineering", item: "Stripe", field: "api_key" };
+      if (command === "resolve_approved_secret_env") {
+        return {
+          handleId: "h-inflight-fail",
+          requestId: "sec-1",
+          envVar: "STRIPE_API_KEY",
+          opUri: "op://Engineering/Stripe/api_key",
+          provider: "1password-cli",
+          expiresAtMs: Date.now() + 60_000,
+          injectedIntoChildEnv: false,
+        };
+      }
+      if (command === "revoke_secret_handle") return true;
+      return null;
+    });
+    let rejectAnswer!: (err: Error) => void;
+    const onAnswer = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((_res, rej) => {
+          rejectAnswer = rej;
+        }),
+    );
+    const { unmount } = render(<SecretRequestApproval ask={ask} onAnswer={onAnswer} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("allow", "h-inflight-fail"));
+    unmount();
+    expect(invoke).not.toHaveBeenCalledWith("revoke_secret_handle", expect.anything());
+    rejectAnswer(new Error("socket closed"));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("revoke_secret_handle", { handleId: "h-inflight-fail" });
+    });
+  });
+
+  it("revokes the duplicate handle and does not show approved when onAnswer returns already_answered", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "parse_op_secret_ref") return { vault: "Engineering", item: "Stripe", field: "api_key" };
+      if (command === "resolve_approved_secret_env") {
+        return {
+          handleId: "h-dup-answered",
+          requestId: "sec-1",
+          envVar: "STRIPE_API_KEY",
+          opUri: "op://Engineering/Stripe/api_key",
+          provider: "1password-cli",
+          expiresAtMs: Date.now() + 60_000,
+          injectedIntoChildEnv: false,
+        };
+      }
+      if (command === "revoke_secret_handle") return true;
+      return null;
+    });
+    const onAnswer = vi.fn().mockResolvedValue("already_answered" as const);
+    render(<SecretRequestApproval ask={ask} onAnswer={onAnswer} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("revoke_secret_handle", { handleId: "h-dup-answered" });
+      expect(screen.getByTestId("secret-request-validation-error").textContent).toContain(
+        "already answered",
+      );
+    });
+    expect(screen.queryByTestId("secret-request-handle-status")).toBeNull();
+    expect(screen.queryByTestId("secret-request-retry")).toBeNull();
+  });
+
+  it("revokes the duplicate handle when onAnswer returns sending (concurrent approval in flight)", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "parse_op_secret_ref") return { vault: "Engineering", item: "Stripe", field: "api_key" };
+      if (command === "resolve_approved_secret_env") {
+        return {
+          handleId: "h-dup-sending",
+          requestId: "sec-1",
+          envVar: "STRIPE_API_KEY",
+          opUri: "op://Engineering/Stripe/api_key",
+          provider: "1password-cli",
+          expiresAtMs: Date.now() + 60_000,
+          injectedIntoChildEnv: false,
+        };
+      }
+      if (command === "revoke_secret_handle") return true;
+      return null;
+    });
+    const onAnswer = vi.fn().mockResolvedValue("sending" as const);
+    render(<SecretRequestApproval ask={ask} onAnswer={onAnswer} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("revoke_secret_handle", { handleId: "h-dup-sending" });
+      expect(screen.getByTestId("secret-request-validation-error").textContent).toContain(
+        "already in progress",
+      );
+    });
+    expect(screen.queryByTestId("secret-request-handle-status")).toBeNull();
+  });
 });

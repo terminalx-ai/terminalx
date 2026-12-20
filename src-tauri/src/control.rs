@@ -725,6 +725,20 @@ impl ControlService {
                 if command.starts_with("runtime.mobile.") || command.starts_with("runtime.sharing.") {
                     refuse_unless_the_window(&self.manager, self.window_process(lifetime), current_window().keyed())?;
                 }
+                if command.starts_with("runtime.secrets.") {
+                    // 1Password secret handle operations belong strictly to the operator window
+                    // (a person), never to bots or agent processes.
+                    refuse_unless_the_window(&self.manager, self.window_process(lifetime), current_window().keyed())?;
+                    if sender != Sender::Person {
+                        return Err(ControlError::new(
+                            "person_required",
+                            format!("Only a person may run `{command}`."),
+                            Some("Approve or revoke 1Password secrets from the TerminalX window.".into()),
+                        ));
+                    }
+                    return crate::local_runtime::calls::execute(&self.manager, &self.sink, command, params)
+                        .map_err(ControlError::internal);
+                }
                 if let Some(method) = command.strip_prefix("runtime.mobile.") {
                     return crate::local_runtime::mobile::execute(&self.manager, lifetime, method, params).map_err(ControlError::internal);
                 }
@@ -7162,6 +7176,117 @@ mod tests {
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
         let _ = exited.wait();
         service.manager.terminals().kill(&chat.tabs[0].pane_id());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_secrets_dispatch_requires_window_person_and_executes_and_revokes() {
+        use crate::enterprise_secrets::{
+            current_unix_ms, ChildEnvInjection, RedactedSecret, ResolvedSecretHandleMetadata,
+            ScrubbedCommandExecution,
+        };
+
+        let _home = crate::store::temp_home();
+        let (service, _sink) = headless_service();
+        let service =
+            service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+
+        let sentinel = "sk_live_CTRL_DISPATCH_SECRET_554433";
+        let mut inj = ChildEnvInjection::new();
+        inj.insert("CTRL_DISPATCH_TOKEN", RedactedSecret::new(sentinel))
+            .unwrap();
+        let now_ms = current_unix_ms();
+        let meta = service.manager.secret_handles().store_injection(
+            "req-ctrl-sec-1",
+            "op://Eng/Ctrl/token",
+            "CTRL_DISPATCH_TOKEN",
+            "1password-cli",
+            inj,
+            now_ms,
+            60_000,
+        );
+        service
+            .manager
+            .secret_handles()
+            .bind_handle_to_scope(&meta.handle_id, "req-ctrl-sec-1", "sess-ctrl-1", Some("tab-ctrl-1"), now_ms)
+            .unwrap();
+
+        // An agent sender MUST be refused from calling runtime.secrets.* through ControlService.
+        for (cmd, params) in [
+            ("runtime.secrets.metadata", json!({ "handleId": meta.handle_id })),
+            ("runtime.secrets.revoke", json!({ "handleId": meta.handle_id })),
+            (
+                "runtime.secrets.execute",
+                json!({
+                    "handleId": meta.handle_id,
+                    "sessionId": "sess-ctrl-1",
+                    "tabId": "tab-ctrl-1",
+                    "program": "sh",
+                    "args": ["-c", "echo $CTRL_DISPATCH_TOKEN"],
+                }),
+            ),
+        ] {
+            let err = service
+                .execute_gated_by(cmd, params, "r-agent", Sender::Agent("sess-ctrl-1"))
+                .unwrap_err();
+            assert_eq!(
+                err.code, "person_required",
+                "{cmd} must be refused for agent sender, got {}: {}",
+                err.code, err.message
+            );
+        }
+
+        // The person (window) reaches runtime.secrets.metadata, execute, and revoke via ControlService.
+        let meta_before: ResolvedSecretHandleMetadata = serde_json::from_value(
+            service
+                .execute(
+                    "runtime.secrets.metadata",
+                    json!({ "handleId": meta.handle_id }),
+                    "r-meta-1",
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!meta_before.injected_into_child_env);
+
+        let exec_val = service
+            .execute(
+                "runtime.secrets.execute",
+                json!({
+                    "handleId": meta.handle_id,
+                    "sessionId": "sess-ctrl-1",
+                    "tabId": "tab-ctrl-1",
+                    "program": "sh",
+                    "args": ["-c", "printf 'ctrl=%s' \"$CTRL_DISPATCH_TOKEN\""],
+                }),
+                "r-exec-1",
+            )
+            .unwrap();
+        let exec: ScrubbedCommandExecution = serde_json::from_value(exec_val).unwrap();
+        assert_eq!(exec.exit_code, Some(0));
+        assert_eq!(exec.stdout, "ctrl=[REDACTED]");
+        assert!(!exec.stdout.contains(sentinel));
+
+        let meta_after: ResolvedSecretHandleMetadata = serde_json::from_value(
+            service
+                .execute(
+                    "runtime.secrets.metadata",
+                    json!({ "handleId": meta.handle_id }),
+                    "r-meta-2",
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(meta_after.injected_into_child_env);
+
+        let revoked = service
+            .execute(
+                "runtime.secrets.revoke",
+                json!({ "handleId": meta.handle_id }),
+                "r-revoke-1",
+            )
+            .unwrap();
+        assert_eq!(revoked, json!(true));
     }
 
     /// L-c: a process in a terminal of a session with no tabs, or in an

@@ -501,6 +501,267 @@ pub fn scrub_secrets_from_text(text: &str, secrets: &[&RedactedSecret]) -> Strin
     scrubbed
 }
 
+fn build_secret_needles(secrets: &[&RedactedSecret]) -> Vec<Zeroizing<Vec<u8>>> {
+    let mut raw_needles: Vec<Vec<u8>> = Vec::with_capacity(secrets.len() * 4);
+    for secret in secrets {
+        let raw = secret.expose_secret();
+        if raw.is_empty() {
+            continue;
+        }
+        raw_needles.push(raw.as_bytes().to_vec());
+        if raw.len() >= 8 {
+            raw_needles.push(STANDARD.encode(raw.as_bytes()).into_bytes());
+            raw_needles.push(STANDARD_NO_PAD.encode(raw.as_bytes()).into_bytes());
+            raw_needles.push(URL_SAFE_NO_PAD.encode(raw.as_bytes()).into_bytes());
+        }
+    }
+    // Longest needles first so substrings never leave partial remnants of a longer secret.
+    raw_needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    raw_needles.dedup();
+    raw_needles.into_iter().map(Zeroizing::new).collect()
+}
+
+fn replace_bytes_all(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Option<Vec<u8>> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    let mut out: Option<Vec<u8>> = None;
+    let mut i = 0;
+    let mut last_copied = 0;
+    while i + needle.len() <= haystack.len() {
+        if &haystack[i..i + needle.len()] == needle {
+            let buf = out.get_or_insert_with(|| Vec::with_capacity(haystack.len()));
+            buf.extend_from_slice(&haystack[last_copied..i]);
+            buf.extend_from_slice(replacement);
+            i += needle.len();
+            last_copied = i;
+        } else {
+            i += 1;
+        }
+    }
+    if let Some(mut buf) = out {
+        buf.extend_from_slice(&haystack[last_copied..]);
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+/// Stateful per-stream redactor that catches raw and base64 secret echoes even when
+/// split across arbitrary chunk boundaries (PTY reads, streaming deltas, command output).
+///
+/// Only holds back bytes when the current buffer ends with a genuine strict prefix of
+/// an active secret needle (at most `max_needle_len - 1` bytes), so non-matching
+/// interactive output streams with zero latency. All buffers are zeroized on drop.
+pub struct StreamingSecretScrubber {
+    needles: Vec<Zeroizing<Vec<u8>>>,
+    pending: Zeroizing<Vec<u8>>,
+}
+
+impl StreamingSecretScrubber {
+    pub fn new(secrets: &[&RedactedSecret]) -> Self {
+        Self {
+            needles: build_secret_needles(secrets),
+            pending: Zeroizing::new(Vec::new()),
+        }
+    }
+
+    pub fn from_slice(secrets: &[RedactedSecret]) -> Self {
+        let refs: Vec<&RedactedSecret> = secrets.iter().collect();
+        Self::new(&refs)
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.needles.is_empty() || !self.pending.is_empty()
+    }
+
+    /// Merges any newly active secrets into this scrubber without dropping buffered state.
+    pub fn merge_secrets(&mut self, secrets: &[&RedactedSecret]) {
+        if secrets.is_empty() {
+            return;
+        }
+        let mut combined: Vec<Vec<u8>> = self.needles.iter().map(|n| n.as_slice().to_vec()).collect();
+        for n in build_secret_needles(secrets) {
+            combined.push(n.as_slice().to_vec());
+        }
+        combined.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        combined.dedup();
+        self.needles = combined.into_iter().map(Zeroizing::new).collect();
+    }
+
+    fn scrub_pending_in_place(&mut self) {
+        let replacement = REDACTED_PLACEHOLDER.as_bytes();
+        for needle in &self.needles {
+            if let Some(replaced) = replace_bytes_all(&self.pending, needle, replacement) {
+                self.pending.zeroize();
+                *self.pending = replaced;
+            }
+        }
+    }
+
+    fn longest_matching_prefix_tail(&self, utf8_boundaries_only: bool) -> usize {
+        let len = self.pending.len();
+        if len == 0 || self.needles.is_empty() {
+            return 0;
+        }
+        let mut hold = 0usize;
+        for needle in &self.needles {
+            if needle.len() <= 1 {
+                continue;
+            }
+            let max_k = (needle.len() - 1).min(len);
+            if max_k <= hold {
+                continue;
+            }
+            for k in (hold + 1..=max_k).rev() {
+                if utf8_boundaries_only {
+                    let split_at = len - k;
+                    if std::str::from_utf8(&self.pending[..split_at]).is_err() {
+                        continue;
+                    }
+                }
+                if self.pending[len - k..] == needle[..k] {
+                    hold = k;
+                    break;
+                }
+            }
+        }
+        hold
+    }
+
+    /// Feeds a byte chunk (e.g., from a PTY stream) and returns all safe-to-emit bytes.
+    pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<u8> {
+        if self.needles.is_empty() && self.pending.is_empty() {
+            return chunk.to_vec();
+        }
+        self.pending.extend_from_slice(chunk);
+        self.scrub_pending_in_place();
+        let hold = self.longest_matching_prefix_tail(false);
+        let emit_len = self.pending.len() - hold;
+        let emit = self.pending[..emit_len].to_vec();
+        let remaining = self.pending[emit_len..].to_vec();
+        self.pending.zeroize();
+        *self.pending = remaining;
+        emit
+    }
+
+    /// Flushes and scrubs any held tail bytes at EOF or stream close.
+    pub fn finish_bytes(&mut self) -> Vec<u8> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        self.scrub_pending_in_place();
+        let emit = self.pending.as_slice().to_vec();
+        self.pending.zeroize();
+        self.pending.clear();
+        emit
+    }
+
+    /// Feeds a UTF-8 text chunk (e.g., `TokenDelta`, `ThinkingDelta`, `CommandOutputDelta`)
+    /// and returns all safe-to-emit UTF-8 text.
+    pub fn push_str(&mut self, chunk: &str) -> String {
+        if self.needles.is_empty() && self.pending.is_empty() {
+            return chunk.to_string();
+        }
+        self.pending.extend_from_slice(chunk.as_bytes());
+        self.scrub_pending_in_place();
+        let hold = self.longest_matching_prefix_tail(true);
+        let emit_len = self.pending.len() - hold;
+        let emit = String::from_utf8_lossy(&self.pending[..emit_len]).into_owned();
+        let remaining = self.pending[emit_len..].to_vec();
+        self.pending.zeroize();
+        *self.pending = remaining;
+        emit
+    }
+
+    /// Flushes and scrubs any held UTF-8 tail at turn/tool end or EOF.
+    pub fn finish_str(&mut self) -> String {
+        let bytes = self.finish_bytes();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// Recursively scrubs every JSON string value AND object key using only `secrets`.
+pub fn scrub_json_value_with_secrets(
+    value: &mut serde_json::Value,
+    secrets: &[RedactedSecret],
+) -> bool {
+    if secrets.is_empty() {
+        return false;
+    }
+    let refs: Vec<&RedactedSecret> = secrets.iter().collect();
+    scrub_json_value_refs(value, &refs)
+}
+
+fn scrub_json_value_refs(
+    value: &mut serde_json::Value,
+    secrets: &[&RedactedSecret],
+) -> bool {
+    match value {
+        serde_json::Value::String(s) => {
+            let scrubbed = scrub_secrets_from_text(s, secrets);
+            if scrubbed != *s {
+                *s = scrubbed;
+                true
+            } else {
+                false
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                if scrub_json_value_refs(item, secrets) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+        serde_json::Value::Object(map) => {
+            let mut changed = false;
+            let keys_changed = map
+                .keys()
+                .any(|k| scrub_secrets_from_text(k, secrets) != *k);
+            if keys_changed {
+                changed = true;
+                let old = std::mem::take(map);
+                for (k, mut v) in old {
+                    let new_k = scrub_secrets_from_text(&k, secrets);
+                    scrub_json_value_refs(&mut v, secrets);
+                    map.insert(new_k, v);
+                }
+            } else {
+                for v in map.values_mut() {
+                    if scrub_json_value_refs(v, secrets) {
+                        changed = true;
+                    }
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Scrubs a single protocol line using ONLY `secrets`. When `line` is valid JSON,
+/// parses it first and redacts string values and object keys only (preventing numeric
+/// secrets from corrupting JSON syntax), falling back to raw line redaction for non-JSON lines.
+pub fn scrub_json_line_with_secrets(line: &str, secrets: &[RedactedSecret]) -> String {
+    if line.is_empty() || secrets.is_empty() {
+        return line.to_string();
+    }
+    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(line) {
+        if scrub_json_value_with_secrets(&mut parsed, secrets) {
+            if let Ok(serialized) = serde_json::to_string(&parsed) {
+                return serialized;
+            }
+        } else {
+            return line.to_string();
+        }
+    }
+    let refs: Vec<&RedactedSecret> = secrets.iter().collect();
+    scrub_secrets_from_text(line, &refs)
+}
+
 // ---------------------------------------------------------------------------
 // SecretRequest Approval State Machine
 // ---------------------------------------------------------------------------
@@ -1990,26 +2251,24 @@ pub struct ScrubbedCommandExecution {
 }
 
 /// Session/tab authorization scope bound to an approved secret handle.
-/// Once bound, only child processes spawned for the matching session (and tab,
-/// when specified) may consume the handle.
+/// Once bound, only child processes spawned for the exact matching `(session_id, tab_id)`
+/// may consume the handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretHandleScope {
     pub session_id: String,
     pub tab_id: Option<String>,
 }
 
+/// Borrowed execution scope passed to scoped command execution APIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecretExecScope<'a> {
+    pub session_id: &'a str,
+    pub tab_id: Option<&'a str>,
+}
+
 impl SecretHandleScope {
-    fn matches(&self, session_id: &str, tab_id: Option<&str>) -> bool {
-        if self.session_id != session_id {
-            return false;
-        }
-        match (&self.tab_id, tab_id) {
-            // A tab-bound handle may be consumed by that exact tab OR by a
-            // session-scoped shell/PTY spawned for the same session (tab_id = None).
-            (Some(bound_tab), Some(candidate_tab)) => bound_tab == candidate_tab,
-            (Some(_), None) => true,
-            (None, _) => true,
-        }
+    fn matches_exact(&self, session_id: &str, tab_id: Option<&str>) -> bool {
+        self.session_id == session_id && self.tab_id.as_deref() == tab_id
     }
 }
 
@@ -2396,58 +2655,89 @@ impl ApprovedSecretHandleStore {
         map.get(handle_id).map(|entry| entry.metadata.clone())
     }
 
-    /// Returns whether any unconsumed handle is available for `(session_id, tab_id)`
-    /// or listed in `explicit_handle_ids`. Used to prevent secret-bearing child
-    /// processes from being shared via warm process pools (e.g., `CodexServerPool`).
-    pub fn has_unconsumed_handles_for_scope(
+    /// Validates any `explicit_handle_ids` (failing closed if any handle is missing,
+    /// expired, unbound, bound to a different `(session_id, tab_id)`, or already consumed)
+    /// and returns whether at least one unconsumed secret handle will be injected for
+    /// this `(session_id, tab_id)` spawn. Used before selecting pooled vs dedicated servers.
+    pub fn validate_and_check_handles_for_scope(
         &self,
         session_id: &str,
         tab_id: Option<&str>,
         explicit_handle_ids: &[String],
         now_ms: u64,
-    ) -> bool {
+    ) -> Result<bool, EnterpriseSecretsError> {
         if explicit_handle_ids.is_empty() && !self.has_scrub_targets() {
-            return false;
+            return Ok(false);
         }
         let mut map = self.handles.lock();
         map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
         self.refresh_scrub_flag(&map);
         for id in explicit_handle_ids {
-            if let Some(entry) = map.get(id) {
-                let scope_ok = entry
-                    .scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.matches(session_id, tab_id));
-                if scope_ok && !(entry.single_use && entry.metadata.injected_into_child_env) {
-                    return true;
-                }
+            let Some(entry) = map.get(id) else {
+                return Err(EnterpriseSecretsError::RequestExpired {
+                    request_id: id.clone(),
+                });
+            };
+            let Some(bound) = &entry.scope else {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "unbound".into(),
+                    action: format!(
+                        "validate_handles: explicit handle `{id}` is not bound to any session/tab"
+                    ),
+                });
+            };
+            if !bound.matches_exact(session_id, tab_id) {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "bound".into(),
+                    action: format!(
+                        "validate_handles: handle `{id}` is not authorized for this session/tab"
+                    ),
+                });
+            }
+            if entry.single_use && entry.metadata.injected_into_child_env {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "consumed".into(),
+                    action: format!("validate_handles: single-use handle `{id}` was already consumed"),
+                });
             }
         }
-        map.values().any(|entry| {
+        if !explicit_handle_ids.is_empty() {
+            return Ok(true);
+        }
+        if tab_id.is_none() {
+            return Ok(false);
+        }
+        Ok(map.values().any(|entry| {
             entry
                 .scope
                 .as_ref()
-                .is_some_and(|scope| scope.matches(session_id, tab_id))
+                .is_some_and(|scope| scope.matches_exact(session_id, tab_id))
                 && !(entry.single_use && entry.metadata.injected_into_child_env)
-        })
+        }))
     }
 
     fn consume_entry_checked<'a>(
         entry: &'a mut StoredSecretHandle,
         handle_id: &str,
-        scope_check: Option<(&str, Option<&str>)>,
+        scope_check: Option<SecretExecScope<'_>>,
         action: &str,
     ) -> Result<&'a ChildEnvInjection, EnterpriseSecretsError> {
-        if let Some((session_id, tab_id)) = scope_check {
-            if let Some(bound) = &entry.scope {
-                if !bound.matches(session_id, tab_id) {
-                    return Err(EnterpriseSecretsError::InvalidStateTransition {
-                        from: "bound".into(),
-                        action: format!(
-                            "{action}: handle `{handle_id}` is not authorized for this session/tab"
-                        ),
-                    });
-                }
+        if let Some(scope) = scope_check {
+            let Some(bound) = &entry.scope else {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "unbound".into(),
+                    action: format!(
+                        "{action}: handle `{handle_id}` is not bound to any session/tab"
+                    ),
+                });
+            };
+            if !bound.matches_exact(scope.session_id, scope.tab_id) {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "bound".into(),
+                    action: format!(
+                        "{action}: handle `{handle_id}` is not authorized for this session/tab"
+                    ),
+                });
             }
         }
         if entry.single_use && entry.metadata.injected_into_child_env {
@@ -2501,11 +2791,15 @@ impl ApprovedSecretHandleStore {
         Ok(injection.env_names().into_iter().map(String::from).collect())
     }
 
-    /// Consumes all authorized, unconsumed handles for `(session_id, tab_id)` plus any
-    /// explicitly requested `explicit_handle_ids`, applying their secrets directly via `setter`
-    /// (e.g., `std::process::Command::env`, `tokio::process::Command::env`, or
-    /// `portable_pty::CommandBuilder::env`). Returns the injected env var names and a
-    /// zeroizing snapshot of the injected secrets for child-lifetime output scrubbing.
+    /// Consumes authorized, unconsumed handles for `(session_id, tab_id)` and/or
+    /// explicitly requested `explicit_handle_ids`, applying their secrets directly via `setter`.
+    ///
+    /// Security invariants:
+    /// - Every explicit handle ID must be bound and match the exact `(session_id, tab_id)`.
+    ///   Unbound or wrong-scope explicit handles fail closed.
+    /// - Ordinary session shells (`tab_id == None`) NEVER opportunistically consume any handle
+    ///   when `explicit_handle_ids` is empty; only exact tab-scoped launches (`tab_id == Some(..)`)
+    ///   may consume handles bound specifically to that exact tab.
     pub fn apply_bound_handles_with(
         &self,
         session_id: &str,
@@ -2514,7 +2808,7 @@ impl ApprovedSecretHandleStore {
         mut setter: impl FnMut(&str, &str),
         now_ms: u64,
     ) -> Result<(Vec<String>, Vec<RedactedSecret>), EnterpriseSecretsError> {
-        if explicit_handle_ids.is_empty() && !self.has_scrub_targets() {
+        if explicit_handle_ids.is_empty() && (tab_id.is_none() || !self.has_scrub_targets()) {
             return Ok((Vec::new(), Vec::new()));
         }
         let mut map = self.handles.lock();
@@ -2529,15 +2823,21 @@ impl ApprovedSecretHandleStore {
                     request_id: id.clone(),
                 });
             };
-            if let Some(bound) = &entry.scope {
-                if !bound.matches(session_id, tab_id) {
-                    return Err(EnterpriseSecretsError::InvalidStateTransition {
-                        from: "bound".into(),
-                        action: format!(
-                            "apply_bound_handles: handle `{id}` is not authorized for this session/tab"
-                        ),
-                    });
-                }
+            let Some(bound) = &entry.scope else {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "unbound".into(),
+                    action: format!(
+                        "apply_bound_handles: explicit handle `{id}` is not bound to any session/tab"
+                    ),
+                });
+            };
+            if !bound.matches_exact(session_id, tab_id) {
+                return Err(EnterpriseSecretsError::InvalidStateTransition {
+                    from: "bound".into(),
+                    action: format!(
+                        "apply_bound_handles: handle `{id}` is not authorized for this session/tab"
+                    ),
+                });
             }
             if entry.single_use && entry.metadata.injected_into_child_env {
                 return Err(EnterpriseSecretsError::InvalidStateTransition {
@@ -2552,21 +2852,25 @@ impl ApprovedSecretHandleStore {
             }
         }
 
-        // Also gather any unconsumed handles bound to this `(session_id, tab_id)` scope.
-        let mut scoped_ids: Vec<String> = map
-            .iter()
-            .filter(|(id, entry)| {
-                !target_ids.contains(*id)
-                    && entry
-                        .scope
-                        .as_ref()
-                        .is_some_and(|scope| scope.matches(session_id, tab_id))
-                    && !(entry.single_use && entry.metadata.injected_into_child_env)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        scoped_ids.sort();
-        target_ids.extend(scoped_ids);
+        // Only exact tab-scoped agent spawns (tab_id == Some(..)) may collect handles
+        // explicitly bound to that exact `(session_id, Some(tab_id))`. Ordinary session
+        // shells (`tab_id == None`) never opportunistically collect handles.
+        if tab_id.is_some() {
+            let mut scoped_ids: Vec<String> = map
+                .iter()
+                .filter(|(id, entry)| {
+                    !target_ids.contains(*id)
+                        && entry
+                            .scope
+                            .as_ref()
+                            .is_some_and(|scope| scope.matches_exact(session_id, tab_id))
+                        && !(entry.single_use && entry.metadata.injected_into_child_env)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            scoped_ids.sort();
+            target_ids.extend(scoped_ids);
+        }
 
         if target_ids.is_empty() {
             return Ok((Vec::new(), Vec::new()));
@@ -2641,32 +2945,24 @@ impl ApprovedSecretHandleStore {
         self.execute_with_handle_inner(handle_id, None, program, args, cwd, now_ms)
     }
 
-    /// Scoped variant of [`Self::execute_with_handle`] that also verifies `(session_id, tab_id)`
-    /// matches the handle's bound scope before spawning.
+    /// Scoped variant of [`Self::execute_with_handle`] that also verifies `scope`
+    /// matches the handle's exact bound `(session_id, tab_id)` before spawning.
     pub fn execute_with_handle_for_scope(
         &self,
         handle_id: &str,
-        session_id: &str,
-        tab_id: Option<&str>,
+        scope: SecretExecScope<'_>,
         program: &str,
         args: &[String],
         cwd: Option<&Path>,
         now_ms: u64,
     ) -> Result<ScrubbedCommandExecution, EnterpriseSecretsError> {
-        self.execute_with_handle_inner(
-            handle_id,
-            Some((session_id, tab_id)),
-            program,
-            args,
-            cwd,
-            now_ms,
-        )
+        self.execute_with_handle_inner(handle_id, Some(scope), program, args, cwd, now_ms)
     }
 
     fn execute_with_handle_inner(
         &self,
         handle_id: &str,
-        scope_check: Option<(&str, Option<&str>)>,
+        scope_check: Option<SecretExecScope<'_>>,
         program: &str,
         args: &[String],
         cwd: Option<&Path>,
@@ -2895,8 +3191,22 @@ impl ApprovedSecretHandleStore {
         }
     }
 
-    /// Recursively scrubs every string inside a `serde_json::Value` against
-    /// `extra_secrets` and all active handles in this store.
+    /// Snapshots all currently active secrets in this store (zeroizing on drop) so
+    /// streaming scrubbers can refresh their active needle set.
+    pub fn snapshot_active_secrets(&self, now_ms: u64) -> Vec<RedactedSecret> {
+        if !self.has_scrub_targets() {
+            return Vec::new();
+        }
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
+        map.values()
+            .flat_map(|entry| entry.injection.snapshot_secrets())
+            .collect()
+    }
+
+    /// Recursively scrubs every string value AND object key inside a `serde_json::Value`
+    /// against `extra_secrets` and all active handles in this store.
     pub fn scrub_json_value(
         &self,
         value: &mut serde_json::Value,
@@ -2927,9 +3237,22 @@ impl ApprovedSecretHandleStore {
             }
             serde_json::Value::Object(map) => {
                 let mut changed = false;
-                for val in map.values_mut() {
-                    if self.scrub_json_value(val, extra_secrets, now_ms) {
-                        changed = true;
+                let keys_need_scrub = map
+                    .keys()
+                    .any(|k| self.scrub_text(k, extra_secrets, now_ms).redactions_applied);
+                if keys_need_scrub {
+                    changed = true;
+                    let old = std::mem::take(map);
+                    for (k, mut v) in old {
+                        let new_k = self.scrub_text(&k, extra_secrets, now_ms).scrubbed_text;
+                        self.scrub_json_value(&mut v, extra_secrets, now_ms);
+                        map.insert(new_k, v);
+                    }
+                } else {
+                    for val in map.values_mut() {
+                        if self.scrub_json_value(val, extra_secrets, now_ms) {
+                            changed = true;
+                        }
                     }
                 }
                 changed
@@ -2938,7 +3261,7 @@ impl ApprovedSecretHandleStore {
         }
     }
 
-    /// Scrubs all text and structured JSON fields of a [`crate::events::Payload`]
+    /// Exhaustively scrubs all text and structured JSON fields of a [`crate::events::Payload`]
     /// before persistence or emission to the UI.
     pub fn scrub_payload(&self, payload: &mut crate::events::Payload, now_ms: u64) -> bool {
         if !self.has_scrub_targets() {
@@ -2960,33 +3283,100 @@ impl ApprovedSecretHandleStore {
 
         use crate::events::{Delta, Payload};
         match payload {
+            Payload::HeldQueue { queue } => {
+                for item in &mut queue.items {
+                    scrub_str(&mut item.text, &mut changed);
+                }
+            }
+            Payload::GoalUpdated { goal } => {
+                scrub_str(&mut goal.objective, &mut changed);
+            }
+            Payload::GoalCleared
+            | Payload::TurnCheckpoint { .. }
+            | Payload::SettingsChanged { .. }
+            | Payload::ProviderSettings { .. }
+            | Payload::PromptAbsorbed { .. }
+            | Payload::InputOccupied { .. }
+            | Payload::PromptReplaced { .. }
+            | Payload::PromptJoined { .. }
+            | Payload::PromptWithdrawn { .. }
+            | Payload::Recovery { .. }
+            | Payload::Conversation { .. }
+            | Payload::ModelRequestStarted
+            | Payload::UsageUpdate(_)
+            | Payload::ContextWindowChanged { .. }
+            | Payload::ContextCompactionStarted
+            | Payload::ContextCompactionLifecycle { .. }
+            | Payload::ContextCompacted { .. }
+            | Payload::Unknown { .. } => {}
             Payload::TurnStarted {
-                initiating_prompt, ..
-            } => scrub_opt(initiating_prompt, &mut changed),
+                model,
+                provider_session_id: _,
+                prompt_seq: _,
+                started_by,
+                initiating_prompt,
+            } => {
+                scrub_opt(model, &mut changed);
+                scrub_opt(started_by, &mut changed);
+                scrub_opt(initiating_prompt, &mut changed);
+            }
             Payload::TurnCompleted {
-                final_text, detail, ..
+                status: _,
+                final_text,
+                usage: _,
+                duration_ms: _,
+                head: _,
+                auth_failed: _,
+                detail,
             } => {
                 scrub_opt(final_text, &mut changed);
                 scrub_opt(detail, &mut changed);
             }
-            Payload::UserMessage { text, .. } => scrub_str(text, &mut changed),
-            Payload::PromptChanged { text, .. } => scrub_str(text, &mut changed),
-            Payload::AssistantText { text, .. } => scrub_str(text, &mut changed),
-            Payload::Reasoning { text, .. } => scrub_str(text, &mut changed),
+            Payload::UserMessage {
+                author: _,
+                bot,
+                text,
+                images: _,
+                files: _,
+                baseline: _,
+                queued: _,
+                cwd,
+            } => {
+                scrub_str(text, &mut changed);
+                scrub_opt(cwd, &mut changed);
+                if let Some(b) = bot.as_mut() {
+                    scrub_str(&mut b.title, &mut changed);
+                    scrub_str(&mut b.body, &mut changed);
+                    scrub_str(&mut b.note, &mut changed);
+                }
+            }
+            Payload::PromptChanged { prompt_seq: _, text } => scrub_str(text, &mut changed),
+            Payload::AssistantText { block: _, text } => scrub_str(text, &mut changed),
+            Payload::Reasoning { block: _, text } => scrub_str(text, &mut changed),
             Payload::Delta(delta) => match delta {
-                Delta::TextDelta { text, .. } | Delta::ThinkingDelta { text, .. } => {
+                Delta::TextDelta { block: _, text } | Delta::ThinkingDelta { block: _, text } => {
                     scrub_str(text, &mut changed)
                 }
-                Delta::InputDelta { partial_json, .. } => scrub_str(partial_json, &mut changed),
+                Delta::InputDelta {
+                    block: _,
+                    partial_json,
+                } => scrub_str(partial_json, &mut changed),
                 Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
             },
-            Payload::ToolCallStarted { input, title, .. } => {
+            Payload::ToolCallStarted {
+                call_id: _,
+                name,
+                tool_type: _,
+                input,
+                title,
+            } => {
+                scrub_str(name, &mut changed);
                 if self.scrub_json_value(input, &[], now_ms) {
                     changed = true;
                 }
                 scrub_opt(title, &mut changed);
             }
-            Payload::ToolCallCompleted { result, .. } => {
+            Payload::ToolCallCompleted { call_id: _, result } => {
                 scrub_str(&mut result.text, &mut changed);
                 if let Some(structured) = result.structured.as_mut() {
                     if self.scrub_json_value(structured, &[], now_ms) {
@@ -2995,55 +3385,147 @@ impl ApprovedSecretHandleStore {
                 }
                 scrub_opt(&mut result.safety_check, &mut changed);
             }
-            Payload::FileEdits { edits, .. } => {
+            Payload::FileEdits { call_id: _, edits } => {
                 for edit in edits {
+                    scrub_str(&mut edit.path, &mut changed);
                     scrub_opt(&mut edit.old_text, &mut changed);
                     scrub_opt(&mut edit.new_text, &mut changed);
                     scrub_opt(&mut edit.unified, &mut changed);
                 }
             }
-            Payload::SubagentCompleted { summary, .. } => scrub_opt(summary, &mut changed),
-            Payload::BackgroundTaskCancelled {
+            Payload::SubagentStarted {
+                agent_id: _,
+                call_id: _,
                 label,
+            } => scrub_opt(label, &mut changed),
+            Payload::SubagentCompleted {
+                agent_id: _,
+                call_id: _,
+                summary,
+            } => scrub_opt(summary, &mut changed),
+            Payload::BackgroundTasksChanged { tasks } => {
+                for task in tasks {
+                    scrub_opt(&mut task.label, &mut changed);
+                    scrub_opt(&mut task.kind, &mut changed);
+                    scrub_opt(&mut task.command, &mut changed);
+                    scrub_opt(&mut task.output_file, &mut changed);
+                }
+            }
+            Payload::BackgroundTaskCancelled {
+                task_id: _,
+                label,
+                kind,
                 command,
+                cwd,
                 output,
-                ..
+                output_file,
             } => {
                 scrub_str(label, &mut changed);
+                scrub_opt(kind, &mut changed);
                 scrub_opt(command, &mut changed);
+                scrub_opt(cwd, &mut changed);
                 scrub_opt(output, &mut changed);
+                scrub_opt(output_file, &mut changed);
             }
             Payload::PermissionRequested {
+                request_id: _,
+                tool_use_id: _,
+                tool_name,
                 input,
+                cwd,
                 title,
                 description,
                 reason,
-                ..
+                agent_id: _,
+                agent_type,
+                options,
             } => {
+                scrub_str(tool_name, &mut changed);
                 if self.scrub_json_value(input, &[], now_ms) {
                     changed = true;
                 }
+                scrub_opt(cwd, &mut changed);
                 scrub_opt(title, &mut changed);
                 scrub_opt(description, &mut changed);
                 scrub_opt(reason, &mut changed);
+                scrub_opt(agent_type, &mut changed);
+                for opt in options {
+                    scrub_str(&mut opt.label, &mut changed);
+                }
             }
-            Payload::PermissionDenied { message, .. } => scrub_str(message, &mut changed),
+            Payload::QuestionsAsked {
+                request_id: _,
+                tool_use_id: _,
+                questions,
+            } => {
+                for q in questions {
+                    scrub_str(&mut q.question, &mut changed);
+                    scrub_opt(&mut q.header, &mut changed);
+                    for opt in &mut q.options {
+                        scrub_str(&mut opt.label, &mut changed);
+                        scrub_opt(&mut opt.description, &mut changed);
+                    }
+                }
+            }
+            Payload::PermissionDecided {
+                request_id: _,
+                tool_use_id: _,
+                allowed: _,
+                label,
+                automatic: _,
+            } => scrub_str(label, &mut changed),
+            Payload::PermissionDenied {
+                tool_name,
+                tool_use_id: _,
+                message,
+            } => {
+                scrub_str(tool_name, &mut changed);
+                scrub_str(message, &mut changed);
+            }
+            Payload::TerminalPrompt { prompt } => {
+                if let Some(p) = prompt.as_mut() {
+                    scrub_opt(&mut p.title, &mut changed);
+                    scrub_opt(&mut p.text, &mut changed);
+                    scrub_opt(&mut p.dismiss, &mut changed);
+                    scrub_opt(&mut p.hint, &mut changed);
+                    for opt in &mut p.options {
+                        scrub_str(&mut opt.label, &mut changed);
+                        scrub_opt(&mut opt.description, &mut changed);
+                    }
+                }
+            }
             Payload::CompactionSummary { text } => scrub_str(text, &mut changed),
-            Payload::ApiRetry { reason, .. } => scrub_opt(reason, &mut changed),
-            Payload::RateLimited { message, .. } => scrub_opt(message, &mut changed),
-            Payload::Status { text, .. } => scrub_str(text, &mut changed),
+            Payload::ApiRetry {
+                attempt: _,
+                max_retries: _,
+                reason,
+            } => scrub_opt(reason, &mut changed),
+            Payload::RateLimited {
+                status: _,
+                resets_at: _,
+                window: _,
+                message,
+            } => scrub_opt(message, &mut changed),
+            Payload::Status { text, handoff } => {
+                scrub_str(text, &mut changed);
+                if let Some(h) = handoff.as_mut() {
+                    scrub_str(&mut h.title, &mut changed);
+                }
+            }
             Payload::Error {
-                message, detail, ..
+                message,
+                fatal: _,
+                detail,
             } => {
                 scrub_str(message, &mut changed);
                 scrub_opt(detail, &mut changed);
             }
-            _ => {}
         }
         changed
     }
 
-    /// Scrubs all text, command output, tool input/results, and error fields on a
+    /// Exhaustively scrubs all text, command output, tool input/results, background tasks,
+    /// subagent metadata, config options, and error fields on a
     /// [`crate::structured_chat::provider::StructuredEvent`] before spooling or emission.
     pub fn scrub_structured_event(
         &self,
@@ -3070,33 +3552,125 @@ impl ApprovedSecretHandleStore {
 
         use crate::structured_chat::provider::StructuredEvent;
         match event {
-            StructuredEvent::TokenDelta { text, .. }
-            | StructuredEvent::AssistantMessage { text, .. }
-            | StructuredEvent::ThinkingDelta { text, .. }
+            StructuredEvent::TokenDelta { text, block_id: _ }
+            | StructuredEvent::AssistantMessage { text, block_id: _ }
+            | StructuredEvent::ThinkingDelta { text, block_id: _ }
             | StructuredEvent::Status { text } => scrub_str(text, &mut changed),
-            StructuredEvent::ToolUse { input, .. } => {
+            StructuredEvent::ToolUse {
+                call_id: _,
+                name,
+                input,
+                status: _,
+            } => {
+                scrub_str(name, &mut changed);
                 if self.scrub_json_value(input, extra_secrets, now_ms) {
                     changed = true;
                 }
             }
-            StructuredEvent::ToolResult { output, .. } => scrub_str(output, &mut changed),
-            StructuredEvent::CommandOutputDelta { chunk, .. } => scrub_str(chunk, &mut changed),
+            StructuredEvent::ToolResult {
+                call_id: _,
+                output,
+                is_error: _,
+                exit_code: _,
+            } => scrub_str(output, &mut changed),
+            StructuredEvent::BackgroundTask {
+                task_id: _,
+                tool_use_id: _,
+                running: _,
+                label,
+                output_file,
+            } => {
+                scrub_opt(label, &mut changed);
+                scrub_opt(output_file, &mut changed);
+            }
+            StructuredEvent::CommandOutputDelta { call_id: _, chunk } => {
+                scrub_str(chunk, &mut changed)
+            }
             StructuredEvent::RuntimeRequest { request } => {
                 scrub_str(&mut request.title, &mut changed);
+                scrub_opt(&mut request.tool_name, &mut changed);
                 scrub_opt(&mut request.cancel_reason, &mut changed);
                 if self.scrub_json_value(&mut request.input, extra_secrets, now_ms) {
                     changed = true;
                 }
+                for q in &mut request.questions {
+                    scrub_str(&mut q.prompt, &mut changed);
+                    scrub_opt(&mut q.header, &mut changed);
+                    for opt in &mut q.options {
+                        scrub_str(&mut opt.label, &mut changed);
+                        scrub_opt(&mut opt.description, &mut changed);
+                    }
+                }
             }
-            StructuredEvent::TurnCompleted { final_text, .. } => {
-                scrub_opt(final_text, &mut changed)
+            StructuredEvent::RuntimeRequestResolved {
+                request_id: _,
+                reason,
+            } => scrub_opt(reason, &mut changed),
+            StructuredEvent::TurnStarted {
+                turn_id: _,
+                provider_session_id: _,
+                model,
+            } => scrub_opt(model, &mut changed),
+            StructuredEvent::TurnCompleted {
+                turn_id: _,
+                status: _,
+                final_text,
+                usage: _,
+            } => scrub_opt(final_text, &mut changed),
+            StructuredEvent::TurnFailed {
+                turn_id: _,
+                message,
+                recoverable: _,
+            } => scrub_str(message, &mut changed),
+            StructuredEvent::ProviderExited { code: _, stderr } => scrub_str(stderr, &mut changed),
+            StructuredEvent::AuthRequired {
+                provider,
+                message,
+                retry_attempts: _,
+            } => {
+                scrub_str(provider, &mut changed);
+                scrub_str(message, &mut changed);
             }
-            StructuredEvent::TurnFailed { message, .. }
-            | StructuredEvent::AuthRequired { message, .. } => scrub_str(message, &mut changed),
-            StructuredEvent::ProviderExited { stderr, .. } => scrub_str(stderr, &mut changed),
-            StructuredEvent::SubagentUpdate { error, .. } => scrub_opt(error, &mut changed),
+            StructuredEvent::SubagentUpdate {
+                child_id: _,
+                label,
+                state: _,
+                tokens: _,
+                error,
+            } => {
+                scrub_opt(label, &mut changed);
+                scrub_opt(error, &mut changed);
+            }
+            StructuredEvent::ConfigOptionsUpdated {
+                models,
+                current_model,
+                thinking_levels,
+                current_thinking,
+                modes,
+            } => {
+                for m in models {
+                    scrub_str(&mut m.label, &mut changed);
+                    scrub_opt(&mut m.description, &mut changed);
+                    for effort in &mut m.efforts {
+                        scrub_str(effort, &mut changed);
+                    }
+                    scrub_opt(&mut m.default_effort, &mut changed);
+                }
+                scrub_opt(current_model, &mut changed);
+                for level in thinking_levels {
+                    scrub_str(level, &mut changed);
+                }
+                scrub_opt(current_thinking, &mut changed);
+                for mode in modes {
+                    scrub_str(mode, &mut changed);
+                }
+            }
+            StructuredEvent::SlashCommandsUpdated { commands } => {
+                for cmd in commands {
+                    scrub_str(cmd, &mut changed);
+                }
+            }
             StructuredEvent::RetryNotice { cause } => scrub_str(cause, &mut changed),
-            _ => {}
         }
         changed
     }
@@ -3412,10 +3986,12 @@ pub async fn revoke_secret_handle(
     let sessions = app_state.sessions().ok();
     if let Some(sessions) = sessions {
         let runtime_revoked = tokio::task::spawn_blocking(move || {
-            sessions.revoke_secret_handle(&handle_id).unwrap_or(false)
+            sessions
+                .revoke_secret_handle(&handle_id)
+                .map_err(|err| format!("{err:#}"))
         })
         .await
-        .unwrap_or(false);
+        .map_err(|err| format!("secret revocation task failed: {err}"))??;
         return Ok(local_revoked || runtime_revoked);
     }
     Ok(local_revoked)
@@ -4493,7 +5069,7 @@ mod tests {
 
         let output = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(stdout, format!("val={sentinel}"));
+        assert_eq!(stdout.trim_end_matches(&['\r', '\n'][..]), format!("val={sentinel}"));
 
         // Strict single-use: a second consumption attempt on the same handle is rejected.
         let mut second_cmd = std::process::Command::new("sh");
@@ -4773,5 +5349,376 @@ mod tests {
         .unwrap();
         assert_eq!(revoked_val, json!(true));
         assert!(!manager.secret_handles().has_scrub_targets());
+    }
+
+    #[test]
+    fn scope_isolation_rejects_unrelated_shells_cross_tab_and_unbound_handles() {
+        let store = ApprovedSecretHandleStore::new();
+        let now_ms = 100_000;
+
+        // 1. Unbound handle MUST be rejected even when passed explicitly.
+        let mut unbound_inj = ChildEnvInjection::new();
+        unbound_inj
+            .insert("UNBOUND_KEY", RedactedSecret::new("sk_unbound_000111"))
+            .unwrap();
+        let unbound = store.store_injection(
+            "req-unbound",
+            "op://Eng/Unbound/key",
+            "UNBOUND_KEY",
+            "1password-cli",
+            unbound_inj,
+            now_ms,
+            60_000,
+        );
+        let err = store
+            .apply_bound_handles_to_command(
+                "sess-1",
+                Some("tab-a"),
+                std::slice::from_ref(&unbound.handle_id),
+                &mut std::process::Command::new("echo"),
+                now_ms,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("not bound"), "got: {err}");
+
+        // 2. Tab A bound handle MUST NOT be consumed by an ordinary session shell (tab_id: None)
+        //    with no explicit handle IDs, NOR when passed explicitly to tab_id: None or tab-b.
+        let mut tab_a_inj = ChildEnvInjection::new();
+        tab_a_inj
+            .insert("TAB_A_SECRET", RedactedSecret::new("sk_tab_a_999888"))
+            .unwrap();
+        let tab_a = store.store_injection(
+            "req-tab-a",
+            "op://Eng/TabA/key",
+            "TAB_A_SECRET",
+            "1password-cli",
+            tab_a_inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&tab_a.handle_id, "req-tab-a", "sess-1", Some("tab-a"), now_ms)
+            .unwrap();
+
+        // Ordinary shell in same session (tab_id: None, no explicit handles): consumes 0 handles!
+        let (shell_consumed, shell_secrets) = store
+            .apply_bound_handles_to_command(
+                "sess-1",
+                None,
+                &[],
+                &mut std::process::Command::new("echo"),
+                now_ms,
+            )
+            .unwrap();
+        assert!(shell_consumed.is_empty());
+        assert!(shell_secrets.is_empty());
+        assert!(!store
+            .metadata_for_handle(&tab_a.handle_id, now_ms)
+            .unwrap()
+            .injected_into_child_env);
+
+        // Explicit Tab A handle on session shell (tab_id: None): REJECTED!
+        let err_none = store
+            .apply_bound_handles_to_command(
+                "sess-1",
+                None,
+                std::slice::from_ref(&tab_a.handle_id),
+                &mut std::process::Command::new("echo"),
+                now_ms,
+            )
+            .unwrap_err();
+        assert!(err_none.to_string().contains("not authorized"), "got: {err_none}");
+
+        // Explicit Tab A handle on Tab B: REJECTED!
+        let err_tab_b = store
+            .apply_bound_handles_to_command(
+                "sess-1",
+                Some("tab-b"),
+                std::slice::from_ref(&tab_a.handle_id),
+                &mut std::process::Command::new("echo"),
+                now_ms,
+            )
+            .unwrap_err();
+        assert!(err_tab_b.to_string().contains("not authorized"), "got: {err_tab_b}");
+
+        // Session-level handle (tab_id: None) MUST NOT be opportunistically consumed by
+        // an ordinary shell with empty explicit_handle_ids; it requires an explicit handle ID.
+        let mut sess_inj = ChildEnvInjection::new();
+        sess_inj
+            .insert("SESS_SECRET", RedactedSecret::new("sk_sess_only_555444"))
+            .unwrap();
+        let sess_h = store.store_injection(
+            "req-sess",
+            "op://Eng/Sess/key",
+            "SESS_SECRET",
+            "1password-cli",
+            sess_inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&sess_h.handle_id, "req-sess", "sess-1", None, now_ms)
+            .unwrap();
+        let (implicit_shell, _) = store
+            .apply_bound_handles_to_command(
+                "sess-1",
+                None,
+                &[],
+                &mut std::process::Command::new("echo"),
+                now_ms,
+            )
+            .unwrap();
+        assert!(implicit_shell.is_empty());
+
+        // Passing sess_h explicitly with exact matching scope (sess-1, None) succeeds.
+        let (explicit_shell, _) = store
+            .apply_bound_handles_to_command(
+                "sess-1",
+                None,
+                std::slice::from_ref(&sess_h.handle_id),
+                &mut std::process::Command::new("echo"),
+                now_ms,
+            )
+            .unwrap();
+        assert_eq!(explicit_shell.len(), 1);
+    }
+
+    #[test]
+    fn streaming_secret_scrubber_redacts_raw_and_base64_across_every_split_position() {
+        let sentinel = "sk_live_STREAM_SPLIT_BOUNDARY_019283";
+        let b64 = STANDARD.encode(sentinel.as_bytes());
+        let secret = RedactedSecret::new(sentinel);
+
+        // Test every possible 2-chunk split position for raw secret (bytes + str).
+        let raw_payload = format!("prefix:{sentinel}:suffix");
+        for split in 1..raw_payload.len() {
+            let mut byte_scrubber = StreamingSecretScrubber::from_slice(std::slice::from_ref(&secret));
+            let mut out_bytes = byte_scrubber.push_bytes(&raw_payload.as_bytes()[..split]);
+            out_bytes.extend(byte_scrubber.push_bytes(&raw_payload.as_bytes()[split..]));
+            out_bytes.extend(byte_scrubber.finish_bytes());
+            assert_eq!(
+                String::from_utf8(out_bytes).unwrap(),
+                "prefix:[REDACTED]:suffix",
+                "byte split at {split}"
+            );
+
+            let mut str_scrubber = StreamingSecretScrubber::from_slice(std::slice::from_ref(&secret));
+            let mut out_str = str_scrubber.push_str(&raw_payload[..split]);
+            out_str.push_str(&str_scrubber.push_str(&raw_payload[split..]));
+            out_str.push_str(&str_scrubber.finish_str());
+            assert_eq!(out_str, "prefix:[REDACTED]:suffix", "str split at {split}");
+        }
+
+        // Test every possible 2-chunk split position for base64 secret.
+        let b64_payload = format!("b64={b64}!");
+        for split in 1..b64_payload.len() {
+            let mut scrubber = StreamingSecretScrubber::from_slice(std::slice::from_ref(&secret));
+            let mut out = scrubber.push_str(&b64_payload[..split]);
+            out.push_str(&scrubber.push_str(&b64_payload[split..]));
+            out.push_str(&scrubber.finish_str());
+            assert_eq!(out, "b64=[REDACTED]!", "b64 split at {split}");
+        }
+
+        // Test 1-byte-at-a-time streaming for combined raw + base64 + non-matching prefix at EOF.
+        let partial_prefix = &sentinel[..8];
+        let combined = format!("a={sentinel} b={b64} tail={partial_prefix}");
+        let mut one_by_one = StreamingSecretScrubber::from_slice(std::slice::from_ref(&secret));
+        let mut streamed = Vec::new();
+        for b in combined.as_bytes() {
+            streamed.extend(one_by_one.push_bytes(std::slice::from_ref(b)));
+        }
+        streamed.extend(one_by_one.finish_bytes());
+        assert_eq!(
+            String::from_utf8(streamed).unwrap(),
+            format!("a=[REDACTED] b=[REDACTED] tail={partial_prefix}")
+        );
+    }
+
+    #[test]
+    fn exhaustive_event_and_payload_scrubbing_redacts_all_fields_and_json_keys() {
+        use crate::events::{BackgroundTask, Payload, ToolType, TurnStatus};
+        use crate::harness::tui::{ScreenOption, ScreenPrompt};
+        use crate::structured_chat::provider::{
+            DiscoveredModel, StructuredEvent, SubagentState, ToolCallStatus,
+        };
+        use crate::structured_chat::runtime_request::{
+            ResponseCapability, RuntimeQuestionItem, RuntimeQuestionOption, RuntimeRequest,
+            RuntimeRequestKind, RuntimeRequestStatus,
+        };
+
+        let sentinel = "sk_live_EXHAUSTIVE_FIELD_SENTINEL_776655";
+        let store = ApprovedSecretHandleStore::new();
+        let mut inj = ChildEnvInjection::new();
+        inj.insert("EXHAUSTIVE_KEY", RedactedSecret::new(sentinel))
+            .unwrap();
+        let now_ms = 200_000;
+        let _meta = store.store_injection(
+            "req-ex-1",
+            "op://Eng/Ex/key",
+            "EXHAUSTIVE_KEY",
+            "1password-cli",
+            inj,
+            now_ms,
+            60_000,
+        );
+
+        let mut events = vec![
+            StructuredEvent::BackgroundTask {
+                task_id: "bg-1".into(),
+                tool_use_id: Some("tu-1".into()),
+                running: true,
+                label: Some(format!("deploy {sentinel}")),
+                output_file: Some(format!("/tmp/{sentinel}.log")),
+            },
+            StructuredEvent::SubagentUpdate {
+                child_id: "ag-1".into(),
+                label: Some(format!("worker {sentinel}")),
+                state: SubagentState::Failed,
+                tokens: None,
+                error: Some(format!("boom {sentinel}")),
+            },
+            StructuredEvent::ToolUse {
+                call_id: "c-1".into(),
+                name: format!("tool_{sentinel}"),
+                input: json!({
+                    format!("key_{sentinel}"): format!("val_{sentinel}"),
+                    "nested": { format!("inner_{sentinel}"): [sentinel] },
+                }),
+                status: ToolCallStatus::Running,
+            },
+            StructuredEvent::RuntimeRequest {
+                request: RuntimeRequest {
+                    request_id: "rr-1".into(),
+                    session_key: "s:t".into(),
+                    kind: RuntimeRequestKind::Question,
+                    status: RuntimeRequestStatus::Pending,
+                    capability: ResponseCapability::Live {
+                        provider_session_id: "ps-1".into(),
+                    },
+                    title: format!("title {sentinel}"),
+                    tool_name: Some(format!("tn_{sentinel}")),
+                    tool_use_id: None,
+                    input: json!({ format!("rk_{sentinel}"): sentinel }),
+                    questions: vec![RuntimeQuestionItem {
+                        id: "q-1".into(),
+                        prompt: format!("prompt {sentinel}"),
+                        header: Some(format!("hdr {sentinel}")),
+                        multi_select: false,
+                        options: vec![RuntimeQuestionOption {
+                            label: format!("lbl {sentinel}"),
+                            description: Some(format!("desc {sentinel}")),
+                        }],
+                        free_text: false,
+                        secret: false,
+                    }],
+                    can_allow_session: false,
+                    created_at_ms: now_ms,
+                    resolved_at_ms: None,
+                    cancel_reason: Some(format!("cancel {sentinel}")),
+                },
+            },
+            StructuredEvent::ConfigOptionsUpdated {
+                models: vec![DiscoveredModel {
+                    id: "m-1".into(),
+                    label: format!("label {sentinel}"),
+                    description: Some(format!("desc {sentinel}")),
+                    efforts: vec![format!("eff {sentinel}")],
+                    default_effort: Some(format!("def {sentinel}")),
+                    is_default: true,
+                }],
+                current_model: Some(format!("cur {sentinel}")),
+                thinking_levels: vec![format!("lvl {sentinel}")],
+                current_thinking: Some(format!("curt {sentinel}")),
+                modes: vec![format!("mode {sentinel}")],
+            },
+            StructuredEvent::SlashCommandsUpdated {
+                commands: vec![format!("cmd_{sentinel}")],
+            },
+            StructuredEvent::RetryNotice {
+                cause: format!("retry {sentinel}"),
+            },
+        ];
+
+        for ev in &mut events {
+            assert!(store.scrub_structured_event(ev, &[], now_ms));
+            let serialized = serde_json::to_string(ev).unwrap();
+            assert!(
+                !serialized.contains(sentinel),
+                "sentinel leaked in StructuredEvent: {serialized}"
+            );
+            assert!(serialized.contains("[REDACTED]"));
+        }
+
+        let mut payloads = vec![
+            Payload::ToolCallStarted {
+                call_id: "t-1".into(),
+                name: format!("tool_{sentinel}"),
+                tool_type: ToolType::Shell,
+                input: json!({ format!("pk_{sentinel}"): format!("pv_{sentinel}") }),
+                title: Some(format!("title {sentinel}")),
+            },
+            Payload::BackgroundTasksChanged {
+                tasks: vec![BackgroundTask {
+                    id: "bg-1".into(),
+                    label: Some(format!("bg {sentinel}")),
+                    kind: Some("shell".into()),
+                    command: Some(format!("run {sentinel}")),
+                    output_file: Some(format!("/tmp/{sentinel}")),
+                }],
+            },
+            Payload::TerminalPrompt {
+                prompt: Some(ScreenPrompt {
+                    id: "sp-1".into(),
+                    title: Some(format!("t {sentinel}")),
+                    text: Some(format!("txt {sentinel}")),
+                    options: vec![ScreenOption {
+                        label: format!("opt {sentinel}"),
+                        description: Some(format!("optd {sentinel}")),
+                    }],
+                    selected: Some(0),
+                    dismiss: Some(format!("esc {sentinel}")),
+                    hint: Some(format!("hint {sentinel}")),
+                }),
+            },
+            Payload::TurnCompleted {
+                status: TurnStatus::Error,
+                final_text: Some(format!("final {sentinel}")),
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+                detail: Some(format!("err {sentinel}")),
+            },
+        ];
+
+        for payload in &mut payloads {
+            assert!(store.scrub_payload(payload, now_ms));
+            let serialized = serde_json::to_string(payload).unwrap();
+            assert!(
+                !serialized.contains(sentinel),
+                "sentinel leaked in Payload: {serialized}"
+            );
+            assert!(serialized.contains("[REDACTED]"));
+        }
+    }
+
+    #[test]
+    fn json_line_scrubbing_preserves_json_structure_and_isolates_child_secrets() {
+        let child_secret = RedactedSecret::new("12345678");
+        let line = r#"{"id":12345678,"text":"tok=12345678","k_12345678":"ok","other":"87654321"}"#;
+        let scrubbed = scrub_json_line_with_secrets(line, std::slice::from_ref(&child_secret));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&scrubbed).expect("scrubbed JSON line must remain valid JSON");
+        assert_eq!(parsed["id"], json!(12345678), "numeric JSON fields must stay valid numbers");
+        assert_eq!(parsed["text"], json!("tok=[REDACTED]"));
+        assert_eq!(parsed["k_[REDACTED]"], json!("ok"));
+        assert_eq!(parsed["other"], json!("87654321"), "unrelated secrets must not be scrubbed");
+
+        // Non-JSON lines still fall back to raw/base64 scrubbing.
+        let plain = "plain log 12345678";
+        assert_eq!(
+            scrub_json_line_with_secrets(plain, std::slice::from_ref(&child_secret)),
+            "plain log [REDACTED]"
+        );
     }
 }

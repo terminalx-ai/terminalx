@@ -377,8 +377,17 @@ impl SessionManager {
         // A tab held up elsewhere is not waited on for long: the handover
         // itself finds out whether it comes to rest.
         let deadline = Instant::now() + PLAN_WITHIN;
-        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut work: Vec<Work> = tabs.iter().filter_map(|tab| Self::unadoptable_tab(&*take(tab, deadline, "An agent tab").ok()?)).collect();
+        // Secret-bearing PTY panes cannot be handed over because replacement runtimes
+        // must never adopt a live pane without its in-memory redaction snapshot.
+        work.extend(self.terminals.secret_bearing_work().into_iter().map(|(id, title)| Work {
+            kind: WorkKind::Terminal,
+            session_id: None,
+            tab_id: None,
+            harness: None,
+            title: Some(title),
+            pane: Some(id),
+        }));
         // Supervised Linux terminals, agents' included, by title: named for
         // the reader but never by a session and tab, so Update now does not
         // stop them. The handover waits until they have ended (#467).

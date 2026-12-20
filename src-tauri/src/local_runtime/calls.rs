@@ -440,8 +440,10 @@ fn secrets(manager: &SessionManager, method: &str, params: Value) -> Result<Valu
                 .secret_handles()
                 .execute_with_handle_for_scope(
                     handle_id,
-                    session_id,
-                    tab_id,
+                    crate::enterprise_secrets::SecretExecScope {
+                        session_id,
+                        tab_id,
+                    },
                     program,
                     &args,
                     cwd.as_deref(),

@@ -443,6 +443,9 @@ struct Pane {
     /// A shell tab launched directly into a command has no interactive shell
     /// beneath it; its original foreground group is work too.
     explicit_command: bool,
+    /// True when 1Password secret handles were injected into this pane; prevents
+    /// runtime handover from adopting the pane without its redaction snapshot.
+    has_secrets: bool,
     environment: crate::store::environment::Stamp,
     alive: Arc<Mutex<bool>>,
     group: Arc<OwnedGroup>,
@@ -1949,6 +1952,23 @@ impl Terminals {
         Arc::clone(&self.secret_handles.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// Live panes that received injected 1Password secrets and therefore cannot be
+    /// handed over to a replacement runtime without losing their redaction snapshot.
+    #[cfg(unix)]
+    pub(crate) fn secret_bearing_work(&self) -> Vec<(String, String)> {
+        let titles = self.titles.lock().unwrap().clone();
+        self.panes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, pane)| pane.has_secrets && *pane.alive.lock().unwrap())
+            .map(|(id, _)| {
+                let title = titles.get(id).cloned().unwrap_or_else(|| id.clone());
+                (id.clone(), title)
+            })
+            .collect()
+    }
+
     pub(crate) fn set_startup_monitor(&self, monitor: Arc<crate::startup::Monitor>) {
         *self.startup.lock().unwrap() = Some(monitor);
     }
@@ -2525,19 +2545,12 @@ impl Terminals {
             let emit_end = gathered.close_on_drop();
             let emit_secret_store = self.secret_handles();
             let emit_pane_secrets = Arc::clone(&pane_secrets);
+            let initial_size = *output_size.lock().unwrap();
             std::thread::Builder::new().name(format!("pty-emit-{id}")).spawn(move || {
                 let _emit_end = emit_end;
-                let flush = |acc: &mut Vec<u8>, size: OutputSize| {
-                    if !acc.is_empty() && (!emit_pane_secrets.is_empty() || emit_secret_store.has_scrub_targets()) {
-                        if let Some(scrubbed) = emit_secret_store.scrub_bytes_lossy(
-                            acc,
-                            &emit_pane_secrets,
-                            crate::enterprise_secrets::current_unix_ms(),
-                        ) {
-                            zeroize::Zeroize::zeroize(acc);
-                            *acc = scrubbed;
-                        }
-                    }
+                let mut stream_scrubber =
+                    crate::enterprise_secrets::StreamingSecretScrubber::from_slice(&emit_pane_secrets);
+                let flush_raw = |acc: &mut Vec<u8>, size: OutputSize| {
                     type TapDelivery = (String, Arc<Mutex<SizedTap>>);
                     let (track_screen, deliveries): (bool, Vec<TapDelivery>) = {
                         // Held across scrollback update and view snapshotting, so a view
@@ -2611,8 +2624,10 @@ impl Terminals {
                 let mut open = true;
                 let mut flushed: Option<Instant> = None;
                 let mut pending = None;
+                let mut last_size = initial_size;
                 while open {
                     let Some((first, size)) = pending.take().or_else(|| gathered.recv().ok()) else { break };
+                    last_size = size;
                     acc.extend_from_slice(&first);
                     let mut got = 1;
                     // Gather a little more if it is arriving fast, so one emit
@@ -2639,10 +2654,30 @@ impl Terminals {
                             }
                         }
                     }
-                    flush(&mut acc, size);
+                    if emit_secret_store.has_scrub_targets() {
+                        let active = emit_secret_store
+                            .snapshot_active_secrets(crate::enterprise_secrets::current_unix_ms());
+                        let refs: Vec<&crate::enterprise_secrets::RedactedSecret> =
+                            active.iter().collect();
+                        stream_scrubber.merge_secrets(&refs);
+                    }
+                    if stream_scrubber.is_active() {
+                        let safe = stream_scrubber.push_bytes(&acc);
+                        zeroize::Zeroize::zeroize(&mut acc);
+                        acc = safe;
+                    }
+                    if !acc.is_empty() {
+                        flush_raw(&mut acc, size);
+                    }
                     drawing.drew(got);
                     flushed = Some(Instant::now());
                     wait_for_view(&tap, &exited);
+                }
+                if stream_scrubber.is_active() {
+                    let mut tail = stream_scrubber.finish_bytes();
+                    if !tail.is_empty() {
+                        flush_raw(&mut tail, last_size);
+                    }
                 }
                 *alive.lock().unwrap() = false;
                 sink.emit(crate::status::resources::CHANGED_EVENT, &());
@@ -2686,7 +2721,8 @@ impl Terminals {
                 }
             })?;
         }
-        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, environment, alive, group, last_output, scrollback, printed: own, screen, screen_active, emulator, output_size, output, cwd, created, hold,
+        let has_secrets = !pane_secrets.is_empty();
+        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, has_secrets, environment, alive, group, last_output, scrollback, printed: own, screen, screen_active, emulator, output_size, output, cwd, created, hold,
             #[cfg(unix)] reader, #[cfg(unix)] master_fd, #[cfg(unix)] tty });
         self.keep_slot(id, &tap);
         self.changed();
@@ -5566,8 +5602,9 @@ time.sleep(60)
 
         let pane_id = "sess-pty-sec:1";
         let cmd = format!("printf 'pty_secret=%s b64={b64}\\n' \"$PTY_SECRET_TOKEN\"");
+        // Ordinary shell spawn without explicit handle_id must NOT consume handles opportunistically.
         terminals
-            .spawn(
+            .spawn_with_secret_scope(
                 sink,
                 pane_id,
                 PaneSpec {
@@ -5577,6 +5614,9 @@ time.sleep(60)
                     command: Some(&cmd),
                     env: &[],
                 },
+                Some("sess-pty-sec"),
+                None,
+                Some(&meta.handle_id),
             )
             .unwrap();
 
@@ -5614,7 +5654,146 @@ time.sleep(60)
             assert!(!text.contains(&b64), "base64 secret leaked in PTY sink frame");
         }
 
-        let _ = terminals.kill(pane_id);
+        terminals.kill(pane_id);
         assert_eq!(store.revoke_for_session("sess-pty-sec"), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pty_ordinary_shell_cannot_consume_tab_secret_and_streaming_chunks_and_handover_refusal() {
+        use crate::enterprise_secrets::{
+            current_unix_ms, ApprovedSecretHandleStore, ChildEnvInjection, RedactedSecret,
+        };
+
+        let sentinel = "sk_live_PTY_CHUNK_HANDOVER_991122";
+        let (part1, part2) = sentinel.split_at(14);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+
+        // 1. Bind a secret to Tab A; an ordinary shell in the same session MUST NOT consume it.
+        let mut tab_inj = ChildEnvInjection::new();
+        tab_inj
+            .insert("TAB_ONLY_SECRET", RedactedSecret::new("sk_tab_only_secret_123"))
+            .unwrap();
+        let now_ms = current_unix_ms();
+        let tab_meta = store.store_injection(
+            "req-tab-only",
+            "op://Eng/TabOnly/key",
+            "TAB_ONLY_SECRET",
+            "1password-cli",
+            tab_inj,
+            now_ms,
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&tab_meta.handle_id, "req-tab-only", "sess-pty-iso", Some("tab-a"), now_ms)
+            .unwrap();
+
+        let terminals = Terminals::new();
+        terminals.attach_secret_handles(Arc::clone(&store));
+        let sink = Arc::new(crate::sink::BroadcastSink::new(128));
+
+        let ordinary_pane = "sess-pty-iso:ordinary";
+        terminals
+            .spawn_with_secret_scope(
+                sink.clone(),
+                ordinary_pane,
+                PaneSpec {
+                    cwd: dir.path().to_str().unwrap(),
+                    cols: 80,
+                    rows: 24,
+                    command: Some("printf 'ordinary_val=%s\\n' \"${TAB_ONLY_SECRET:-unset}\""),
+                    env: &[],
+                },
+                Some("sess-pty-iso"),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            !store
+                .metadata_for_handle(&tab_meta.handle_id, current_unix_ms())
+                .unwrap()
+                .injected_into_child_env,
+            "ordinary shell must NOT consume Tab A's approved secret"
+        );
+        terminals.kill(ordinary_pane);
+
+        // 2. Secret-bearing PTY pane emitting secret split across flush chunks MUST redact across chunks
+        //    AND MUST be reported as non-handoverable (refused by secret_bearing_work & freeze).
+        let mut chunk_inj = ChildEnvInjection::new();
+        chunk_inj
+            .insert("CHUNK_SECRET", RedactedSecret::new(sentinel))
+            .unwrap();
+        let chunk_meta = store.store_injection(
+            "req-chunk-1",
+            "op://Eng/Chunk/key",
+            "CHUNK_SECRET",
+            "1password-cli",
+            chunk_inj,
+            current_unix_ms(),
+            60_000,
+        );
+        store
+            .bind_handle_to_scope(&chunk_meta.handle_id, "req-chunk-1", "sess-pty-iso", None, current_unix_ms())
+            .unwrap();
+
+        let secret_pane = "sess-pty-iso:secret";
+        // Wrap in `sh -c` so `unix_shell_args`'s leading `exec` runs the full compound
+        // command: print first half, sleep past the PTY flush interval, print second half,
+        // and stay alive briefly so we can also assert handover refusal on the live pane.
+        let split_cmd = format!(
+            "sh -c \"printf 'split={part1}'; sleep 0.15; printf '{part2}:done\\n'; sleep 3\""
+        );
+        terminals
+            .spawn_with_secret_scope(
+                sink,
+                secret_pane,
+                PaneSpec {
+                    cwd: dir.path().to_str().unwrap(),
+                    cols: 80,
+                    rows: 24,
+                    command: Some(&split_cmd),
+                    env: &[],
+                },
+                Some("sess-pty-iso"),
+                None,
+                Some(&chunk_meta.handle_id),
+            )
+            .unwrap();
+
+        // While alive, the secret-bearing pane MUST be flagged non-handoverable and refused by freeze().
+        let non_handover = terminals.secret_bearing_work();
+        assert_eq!(non_handover.len(), 1);
+        assert_eq!(non_handover[0].0, secret_pane);
+        let freeze_err = match terminals.freeze(Duration::from_millis(500)) {
+            Ok(_) => panic!("freeze must refuse secret-bearing panes"),
+            Err(err) => err,
+        };
+        assert!(
+            freeze_err.to_string().contains("secret"),
+            "freeze must refuse secret-bearing panes, got: {freeze_err}"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut scrollback_text = String::new();
+        while Instant::now() < deadline {
+            if let Some(bytes) = terminals.read_output(secret_pane) {
+                scrollback_text = String::from_utf8_lossy(&bytes).into_owned();
+                if scrollback_text.contains("split=[REDACTED]:done") {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        assert!(
+            scrollback_text.contains("split=[REDACTED]:done"),
+            "expected split secret to be redacted across PTY flush chunks, got: {scrollback_text:?}"
+        );
+        assert!(!scrollback_text.contains(sentinel));
+        assert!(!scrollback_text.contains(part1) || !scrollback_text.contains(part2));
+
+        terminals.kill(secret_pane);
     }
 }
