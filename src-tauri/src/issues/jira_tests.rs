@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
@@ -10,9 +10,12 @@ use crate::keychain::testing::MemorySecrets;
 /// A request as the local server saw it.
 #[derive(Debug, Clone)]
 pub(crate) struct Seen {
+    pub method: String,
     pub path: String,
     pub query: Vec<(String, String)>,
     pub authorization: Option<String>,
+    #[allow(dead_code)]
+    pub body: String,
 }
 
 impl Seen {
@@ -21,8 +24,10 @@ impl Seen {
     }
 }
 
-/// A local server answering each GET with `answer(path, query)`: a status and a JSON body.
-pub(crate) fn serve(answer: impl Fn(&str, &[(String, String)]) -> (u16, String) + Send + 'static) -> (String, Arc<Mutex<Vec<Seen>>>) {
+/// A local server answering each request with `answer(method, path, query, body)`.
+pub(crate) fn serve_full(
+    answer: impl Fn(&str, &str, &[(String, String)], &str) -> (u16, String) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -31,29 +36,55 @@ pub(crate) fn serve(answer: impl Fn(&str, &[(String, String)]) -> (u16, String) 
         for mut stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut first = String::new();
-            reader.read_line(&mut first).unwrap();
+            if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                continue;
+            }
             let mut authorization = None;
+            let mut content_length: usize = 0;
             loop {
                 let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                     break;
                 }
                 if let Some((name, value)) = line.split_once(':') {
                     if name.eq_ignore_ascii_case("authorization") {
                         authorization = Some(value.trim().to_string());
+                    } else if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap_or(0);
                     }
                 }
             }
-            let target = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let mut req_body = vec![0u8; content_length];
+            if content_length > 0 {
+                let _ = reader.read_exact(&mut req_body);
+            }
+            let req_body = String::from_utf8_lossy(&req_body).into_owned();
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or("GET").to_string();
+            let target = parts.next().unwrap_or("/").to_string();
             let parsed = url::Url::parse(&format!("http://local{target}")).unwrap();
             let query: Vec<(String, String)> = parsed.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-            let (status, body) = answer(parsed.path(), &query);
-            log.lock().unwrap().push(Seen { path: parsed.path().to_string(), query, authorization });
-            let reason = if status == 200 { "OK" } else { "Error" };
-            write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let (status, body) = answer(&method, parsed.path(), &query, &req_body);
+            log.lock().unwrap().push(Seen { method, path: parsed.path().to_string(), query, authorization, body: req_body });
+            let reason = match status {
+                200 => "OK",
+                201 => "Created",
+                204 => "No Content",
+                _ => "Error",
+            };
+            if status == 204 {
+                let _ = write!(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            } else {
+                let _ = write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
         }
     });
     (url, seen)
+}
+
+/// A local server answering each GET with `answer(path, query)`: a status and a JSON body.
+pub(crate) fn serve(answer: impl Fn(&str, &[(String, String)]) -> (u16, String) + Send + 'static) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    serve_full(move |_, path, query, _| answer(path, query))
 }
 
 pub(crate) fn creds() -> JiraCredentials {
@@ -84,9 +115,15 @@ fn a_list_is_a_bounded_jql_query_with_its_text_escaped() {
         let error = jira_jql(not_a_key, &filter(json!({}))).unwrap_err().to_string();
         assert!(error.contains("is not a Jira project key"), "{not_a_key}: {error}");
     }
-    for refused in [json!({"state": "closed"}), json!({"assignee": {"kind": "unassigned"}}), json!({"assignee": {"kind": "person", "id": "x"}}), json!({"labels": ["bug"]}), json!({"sort": "created"}), json!({"sort": "priority"})] {
-        assert!(jira_jql("ENG", &filter(refused.clone())).is_err(), "{refused}");
-    }
+    assert_eq!(jira_jql("ENG", &filter(json!({"state": "closed"}))).unwrap(), r#"project = "ENG" AND resolution is not empty ORDER BY updated DESC"#);
+    assert_eq!(jira_jql("ENG", &filter(json!({"state": "started"}))).unwrap(), r#"project = "ENG" AND statusCategory = "In Progress" ORDER BY updated DESC"#);
+    assert_eq!(jira_jql("ENG", &filter(json!({"state": "unstarted"}))).unwrap(), r#"project = "ENG" AND statusCategory = "To Do" ORDER BY updated DESC"#);
+    assert_eq!(jira_jql("ENG", &filter(json!({"assignee": {"kind": "unassigned"}}))).unwrap(), r#"project = "ENG" AND resolution is empty AND assignee is EMPTY ORDER BY updated DESC"#);
+    assert_eq!(jira_jql("ENG", &filter(json!({"assignee": {"kind": "person", "id": "acc-1"}}))).unwrap(), r#"project = "ENG" AND resolution is empty AND assignee = "acc-1" ORDER BY updated DESC"#);
+    assert_eq!(jira_jql("ENG", &filter(json!({"labels": ["bug", "frontend"]}))).unwrap(), r#"project = "ENG" AND resolution is empty AND labels in ("bug", "frontend") ORDER BY updated DESC"#);
+    assert_eq!(jira_jql("ENG", &filter(json!({"sort": "created"}))).unwrap(), r#"project = "ENG" AND resolution is empty ORDER BY created DESC"#);
+    assert_eq!(jira_jql("ENG", &filter(json!({"sort": "created_asc"}))).unwrap(), r#"project = "ENG" AND resolution is empty ORDER BY created ASC"#);
+    assert_eq!(jira_jql("ENG", &filter(json!({"sort": "priority"}))).unwrap(), r#"project = "ENG" AND resolution is empty ORDER BY priority DESC, updated DESC"#);
 }
 
 #[test]
@@ -98,7 +135,7 @@ fn a_search_row_is_an_issue_linked_to_the_site() {
     assert_eq!((first.provider.as_str(), first.id.as_str(), first.identifier.as_str(), first.number), ("jira", "ENG-42", "ENG-42", 42));
     assert_eq!(first.title, "Fix login timeout");
     assert_eq!(first.url, "https://acme.atlassian.net/browse/ENG-42");
-    assert_eq!((first.state.as_str(), first.state_type.as_str()), ("In Progress", "open"));
+    assert_eq!((first.state.as_str(), first.state_type.as_str()), ("In Progress", "started"));
     assert_eq!(first.labels.iter().map(|label| label.name.as_str()).collect::<Vec<_>>(), ["backend", "login"]);
     assert_eq!(first.assignees, [IssueUser { id: "5b10a2844c20165700ede21g".into(), name: "Kim Lee".into(), login: None, avatar_url: None }]);
     assert_eq!(first.assignee.as_ref().unwrap().name, "Kim Lee");
@@ -133,7 +170,7 @@ fn a_list_reads_pages_until_jira_says_the_last() {
     assert!(seen.iter().all(|request| request.path == "/rest/api/3/search/jql"), "{seen:?}");
     assert_eq!(seen[0].param("jql"), Some(r#"project = "ENG" AND resolution is empty AND assignee = currentUser() ORDER BY updated DESC"#));
     assert_eq!(seen[0].param("maxResults"), Some("50"));
-    assert_eq!(seen[0].param("fields"), Some("summary,status,assignee,labels,priority,updated,resolution"));
+    assert_eq!(seen[0].param("fields"), Some(LIST_FIELDS));
     assert_eq!(seen[0].param("nextPageToken"), None);
     assert_eq!(seen[1].param("nextPageToken"), Some("page-2"));
     assert_eq!(seen[1].param("maxResults"), Some("50"));
@@ -181,7 +218,7 @@ fn one_issue_is_read_with_its_description_as_markdown() {
     });
     let issue = with_jira_api(url, || jira_details_with(&creds(), "eng-42")).unwrap();
     assert_eq!(seen.lock().unwrap()[0].path, "/rest/api/3/issue/ENG-42");
-    assert_eq!(seen.lock().unwrap()[0].param("fields"), Some("summary,status,assignee,labels,priority,updated,resolution,description"));
+    assert_eq!(seen.lock().unwrap()[0].param("fields"), Some(DETAIL_FIELDS));
     assert_eq!(issue.identifier, "ENG-42");
     assert_eq!(issue.url, "https://acme.atlassian.net/browse/ENG-42");
     let body = issue.body.unwrap();
@@ -328,12 +365,8 @@ fn credentials_are_kept_only_once_jira_accepts_them() {
 }
 
 #[test]
-fn reads_need_the_switch_on_and_credentials() {
+fn reads_need_credentials_without_an_experimental_gate() {
     let _home = crate::store::temp_home();
-    with_jira_credentials(Some(creds()), || assert_eq!(connection().unwrap_err().to_string(), SWITCHED_OFF));
-    let mut settings = crate::store::settings::load();
-    settings.experimental.jira = true;
-    crate::store::settings::save(&settings).unwrap();
     with_jira_credentials(None, || assert_eq!(connection().unwrap_err().to_string(), NOT_CONNECTED));
     with_jira_credentials(Some(creds()), || assert_eq!(connection().unwrap(), creds()));
 }
@@ -370,15 +403,28 @@ fn switched_on() -> crate::store::TempHome {
 }
 
 #[test]
-fn nothing_is_connected_or_asked_while_the_switch_is_off() {
-    let _home = crate::store::temp_home();
-    let (url, seen) = serve(|_, _| (200, MYSELF.to_string()));
-    let secrets = MemorySecrets::default();
-    let error = with_jira_api(url, || connect(&secrets, "https://acme.atlassian.net", "kim@example.com", "fixture-token")).unwrap_err().to_string();
-    assert_eq!(error, TURN_ON_FIRST);
-    assert_eq!(with_jira_credentials(Some(creds()), status).unwrap_err().to_string(), TURN_ON_FIRST);
-    assert!(seen.lock().unwrap().is_empty());
-    assert_eq!(secrets.stored(SECRET_SERVICE, SECRET_ACCOUNT), None);
+fn markdown_round_trips_through_adf_and_projects_are_listed() {
+    let md = "## Summary\n\nHello **world** with `code` and [link](https://example.com).\n\n- One\n- Two\n\n1. First\n2. Second\n\n```rust\nlet x = 1;\n```\n\n> Quoted\n\n---";
+    let adf = markdown_to_adf(md);
+    assert_eq!(adf["version"], 1);
+    assert_eq!(adf["type"], "doc");
+    let rendered = adf_to_markdown(&adf);
+    assert!(rendered.contains("## Summary"), "{rendered}");
+    assert!(rendered.contains("Hello world with code and link."), "{rendered}");
+    assert!(rendered.contains("- One\n- Two"), "{rendered}");
+    assert!(rendered.contains("1. First\n2. Second"), "{rendered}");
+    assert!(rendered.contains("```rust\nlet x = 1;\n```"), "{rendered}");
+    assert!(rendered.contains("> Quoted"), "{rendered}");
+    assert!(rendered.contains("---"), "{rendered}");
+
+    let (url, seen) = serve(|path, _| {
+        assert_eq!(path, "/rest/api/3/project/search");
+        (200, json!({"values": [{"key": "ENG", "name": "Engineering"}, {"key": "OPS", "name": "Operations"}]}).to_string())
+    });
+    let projects = with_jira_api(url, || jira_projects_with(&creds())).unwrap();
+    assert_eq!(projects.len(), 2);
+    assert_eq!((projects[0].id.as_str(), projects[0].key.as_str(), projects[0].name.as_str()), ("ENG", "ENG", "Engineering"));
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[test]

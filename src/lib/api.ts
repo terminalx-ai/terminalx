@@ -4121,6 +4121,7 @@ export const issues = {
   /** Kept only once Jira accepts them. */
   jiraSetCredentials: (site: string, email: string, token: string) => invoke<JiraStatus>("jira_set_credentials", { site, email, token }),
   jiraClear: () => invoke<JiraStatus>("jira_clear"),
+  jiraProjects: () => invoke<IssueTeam[]>("jira_projects"),
   details: (projectPath: string, provider: string, id: string) => invoke<Issue>("issue_details", { projectPath, provider, id }),
   linearStatus: () => invoke<LinearStatus>("linear_status"),
   linearSetApiKey: (key: string) => invoke<LinearStatus>("linear_set_api_key", { key }),

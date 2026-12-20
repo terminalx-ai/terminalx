@@ -1615,10 +1615,6 @@ fn parse_issues(tokens: &mut Tokens, stdin: &mut dyn FnMut() -> Result<String, C
     if let Some(provider) = provider.as_deref().filter(|provider| !matches!(*provider, "github" | "linear" | "jira")) {
         return Err(invalid(format!("--provider takes github, linear or jira, not {provider}.")));
     }
-    // Jira is read only.
-    if provider.as_deref() == Some("jira") && command != "view" {
-        return Err(invalid(crate::issues::jira::READ_ONLY));
-    }
     let mut params = json!({"provider": provider});
     if command == "create" {
         params["project"] = json!(tokens.required_option("--project")?);
@@ -1681,11 +1677,8 @@ fn parse_issues(tokens: &mut Tokens, stdin: &mut dyn FnMut() -> Result<String, C
         let issue = tokens.required_front("issue")?;
         // The app holds the Jira site; here a browse link is read on its own site, and the app checks it.
         let (provider, _) = crate::issues::parse_issue_reference_on(&issue, params["provider"].as_str(), || crate::issues::jira::link_site(&issue)).map_err(invalid)?;
-        if provider == "jira" && command != "view" {
-            return Err(invalid(crate::issues::jira::READ_ONLY));
-        }
-        if provider == "linear" && !params["reason"].is_null() {
-            return Err(invalid("--reason is for closing a GitHub issue; a Linear issue moves to one of its team's states."));
+        if matches!(provider, "linear" | "jira") && !params["reason"].is_null() {
+            return Err(invalid("--reason is for closing a GitHub issue; Linear and Jira issues move between workflow states."));
         }
         params["issue"] = json!(issue);
     }
@@ -3125,7 +3118,7 @@ mod tests {
     }
 
     #[test]
-    fn jira_issues_are_listed_and_viewed_but_never_changed_from_the_command_line() {
+    fn jira_issues_are_listed_viewed_and_changed_from_the_command_line() {
         assert_eq!(
             rpc_of(&["issues", "list", "--project", "raccoon", "--provider", "jira", "--team", "ENG", "--assigned-to-me"]).1,
             json!({"project": "raccoon", "provider": "jira", "assignedToMe": true, "team": "ENG", "search": null})
@@ -3135,16 +3128,12 @@ mod tests {
         // A browse link is read on its own site here; the app checks it against the connected one.
         let (_, params, _) = issue_rpc(&["issues", "view", "https://acme.atlassian.net/browse/ENG-42"]);
         assert_eq!(params["issue"], json!("https://acme.atlassian.net/browse/ENG-42"));
-        for write in [
-            &["issues", "comment", "ENG-42", "--provider", "jira", "--body", "x"][..],
-            &["issues", "status", "ENG-42", "--provider", "jira", "--to", "Done"],
-            &["issues", "assign", "ENG-42", "--provider", "jira", "--me"],
-            &["issues", "label", "ENG-42", "--provider", "jira", "--add", "bug"],
-            &["issues", "create", "--provider", "jira", "--project", "raccoon", "--title", "x"],
-            &["issues", "comment", "https://acme.atlassian.net/browse/ENG-42", "--body", "x"],
-        ] {
-            assert_eq!(issue_error(write), "Jira issues are read-only in TerminalX.", "{write:?}");
-        }
+        assert_eq!(issue_rpc(&["issues", "comment", "ENG-42", "--provider", "jira", "--body", "x"]).0, "issues.comment");
+        assert_eq!(issue_rpc(&["issues", "status", "ENG-42", "--provider", "jira", "--to", "Done"]).0, "issues.status");
+        assert_eq!(issue_rpc(&["issues", "assign", "ENG-42", "--provider", "jira", "--me"]).0, "issues.assign");
+        assert_eq!(issue_rpc(&["issues", "label", "ENG-42", "--provider", "jira", "--add", "bug"]).0, "issues.label");
+        assert_eq!(issue_rpc(&["issues", "create", "--provider", "jira", "--project", "raccoon", "--team", "ENG", "--title", "x"]).0, "issues.create");
+        assert_eq!(issue_rpc(&["issues", "comment", "https://acme.atlassian.net/browse/ENG-42", "--body", "x"]).0, "issues.comment");
         let (_, params, _) = rpc_of(&["sessions", "create", "--project", "raccoon", "--agent", "codex", "--issue", "ENG-42", "--provider", "jira", "--no-pipeline"]);
         assert_eq!((&params["issue"], &params["provider"]), (&json!("ENG-42"), &json!("jira")));
     }

@@ -65,18 +65,7 @@ fn jira_child() {
     let start = || json!({"project": project.path, "agent": "claude", "issue": "ENG-42", "provider": "jira", "useWorktree": true});
 
     crate::issues::jira::with_jira_credentials(Some(creds()), || crate::issues::jira::with_jira_api(url, || {
-        // Off by default: nothing is read and nothing is created.
-        let error = service.execute("issues.list", list.clone(), "off").unwrap_err();
-        assert_eq!(error.code, "integration_unavailable");
-        assert!(error.message.contains("Settings → Experimental → Jira"), "{}", error.message);
-        assert_eq!(service.execute("sessions.create", start(), "off").unwrap_err().code, "integration_unavailable");
-        assert!(index::load().unwrap().is_empty());
-        assert!(seen.lock().unwrap().is_empty());
-
-        let mut settings = crate::store::settings::load();
-        settings.experimental.jira = true;
-        crate::store::settings::save(&settings).unwrap();
-
+        // Enabled by default once connected: no experimental switch needed.
         let listed = service.execute("issues.list", list.clone(), "list").unwrap();
         assert_eq!(listed["provider"], "jira");
         let keys: Vec<&str> = listed["issues"].as_array().unwrap().iter().map(|issue| issue["identifier"].as_str().unwrap()).collect();
@@ -89,26 +78,11 @@ fn jira_child() {
 
         let viewed = service.execute("issues.view", json!({"project": project.path, "issue": "ENG-42", "provider": "jira"}), "view").unwrap();
         assert_eq!(viewed["issue"]["identifier"], "ENG-42");
-        assert_eq!(viewed["issue"]["capabilities"]["readOnly"], true);
+        assert!(viewed["issue"]["capabilities"].get("readOnly").is_none());
         assert!(viewed["issue"]["description"].as_str().unwrap().starts_with("## What happens"));
         // The browse link on the connected site is the same issue.
         let linked = service.execute("issues.view", json!({"project": project.path, "issue": "https://acme.atlassian.net/browse/ENG-42"}), "link").unwrap();
         assert_eq!(linked["issue"]["provider"], "jira");
-
-        // Every write is refused before anything is sent, and never falls back to GitHub.
-        let asked = seen.lock().unwrap().len();
-        for (command, params) in [
-            ("issues.comment", json!({"project": project.path, "issue": "ENG-42", "provider": "jira", "body": "x"})),
-            ("issues.comment", json!({"project": project.path, "issue": "https://acme.atlassian.net/browse/ENG-42", "body": "x"})),
-            ("issues.status", json!({"project": project.path, "issue": "ENG-42", "provider": "jira", "to": "Done"})),
-            ("issues.assign", json!({"project": project.path, "issue": "ENG-42", "provider": "jira", "me": true})),
-            ("issues.label", json!({"project": project.path, "issue": "ENG-42", "provider": "jira", "add": ["bug"]})),
-            ("issues.create", json!({"project": project.path, "provider": "jira", "title": "x"})),
-        ] {
-            let error = service.execute(command, params, "write").unwrap_err();
-            assert_eq!((error.code.as_str(), error.message.as_str()), ("unsupported", "Jira issues are read-only in TerminalX."), "{command}");
-        }
-        assert_eq!(seen.lock().unwrap().len(), asked);
 
         // Pipeline switches cannot be given with a Jira issue; nothing is created.
         let mut switched = start();

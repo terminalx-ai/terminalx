@@ -47,6 +47,9 @@ export const STATE_CHOICES: Record<IssueListProvider, Choice[]> = {
   ],
   jira: [
     { value: "open", label: "Open" },
+    { value: "unstarted", label: "To Do" },
+    { value: "started", label: "In Progress" },
+    { value: "closed", label: "Closed" },
     { value: "all", label: "All" },
   ],
 };
@@ -63,7 +66,12 @@ export const SORT_CHOICES: Record<IssueListProvider, Choice<IssueSort>[]> = {
     { value: "created_asc", label: "Oldest" },
     { value: "priority", label: "Priority" },
   ],
-  jira: [{ value: "updated", label: "Recently updated" }],
+  jira: [
+    { value: "updated", label: "Recently updated" },
+    { value: "created", label: "Newest" },
+    { value: "created_asc", label: "Oldest" },
+    { value: "priority", label: "Priority" },
+  ],
 };
 
 function validAssignee(value: unknown): value is IssueListFilter["assignee"] & object {

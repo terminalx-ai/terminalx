@@ -199,53 +199,140 @@ fn provider_rules_are_checked_before_any_call() {
 }
 
 #[test]
-fn every_write_to_a_jira_issue_is_refused_before_any_call() {
-    // The site is a closed local port: a write that reached it would fail differently.
-    let jira = Target::Jira { creds: crate::issues::jira::JiraCredentials { site: "https://127.0.0.1:9".into(), email: "kim@example.com".into(), token: "unused".into() } };
-    assert_eq!(jira.provider(), Provider::Jira);
-    let refused = |error: IssueOpError| {
-        assert_eq!(error, IssueOpError { kind: IssueOpErrorKind::Unsupported, message: "Jira issues are read-only in TerminalX.".into() });
-    };
-    refused(set_state(&jira, "ENG-42", &StateChange::Reopen).unwrap_err());
-    refused(set_state(&jira, "ENG-42", &StateChange::WorkflowState { state_id: "s".into() }).unwrap_err());
-    refused(set_assignees(&jira, "ENG-42", &[]).unwrap_err());
-    refused(set_labels(&jira, "ENG-42", &["bug".into()]).unwrap_err());
-    refused(set_priority(&jira, "ENG-42", 9).unwrap_err());
-    refused(set_title(&jira, "ENG-42", " ").unwrap_err());
-    refused(set_description(&jira, "ENG-42", &DescriptionEdit::default()).unwrap_err());
-    refused(create(&jira, &IssueCreate::default()).unwrap_err());
-    refused(comment_add(&jira, "ENG-42", "x").unwrap_err());
-    refused(comment_edit(&jira, "ENG-42", "c", "x").unwrap_err());
-    refused(comment_delete(&jira, "ENG-42", "c").unwrap_err());
-    refused(options(&jira, Some("ENG-42"), None, false).unwrap_err());
-    assert_eq!(comments(&jira, "ENG-42", None).unwrap_err().kind, IssueOpErrorKind::Unsupported);
-}
-
-#[test]
-fn a_jira_issue_is_read_whole_and_says_it_is_read_only() {
+fn jira_has_full_read_write_capabilities_and_validates_inputs() {
     let capabilities = IssueCapabilities::of(Provider::Jira);
-    assert!(capabilities.read_only && !capabilities.workflow_states && !capabilities.close_reasons && !capabilities.priority && capabilities.max_assignees == 0);
-    assert_eq!(round_trip(&capabilities)["readOnly"], true);
-    // The others say nothing of it, as before.
-    assert!(round_trip(&IssueCapabilities::of(Provider::Github)).get("readOnly").is_none());
+    assert!(!capabilities.read_only && capabilities.workflow_states && !capabilities.close_reasons && capabilities.priority && !capabilities.multi_assignee && capabilities.max_assignees == 1);
+    assert!(round_trip(&capabilities).get("readOnly").is_none());
     assert_eq!(round_trip(&Provider::Jira), json!("jira"));
     for kind in [IssueOpErrorKind::NotSignedIn, IssueOpErrorKind::NotFound, IssueOpErrorKind::Network, IssueOpErrorKind::Other] {
         let said = message(kind, Provider::Jira);
         assert!(said.contains("Jira"), "{kind:?}: {said}");
     }
 
-    let (url, _) = crate::issues::jira::tests::serve(|_, _| (200, include_str!("../fixtures/jira_issue.json").to_string()));
     let jira = Target::Jira { creds: crate::issues::jira::tests::creds() };
-    let read = crate::issues::jira::with_jira_api(url, || details(&jira, "ENG-42")).unwrap();
-    assert_eq!(read.issue.provider, "jira");
-    assert_eq!(read.capabilities, capabilities);
-    assert!(read.description.starts_with("## What happens"));
-    assert_eq!(read.issue.body.as_deref(), Some(read.description.as_str()));
-    let wire = round_trip(&read);
-    assert_eq!(wire["priorityName"], "High");
-    assert_eq!(wire["url"], "https://acme.atlassian.net/browse/ENG-42");
+    assert_eq!(jira.provider(), Provider::Jira);
+    assert_eq!(set_title(&jira, "ENG-42", "  ").unwrap_err().kind, IssueOpErrorKind::Invalid);
+    assert_eq!(set_priority(&jira, "ENG-42", 9).unwrap_err().kind, IssueOpErrorKind::Invalid);
+    assert_eq!(set_assignees(&jira, "ENG-42", &["a".into(), "b".into()]).unwrap_err().kind, IssueOpErrorKind::Invalid);
+    assert_eq!(create(&jira, &IssueCreate::default()).unwrap_err().kind, IssueOpErrorKind::Invalid);
+    assert_eq!(comment_add(&jira, "ENG-42", "  ").unwrap_err().kind, IssueOpErrorKind::Invalid);
+}
 
-    let (missing, _) = crate::issues::jira::tests::serve(|_, _| (404, "{}".into()));
-    let error = crate::issues::jira::with_jira_api(missing, || details(&jira, "ENG-404")).unwrap_err();
-    assert_eq!(error, IssueOpError::new(IssueOpErrorKind::NotFound, Provider::Jira));
+#[test]
+fn jira_full_crud_comments_transitions_and_options_work_end_to_end() {
+    let issue_json = include_str!("../fixtures/jira_issue.json").to_string();
+    let myself_json = include_str!("../fixtures/jira_myself.json").to_string();
+    let (url, seen) = crate::issues::jira::tests::serve_full(move |method, path, _, _| match (method, path) {
+        ("GET", "/rest/api/3/issue/ENG-42") => (200, issue_json.clone()),
+        ("PUT", "/rest/api/3/issue/ENG-42") => (204, String::new()),
+        ("PUT", "/rest/api/3/issue/ENG-42/assignee") => (204, String::new()),
+        ("GET", "/rest/api/3/issue/ENG-42/transitions") => (200, json!({
+            "transitions": [
+                {"id": "11", "name": "To Do", "to": {"id": "10000", "name": "To Do", "statusCategory": {"key": "new"}}},
+                {"id": "31", "name": "Done", "to": {"id": "10002", "name": "Done", "statusCategory": {"key": "done"}}}
+            ]
+        }).to_string()),
+        ("POST", "/rest/api/3/issue/ENG-42/transitions") => (204, String::new()),
+        ("GET", "/rest/api/3/issue/ENG-42/comment") => (200, json!({
+            "startAt": 0, "maxResults": 50, "total": 1,
+            "comments": [{
+                "id": "101",
+                "author": {"accountId": "5b10a2844c20165700ede21g", "displayName": "Kim Lee"},
+                "body": {"version": 1, "type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Initial note"}]}]},
+                "created": "2026-09-02T11:00:00.000+0000",
+                "updated": "2026-09-02T11:00:00.000+0000"
+            }]
+        }).to_string()),
+        ("POST", "/rest/api/3/issue/ENG-42/comment") => (201, json!({
+            "id": "102",
+            "author": {"accountId": "5b10a2844c20165700ede21g", "displayName": "Kim Lee"},
+            "body": {"version": 1, "type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Added comment"}]}]},
+            "created": "2026-09-02T12:00:00.000+0000",
+            "updated": "2026-09-02T12:00:00.000+0000"
+        }).to_string()),
+        ("PUT", "/rest/api/3/issue/ENG-42/comment/102") => (200, json!({
+            "id": "102",
+            "author": {"accountId": "5b10a2844c20165700ede21g", "displayName": "Kim Lee"},
+            "body": {"version": 1, "type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Edited comment"}]}]},
+            "created": "2026-09-02T12:00:00.000+0000",
+            "updated": "2026-09-02T12:05:00.000+0000"
+        }).to_string()),
+        ("DELETE", "/rest/api/3/issue/ENG-42/comment/102") => (204, String::new()),
+        ("GET", "/rest/api/3/myself") => (200, myself_json.clone()),
+        ("GET", "/rest/api/3/priority") => (200, json!([
+            {"id": "1", "name": "Highest"},
+            {"id": "2", "name": "High"},
+            {"id": "3", "name": "Medium"},
+            {"id": "4", "name": "Low"}
+        ]).to_string()),
+        ("GET", "/rest/api/3/user/assignable/search") => (200, json!([
+            {"accountId": "5b10a2844c20165700ede21g", "displayName": "Kim Lee"}
+        ]).to_string()),
+        ("GET", "/rest/api/3/label") => (200, json!({"values": ["backend", "bug"]}).to_string()),
+        ("GET", "/rest/api/3/project/ENG") => (200, json!({
+            "key": "ENG", "name": "Engineering",
+            "issueTypes": [{"id": "10001", "name": "Task", "subtask": false}]
+        }).to_string()),
+        ("POST", "/rest/api/3/issue") => (201, json!({"id": "10042", "key": "ENG-42"}).to_string()),
+        _ => (404, "{}".into()),
+    });
+
+    let jira = Target::Jira { creds: crate::issues::jira::tests::creds() };
+    crate::issues::jira::with_jira_api(url, || {
+        let read = details(&jira, "ENG-42").unwrap();
+        assert_eq!(read.issue.provider, "jira");
+        assert!(!read.capabilities.read_only);
+        assert_eq!(read.priority, Some(2));
+        assert!(read.description.starts_with("## What happens"));
+
+        let page = comments(&jira, "ENG-42", None).unwrap();
+        assert_eq!(page.comments.len(), 1);
+        assert_eq!(page.comments[0].body, "Initial note");
+        assert!(page.comments[0].viewer_can_edit && page.comments[0].viewer_can_delete);
+
+        let added = comment_add(&jira, "ENG-42", "Added comment").unwrap();
+        assert_eq!((added.id.as_str(), added.body.as_str()), ("102", "Added comment"));
+        let edited = comment_edit(&jira, "ENG-42", "102", "Edited comment").unwrap();
+        assert_eq!(edited.body, "Edited comment");
+        comment_delete(&jira, "ENG-42", "102").unwrap();
+
+        let _ = set_title(&jira, "ENG-42", "Updated title").unwrap();
+        let _ = set_description(&jira, "ENG-42", &DescriptionEdit { description: "New body".into(), expected_updated_at: None, expected_description: None }).unwrap();
+        // Optimistic conflict detection fires on mismatched expected_updated_at or expected_description.
+        assert_eq!(
+            set_description(&jira, "ENG-42", &DescriptionEdit { description: "Stale".into(), expected_updated_at: Some("2020-01-01T00:00:00Z".into()), expected_description: None }).unwrap_err().kind,
+            IssueOpErrorKind::Conflict
+        );
+        assert_eq!(
+            set_description(&jira, "ENG-42", &DescriptionEdit { description: "Stale".into(), expected_updated_at: None, expected_description: Some("Something else".into()) }).unwrap_err().kind,
+            IssueOpErrorKind::Conflict
+        );
+        let _ = set_state(&jira, "ENG-42", &StateChange::WorkflowState { state_id: "10002".into() }).unwrap();
+        let _ = set_assignees(&jira, "ENG-42", &["5b10a2844c20165700ede21g".into()]).unwrap();
+        let _ = set_labels(&jira, "ENG-42", &["bug".into(), "needs review".into()]).unwrap();
+        let _ = set_priority(&jira, "ENG-42", 1).unwrap();
+
+        let opts = options(&jira, Some("ENG-42"), Some("ENG"), true).unwrap();
+        assert_eq!(opts.states.len(), 2);
+        assert!(opts.states.iter().all(|s| !s.color.starts_with('#')));
+        assert_eq!(opts.members.len(), 1);
+        assert!(opts.labels.iter().any(|l| l.name == "backend"));
+
+        let created = create(&jira, &IssueCreate {
+            team_id: Some("ENG".into()),
+            title: "Created ticket".into(),
+            description: "Body".into(),
+            assignees: vec!["5b10a2844c20165700ede21g".into()],
+            labels: vec!["bug".into()],
+            state_id: None,
+            priority: Some(2),
+        }).unwrap();
+        assert_eq!(created.issue.identifier, "ENG-42");
+    });
+
+    let requests = seen.lock().unwrap();
+    assert!(requests.iter().any(|r| r.method == "POST" && r.path == "/rest/api/3/issue/ENG-42/transitions"));
+    assert!(requests.iter().any(|r| r.method == "PUT" && r.path == "/rest/api/3/issue/ENG-42/assignee"));
+    assert!(requests.iter().any(|r| r.method == "DELETE" && r.path == "/rest/api/3/issue/ENG-42/comment/102"));
+    assert!(requests.iter().any(|r| r.method == "POST" && r.path == "/rest/api/3/issue"));
 }

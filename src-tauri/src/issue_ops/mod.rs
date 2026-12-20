@@ -33,6 +33,7 @@
 //! TypeScript mirror is `src/lib/issueOps.ts`.
 
 pub mod github;
+pub mod jira;
 pub mod linear;
 pub mod templates;
 pub mod viewer;
@@ -56,6 +57,7 @@ pub enum Provider {
 }
 
 /// What every write to a Jira issue answers.
+#[allow(dead_code)]
 pub const JIRA_READ_ONLY: &str = crate::issues::jira::READ_ONLY;
 
 pub use crate::issues::IssueUser;
@@ -88,7 +90,7 @@ impl IssueCapabilities {
         match provider {
             Provider::Github => IssueCapabilities { workflow_states: false, close_reasons: true, priority: false, multi_assignee: true, max_assignees: GITHUB_MAX_ASSIGNEES, read_only: false },
             Provider::Linear => IssueCapabilities { workflow_states: true, close_reasons: false, priority: true, multi_assignee: false, max_assignees: 1, read_only: false },
-            Provider::Jira => IssueCapabilities { workflow_states: false, close_reasons: false, priority: false, multi_assignee: false, max_assignees: 0, read_only: true },
+            Provider::Jira => IssueCapabilities { workflow_states: true, close_reasons: false, priority: true, multi_assignee: false, max_assignees: 1, read_only: false },
         }
     }
 }
@@ -326,6 +328,7 @@ impl IssueOpError {
     }
 
     /// A write to a Jira issue.
+    #[allow(dead_code)]
     pub fn jira_read_only() -> Self {
         IssueOpError::with_message(IssueOpErrorKind::Unsupported, JIRA_READ_ONLY)
     }
@@ -380,11 +383,11 @@ pub fn message(kind: IssueOpErrorKind, provider: Provider) -> &'static str {
         (Other, Provider::Github) => "GitHub couldn't do that. Try again, or open the issue in your browser.",
         (Other, Provider::Linear) => "Linear couldn't do that. Try again, or open the issue in your browser.",
         (NotSignedIn, Provider::Jira) => crate::issues::jira::NOT_CONNECTED,
-        (MissingScope | Forbidden, Provider::Jira) => "Your Jira account can't see that issue.",
+        (MissingScope | Forbidden, Provider::Jira) => "Your Jira account doesn't have permission for that.",
         (NotFound, Provider::Jira) => "Jira couldn't find that issue, or your account can't see it.",
         (RateLimited, Provider::Jira) => "Jira is limiting requests right now. Wait a minute, then try again.",
         (Network, Provider::Jira) => "Couldn't reach Jira. Check your connection, then try again.",
-        (Unsupported | Moved, Provider::Jira) => JIRA_READ_ONLY,
+        (Unsupported | Moved, Provider::Jira) => "Jira doesn't support that action.",
         (Other, Provider::Jira) => "Jira couldn't do that. Try again, or open the issue in your browser.",
     }
 }
@@ -423,19 +426,11 @@ impl Target {
     }
 }
 
-/// Refuses every write to a Jira issue before anything is sent.
-fn writable(target: &Target) -> OpResult<()> {
-    match target {
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
-        _ => Ok(()),
-    }
-}
-
 pub fn details(target: &Target, id: &str) -> OpResult<IssueDetails> {
     match target {
         Target::Github { cwd, repo } => github::details(cwd, repo, id),
         Target::Linear { key } => linear::details(key, id),
-        Target::Jira { creds } => jira_details(creds, id),
+        Target::Jira { creds } => jira::details(creds, id),
     }
 }
 
@@ -443,123 +438,118 @@ pub fn comments(target: &Target, id: &str, cursor: Option<&str>) -> OpResult<Com
     match target {
         Target::Github { cwd, repo } => github::comments(cwd, repo, id, cursor),
         Target::Linear { key } => linear::comments(key, id, cursor),
-        Target::Jira { .. } => Err(IssueOpError::with_message(IssueOpErrorKind::Unsupported, "TerminalX does not read Jira comments. Open the issue in Jira to see them.")),
+        Target::Jira { creds } => jira::comments(creds, id, cursor),
     }
 }
 
-/// For an issue (`id`), or for a new one: GitHub needs neither, Linear the team.
+/// For an issue (`id`), or for a new one: GitHub needs neither, Linear the team, Jira the project key.
 pub fn options(target: &Target, id: Option<&str>, team_id: Option<&str>, refresh: bool) -> OpResult<IssueOptions> {
     match target {
         Target::Github { cwd, repo } => github::options(cwd, repo, refresh),
         Target::Linear { key } => linear::options(key, id, team_id, refresh),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::options(creds, id, team_id, refresh),
     }
 }
 
 pub fn comment_add(target: &Target, id: &str, body: &str) -> OpResult<IssueComment> {
-    writable(target)?;
     match target {
         Target::Github { cwd, repo } => github::comment_add(cwd, repo, id, body),
         Target::Linear { key } => linear::comment_add(key, id, body),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::comment_add(creds, id, body),
     }
 }
 
 pub fn comment_edit(target: &Target, id: &str, comment_id: &str, body: &str) -> OpResult<IssueComment> {
-    writable(target)?;
     match target {
         Target::Github { cwd, repo } => github::comment_edit(cwd, repo, id, comment_id, body),
         Target::Linear { key } => linear::comment_edit(key, id, comment_id, body),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::comment_edit(creds, id, comment_id, body),
     }
 }
 
 pub fn comment_delete(target: &Target, id: &str, comment_id: &str) -> OpResult<()> {
-    writable(target)?;
     match target {
         Target::Github { cwd, repo } => github::comment_delete(cwd, repo, id, comment_id),
         Target::Linear { key } => linear::comment_delete(key, id, comment_id),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::comment_delete(creds, id, comment_id),
     }
 }
 
 pub fn set_state(target: &Target, id: &str, change: &StateChange) -> OpResult<IssueDetails> {
-    writable(target)?;
     match (target, change) {
         (Target::Github { .. }, StateChange::WorkflowState { .. }) => Err(IssueOpError::with_message(IssueOpErrorKind::Unsupported, "GitHub issues are open or closed; they have no workflow states.")),
         (Target::Linear { .. }, StateChange::Close { .. } | StateChange::Reopen) => Err(IssueOpError::with_message(IssueOpErrorKind::Unsupported, "Linear issues move between their team's workflow states.")),
         (Target::Github { cwd, repo }, change) => github::set_state(cwd, repo, id, change),
         (Target::Linear { key }, change) => linear::set_state(key, id, change),
-        (Target::Jira { .. }, _) => Err(IssueOpError::jira_read_only()),
+        (Target::Jira { creds }, change) => jira::set_state(creds, id, change),
     }
 }
 
 pub fn set_assignees(target: &Target, id: &str, assignees: &[String]) -> OpResult<IssueDetails> {
-    writable(target)?;
     let provider = target.provider();
     let max = IssueCapabilities::of(provider).max_assignees as usize;
     if assignees.len() > max {
         return Err(IssueOpError::with_message(
             IssueOpErrorKind::Invalid,
-            if provider == Provider::Github { "A GitHub issue can have at most 10 assignees." } else { "A Linear issue has one assignee or none." },
+            match provider {
+                Provider::Github => "A GitHub issue can have at most 10 assignees.",
+                Provider::Linear => "A Linear issue has one assignee or none.",
+                Provider::Jira => "A Jira issue has one assignee or none.",
+            },
         ));
     }
     match target {
         Target::Github { cwd, repo } => github::set_assignees(cwd, repo, id, assignees),
         Target::Linear { key } => linear::set_assignees(key, id, assignees),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::set_assignees(creds, id, assignees),
     }
 }
 
 pub fn set_labels(target: &Target, id: &str, labels: &[String]) -> OpResult<IssueDetails> {
-    writable(target)?;
     match target {
         Target::Github { cwd, repo } => github::set_labels(cwd, repo, id, labels),
         Target::Linear { key } => linear::set_labels(key, id, labels),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::set_labels(creds, id, labels),
     }
 }
 
 pub fn set_priority(target: &Target, id: &str, priority: u8) -> OpResult<IssueDetails> {
-    writable(target)?;
     match target {
         Target::Github { .. } => Err(IssueOpError::with_message(IssueOpErrorKind::Unsupported, "GitHub issues have no priority.")),
         Target::Linear { .. } if priority > 4 => Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "A Linear priority is 0 (none) to 4 (low).")),
         Target::Linear { key } => linear::set_priority(key, id, priority),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { .. } if !(1..=4).contains(&priority) => Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "A Jira priority is 1 (highest) to 4 (low).")),
+        Target::Jira { creds } => jira::set_priority(creds, id, priority),
     }
 }
 
 pub fn set_title(target: &Target, id: &str, title: &str) -> OpResult<IssueDetails> {
-    writable(target)?;
     if title.trim().is_empty() {
         return Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "An issue needs a title."));
     }
     match target {
         Target::Github { cwd, repo } => github::set_title(cwd, repo, id, title),
         Target::Linear { key } => linear::set_title(key, id, title),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::set_title(creds, id, title),
     }
 }
 
 pub fn set_description(target: &Target, id: &str, edit: &DescriptionEdit) -> OpResult<IssueDetails> {
-    writable(target)?;
     match target {
         Target::Github { cwd, repo } => github::set_description(cwd, repo, id, edit),
         Target::Linear { key } => linear::set_description(key, id, edit),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::set_description(creds, id, edit),
     }
 }
 
 pub fn create(target: &Target, input: &IssueCreate) -> OpResult<IssueDetails> {
-    writable(target)?;
     if input.title.trim().is_empty() {
         return Err(IssueOpError::with_message(IssueOpErrorKind::Invalid, "An issue needs a title."));
     }
     match target {
         Target::Github { cwd, repo } => github::create(cwd, repo, input),
         Target::Linear { key } => linear::create(key, input),
-        Target::Jira { .. } => Err(IssueOpError::jira_read_only()),
+        Target::Jira { creds } => jira::create(creds, input),
     }
 }
 
@@ -573,12 +563,7 @@ impl Target {
     }
 }
 
-/// A Jira issue read whole: what the list row has, with the description.
-fn jira_details(creds: &crate::issues::jira::JiraCredentials, id: &str) -> OpResult<IssueDetails> {
-    let issue = crate::issues::jira::jira_details_with(creds, id).map_err(|error| jira_error(&error))?;
-    Ok(jira_issue_details(issue))
-}
-
+#[allow(dead_code)]
 pub fn jira_issue_details(issue: Issue) -> IssueDetails {
     IssueDetails {
         description: issue.body.clone().unwrap_or_default(),
@@ -594,14 +579,14 @@ pub fn jira_issue_details(issue: Issue) -> IssueDetails {
     }
 }
 
-/// A Jira read failure as a kind with a fixed message; Jira's own words are not passed on.
-fn jira_error(error: &anyhow::Error) -> IssueOpError {
+/// A Jira read/write failure as a kind with a fixed message; Jira's own words are not passed on.
+pub(crate) fn jira_error(error: &anyhow::Error) -> IssueOpError {
     let said = error.to_string();
     let kind = if said.contains("did not accept") {
         IssueOpErrorKind::NotSignedIn
     } else if said.contains("couldn't find") || said.contains("is not a Jira issue key") {
         IssueOpErrorKind::NotFound
-    } else if said.contains("can't see") {
+    } else if said.contains("can't see") || said.contains("doesn't have permission") {
         IssueOpErrorKind::Forbidden
     } else if said.contains("limiting requests") {
         IssueOpErrorKind::RateLimited

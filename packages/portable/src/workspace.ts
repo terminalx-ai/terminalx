@@ -657,7 +657,7 @@ export interface RuntimeWorkspaceRemoved {
 
 /** An issue a session is started from, as the runtime keeps it with the session. */
 export interface RuntimeIssueRef {
-  provider: "github" | "linear";
+  provider: "github" | "linear" | "jira";
   id: string;
   identifier: string;
   title: string;

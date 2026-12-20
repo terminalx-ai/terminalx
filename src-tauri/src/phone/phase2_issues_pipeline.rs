@@ -1,5 +1,5 @@
 //! Phase 2 (PRO-636) Phone RPC handlers: multi-tracker issues (GitHub, Linear,
-//! Jira read-only), work claims, and issue pipeline status/lifecycle/config.
+//! Jira), work claims, and issue pipeline status/lifecycle/config.
 //!
 //! All request params use `#[serde(rename_all = "camelCase", deny_unknown_fields)]`.
 //! No raw host filesystem paths are ever accepted or returned.
@@ -245,6 +245,53 @@ struct IssuesCommentParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IssuesCommentEditParams {
+    provider: Provider,
+    id: String,
+    comment_id: String,
+    body: String,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IssuesCommentDeleteParams {
+    provider: Provider,
+    id: String,
+    comment_id: String,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IssuesOptionsParams {
+    provider: Provider,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    team_id: Option<String>,
+    #[serde(default)]
+    refresh: bool,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IssuesProjectsParams {
+    provider: Provider,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PipelineStatusParams {
     #[serde(default)]
     session_id: Option<String>,
@@ -359,6 +406,7 @@ pub(super) fn issues_list(connection: &MobileConnection, params: Value) -> Resul
             let project_key = p
                 .jira_project_key
                 .as_deref()
+                .or(filter.team_id.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
@@ -464,9 +512,6 @@ pub(super) fn issues_claims(connection: &MobileConnection, params: Value) -> Res
 
 pub(super) fn issues_create(connection: &MobileConnection, params: Value) -> Result<Value> {
     let p: IssuesCreateParams = parse_params(params)?;
-    if p.provider == Provider::Jira {
-        return Err(map_issue_op_err(IssueOpError::jira_read_only()));
-    }
     let title = p.title.trim();
     if title.is_empty() || title.chars().count() > MAX_ISSUE_TITLE_CHARS {
         return Err(rpc_err(RpcError::invalid(
@@ -495,9 +540,6 @@ pub(super) fn issues_create(connection: &MobileConnection, params: Value) -> Res
 
 pub(super) fn issues_update(connection: &MobileConnection, params: Value) -> Result<Value> {
     let p: IssuesUpdateParams = parse_params(params)?;
-    if p.provider == Provider::Jira {
-        return Err(map_issue_op_err(IssueOpError::jira_read_only()));
-    }
     let id = p.id.trim();
     if id.is_empty() {
         return Err(rpc_err(RpcError::invalid("issue id is required")));
@@ -559,9 +601,6 @@ pub(super) fn issues_update(connection: &MobileConnection, params: Value) -> Res
 
 pub(super) fn issues_comment(connection: &MobileConnection, params: Value) -> Result<Value> {
     let p: IssuesCommentParams = parse_params(params)?;
-    if p.provider == Provider::Jira {
-        return Err(map_issue_op_err(IssueOpError::jira_read_only()));
-    }
     let id = p.id.trim();
     if id.is_empty() {
         return Err(rpc_err(RpcError::invalid("issue id is required")));
@@ -575,6 +614,74 @@ pub(super) fn issues_comment(connection: &MobileConnection, params: Value) -> Re
     let target = resolve_issue_target(connection, p.provider, p.project_id.as_deref(), p.session_id.as_deref())?;
     let comment = issue_ops::comment_add(&target, id, body).map_err(map_issue_op_err)?;
     Ok(json!({ "comment": comment }))
+}
+
+pub(super) fn issues_comment_edit(connection: &MobileConnection, params: Value) -> Result<Value> {
+    let p: IssuesCommentEditParams = parse_params(params)?;
+    let id = p.id.trim();
+    let comment_id = p.comment_id.trim();
+    if id.is_empty() || comment_id.is_empty() {
+        return Err(rpc_err(RpcError::invalid("issue id and commentId are required")));
+    }
+    let body = p.body.trim();
+    if body.is_empty() || body.len() > MAX_ISSUE_COMMENT_BYTES {
+        return Err(rpc_err(RpcError::invalid(
+            "Comment body must contain 1 to 65536 bytes.",
+        )));
+    }
+    let target = resolve_issue_target(connection, p.provider, p.project_id.as_deref(), p.session_id.as_deref())?;
+    let comment = issue_ops::comment_edit(&target, id, comment_id, body).map_err(map_issue_op_err)?;
+    Ok(json!({ "comment": comment }))
+}
+
+pub(super) fn issues_comment_delete(connection: &MobileConnection, params: Value) -> Result<Value> {
+    let p: IssuesCommentDeleteParams = parse_params(params)?;
+    let id = p.id.trim();
+    let comment_id = p.comment_id.trim();
+    if id.is_empty() || comment_id.is_empty() {
+        return Err(rpc_err(RpcError::invalid("issue id and commentId are required")));
+    }
+    let target = resolve_issue_target(connection, p.provider, p.project_id.as_deref(), p.session_id.as_deref())?;
+    issue_ops::comment_delete(&target, id, comment_id).map_err(map_issue_op_err)?;
+    Ok(json!({ "deleted": true }))
+}
+
+pub(super) fn issues_options(connection: &MobileConnection, params: Value) -> Result<Value> {
+    let p: IssuesOptionsParams = parse_params(params)?;
+    let target = resolve_issue_target(connection, p.provider, p.project_id.as_deref(), p.session_id.as_deref())?;
+    let options = issue_ops::options(
+        &target,
+        p.id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        p.team_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        p.refresh,
+    )
+    .map_err(map_issue_op_err)?;
+    Ok(json!({ "options": options }))
+}
+
+pub(super) fn issues_projects(params: Value) -> Result<Value> {
+    let p: IssuesProjectsParams = parse_params(params)?;
+    let projects = match p.provider {
+        Provider::Jira => {
+            let creds = crate::issues::jira::connection()
+                .map_err(|_| map_issue_op_err(IssueOpError::new(IssueOpErrorKind::NotSignedIn, Provider::Jira)))?;
+            crate::issues::jira::jira_projects_with(&creds)
+                .map_err(|e| map_issue_op_err(issue_ops::jira_error(&e)))?
+        }
+        Provider::Linear => {
+            let key = crate::linear_oauth::active_auth_header()
+                .ok()
+                .flatten()
+                .ok_or_else(|| map_issue_op_err(IssueOpError::new(IssueOpErrorKind::NotSignedIn, Provider::Linear)))?;
+            crate::issues::linear_teams(&key)
+                .map_err(|_| map_issue_op_err(IssueOpError::new(IssueOpErrorKind::Other, Provider::Linear)))?
+        }
+        Provider::Github => Vec::new(),
+    };
+    Ok(json!({
+        "provider": provider_name(p.provider),
+        "projects": projects,
+    }))
 }
 
 // ---------------------------------------------------------------------------

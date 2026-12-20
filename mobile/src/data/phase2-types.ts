@@ -915,6 +915,88 @@ export interface IssuesCommentResult {
   comment: IssueComment;
 }
 
+export interface IssuesCommentEditParams {
+  provider: IssueProvider;
+  id: string;
+  commentId: string;
+  body: string;
+  projectId?: string;
+  sessionId?: string;
+}
+
+export interface IssuesCommentDeleteParams {
+  provider: IssueProvider;
+  id: string;
+  commentId: string;
+  projectId?: string;
+  sessionId?: string;
+}
+
+export interface IssuesCommentDeleteResult {
+  deleted: boolean;
+}
+
+export interface IssueWorkflowState {
+  id: string;
+  name: string;
+  type: string;
+  color: string;
+  position: number;
+}
+
+export interface IssueLabelOption {
+  id: string;
+  name: string;
+  color: string;
+  description?: string | null;
+  group?: string | null;
+  groupId?: string | null;
+  isGroup: boolean;
+}
+
+export interface IssuePriorityOption {
+  value: number;
+  label: string;
+}
+
+export interface IssueOptions {
+  provider: IssueProvider;
+  states: IssueWorkflowState[];
+  closeReasons: ("completed" | "not_planned")[];
+  members: IssueUser[];
+  labels: IssueLabelOption[];
+  priorities: IssuePriorityOption[];
+  capabilities: IssueCapabilities;
+}
+
+export interface IssuesOptionsParams {
+  provider: IssueProvider;
+  id?: string;
+  teamId?: string;
+  refresh?: boolean;
+  projectId?: string;
+  sessionId?: string;
+}
+
+export interface IssuesOptionsResult {
+  options: IssueOptions;
+}
+
+export interface IssueProject {
+  id: string;
+  key: string;
+  name: string;
+}
+
+export interface IssuesProjectsParams {
+  provider: IssueProvider;
+}
+
+export interface IssuesProjectsResult {
+  provider: IssueProvider;
+  projects: IssueProject[];
+}
+
 export type PipelineStage = "work" | "pullRequest" | "review" | "address" | "resolve" | "merge";
 export type PipelineState = "working" | "waiting" | "readyToMerge" | "needsYou" | "merged" | "stopped";
 

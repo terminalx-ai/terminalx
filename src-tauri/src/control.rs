@@ -29,7 +29,7 @@ const LINEAR_INTEGRATION_RECOVERY: &str =
 /// Why a session started from a Jira issue has no pipeline.
 const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no issue pipeline: TerminalX reads Jira issues only.";
 const JIRA_INTEGRATION_RECOVERY: &str =
-    "Turn on Settings → Experimental → Jira, then connect your site in TerminalX Settings → Integrations.";
+    "Connect your Jira site in TerminalX Settings → Integrations.";
 
 /// The Jira credentials to read with, or why there are none.
 fn jira_connection() -> Result<crate::issues::jira::JiraCredentials, ControlError> {
@@ -3034,10 +3034,6 @@ fn issue_operation(questions: Option<&crate::issue_control::Ask>, command: &str,
             },
             None => return Err(ControlError::invalid("Missing issue.")),
         };
-        // Jira is read only, and a write to one of its issues never falls back to GitHub.
-        if provider == "jira" && action != "view" {
-            return Err(crate::issue_control::op_error(crate::issue_ops::IssueOpError::jira_read_only()));
-        }
         let project = issue_project(&params, &caller)?;
         if let Some(reference) = &reference {
             refuse_other_repository(&project.path, reference)?;

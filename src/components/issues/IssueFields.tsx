@@ -22,7 +22,8 @@ import { copyText } from "@/lib/clipboard";
 
 /** The issue read whole, once it has been: a list row has no capabilities and cannot be edited. */
 export function editableIssue(issue: Issue | null | undefined): IssueDetails | null {
-  return issue && (issue as IssueDetails).capabilities ? (issue as IssueDetails) : null;
+  const details = issue as IssueDetails | null | undefined;
+  return details && details.capabilities && !details.capabilities.readOnly ? details : null;
 }
 
 type Write = (projectPath: string, provider: IssueProvider, id: string) => Promise<IssueDetails>;
@@ -290,7 +291,7 @@ function LabelPicker({ edits, onClose }: { edits: IssueEdits; onClose: (change: 
     () => () => onClose({ add: chosenRef.current.filter((id) => !started.includes(id)), remove: started.filter((id) => !chosenRef.current.includes(id)) }, issue),
     [onClose, issue.provider, issue.id],
   );
-  return <LabelChooser labels={edits.options?.labels ?? null} error={edits.optionsError} chosen={chosen} onChange={setChosen} />;
+  return <LabelChooser labels={edits.options?.labels ?? null} error={edits.optionsError} chosen={chosen} onChange={setChosen} allowCustom={issue.provider === "jira"} />;
 }
 
 /** `chosen` with `label` ticked or unticked; ticking a label lets go of the others in its Linear group. */
@@ -305,11 +306,25 @@ export function toggleLabel(chosen: string[], label: LabelOption, all: LabelOpti
  * `labels` is null while they are read. The label picker and the new-issue
  * form both show it; what a tick means is theirs.
  */
-export function LabelChooser({ labels, error, chosen, onChange }: { labels: LabelOption[] | null; error?: string | null; chosen: string[]; onChange: (chosen: string[]) => void }) {
+export function LabelChooser({
+  labels,
+  error,
+  chosen,
+  onChange,
+  allowCustom = false,
+}: {
+  labels: LabelOption[] | null;
+  error?: string | null;
+  chosen: string[];
+  onChange: (chosen: string[]) => void;
+  allowCustom?: boolean;
+}) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const all = labels ?? [];
+  const customTag = allowCustom ? query.trim().replace(/\s+/g, "-") : "";
+  const canCreateCustom = !!customTag && !all.some((l) => l.name.toLowerCase() === customTag.toLowerCase()) && !chosen.includes(customTag);
   const groups = useMemo(() => new Map(all.filter((label) => label.isGroup).map((label) => [label.name, label])), [all]);
   const rows = useMemo(() => {
     const words = query.trim().toLowerCase();
@@ -361,9 +376,15 @@ export function LabelChooser({ labels, error, chosen, onChange }: { labels: Labe
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               if (flat.length) setActive((i) => (i + (e.key === "ArrowDown" ? 1 : flat.length - 1)) % flat.length);
-            } else if (e.key === "Enter" && !e.nativeEvent.isComposing && flat[active]) {
-              e.preventDefault();
-              toggle(flat[active]);
+            } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (flat[active]) {
+                e.preventDefault();
+                toggle(flat[active]);
+              } else if (canCreateCustom) {
+                e.preventDefault();
+                onChange([...chosen, customTag]);
+                setQuery("");
+              }
             }
           }}
           className="min-w-0 flex-1 bg-transparent py-1 text-xs outline-none placeholder:text-faint"
@@ -376,7 +397,22 @@ export function LabelChooser({ labels, error, chosen, onChange }: { labels: Labe
           </div>
         )}
         {error && <div className="px-2 py-2 text-xs text-destructive">{error}</div>}
-        {labels && flat.length === 0 && <div className="px-2 py-2 text-xs text-muted-foreground">{all.length ? "No labels match." : "There are no labels here yet."}</div>}
+        {labels && flat.length === 0 && !canCreateCustom && <div className="px-2 py-2 text-xs text-muted-foreground">{all.length ? "No labels match." : "There are no labels here yet."}</div>}
+        {canCreateCustom && (
+          <div
+            role="option"
+            aria-selected={false}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onChange([...chosen, customTag]);
+              setQuery("");
+            }}
+            className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-veil-strong"
+          >
+            <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">Add label “{customTag}”</span>
+          </div>
+        )}
         {rows.loose.map(option)}
         {rows.grouped.map(({ group, labels: inGroup }) => (
           <div key={group} role="group" aria-label={group}>

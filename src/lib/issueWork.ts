@@ -85,6 +85,10 @@ export function issueScope(provider: string, url: string): string | null {
     const workspace = parts[0]?.toLowerCase();
     return host.toLowerCase() === "linear.app" && parts[1] === "issue" && name(workspace, 64) ? `linear.app/${workspace}` : null;
   }
+  if (provider === "jira") {
+    const projectKey = parts[1]?.split("-")[0]?.toLowerCase();
+    return host && parts[0] === "browse" && projectKey ? `${host.toLowerCase()}/${projectKey}` : null;
+  }
   return null;
 }
 

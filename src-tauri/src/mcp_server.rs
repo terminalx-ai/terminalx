@@ -594,7 +594,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "provider": {
                         "type": "string",
                         "enum": ["github", "linear", "jira"],
-                        "description": "Where the issues live. Defaults to github. jira needs Settings → Experimental → Jira on, a connected Jira site, and the Jira project's key in `team`."
+                        "description": "Where the issues live. Defaults to github. jira needs a connected Jira site and the Jira project's key in `team`."
                     },
                     "assignedToMe": {
                         "type": "boolean",

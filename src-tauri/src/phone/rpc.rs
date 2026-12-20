@@ -1638,10 +1638,14 @@ pub(crate) fn dispatch(
         "issues.get" => super::phase2_issues_pipeline::issues_get(connection, params),
         "issues.comments" => super::phase2_issues_pipeline::issues_comments(connection, params),
         "issues.claims" => super::phase2_issues_pipeline::issues_claims(connection, params),
+        "issues.options" => super::phase2_issues_pipeline::issues_options(connection, params),
+        "issues.projects" => super::phase2_issues_pipeline::issues_projects(params),
         "pipeline.status" => super::phase2_issues_pipeline::pipeline_status(connection, params),
         "issues.create" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_create(connection, params)),
         "issues.update" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_update(connection, params)),
         "issues.comment" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_comment(connection, params)),
+        "issues.commentEdit" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_comment_edit(connection, params)),
+        "issues.commentDelete" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_comment_delete(connection, params)),
         "pipeline.start" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_start(connection, params)),
         "pipeline.pause" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_pause(connection, params)),
         "pipeline.resume" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_resume(connection, params)),
@@ -7527,7 +7531,7 @@ mod tests {
             "pr.info", "pr.checks", "pr.checkLog", "pr.conversation", "pr.reviewThreads", "pr.stack",
             "git.conflicts",
             "review.listComments", "review.reviewedFiles",
-            "issues.list", "issues.get", "issues.comments", "issues.claims", "pipeline.status",
+            "issues.list", "issues.get", "issues.comments", "issues.claims", "issues.options", "issues.projects", "pipeline.status",
             "sshFleet.list", "transfer.targets", "transfer.status",
         ];
         for method in viewer_methods {
@@ -7542,7 +7546,7 @@ mod tests {
             "git.push", "git.pull", "git.fetch", "git.checkout", "git.renameBranch", "git.discard", "git.abortMerge",
             "review.addComment", "review.updateComment", "review.deleteComment", "review.setFileReviewed", "review.submitToAgent",
             "fs.write", "fs.mkdir", "fs.rename", "fs.delete",
-            "issues.create", "issues.update", "issues.comment",
+            "issues.create", "issues.update", "issues.comment", "issues.commentEdit", "issues.commentDelete",
             "pipeline.start", "pipeline.pause", "pipeline.resume", "pipeline.cancel", "pipeline.configure",
             "transfer.start", "transfer.cancel",
         ];
@@ -7948,15 +7952,19 @@ mod tests {
         assert_eq!(arr[0]["sessionId"], "sess-iss");
         assert!(!claims.to_string().contains(&proj.path), "claims leaked host path");
 
-        // Jira writes are strictly refused with `unsupported` (read-only).
-        for (method, params) in [
-            ("issues.create", json!({ "provider": "jira", "title": "Nope" })),
-            ("issues.update", json!({ "provider": "jira", "id": "ENG-1", "title": "Nope" })),
-            ("issues.comment", json!({ "provider": "jira", "id": "ENG-1", "body": "Nope" })),
-        ] {
-            let err = dispatch_req(&host, &conn_d, &driver, method, params).unwrap_err();
-            assert_eq!(super::super::error_response("1", &err)["error"]["code"], "unsupported", "{method}");
-        }
+        // Jira writes are permitted through RPC (fail with `forbidden` when Jira is not connected, never `unsupported`).
+        crate::issues::jira::with_jira_credentials(None, || {
+            for (method, params) in [
+                ("issues.create", json!({ "provider": "jira", "title": "New Jira issue", "teamId": "ENG" })),
+                ("issues.update", json!({ "provider": "jira", "id": "ENG-1", "title": "Updated Jira issue" })),
+                ("issues.comment", json!({ "provider": "jira", "id": "ENG-1", "body": "Jira comment" })),
+                ("issues.commentEdit", json!({ "provider": "jira", "id": "ENG-1", "commentId": "10", "body": "Edited" })),
+                ("issues.commentDelete", json!({ "provider": "jira", "id": "ENG-1", "commentId": "10" })),
+            ] {
+                let err = dispatch_req(&host, &conn_d, &driver, method, params).unwrap_err();
+                assert_eq!(super::super::error_response("1", &err)["error"]["code"], "forbidden", "{method}");
+            }
+        });
 
         // `pipeline.configure` updates project settings cleanly via `projectId` and `pipeline.status` never leaks `projectPath`.
         let configured = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({

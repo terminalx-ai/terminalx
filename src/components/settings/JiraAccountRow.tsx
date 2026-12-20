@@ -47,8 +47,8 @@ export function JiraAccountRow({ revision }: { revision?: number }) {
   const unreadable = !jira.connected && !!jira.lastError?.includes("can't read the stored Jira token");
   const notConnectedLabel = unreadable ? "Can't read the stored token" : jira.unchecked ? "Couldn't check" : "Not connected";
   const description = jira.connected
-    ? `Connected to ${jira.site ?? "your site"} as ${jira.viewer ?? jira.email ?? "you"}. The API token is in ${secretStoreThe}. TerminalX reads issues only.`
-    : "Connect your Jira Cloud site with your e-mail and an API token. TerminalX reads issues only.";
+    ? `Connected to ${jira.site ?? "your site"} as ${jira.viewer ?? jira.email ?? "you"}. The API token is in ${secretStoreThe}.`
+    : "Connect your Jira Cloud site with your e-mail and an API token to view, create, edit, and comment on issues.";
 
   return (
     <div className="py-3" data-testid="jira-row">

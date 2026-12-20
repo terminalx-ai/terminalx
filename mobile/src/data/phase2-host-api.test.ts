@@ -216,6 +216,10 @@ describe("HostApi Phase 2 wire contract — all 49 RPC methods", () => {
     await api.issuesCreate({ provider: "github", projectId: "p1", title: "Bug", description: "Steps" });
     await api.issuesUpdate({ provider: "github", id: "12", state: { kind: "close", reason: "completed" } });
     await api.issuesComment({ provider: "github", id: "12", body: "Looking into it" });
+    await api.issuesCommentEdit({ provider: "jira", id: "ENG-42", commentId: "101", body: "Updated comment" });
+    await api.issuesCommentDelete({ provider: "jira", id: "ENG-42", commentId: "101" });
+    await api.issuesOptions({ provider: "jira", id: "ENG-42" });
+    await api.issuesProjects({ provider: "jira" });
     await api.pipelineStart({ sessionId: "s1", tabId: "t1", autoMerge: true, resolveConflicts: true });
     await api.pipelinePause("pipe-1");
     await api.pipelineResume("pipe-1");
@@ -231,6 +235,10 @@ describe("HostApi Phase 2 wire contract — all 49 RPC methods", () => {
       "issues.create",
       "issues.update",
       "issues.comment",
+      "issues.commentEdit",
+      "issues.commentDelete",
+      "issues.options",
+      "issues.projects",
       "pipeline.start",
       "pipeline.pause",
       "pipeline.resume",

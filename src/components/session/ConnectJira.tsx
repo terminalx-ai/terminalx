@@ -103,7 +103,7 @@ export function ConnectJira({ onConnected }: { onConnected: (status: JiraStatus)
     <div className="flex flex-col items-center gap-2 px-6 pb-5 pt-4 text-center" data-testid="connect-jira">
       <LogoJira className="size-7 text-foreground" aria-hidden />
       <p className="text-sm font-medium text-foreground">Connect Jira</p>
-      <p className="max-w-[40ch] text-xs leading-relaxed text-muted-foreground">Start sessions from your Jira issues. TerminalX reads issues only.</p>
+      <p className="max-w-[40ch] text-xs leading-relaxed text-muted-foreground">View, create, edit, and start sessions from your Jira Cloud issues.</p>
       <JiraConnectForm onConnected={onConnected} autoFocus />
     </div>
   );
