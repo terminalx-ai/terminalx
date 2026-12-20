@@ -2044,7 +2044,7 @@ export function CommandPalette({
 
         {error && <div role="alert" className="mx-3 mt-2 max-h-24 shrink-0 overflow-y-auto rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
 
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className="relative flex min-h-0 flex-auto flex-col overflow-hidden">
         <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn(
           "min-h-0 flex-auto overflow-y-auto px-2 pb-5 scrollbar-thin",
           orgFooter ? "h-[23.75rem]" : "max-h-[min(28rem,calc(100dvh-16rem))]",
