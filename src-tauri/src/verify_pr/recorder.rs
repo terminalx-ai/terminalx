@@ -6,6 +6,7 @@
 //! deterministic storyboard JSON manifest + contact sheet manifest without
 //! failing the verification run.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -216,10 +217,22 @@ fn sanitize_slug(raw: &str) -> String {
 /// Remove the oldest run directories under `runs_root`, retaining at most `max_runs`.
 /// Never follows symlinks.
 pub fn prune_old_runs(runs_root: &Path, max_runs: usize) -> Result<usize> {
+    prune_old_runs_preserving(runs_root, max_runs, &HashSet::new())
+}
+
+/// Remove the oldest completed run directories under `runs_root`, retaining at most
+/// `max_runs` total directories while NEVER removing any directory whose name is
+/// listed in `active_run_ids`. Never follows symlinks.
+pub fn prune_old_runs_preserving(
+    runs_root: &Path,
+    max_runs: usize,
+    active_run_ids: &HashSet<String>,
+) -> Result<usize> {
     if !runs_root.is_dir() {
         return Ok(0);
     }
-    let mut entries: Vec<(SystemTime, PathBuf)> = Vec::new();
+    let mut protected_count = 0usize;
+    let mut prunable: Vec<(SystemTime, PathBuf)> = Vec::new();
     for entry in fs::read_dir(runs_root)? {
         let entry = match entry {
             Ok(e) => e,
@@ -232,16 +245,23 @@ pub fn prune_old_runs(runs_root: &Path, max_runs: usize) -> Result<usize> {
         if meta.file_type().is_symlink() || !meta.is_dir() {
             continue;
         }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if active_run_ids.contains(name) {
+                protected_count += 1;
+                continue;
+            }
+        }
         let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        entries.push((mtime, path));
+        prunable.push((mtime, path));
     }
-    if entries.len() <= max_runs {
+    let retain_prunable = max_runs.saturating_sub(protected_count);
+    if prunable.len() <= retain_prunable {
         return Ok(0);
     }
-    // Sort newest first; remove everything past `max_runs`.
-    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    // Sort newest first; remove everything past `retain_prunable`.
+    prunable.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     let mut removed = 0;
-    for (_, old_dir) in entries.into_iter().skip(max_runs) {
+    for (_, old_dir) in prunable.into_iter().skip(retain_prunable) {
         if fs::remove_dir_all(&old_dir).is_ok() {
             removed += 1;
         }
@@ -546,7 +566,13 @@ fn run_ffmpeg(ffmpeg_path: &Path, cwd: &Path, args: &[&str]) -> Result<()> {
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        // Discard stderr so ffmpeg can never deadlock on a full pipe buffer while polling try_wait.
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().context("spawn ffmpeg")?;
     let deadline = Instant::now() + FFMPEG_TIMEOUT;
     let status = loop {
@@ -554,6 +580,17 @@ fn run_ffmpeg(ffmpeg_path: &Path, cwd: &Path, args: &[&str]) -> Result<()> {
             break status;
         }
         if Instant::now() >= deadline {
+            #[cfg(unix)]
+            {
+                let pgid = child.id() as libc::pid_t;
+                if pgid > 0 {
+                    // SAFETY: child was spawned as leader of its own process group (`process_group(0)`)
+                    // and has not been reaped yet.
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
+            }
             let _ = child.kill();
             let _ = child.wait();
             bail!("ffmpeg timed out after {} seconds", FFMPEG_TIMEOUT.as_secs());

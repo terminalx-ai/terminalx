@@ -194,6 +194,25 @@ export interface VerifyPrRunRecord {
   error?: string | null;
 }
 
+export interface VerifyPrRunSummaryItem {
+  runId: string;
+  repoSlug: string;
+  prNumber: number;
+  branch: string;
+  headSha: string;
+  targetRuntime: VerifyTargetRuntime;
+  state: VerifyPrRunState;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string | null;
+  durationMs?: number | null;
+  totalSteps: number;
+  passedSteps: number;
+  failedSteps: number;
+  prComment?: PrCommentPublication | null;
+  error?: string | null;
+}
+
 export interface VerifyRunSummary {
   totalSteps: number;
   passedSteps: number;
@@ -225,6 +244,21 @@ export function formatVerifyRuntimeLabel(runtime: VerifyTargetRuntime): string {
   }
 }
 
+function isLoopbackHostname(rawHost: string): boolean {
+  const host = rawHost.toLowerCase();
+  if (host === "localhost" || host === "::1" || host === "[::1]") {
+    return true;
+  }
+  const octets = host.split(".");
+  if (octets.length === 4 && octets.every((part) => /^\d{1,3}$/.test(part))) {
+    const nums = octets.map((part) => Number(part));
+    if (nums.every((n) => n >= 0 && n <= 255) && nums[0] === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function validateHttpUrl(raw: string, label: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048 || CONTROL_CHARS_RE.test(trimmed)) {
@@ -244,6 +278,9 @@ function validateHttpUrl(raw: string, label: string): string | null {
   }
   if (!parsed.hostname) {
     return `${label} must include a hostname.`;
+  }
+  if (!isLoopbackHostname(parsed.hostname)) {
+    return `${label} must target a loopback host (localhost, 127.0.0.1, or [::1]).`;
   }
   return null;
 }
@@ -274,6 +311,12 @@ export function validateVerifyPrRequest(request: VerifyPrRequest): string | null
   const dir = request.workspaceDir.trim();
   if (!dir || dir.length > 4096 || CONTROL_CHARS_RE.test(dir)) {
     return "Workspace directory is required.";
+  }
+  if (
+    (request.targetRuntime === "cloudVm" || request.targetRuntime === "localVm") &&
+    !request.vmId?.trim()
+  ) {
+    return `${formatVerifyRuntimeLabel(request.targetRuntime)} verification requires a bound guest VM runtime ID.`;
   }
 
   const checklist = request.checklist ?? [];
@@ -401,7 +444,7 @@ export const verifyPr = {
     invoke<VerifyPrRunRecord>("verify_pr_status", { runId }),
 
   listRuns: (filter?: { repoSlug?: string; prNumber?: number }) =>
-    invoke<VerifyPrRunRecord[]>("verify_pr_list_runs", {
+    invoke<VerifyPrRunSummaryItem[]>("verify_pr_list_runs", {
       repoSlug: filter?.repoSlug ?? null,
       prNumber: filter?.prNumber ?? null,
     }),

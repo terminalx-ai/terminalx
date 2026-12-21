@@ -1,5 +1,6 @@
 //! Comprehensive deterministic unit tests for the Verify & Record PR engine.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,7 +16,8 @@ use super::plan::{
     VerifyTargetRuntime, VisualAssertSpec,
 };
 use super::recorder::{
-    minimal_valid_png_bytes, prune_old_runs, FrameFormat, WalkthroughMode, WalkthroughRecorder,
+    minimal_valid_png_bytes, prune_old_runs, prune_old_runs_preserving, FrameFormat,
+    WalkthroughMode, WalkthroughRecorder,
 };
 use super::report::{
     publish_idempotent_pr_comment_with, render_pr_verification_markdown, PrCommentPublication,
@@ -147,6 +149,7 @@ impl VerifyExecutionBackend for MockVerifyBackend {
     ) -> Result<CheckoutOutcome> {
         Ok(CheckoutOutcome {
             checked_out_sha: ctx.plan.request.head_sha.clone(),
+            working_dir: None,
             boot_frame: Some(CapturedFramePayload {
                 label: "branch-ready".to_string(),
                 bytes: minimal_valid_png_bytes().to_vec(),
@@ -313,7 +316,7 @@ fn auto_infers_node_and_rust_verification_checklist_from_workspace() {
     )
     .unwrap();
 
-    let suggested = suggest_verification_plan(dir.path(), VerifyTargetRuntime::LocalVm);
+    let suggested = suggest_verification_plan(dir.path(), VerifyTargetRuntime::LocalHost);
     assert!(suggested.detected_ecosystems.contains(&"node:pnpm".to_string()));
     assert!(suggested.detected_ecosystems.contains(&"rust:cargo".to_string()));
     let dev_hint = suggested.dev_server_hint.expect("dev server hint");
@@ -324,11 +327,12 @@ fn auto_infers_node_and_rust_verification_checklist_from_workspace() {
     assert!(ids.contains(&"node-typecheck"));
     assert!(ids.contains(&"node-tests"));
     assert!(ids.contains(&"node-build"));
-    assert!(ids.contains(&"web-healthcheck"));
-    assert!(ids.contains(&"web-smoke-flow"));
-    assert!(ids.contains(&"web-visual-desktop"));
     assert!(ids.contains(&"rust-cargo-check"));
     assert!(ids.contains(&"rust-cargo-test"));
+    // Unowned localhost dev-server probes must NOT be auto-emitted.
+    assert!(!ids.contains(&"web-healthcheck"));
+    assert!(!ids.contains(&"web-smoke-flow"));
+    assert!(!ids.contains(&"web-visual-desktop"));
 }
 
 #[test]
@@ -369,6 +373,42 @@ fn rejects_invalid_request_inputs_and_unbounded_timeouts() {
         h.url = "http://user:pass@127.0.0.1:5173".to_string();
     }
     assert!(validate_and_resolve_plan(&cred_url).is_err());
+
+    // Non-loopback / SSRF targets must be rejected across HTTP, browser, and visual checks
+    for forbidden in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1:8080/health",
+        "http://172.16.0.1:3000",
+        "http://192.168.1.10:5173",
+        "http://0.0.0.0:5173",
+        "http://[::ffff:169.254.169.254]/",
+        "https://example.com/",
+    ] {
+        let mut ssrf_req = base.clone();
+        if let VerifyStepKind::HttpHealthCheck(ref mut h) = ssrf_req.checklist[1].kind {
+            h.url = forbidden.to_string();
+        }
+        assert!(
+            validate_and_resolve_plan(&ssrf_req).is_err(),
+            "expected SSRF URL {forbidden} to be rejected"
+        );
+    }
+
+    // Loopback targets (localhost, 127.0.0.1, [::1]) are accepted
+    for allowed in [
+        "http://localhost:5173/health",
+        "http://127.0.0.1:5173/health",
+        "http://[::1]:5173/health",
+    ] {
+        let mut ok_req = base.clone();
+        if let VerifyStepKind::HttpHealthCheck(ref mut h) = ok_req.checklist[1].kind {
+            h.url = allowed.to_string();
+        }
+        assert!(
+            validate_and_resolve_plan(&ok_req).is_ok(),
+            "expected loopback URL {allowed} to be accepted"
+        );
+    }
 
     // Parent traversal in cwd_relative
     let mut traversal = base.clone();
@@ -469,6 +509,10 @@ fn redacts_secrets_in_failed_step_logs_and_rendered_markdown() {
     let md = render_pr_verification_markdown(&record);
     assert!(md.contains("**FAIL**"));
     assert!(md.contains("<details>"));
+    assert!(md.contains("Exit code"));
+    // Raw stdout/stderr tails must NEVER be published into public PR comments.
+    assert!(!md.contains("Running tests..."));
+    assert!(!md.contains("fatal: could not read"));
     assert!(!md.contains("supersecretvalue12345"));
     assert!(!md.contains("hunter2"));
     assert!(!md.contains("github_pat_11ABCDEFG"));
@@ -494,19 +538,21 @@ fn cancels_in_flight_run_and_cleans_up_runtime() {
 
     // Give worker a moment to enter RunningChecklist, then cancel.
     std::thread::sleep(Duration::from_millis(40));
-    let cancelled = coord.cancel_run(&queued.run_id).unwrap();
-    assert_eq!(cancelled.state, VerifyPrRunState::Cancelled);
+    let _ = coord.cancel_run(&queued.run_id).unwrap();
 
-    // Wait briefly for worker thread to observe cancel and invoke cleanup_runtime.
-    for _ in 0..40 {
-        if backend.cleanup_count.load(Ordering::SeqCst) >= 1 {
+    // Wait for worker thread to finish cleanup and publish terminal Cancelled state.
+    let mut final_record = coord.get_run(&queued.run_id).unwrap();
+    for _ in 0..80 {
+        final_record = coord.get_run(&queued.run_id).unwrap();
+        if final_record.state.is_terminal() {
+            // Terminal Cancelled MUST only be published AFTER cleanup_runtime completes.
+            assert!(backend.cleanup_count.load(Ordering::SeqCst) >= 1);
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(backend.cleanup_count.load(Ordering::SeqCst) >= 1);
-    let final_record = coord.get_run(&queued.run_id).unwrap();
     assert_eq!(final_record.state, VerifyPrRunState::Cancelled);
+    assert!(backend.cleanup_count.load(Ordering::SeqCst) >= 1);
 }
 
 #[test]
@@ -519,15 +565,19 @@ fn idempotent_pr_comment_creates_when_absent_and_patches_when_marker_exists() {
         body: body.clone(),
     };
 
-    // Case 1: no existing marker -> POST new comment
+    // Case 1: unrelated author quoting marker + own comment mentioning marker mid-body -> POST new comment
     let mut calls = Vec::new();
     let created = publish_idempotent_pr_comment_with(&req, |args, stdin| {
         calls.push((
             args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             stdin.is_some(),
         ));
-        if calls.len() == 1 {
-            Ok(r#"[{"id": 55, "body": "unrelated review note"}]"#.to_string())
+        if args.contains(&"user") {
+            Ok("octocat\n".to_string())
+        } else if args.contains(&"--paginate") {
+            Ok(format!(
+                r#"[{{"id": 55, "user": {{"login": "other-user"}}, "body": "{PR_COMMENT_MARKER}\nspoofed"}},{{"id": 56, "user": {{"login": "octocat"}}, "body": "discussing {PR_COMMENT_MARKER} mid-body"}}]"#
+            ))
         } else {
             Ok(r#"{"id": 77, "html_url": "https://github.com/terminalx-ai/terminalx/pull/123#issuecomment-77"}"#.to_string())
         }
@@ -535,19 +585,22 @@ fn idempotent_pr_comment_creates_when_absent_and_patches_when_marker_exists() {
     .unwrap();
     assert!(!created.updated_existing);
     assert_eq!(created.comment_id, 77);
-    assert!(calls[1].0.contains(&"POST".to_string()));
-    assert!(calls[1].1);
+    assert!(calls[1].0.contains(&"--paginate".to_string()));
+    assert!(calls[2].0.contains(&"POST".to_string()));
+    assert!(calls[2].1);
 
-    // Case 2: marker already present -> PATCH existing comment
+    // Case 2: multi-page --paginate output has viewer's own marker-prefixed comment on page 2 -> PATCH it
     let mut patch_calls = Vec::new();
     let updated = publish_idempotent_pr_comment_with(&req, |args, stdin| {
         patch_calls.push((
             args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             stdin.is_some(),
         ));
-        if patch_calls.len() == 1 {
+        if args.contains(&"user") {
+            Ok("octocat\n".to_string())
+        } else if args.contains(&"--paginate") {
             Ok(format!(
-                r#"[{{"id": 77, "body": "{PR_COMMENT_MARKER}\nold report"}}]"#
+                r#"[{{"id": 10, "user": {{"login": "reviewer"}}, "body": "LGTM"}}][{{"id": 77, "user": {{"login": "OctoCat"}}, "body": "{PR_COMMENT_MARKER}\nold report"}}]"#
             ))
         } else {
             Ok(r#"{"id": 77, "html_url": "https://github.com/terminalx-ai/terminalx/pull/123#issuecomment-77"}"#.to_string())
@@ -556,8 +609,8 @@ fn idempotent_pr_comment_creates_when_absent_and_patches_when_marker_exists() {
     .unwrap();
     assert!(updated.updated_existing);
     assert_eq!(updated.comment_id, 77);
-    assert!(patch_calls[1].0.contains(&"PATCH".to_string()));
-    assert!(patch_calls[1]
+    assert!(patch_calls[2].0.contains(&"PATCH".to_string()));
+    assert!(patch_calls[2]
         .0
         .iter()
         .any(|a| a.ends_with("issues/comments/77")));
@@ -637,6 +690,73 @@ fn bounded_redacted_tail_respects_utf8_boundaries_and_scrubs_secrets() {
     let cleaned = redact_secrets("Bearer eyJhbGciOiJIUzI1NiJ9.abcdef1234567890");
     assert!(!cleaned.contains("abcdef1234567890"));
     assert!(cleaned.contains("[REDACTED]"));
+
+    // Quoted assignments and JSON key-value pairs are fully redacted.
+    let quoted = redact_secrets(
+        r#"PASSWORD="correct horse battery" TOKEN='my secret val' {"password": "correct horse", "token": "tok_999", "secret": "s3cr3t", "api_key": "k_123", "authorization": "Bearer abc def"}"#,
+    );
+    assert!(!quoted.contains("correct horse"));
+    assert!(!quoted.contains("my secret val"));
+    assert!(!quoted.contains("tok_999"));
+    assert!(!quoted.contains("s3cr3t"));
+    assert!(!quoted.contains("k_123"));
+    assert!(!quoted.contains("abc def"));
+}
+
+#[test]
+fn prune_old_runs_preserving_never_deletes_active_run_dirs() {
+    let runs_root = TempDir::new().unwrap();
+    for name in ["run-active-oldest", "run-done-1", "run-done-2"] {
+        let mut rec = WalkthroughRecorder::new(runs_root.path(), name).unwrap();
+        rec.record_frame(
+            "Step",
+            "frame",
+            minimal_valid_png_bytes(),
+            FrameFormat::Png,
+            None,
+            "2026-12-21T08:00:00Z",
+        )
+        .unwrap();
+        let _ = rec.finalize(false, None).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    let mut active = HashSet::new();
+    active.insert("run-active-oldest".to_string());
+
+    let removed = prune_old_runs_preserving(runs_root.path(), 2, &active).unwrap();
+    assert_eq!(removed, 1);
+    assert!(runs_root.path().join("run-active-oldest").is_dir());
+    assert!(!runs_root.path().join("run-done-1").exists());
+    assert!(runs_root.path().join("run-done-2").is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn ffmpeg_large_stderr_output_does_not_deadlock() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let runs_root = TempDir::new().unwrap();
+    let noisy_bin = runs_root.path().join("noisy-ffmpeg.sh");
+    fs::write(
+        &noisy_bin,
+        "#!/bin/sh\nawk 'BEGIN { for (i=0; i<4000; i++) print \"stderr line 0123456789012345678901234567890123456789\" }' >&2\nprintf 'FTYPMP4MOCK' > walkthrough.mp4\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&noisy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut rec = WalkthroughRecorder::new(runs_root.path(), "run-noisy-ffmpeg").unwrap();
+    rec.record_frame(
+        "Step 1",
+        "Home",
+        minimal_valid_png_bytes(),
+        FrameFormat::Png,
+        None,
+        "2026-12-21T08:00:00Z",
+    )
+    .unwrap();
+    let artifact = rec.finalize(true, Some(&noisy_bin)).unwrap();
+    assert_eq!(artifact.mode, WalkthroughMode::Video);
 }
 
 #[test]
@@ -682,7 +802,12 @@ fn provisioning_failure_redacts_error_and_list_runs_filters_by_repo_and_pr() {
     req2.attach_to_pr = false;
     let _rec2 = coord.execute_run_sync(req2).unwrap();
 
-    assert_eq!(coord.list_runs(None, None).len(), 2);
+    let listed = coord.list_runs(None, None);
+    assert_eq!(listed.len(), 2);
+    let listed_json = serde_json::to_string(&listed).unwrap();
+    assert!(!listed_json.contains(&workspace.path().display().to_string()));
+    assert!(!listed_json.contains("\"workspaceDir\""));
+    assert!(!listed_json.contains("\"checklist\""));
     assert_eq!(
         coord.list_runs(Some("terminalx-ai/terminalx"), Some(42)).len(),
         1
@@ -692,33 +817,128 @@ fn provisioning_failure_redacts_error_and_list_runs_filters_by_repo_and_pr() {
 
 #[cfg(unix)]
 #[test]
-fn local_host_production_backend_executes_shell_step_and_records_walkthrough() {
+fn local_host_production_backend_executes_in_isolated_detached_worktree_and_fails_closed_for_vms() {
+    use std::process::Command;
     use super::runner::LocalAndVmVerifyBackend;
 
     let workspace = TempDir::new().unwrap();
     let runs_root = TempDir::new().unwrap();
+
+    // Initialize a real git repository with one committed file, plus a dirty untracked file.
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(workspace.path())
+            .args(args)
+            .output()
+            .expect("git command");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "verify@terminalx.test"]);
+    run_git(&["config", "user.name", "Verify Test"]);
+    fs::write(workspace.path().join("committed.txt"), "clean-commit\n").unwrap();
+    run_git(&["add", "committed.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+    let head_sha = run_git(&["rev-parse", "HEAD"]);
+    // Dirty file in live checkout MUST NOT exist inside the isolated detached worktree.
+    fs::write(workspace.path().join("dirty-uncommitted.txt"), "dirty\n").unwrap();
+
     let coord = VerifyPrCoordinator::new(
         runs_root.path().to_path_buf(),
         Arc::new(LocalAndVmVerifyBackend::new()),
     );
 
+    // 1. CloudVm and LocalVm MUST fail closed without falling back to host execution.
+    for vm_runtime in [VerifyTargetRuntime::CloudVm, VerifyTargetRuntime::LocalVm] {
+        let vm_req = VerifyPrRequest {
+            repo_slug: "terminalx-ai/terminalx".to_string(),
+            pr_number: 7,
+            branch: "feat/vm-fail-closed".to_string(),
+            head_sha: head_sha.clone(),
+            workspace_dir: workspace.path().display().to_string(),
+            target_runtime: vm_runtime,
+            checklist: vec![VerifyStepSpec {
+                id: "echo".to_string(),
+                label: "Echo".to_string(),
+                kind: VerifyStepKind::ShellCommand(ShellCommandSpec {
+                    command: "/bin/echo".to_string(),
+                    args: vec!["should-not-run".to_string()],
+                    cwd_relative: None,
+                    timeout_secs: 15,
+                    expected_exit_code: 0,
+                    capture_frame_after: false,
+                }),
+            }],
+            record_video: false,
+            attach_to_pr: false,
+            vm_id: Some("vm-123".to_string()),
+            github_host: None,
+        };
+        let failed = coord.execute_run_sync(vm_req).unwrap();
+        assert_eq!(failed.state, VerifyPrRunState::Failed);
+        assert!(failed
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("guest execution backend"));
+    }
+
+    // 2. Mismatched / missing commit SHA MUST fail closed.
+    let bad_sha_req = VerifyPrRequest {
+        repo_slug: "terminalx-ai/terminalx".to_string(),
+        pr_number: 7,
+        branch: "feat/bad-sha".to_string(),
+        head_sha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_string(),
+        workspace_dir: workspace.path().display().to_string(),
+        target_runtime: VerifyTargetRuntime::LocalHost,
+        checklist: vec![VerifyStepSpec {
+            id: "echo".to_string(),
+            label: "Echo".to_string(),
+            kind: VerifyStepKind::ShellCommand(ShellCommandSpec {
+                command: "/bin/echo".to_string(),
+                args: vec!["nope".to_string()],
+                cwd_relative: None,
+                timeout_secs: 15,
+                expected_exit_code: 0,
+                capture_frame_after: false,
+            }),
+        }],
+        record_video: false,
+        attach_to_pr: false,
+        vm_id: None,
+        github_host: None,
+    };
+    let bad_sha_record = coord.execute_run_sync(bad_sha_req).unwrap();
+    assert_eq!(bad_sha_record.state, VerifyPrRunState::Failed);
+
+    // 3. Valid LocalHost run executes strictly inside an isolated detached worktree at head_sha.
     let req = VerifyPrRequest {
         repo_slug: "terminalx-ai/terminalx".to_string(),
         pr_number: 7,
         branch: "feat/local-host-smoke".to_string(),
-        head_sha: "1234567abcdef".to_string(),
+        head_sha: head_sha.clone(),
         workspace_dir: workspace.path().display().to_string(),
         target_runtime: VerifyTargetRuntime::LocalHost,
         checklist: vec![VerifyStepSpec {
-            id: "echo-smoke".to_string(),
-            label: "Echo smoke check".to_string(),
+            id: "isolated-check".to_string(),
+            label: "Verify isolated worktree".to_string(),
             kind: VerifyStepKind::ShellCommand(ShellCommandSpec {
-                command: "/bin/echo".to_string(),
-                args: vec!["verify-pr-ok".to_string()],
+                command: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    "test -f committed.txt && test ! -e dirty-uncommitted.txt && echo verify-pr-ok"
+                        .to_string(),
+                ],
                 cwd_relative: None,
                 timeout_secs: 15,
                 expected_exit_code: 0,
-                capture_frame_after: true,
+                capture_frame_after: false,
             }),
         }],
         record_video: false,
@@ -732,8 +952,10 @@ fn local_host_production_backend_executes_shell_step_and_records_walkthrough() {
     assert_eq!(record.steps[0].status, VerifyStepStatus::Passed);
     assert_eq!(record.steps[0].exit_code, Some(0));
     assert!(record.steps[0].stdout_tail.contains("verify-pr-ok"));
-    assert_eq!(record.steps[0].frame_paths.len(), 1);
-    assert!(Path::new(&record.steps[0].frame_paths[0]).is_file());
+    let handle = record.runtime_handle.as_ref().expect("runtime handle");
+    assert_eq!(handle.checked_out_sha.as_deref(), Some(head_sha.as_str()));
+    // Isolated detached worktree must be cleaned up on teardown.
+    assert!(!Path::new(&handle.working_dir).exists());
     let md = coord.render_report(&record.run_id).unwrap();
     assert!(md.contains("**PASS**"));
     assert!(md.contains("Local Host"));

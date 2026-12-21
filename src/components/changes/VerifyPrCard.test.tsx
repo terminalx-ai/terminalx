@@ -48,7 +48,7 @@ const DEFAULT_PROPS = {
   pollIntervalMs: 50,
 };
 
-function samplePlan(runtime: "cloudVm" | "localVm" | "localHost" = "cloudVm"): SuggestedVerifyPlan {
+function samplePlan(runtime: "cloudVm" | "localVm" | "localHost" = "localHost"): SuggestedVerifyPlan {
   return {
     workspaceDir: "/repos/runtime-gateway",
     targetRuntime: runtime,
@@ -94,10 +94,11 @@ function runningRunRecord(): VerifyPrRunRecord {
     runId: "vpr-418",
     request: {
       ...DEFAULT_PROPS,
-      targetRuntime: "cloudVm",
+      targetRuntime: "localHost",
       checklist: samplePlan().checklist,
       recordVideo: true,
       attachToPr: false,
+      vmId: null,
     },
     state: "runningChecklist",
     stateHistory: [
@@ -257,38 +258,61 @@ describe("parseGithubPrTarget", () => {
 });
 
 describe("VerifyPrCard", () => {
-  it("suggests a verification plan on mount and updates runtime via segmented buttons", async () => {
+  it("defaults to localHost with unbound VM runtimes disabled, and enables bound VM runtimes with vmId", async () => {
     mocks.suggestPlan.mockImplementation(async (_dir, rt) =>
-      samplePlan((rt as "cloudVm" | "localVm" | "localHost") ?? "cloudVm"),
+      samplePlan((rt as "cloudVm" | "localVm" | "localHost") ?? "localHost"),
     );
 
-    render(<VerifyPrCard {...DEFAULT_PROPS} />);
+    const { rerender } = render(<VerifyPrCard {...DEFAULT_PROPS} />);
 
     await waitFor(() =>
-      expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "cloudVm"),
+      expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "localHost"),
     );
     expect(await screen.findByTestId("verify-suggested-step-typecheck")).toBeTruthy();
     expect(screen.getByTestId("verify-suggested-step-unit-tests")).toBeTruthy();
     expect(screen.getByTestId("verify-suggested-step-e2e-flow")).toBeTruthy();
-    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Cloud VM");
+    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Local Host");
 
-    // Switch to Local VM
+    const cloudBtn = screen.getByTestId("verify-runtime-cloudVm") as HTMLButtonElement;
+    const localVmBtn = screen.getByTestId("verify-runtime-localVm") as HTMLButtonElement;
+    expect(cloudBtn.disabled).toBe(true);
+    expect(localVmBtn.disabled).toBe(true);
+    expect(cloudBtn.title).toContain("no guest VM runtime ID");
+    expect(localVmBtn.title).toContain("no guest VM runtime ID");
+
+    // When bound VM runtime IDs are supplied, VM buttons unlock and pass vmId on start
+    rerender(
+      <VerifyPrCard {...DEFAULT_PROPS} cloudVmId="cloud-vm-9" localVmId="local-vm-4" />,
+    );
+    expect((screen.getByTestId("verify-runtime-localVm") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("verify-runtime-cloudVm") as HTMLButtonElement).disabled).toBe(false);
+
     fireEvent.click(screen.getByTestId("verify-runtime-localVm"));
     await waitFor(() =>
       expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "localVm"),
     );
     expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Local Sandbox VM");
 
-    // Switch to Local Host
-    fireEvent.click(screen.getByTestId("verify-runtime-localHost"));
+    fireEvent.click(screen.getByTestId("verify-runtime-cloudVm"));
     await waitFor(() =>
-      expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "localHost"),
+      expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "cloudVm"),
     );
-    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Local Host");
+    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Cloud VM");
+
+    mocks.start.mockResolvedValue(passedRunRecord());
+    fireEvent.click(screen.getByTestId("verify-start-button"));
+    await waitFor(() =>
+      expect(mocks.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetRuntime: "cloudVm",
+          vmId: "cloud-vm-9",
+        }),
+      ),
+    );
   });
 
   it("starts a run, polls live checklist updates, displays walkthrough frames, and publishes report to GitHub PR", async () => {
-    mocks.suggestPlan.mockResolvedValue(samplePlan("cloudVm"));
+    mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
     mocks.start.mockResolvedValue(runningRunRecord());
     mocks.status.mockResolvedValue(passedRunRecord());
     mocks.publishComment.mockResolvedValue({
@@ -314,7 +338,8 @@ describe("VerifyPrCard", () => {
         branch: "feat/session-mcp-policy",
         headSha: DEFAULT_PROPS.headSha,
         workspaceDir: "/repos/runtime-gateway",
-        targetRuntime: "cloudVm",
+        targetRuntime: "localHost",
+        vmId: null,
         recordVideo: true,
         attachToPr: false,
       }),
@@ -359,8 +384,34 @@ describe("VerifyPrCard", () => {
     expect(screen.getByTestId("verify-publish-button").textContent).toContain("Posted to PR #418");
   });
 
+  it("retries status polling with backoff after transient errors instead of stopping permanently", async () => {
+    mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
+    mocks.start.mockResolvedValue(runningRunRecord());
+    let attempts = 0;
+    mocks.status.mockImplementation(async () => {
+      attempts += 1;
+      if (attempts <= 2) {
+        throw new Error(`Transient IPC timeout #${attempts}`);
+      }
+      return passedRunRecord();
+    });
+
+    render(<VerifyPrCard {...DEFAULT_PROPS} pollIntervalMs={20} />);
+    await screen.findByTestId("verify-suggested-step-typecheck");
+
+    fireEvent.click(screen.getByTestId("verify-start-button"));
+    await screen.findByTestId("verify-progress-bar");
+
+    // Transient error is shown initially, then polling recovers cleanly to Passed
+    await waitFor(() =>
+      expect(screen.getByTestId("verify-run-state").textContent).toBe("Passed"),
+    );
+    expect(attempts).toBe(3);
+    expect(screen.queryByTestId("verify-error-banner")).toBeNull();
+  });
+
   it("cancels an active verification run cleanly", async () => {
-    mocks.suggestPlan.mockResolvedValue(samplePlan("cloudVm"));
+    mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
     mocks.start.mockResolvedValue(runningRunRecord());
     // Keep polling pending so run stays active until cancel is clicked
     mocks.status.mockImplementation(() => new Promise(() => {}));
@@ -419,7 +470,7 @@ describe("VerifyPrCard", () => {
     };
     mocks.start.mockResolvedValue(failedRun);
 
-    render(<VerifyPrCard {...DEFAULT_PROPS} defaultRuntime="localVm" />);
+    render(<VerifyPrCard {...DEFAULT_PROPS} defaultRuntime="localVm" localVmId="local-vm-1" />);
     await screen.findByTestId("verify-suggested-step-typecheck");
 
     fireEvent.click(screen.getByTestId("verify-start-button"));
@@ -441,7 +492,7 @@ describe("VerifyPrCard", () => {
       configurable: true,
     });
 
-    mocks.suggestPlan.mockResolvedValue(samplePlan("cloudVm"));
+    mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
     const runWithoutMarkdown = { ...passedRunRecord(), markdownReport: null };
     mocks.start.mockResolvedValue(runWithoutMarkdown);
     mocks.renderReport.mockResolvedValue("## Rendered Verify Report");

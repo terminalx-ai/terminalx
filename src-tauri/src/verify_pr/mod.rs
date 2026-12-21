@@ -17,13 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 pub use plan::{
-    suggest_verification_plan, validate_and_resolve_plan, BrowserFlowAction, BrowserFlowSpec,
-    DevServerHint, HttpHealthCheckSpec, ShellCommandSpec, SuggestedVerifyPlan, ValidatedVerifyPlan,
-    VerifyPrRequest, VerifyStepKind, VerifyStepSpec, VerifyTargetRuntime, VisualAssertSpec,
+    is_loopback_ip, suggest_verification_plan, validate_and_resolve_plan, BrowserFlowAction,
+    BrowserFlowSpec, DevServerHint, HttpHealthCheckSpec, ShellCommandSpec, SuggestedVerifyPlan,
+    ValidatedVerifyPlan, VerifyPrRequest, VerifyStepKind, VerifyStepSpec, VerifyTargetRuntime,
+    VisualAssertSpec,
 };
 pub use recorder::{
-    ensure_private_dir, minimal_valid_png_bytes, prune_old_runs, FrameFormat, WalkthroughArtifact,
-    WalkthroughFrame, WalkthroughMode, WalkthroughRecorder, DEFAULT_MAX_RETAINED_RUNS,
+    ensure_private_dir, minimal_valid_png_bytes, prune_old_runs, prune_old_runs_preserving,
+    FrameFormat, WalkthroughArtifact, WalkthroughFrame, WalkthroughMode, WalkthroughRecorder,
+    DEFAULT_MAX_RETAINED_RUNS,
 };
 pub use report::{
     publish_idempotent_pr_comment, publish_idempotent_pr_comment_with,
@@ -34,7 +36,8 @@ pub use runner::{
     bounded_redacted_tail, redact_secrets, CapturedFramePayload, CheckoutOutcome,
     LocalAndVmVerifyBackend, RuntimeProvisionHandle, StepExecutionOutcome, VerifyBackendContext,
     VerifyExecutionBackend, VerifyPrCoordinator, VerifyPrRunRecord, VerifyPrRunState,
-    VerifyStateTransition, VerifyStepResult, VerifyStepStatus, DEFAULT_OUTPUT_TAIL_BYTES,
+    VerifyPrRunSummary, VerifyStateTransition, VerifyStepResult, VerifyStepStatus,
+    DEFAULT_OUTPUT_TAIL_BYTES,
 };
 
 /// Default private artifact root under `~/.raccoon/verify-pr/runs`.
@@ -59,10 +62,12 @@ pub fn coordinator() -> &'static Arc<VerifyPrCoordinator> {
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn verify_pr_suggest_plan(
+    window: tauri::WebviewWindow,
     workspace_dir: String,
     target_runtime: Option<VerifyTargetRuntime>,
 ) -> Result<SuggestedVerifyPlan, String> {
-    let runtime = target_runtime.unwrap_or(VerifyTargetRuntime::LocalVm);
+    crate::commands::require_main_window(&window)?;
+    let runtime = target_runtime.unwrap_or(VerifyTargetRuntime::LocalHost);
     tokio::task::spawn_blocking(move || suggest_verification_plan(Path::new(&workspace_dir), runtime))
         .await
         .map_err(|e| format!("verify_pr_suggest_plan task failed: {e}"))
@@ -84,7 +89,11 @@ pub async fn verify_pr_start(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn verify_pr_status(run_id: String) -> Result<VerifyPrRunRecord, String> {
+pub async fn verify_pr_status(
+    window: tauri::WebviewWindow,
+    run_id: String,
+) -> Result<VerifyPrRunRecord, String> {
+    crate::commands::require_main_window(&window)?;
     let coord = Arc::clone(coordinator());
     coord
         .get_run(&run_id)
@@ -94,9 +103,11 @@ pub async fn verify_pr_status(run_id: String) -> Result<VerifyPrRunRecord, Strin
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn verify_pr_list_runs(
+    window: tauri::WebviewWindow,
     repo_slug: Option<String>,
     pr_number: Option<u64>,
-) -> Result<Vec<VerifyPrRunRecord>, String> {
+) -> Result<Vec<VerifyPrRunSummary>, String> {
+    crate::commands::require_main_window(&window)?;
     let coord = Arc::clone(coordinator());
     Ok(coord.list_runs(repo_slug.as_deref(), pr_number))
 }
@@ -114,7 +125,11 @@ pub async fn verify_pr_cancel(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn verify_pr_render_report(run_id: String) -> Result<String, String> {
+pub async fn verify_pr_render_report(
+    window: tauri::WebviewWindow,
+    run_id: String,
+) -> Result<String, String> {
+    crate::commands::require_main_window(&window)?;
     let coord = Arc::clone(coordinator());
     coord.render_report(&run_id).map_err(|e| format!("{e:#}"))
 }

@@ -782,7 +782,7 @@ export function PrPanel({
             repoSlug={verifyTarget.repoSlug}
             prNumber={pr.number}
             branch={pr.head}
-            headSha={pr.headSha || status?.head || ""}
+            headSha={pr.headSha ?? ""}
             workspaceDir={cwd}
             githubHost={verifyTarget.githubHost}
             onClose={() => setVerifyOpenPrs((old) => ({ ...old, [row.identity]: false }))}

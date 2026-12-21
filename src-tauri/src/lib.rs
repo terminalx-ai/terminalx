@@ -2131,8 +2131,12 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "set_security_profiles_settings"
             | "sidekick_set_settings"
             | "skills_lock_sync"
+            | "verify_pr_suggest_plan"
             | "verify_pr_start"
+            | "verify_pr_status"
+            | "verify_pr_list_runs"
             | "verify_pr_cancel"
+            | "verify_pr_render_report"
             | "verify_pr_publish_comment"
             | "semantic_review_analyze_diff"
             | "semantic_review_build_ai_prompt"
@@ -2223,8 +2227,12 @@ mod navigation_guard_tests {
             "set_security_profiles_settings",
             "sidekick_set_settings",
             "skills_lock_sync",
+            "verify_pr_suggest_plan",
             "verify_pr_start",
+            "verify_pr_status",
+            "verify_pr_list_runs",
             "verify_pr_cancel",
+            "verify_pr_render_report",
             "verify_pr_publish_comment",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");

@@ -188,35 +188,39 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
         }
     }
 
-    // Collapsed failure logs (strictly redacted, never leaking raw tokens).
+    // Redacted structured failure summary only: never publish raw command stdout/stderr tails
+    // into public GitHub PR comments.
     let failed_steps: Vec<_> = run
         .steps
         .iter()
         .filter(|s| s.status == VerifyStepStatus::Failed)
         .collect();
     if !failed_steps.is_empty() {
-        md.push_str("\n### Failure Logs\n\n");
+        md.push_str("\n### Failure Summary\n\n");
         for step in failed_steps {
-            let safe_stdout = redact_secrets(&step.stdout_tail);
-            let safe_stderr = redact_secrets(&step.stderr_tail);
+            let dur = step
+                .duration_ms
+                .map(format_duration_ms)
+                .unwrap_or_else(|| "—".to_string());
             md.push_str(&format!(
                 "<details>\n<summary>{} (`{}`)</summary>\n\n",
                 escape_md_cell(&step.label),
                 escape_md_cell(&step.step_id)
             ));
+            md.push_str(&format!("- **Duration:** {dur}\n"));
+            if let Some(code) = step.exit_code {
+                md.push_str(&format!("- **Exit code:** `{code}`\n"));
+            }
+            if let Some(status) = step.http_status {
+                md.push_str(&format!("- **HTTP status:** `{status}`\n"));
+            }
             if let Some(err) = step.error.as_deref().filter(|s| !s.trim().is_empty()) {
-                md.push_str(&format!("**Error:** {}\n\n", escape_md_cell(&redact_secrets(err))));
+                md.push_str(&format!(
+                    "- **Summary:** {}\n",
+                    escape_md_cell(&redact_secrets(err))
+                ));
             }
-            if !safe_stdout.trim().is_empty() {
-                md.push_str("**stdout (tail):**\n```text\n");
-                md.push_str(&safe_stdout.replace("```", "` ` `"));
-                md.push_str("\n```\n\n");
-            }
-            if !safe_stderr.trim().is_empty() {
-                md.push_str("**stderr (tail):**\n```text\n");
-                md.push_str(&safe_stderr.replace("```", "` ` `"));
-                md.push_str("\n```\n\n");
-            }
+            md.push_str("\n_Raw command stdout/stderr logs remain local only and are omitted from PR comments._\n\n");
             md.push_str("</details>\n\n");
         }
     }
@@ -273,6 +277,38 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
     md
 }
 
+fn body_starts_with_marker(body: &str) -> bool {
+    let trimmed = body.trim_start();
+    match trimmed.strip_prefix(PR_COMMENT_MARKER) {
+        Some(rest) => rest.is_empty() || rest.starts_with('\n') || rest.starts_with('\r'),
+        None => false,
+    }
+}
+
+fn parse_paginated_json_array(raw: &str) -> Result<Vec<Value>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for parsed in serde_json::Deserializer::from_str(trimmed).into_iter::<Value>() {
+        let value = parsed.context("parse GitHub PR comments response")?;
+        match value {
+            Value::Array(arr) => {
+                for elem in arr {
+                    if let Value::Array(nested) = elem {
+                        items.extend(nested);
+                    } else {
+                        items.push(elem);
+                    }
+                }
+            }
+            other => bail!("Expected JSON array from GitHub PR comments API, got {other}"),
+        }
+    }
+    Ok(items)
+}
+
 /// Publish or update a single idempotent verification comment on a GitHub PR
 /// using the `gh` CLI.
 pub fn publish_idempotent_pr_comment(req: &PublishCommentRequest) -> Result<PrCommentPublication> {
@@ -296,26 +332,40 @@ where
     if req.body.is_empty() || req.body.len() > MAX_PR_COMMENT_BYTES {
         bail!("PR verification comment body must be between 1 and {MAX_PR_COMMENT_BYTES} bytes.");
     }
-    if !req.body.contains(PR_COMMENT_MARKER) {
-        bail!("PR verification comment body must include the idempotency marker.");
+    if !body_starts_with_marker(&req.body) {
+        bail!("PR verification comment body must start with the idempotency marker.");
     }
 
-    let list_endpoint = format!("repos/{owner}/{repo}/issues/{}/comments?per_page=100", req.pr_number);
-    let existing_raw = run_gh(&["api", "--hostname", &host, &list_endpoint], None)?;
-    let existing_list: Value = serde_json::from_str(&existing_raw)
-        .context("parse GitHub PR comments response")?;
-    let existing_id = existing_list
-        .as_array()
-        .and_then(|comments| {
-            comments.iter().rev().find_map(|item| {
-                let body = item.get("body").and_then(Value::as_str)?;
-                if body.contains(PR_COMMENT_MARKER) {
-                    item.get("id").and_then(Value::as_u64)
-                } else {
-                    None
-                }
-            })
-        });
+    let viewer_raw = run_gh(&["api", "--hostname", &host, "user", "--jq", ".login"], None)?;
+    let viewer_login = viewer_raw.trim();
+    if viewer_login.is_empty() {
+        bail!("Could not determine authenticated GitHub user login.");
+    }
+
+    let list_endpoint = format!(
+        "repos/{owner}/{repo}/issues/{}/comments?per_page=100",
+        req.pr_number
+    );
+    let existing_raw = run_gh(
+        &["api", "--hostname", &host, "--paginate", &list_endpoint],
+        None,
+    )?;
+    let existing_comments = parse_paginated_json_array(&existing_raw)?;
+    let existing_id = existing_comments.iter().rev().find_map(|item| {
+        let author = item
+            .get("user")
+            .and_then(|u| u.get("login"))
+            .and_then(Value::as_str)?;
+        if !author.eq_ignore_ascii_case(viewer_login) {
+            return None;
+        }
+        let body = item.get("body").and_then(Value::as_str)?;
+        if body_starts_with_marker(body) {
+            item.get("id").and_then(Value::as_u64)
+        } else {
+            None
+        }
+    });
 
     let payload = serde_json::to_vec(&json!({ "body": req.body }))?;
     let (response_raw, updated_existing) = if let Some(comment_id) = existing_id {

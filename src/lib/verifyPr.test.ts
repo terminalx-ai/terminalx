@@ -23,7 +23,7 @@ function validRequest(): VerifyPrRequest {
     branch: "feat/p3-verify-pr",
     headSha: "abcdef1234567890abcdef1234567890abcdef12",
     workspaceDir: "/tmp/demo-workspace",
-    targetRuntime: "cloudVm",
+    targetRuntime: "localHost",
     checklist: [
       {
         id: "typecheck",
@@ -159,6 +159,42 @@ describe("verifyPr IPC and validation helpers", () => {
         ],
       }),
     ).toContain("Duplicate");
+
+    // Reject Cloud VM / Local VM without a bound vmId
+    expect(
+      validateVerifyPrRequest({ ...validRequest(), targetRuntime: "cloudVm", vmId: null }),
+    ).toContain("bound guest VM runtime ID");
+    expect(
+      validateVerifyPrRequest({ ...validRequest(), targetRuntime: "localVm", vmId: "" }),
+    ).toContain("bound guest VM runtime ID");
+    expect(
+      validateVerifyPrRequest({ ...validRequest(), targetRuntime: "cloudVm", vmId: "vm-cloud-01" }),
+    ).toBeNull();
+
+    // Reject non-loopback / SSRF URLs
+    for (const forbidden of [
+      "http://169.254.169.254/latest/meta-data",
+      "http://10.0.0.1:8080/health",
+      "http://192.168.1.5:5173",
+      "https://example.com/",
+    ]) {
+      expect(
+        validateVerifyPrRequest({
+          ...validRequest(),
+          checklist: [
+            { id: "ssrf", label: "SSRF", type: "httpHealthCheck", url: forbidden },
+          ],
+        }),
+      ).toContain("loopback");
+    }
+    expect(
+      validateVerifyPrRequest({
+        ...validRequest(),
+        checklist: [
+          { id: "v6-loopback", label: "IPv6 loopback", type: "httpHealthCheck", url: "http://[::1]:5173" },
+        ],
+      }),
+    ).toBeNull();
   });
 
   it("summarizes live and terminal run states accurately", () => {

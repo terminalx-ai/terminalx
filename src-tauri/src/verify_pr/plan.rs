@@ -8,12 +8,13 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use url::Url;
+use url::{Host, Url};
 
 pub const MAX_CHECKLIST_STEPS: usize = 32;
 pub const MAX_SHELL_ARGS: usize = 64;
@@ -34,9 +35,9 @@ pub enum VerifyTargetRuntime {
     #[serde(alias = "CloudVm", alias = "cloud_vm", alias = "cloud-vm")]
     CloudVm,
     #[serde(alias = "LocalVm", alias = "local_vm", alias = "local-vm")]
-    #[default]
     LocalVm,
     #[serde(alias = "LocalHost", alias = "local_host", alias = "local-host")]
+    #[default]
     LocalHost,
 }
 
@@ -189,7 +190,7 @@ pub struct BrowserFlowSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
+#[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum BrowserFlowAction {
     Navigate {
         url: String,
@@ -350,6 +351,16 @@ pub fn validate_github_host(host: Option<&str>) -> Result<String> {
     Ok(raw.to_ascii_lowercase())
 }
 
+/// Returns true only for loopback IPv4 (`127.0.0.0/8`) or IPv6 (`::1`) addresses.
+/// Rejects private RFC1918, link-local/cloud metadata (`169.254.169.254`),
+/// IPv4-mapped IPv6, unspecified (`0.0.0.0`/`::`), and public addresses.
+pub fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
 pub fn validate_http_url(raw: &str, field_name: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 || contains_control_chars(trimmed) {
@@ -363,8 +374,16 @@ pub fn validate_http_url(raw: &str, field_name: &str) -> Result<String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         bail!("{field_name} must not embed credentials in the URL.");
     }
-    if parsed.host_str().is_none() {
-        bail!("{field_name} must include a hostname.");
+    let host = parsed
+        .host()
+        .ok_or_else(|| anyhow!("{field_name} must include a hostname."))?;
+    let is_loopback = match host {
+        Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        Host::Ipv4(ip) => is_loopback_ip(IpAddr::V4(ip)),
+        Host::Ipv6(ip) => is_loopback_ip(IpAddr::V6(ip)),
+    };
+    if !is_loopback {
+        bail!("{field_name} must target a loopback host (localhost, 127.0.0.1, or [::1]).");
     }
     Ok(trimmed.to_string())
 }
@@ -811,12 +830,14 @@ pub fn suggest_verification_plan(
                                     cwd_relative: None,
                                     timeout_secs,
                                     expected_exit_code: 0,
-                                    capture_frame_after: script_name == "build",
+                                    capture_frame_after: false,
                                 }),
                             });
                         }
                     }
 
+                    // Record dev-server hint as informational metadata only; never emit
+                    // HttpHealthCheck/BrowserFlow/VisualAssert steps targeting an unowned port.
                     for candidate in ["dev", "preview", "start"] {
                         if let Some(body) = scripts.get(candidate).and_then(Value::as_str) {
                             let port = infer_port_from_dev_script(body, deps);
@@ -825,45 +846,7 @@ pub fn suggest_verification_plan(
                                 script_name: candidate.to_string(),
                                 command: pm.to_string(),
                                 args: pm_run_args(pm, candidate),
-                                url: url.clone(),
-                            });
-                            checklist.push(VerifyStepSpec {
-                                id: "web-healthcheck".to_string(),
-                                label: format!("Dev server health check ({url})"),
-                                kind: VerifyStepKind::HttpHealthCheck(HttpHealthCheckSpec {
-                                    url: url.clone(),
-                                    expected_status_min: 200,
-                                    expected_status_max: 299,
-                                    timeout_secs: 45,
-                                    poll_interval_ms: 1000,
-                                }),
-                            });
-                            checklist.push(VerifyStepSpec {
-                                id: "web-smoke-flow".to_string(),
-                                label: "Browser smoke navigation & capture".to_string(),
-                                kind: VerifyStepKind::BrowserFlow(BrowserFlowSpec {
-                                    url: url.clone(),
-                                    actions: vec![
-                                        BrowserFlowAction::WaitMs { ms: 500 },
-                                        BrowserFlowAction::CaptureScreenshot {
-                                            label: "home-smoke".to_string(),
-                                        },
-                                    ],
-                                    timeout_secs: 60,
-                                    capture_screenshot: true,
-                                }),
-                            });
-                            checklist.push(VerifyStepSpec {
-                                id: "web-visual-desktop".to_string(),
-                                label: "Desktop viewport visual snapshot".to_string(),
-                                kind: VerifyStepKind::VisualAssert(VisualAssertSpec {
-                                    url,
-                                    viewport_width: 1280,
-                                    viewport_height: 720,
-                                    full_page: false,
-                                    snapshot_label: "desktop-1280x720".to_string(),
-                                    timeout_secs: 45,
-                                }),
+                                url,
                             });
                             break;
                         }

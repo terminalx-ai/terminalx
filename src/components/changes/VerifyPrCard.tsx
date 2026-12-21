@@ -49,9 +49,9 @@ const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const FRAME_PLAYBACK_INTERVAL_MS = 1_200;
 
 const RUNTIMES: { id: VerifyTargetRuntime; label: string; Icon: typeof Cloud }[] = [
-  { id: "cloudVm", label: "Cloud VM", Icon: Cloud },
-  { id: "localVm", label: "Local VM", Icon: Laptop },
   { id: "localHost", label: "Local Host", Icon: Monitor },
+  { id: "localVm", label: "Local VM", Icon: Laptop },
+  { id: "cloudVm", label: "Cloud VM", Icon: Cloud },
 ];
 
 const GITHUB_PR_URL_RE =
@@ -78,7 +78,7 @@ function runtimeDescription(runtime: VerifyTargetRuntime): string {
     case "localVm":
       return "Local Sandbox VM · Isolated Linux guest · Local Browser attached";
     case "localHost":
-      return "Local Host · Direct workspace checkout · Local Browser attached";
+      return "Local Host · Isolated detached git worktree pinned to PR head SHA";
   }
 }
 
@@ -187,6 +187,8 @@ export interface VerifyPrCardProps {
   workspaceDir: string;
   githubHost?: string | null;
   defaultRuntime?: VerifyTargetRuntime;
+  cloudVmId?: string | null;
+  localVmId?: string | null;
   pollIntervalMs?: number;
   onClose?: () => void;
   onPublished?: (publication: PrCommentPublication) => void;
@@ -195,9 +197,9 @@ export interface VerifyPrCardProps {
 
 /**
  * 1-Click "Verify & Record PR" workflow card for `PrPanel`:
- * suggests a verification plan, runs it inside Cloud VM / Local VM / Local Host,
- * streams checklist step statuses & durations, previews walkthrough frames,
- * and publishes a structured Markdown report to the GitHub PR.
+ * suggests a verification plan, runs it inside an isolated local detached worktree
+ * (or a bound Cloud VM / Local VM when wired), streams checklist step statuses & durations,
+ * previews walkthrough frames, and publishes a structured Markdown report to the GitHub PR.
  */
 export function VerifyPrCard({
   repoSlug,
@@ -206,13 +208,33 @@ export function VerifyPrCard({
   headSha,
   workspaceDir,
   githubHost = null,
-  defaultRuntime = "cloudVm",
+  defaultRuntime = "localHost",
+  cloudVmId = null,
+  localVmId = null,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   onClose,
   onPublished,
   className,
 }: VerifyPrCardProps) {
-  const [runtime, setRuntime] = useState<VerifyTargetRuntime>(defaultRuntime);
+  const boundVmIds = useMemo(
+    () => ({
+      cloudVm: cloudVmId?.trim() || null,
+      localVm: localVmId?.trim() || null,
+      localHost: null,
+    }),
+    [cloudVmId, localVmId],
+  );
+  const isRuntimeAvailable = useCallback(
+    (target: VerifyTargetRuntime) => target === "localHost" || Boolean(boundVmIds[target]),
+    [boundVmIds],
+  );
+  const [runtime, setRuntime] = useState<VerifyTargetRuntime>(() =>
+    defaultRuntime === "localHost" ||
+    (defaultRuntime === "cloudVm" && Boolean(cloudVmId?.trim())) ||
+    (defaultRuntime === "localVm" && Boolean(localVmId?.trim()))
+      ? defaultRuntime
+      : "localHost",
+  );
   const [plan, setPlan] = useState<SuggestedVerifyPlan | null>(null);
   const [planLoading, setPlanLoading] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
@@ -245,6 +267,14 @@ export function VerifyPrCard({
   }, []);
 
   const isRunning = Boolean(run && !isTerminalVerifyState(run.state));
+  const activeRunId = run && !isTerminalVerifyState(run.state) ? run.runId : null;
+
+  // Fall back to localHost if the currently selected VM runtime loses its bound vmId while idle.
+  useEffect(() => {
+    if (!isRunning && !isRuntimeAvailable(runtime)) {
+      setRuntime("localHost");
+    }
+  }, [isRunning, isRuntimeAvailable, runtime]);
 
   // Fetch suggested verification plan on mount and when runtime/workspace changes while idle.
   useEffect(() => {
@@ -272,31 +302,55 @@ export function VerifyPrCard({
     };
   }, [workspaceDir, runtime, planAttempt, isRunning]);
 
-  // Poll live status while a verification run is in-flight.
+  // Poll live status while a verification run is in-flight, retrying transient
+  // errors with bounded exponential backoff instead of stopping permanently.
   useEffect(() => {
-    if (!run || isTerminalVerifyState(run.state)) return;
+    if (!activeRunId) return;
     let cancelled = false;
-    const timer = window.setTimeout(() => {
-      verifyPr
-        .status(run.runId)
-        .then((next) => {
-          if (cancelled || !mountedRef.current) return;
-          setRun(next);
-          if (next.prComment) {
-            setPublishedComment(next.prComment);
-          }
-        })
-        .catch((error) => {
-          if (cancelled || !mountedRef.current) return;
-          setActionError(errorMessage(error));
-        });
-    }, pollIntervalMs);
+    let timer: number | null = null;
+    let consecutiveErrors = 0;
+    const maxBackoffMs = Math.max(pollIntervalMs * 16, 15_000);
+
+    const schedule = (delayMs: number) => {
+      if (cancelled || !mountedRef.current) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        verifyPr
+          .status(activeRunId)
+          .then((next) => {
+            if (cancelled || !mountedRef.current) return;
+            consecutiveErrors = 0;
+            setActionError(null);
+            setRun(next);
+            if (next.prComment) {
+              setPublishedComment(next.prComment);
+            }
+            if (!isTerminalVerifyState(next.state)) {
+              schedule(pollIntervalMs);
+            }
+          })
+          .catch((error) => {
+            if (cancelled || !mountedRef.current) return;
+            consecutiveErrors += 1;
+            setActionError(errorMessage(error));
+            const backoffMs = Math.min(
+              pollIntervalMs * 2 ** Math.min(consecutiveErrors - 1, 4),
+              maxBackoffMs,
+            );
+            schedule(backoffMs);
+          });
+      }, delayMs);
+    };
+
+    schedule(pollIntervalMs);
 
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
     };
-  }, [run, pollIntervalMs]);
+  }, [activeRunId, pollIntervalMs]);
 
   const frames: WalkthroughFrame[] = useMemo(
     () => run?.walkthrough?.frames ?? [],
@@ -330,6 +384,7 @@ export function VerifyPrCard({
     setActionError(null);
     setPlayingFrames(false);
 
+    const selectedVmId = boundVmIds[runtime];
     const request: VerifyPrRequest = {
       repoSlug,
       prNumber,
@@ -340,6 +395,7 @@ export function VerifyPrCard({
       ...(plan?.checklist?.length ? { checklist: plan.checklist } : {}),
       recordVideo: true,
       attachToPr: false,
+      ...(selectedVmId ? { vmId: selectedVmId } : { vmId: null }),
       githubHost: githubHost ?? null,
     };
 
@@ -362,7 +418,7 @@ export function VerifyPrCard({
     } finally {
       if (mountedRef.current) setStarting(false);
     }
-  }, [repoSlug, prNumber, branch, headSha, workspaceDir, runtime, plan, githubHost]);
+  }, [repoSlug, prNumber, branch, headSha, workspaceDir, runtime, boundVmIds, plan, githubHost]);
 
   const handleCancel = useCallback(async () => {
     if (!run || isTerminalVerifyState(run.state)) return;
@@ -477,13 +533,18 @@ export function VerifyPrCard({
           >
             {RUNTIMES.map(({ id, label, Icon }) => {
               const selected = runtime === id;
+              const available = isRuntimeAvailable(id);
+              const disabledReason = !available
+                ? `${label} unavailable: no guest VM runtime ID is bound for this workspace`
+                : runtimeDescription(id);
               return (
                 <button
                   key={id}
                   type="button"
                   role="radio"
                   aria-checked={selected}
-                  disabled={isRunning || starting}
+                  disabled={isRunning || starting || !available}
+                  title={disabledReason}
                   data-testid={`verify-runtime-${id}`}
                   onClick={() => setRuntime(id)}
                   className={cn(
