@@ -152,7 +152,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
       for (const { section, items } of sectioned.sections) {
         if (filter.active && items.length === 0) continue;
         if (!filter.active && !isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true)) continue;
-        const sectionItems = (order.custom ? customSessionOrder(items, order) : items).filter((s) => !s.archived);
+        const sectionItems = order.custom ? customSessionOrder(items, order) : items;
         if (byStatus) {
           pushStatusGroups(sectionItems, `local-section:${section.id}`);
         } else {

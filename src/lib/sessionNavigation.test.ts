@@ -96,4 +96,19 @@ describe("sessions on paired machines (PRO-346)", () => {
     navigation.stepVisibleSession(1);
     expect(sessions.getSessionStore().selectedSessionId).toBeNull();
   });
+
+  it("uses active sidebar quick-jump slots strictly and returns null for out-of-range slots", async () => {
+    const { navigation, sessions } = await boot(true);
+    const owner = Symbol("test-sidebar");
+    navigation.setActiveSidebarQuickJumpSlots(owner, new Map([[key("idle"), 1]]));
+    try {
+      expect(navigation.selectVisibleSessionAt(0)).toBe(key("idle"));
+      expect(sessions.getSessionStore().selectedSessionId).toBe(key("idle"));
+      // Slot 2 does not exist in active sidebar slots — must not fall through to hidden/other sessions.
+      expect(navigation.selectVisibleSessionAt(1)).toBeNull();
+      expect(sessions.getSessionStore().selectedSessionId).toBe(key("idle"));
+    } finally {
+      navigation.setActiveSidebarQuickJumpSlots(owner, null);
+    }
+  });
 });

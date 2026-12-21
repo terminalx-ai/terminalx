@@ -274,9 +274,14 @@ export function groupConversations(
       groups.set(key, { path: project.path, name: project.name, project, sessions: [], archived: [], branches: {} });
     }
   }
+  return { groups: sortConversationGroups([...groups.values()], sort, order), chats, archivedChats };
+}
+
+/** Order project/repo conversation groups by pin, then latest activity (or custom order when enabled). */
+function sortConversationGroups(groups: ConversationGroup[], sort: SidebarSort, order?: SidebarOrder): ConversationGroup[] {
   // A populated group follows its messages; opening its project is not a message.
   const latestByGroup = new Map<ConversationGroup, number>();
-  for (const group of groups.values()) {
+  for (const group of groups) {
     let maxTs = 0;
     if (group.sessions.length) {
       for (const session of group.sessions) {
@@ -288,8 +293,10 @@ export function groupConversations(
     }
     latestByGroup.set(group, maxTs);
   }
-  const ordered = [...groups.values()].sort((a, b) => Number(!!b.project?.pinned) - Number(!!a.project?.pinned) || (latestByGroup.get(b) ?? 0) - (latestByGroup.get(a) ?? 0) || a.path.localeCompare(b.path));
-  return { groups: order?.custom ? bySavedOrder(ordered, order.projects, (g) => canon(g.path), (a, b) => a.path.localeCompare(b.path)) : ordered, chats, archivedChats };
+  const ordered = [...groups].sort(
+    (a, b) => Number(!!b.project?.pinned) - Number(!!a.project?.pinned) || (latestByGroup.get(b) ?? 0) - (latestByGroup.get(a) ?? 0) || a.path.localeCompare(b.path),
+  );
+  return order?.custom ? bySavedOrder(ordered, order.projects, (g) => canon(g.path), (a, b) => a.path.localeCompare(b.path)) : ordered;
 }
 
 /**
@@ -729,17 +736,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       sessions: orderConversations(group.sessions, store.selectedSessionId, false, sidebarSort, order),
       archived: archivedConversations(group.archived, sidebarSort, order),
     }));
-    if (order.custom) return merged;
-    const latestOf = (group: ConversationGroup) => {
-      if (!group.sessions.length) return Date.parse(group.project?.lastOpened ?? "") || 0;
-      let maxTs = 0;
-      for (const s of group.sessions) {
-        const ts = Date.parse(sidebarSort === "created" ? s.created : conversationTime(s)) || 0;
-        if (ts > maxTs) maxTs = ts;
-      }
-      return maxTs;
-    };
-    return merged.sort((a, b) => Number(!!b.project?.pinned) - Number(!!a.project?.pinned) || latestOf(b) - latestOf(a) || a.path.localeCompare(b.path));
+    return order.custom ? merged : sortConversationGroups(merged, sidebarSort);
   }, [rawGroups, groupBy, store.selectedSessionId, sidebarSort, order]);
 
   // Hide project (02.14): out of the sidebar, its sessions still running. A filter that a hidden project's session
@@ -1661,12 +1658,7 @@ function ProjectGroup({
   const [renaming, setRenaming] = useState<string | null>(null);
   // On a detached HEAD there is no branch to rename: Rename branch… says so, and offers to make one at the commit (PRO-295).
   // The row's branch reads "detached at 1a2b3c4" then (or nothing): it is the checkout that says there is no branch.
-  const detachedCheckout = (session: SessionEntry, branch: string) => {
-    if (session.worktreeRemoved) return null;
-    const checkout = workspaces.find((workspace) => canon(workspace.path) === canon(session.cwd));
-    if (!checkout || checkout.branch || !checkout.head || (branch && branch !== checkoutLabel(checkout))) return null;
-    return { ...checkout, head: checkout.head };
-  };
+  const detachedCheckout = (session: SessionEntry, branch: string) => detachedCheckoutIn(workspaces, session, branch);
   // A detached row is one checkout's (see `branches` below), so any live session in it names that checkout: the open
   // one first, else the next that still is, not just the first, which may be gone (PRO-367).
   const detachedAt = (branch: string, sessions: SessionEntry[]) => {

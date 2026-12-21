@@ -81,7 +81,7 @@ export function setActiveSidebarQuickJumpSlots(owner: symbol, slots: ReadonlyMap
 /** Jump directly to the 0-based Nth visible session in sidebar order (PRO-134). */
 export function selectVisibleSessionAt(index: number): string | null {
   if (index < 0) return null;
-  if (activeSidebarQuickJumpSlots) {
+  if (activeSidebarQuickJumpSlots !== null) {
     const slot = index + 1;
     for (const [id, num] of activeSidebarQuickJumpSlots) {
       if (num === slot) {
@@ -89,6 +89,7 @@ export function selectVisibleSessionAt(index: number): string | null {
         return id;
       }
     }
+    return null;
   }
   const { sessions } = allVisibleSessions();
   const visible = orderedVisibleSessions(sessions);
