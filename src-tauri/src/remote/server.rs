@@ -2251,6 +2251,7 @@ impl WorkspaceRpc {
                 | "pty.resize"
                 | "swarm.create"
                 | "swarm.addWorker"
+                | "swarm.switchModel"
                 | "swarm.killWorker"
                 | "swarm.setSticky"
         );
@@ -2355,6 +2356,7 @@ impl WorkspaceRpc {
             "swarm.create" => self.swarm_create(peer, params),
             "swarm.postMessage" => self.swarm_post_message(peer, params),
             "swarm.addWorker" => self.swarm_add_worker(peer, params),
+            "swarm.switchModel" => self.swarm_switch_model(peer, params),
             "swarm.killWorker" => self.swarm_kill_worker(peer, params),
             "swarm.getSticky" => self.swarm_get_sticky(peer, params),
             "swarm.setSticky" => self.swarm_set_sticky(peer, params),
@@ -4733,11 +4735,44 @@ impl WorkspaceRpc {
                 None | Some(Value::Null) => None,
                 Some(v) => Some(parse(v.clone())?),
             };
-        let machine_target: Option<crate::swarm_board::SwarmMachineTarget> =
-            match params.get("machineTarget") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(parse(v.clone())?),
-            };
+        let machine_target: Option<crate::swarm_board::SwarmMachineTarget> = match params
+            .get("machineTarget")
+            .or_else(|| params.get("machine_target"))
+            .or_else(|| params.get("machine"))
+        {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                crate::swarm_board::parse_machine_target_value(v)
+                    .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            ),
+        };
+        let agent = match params
+            .get("agent")
+            .or_else(|| params.get("harness"))
+            .and_then(Value::as_str)
+        {
+            Some(raw) => crate::swarm_board::normalize_swarm_agent(raw)
+                .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            None => None,
+        };
+        let effort = match params
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(
+                crate::swarm_board::normalize_swarm_effort(raw)
+                    .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            ),
+            None => None,
+        };
+        let project = params
+            .get("project")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let session_id = params
             .get("sessionId")
             .and_then(Value::as_str)
@@ -4817,10 +4852,13 @@ impl WorkspaceRpc {
         let input = crate::swarm_host::SpawnWorkerInput {
             name,
             role: params.get("role").and_then(Value::as_str).map(str::to_owned),
+            agent,
             model: params.get("model").and_then(Value::as_str).map(str::to_owned),
+            effort,
             workspace_mode,
             brief,
             machine_target,
+            project,
             owned_slice: params
                 .get("ownedSlice")
                 .and_then(Value::as_str)
@@ -4840,6 +4878,43 @@ impl WorkspaceRpc {
         };
 
         let member = host.spawn_worker(swarm_id, input).map_err(Self::swarm_error)?;
+        Ok(json!({ "member": member }))
+    }
+
+    fn swarm_switch_model(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let swarm_id = required_str(&params, "swarmId")?;
+        let name = required_str(&params, "name")?;
+        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let model = params
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let agent = match params
+            .get("agent")
+            .or_else(|| params.get("harness"))
+            .and_then(Value::as_str)
+        {
+            Some(raw) => crate::swarm_board::normalize_swarm_agent(raw)
+                .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            None => None,
+        };
+        let effort = match params
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(
+                crate::swarm_board::normalize_swarm_effort(raw)
+                    .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            ),
+            None => None,
+        };
+        let member = host
+            .switch_model(swarm_id, name, model, agent, effort)
+            .map_err(Self::swarm_error)?;
         Ok(json!({ "member": member }))
     }
 

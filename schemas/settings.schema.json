@@ -885,6 +885,26 @@
                 "description": "Changed rows of the orchestration routing table: which tier and effort a kind of piece starts on, per agent.",
                 "type": "object"
               },
+              "swarmCoordinatorAgent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "swarmCoordinatorEffort": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max",
+                  null
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "swarmCoordinatorModel": {
                 "type": [
                   "string",
@@ -916,6 +936,26 @@
                 "minimum": 2,
                 "type": [
                   "integer",
+                  "null"
+                ]
+              },
+              "swarmWorkerAgent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "swarmWorkerEffort": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max",
+                  null
+                ],
+                "type": [
+                  "string",
                   "null"
                 ]
               },
@@ -1006,6 +1046,26 @@
           "minimum": 1,
           "type": "integer"
         },
+        "swarmCoordinatorAgent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "swarmCoordinatorEffort": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "swarmCoordinatorModel": {
           "description": "Leave empty to inherit the active tab's model when starting a /swarm.",
           "type": [
@@ -1040,6 +1100,26 @@
           "maximum": 16,
           "minimum": 2,
           "type": "integer"
+        },
+        "swarmWorkerAgent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "swarmWorkerEffort": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "swarmWorkerModel": {
           "description": "Leave empty so new swarm workers inherit the coordinator's model.",

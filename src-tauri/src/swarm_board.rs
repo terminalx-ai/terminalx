@@ -53,6 +53,34 @@ pub const VALID_OVERVIEW_TASK_STATES: &[&str] = &[
     "queued", "active", "blocked", "needs_you", "review", "done", "failed",
 ];
 
+/// Valid reasoning effort levels for swarm members and settings.
+pub const VALID_SWARM_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// Normalize and validate a swarm effort level (`low`, `medium`, `high`, `xhigh`, `max`).
+pub fn normalize_swarm_effort(raw: &str) -> Result<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if VALID_SWARM_EFFORTS.contains(&normalized.as_str()) {
+        Ok(normalized)
+    } else {
+        bail!(
+            "invalid effort '{raw}': expected one of {}",
+            VALID_SWARM_EFFORTS.join(", ")
+        )
+    }
+}
+
+/// Normalize an optional agent/harness identifier (trimmed, printable, max 128 chars).
+pub fn normalize_swarm_agent(raw: &str) -> Result<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        bail!("agent identifier must be 1 to 128 printable characters");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 /// Error returned when a member attempts to park without reading a delivered wake.
 pub const ERR_READ_REQUIRED_BEFORE_PARK: &str =
     "read_board is required before parking after a delivered wake";
@@ -117,14 +145,23 @@ pub enum SwarmWorkspaceMode {
     Branch,
 }
 
-/// Execution host kind aligned with TerminalX Phase 1 fleet (`"local" | "ssh" | "cloud-vm"`).
+/// Execution host kind aligned with TerminalX fleet (`"local" | "auto" | "machine" | "ssh" | "cloud-vm"`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SwarmMachineKind {
     #[default]
     Local,
+    Auto,
+    Machine,
     Ssh,
     CloudVm,
+}
+
+impl SwarmMachineKind {
+    /// Whether this target executes directly on the local host.
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::Local)
+    }
 }
 
 /// Cross-machine target metadata (matches `SwarmMachineTarget` in `src/lib/swarmBoard.ts`).
@@ -148,6 +185,125 @@ impl Default for SwarmMachineTarget {
     }
 }
 
+fn validate_target_segment(raw: &str, label: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        bail!("{label} must be 1 to 256 printable characters");
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Parse a machine target token string into a structured [`SwarmMachineTarget`].
+///
+/// Accepted forms:
+/// - `local` or `local:<id>`
+/// - `auto`
+/// - `machine:<id>`
+/// - `ssh:<host>`
+/// - `cloud:<org>:<ws>`
+/// - `cloud-vm:<id>`
+pub fn parse_machine_target_token(raw: &str) -> Result<SwarmMachineTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        bail!("machine target must be 1 to 256 printable characters");
+    }
+    if trimmed.eq_ignore_ascii_case("local") {
+        return Ok(SwarmMachineTarget {
+            kind: SwarmMachineKind::Local,
+            host_id: "local".to_string(),
+            label: None,
+        });
+    }
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(SwarmMachineTarget {
+            kind: SwarmMachineKind::Auto,
+            host_id: "auto".to_string(),
+            label: None,
+        });
+    }
+    if let Some((prefix, rest)) = trimmed.split_once(':') {
+        let prefix_lc = prefix.trim().to_ascii_lowercase();
+        match prefix_lc.as_str() {
+            "local" => {
+                let host_id = validate_target_segment(rest, "local target id")?;
+                return Ok(SwarmMachineTarget {
+                    kind: SwarmMachineKind::Local,
+                    host_id,
+                    label: None,
+                });
+            }
+            "machine" => {
+                let host_id = validate_target_segment(rest, "machine target id")?;
+                return Ok(SwarmMachineTarget {
+                    kind: SwarmMachineKind::Machine,
+                    host_id,
+                    label: None,
+                });
+            }
+            "ssh" => {
+                let host_id = validate_target_segment(rest, "ssh host")?;
+                return Ok(SwarmMachineTarget {
+                    kind: SwarmMachineKind::Ssh,
+                    host_id,
+                    label: None,
+                });
+            }
+            "cloud-vm" => {
+                let host_id = validate_target_segment(rest, "cloud-vm id")?;
+                return Ok(SwarmMachineTarget {
+                    kind: SwarmMachineKind::CloudVm,
+                    host_id,
+                    label: None,
+                });
+            }
+            "cloud" => {
+                let Some((org_raw, ws_raw)) = rest.split_once(':') else {
+                    bail!("invalid cloud target '{trimmed}': expected cloud:<org>:<ws>");
+                };
+                if ws_raw.contains(':') {
+                    bail!("invalid cloud target '{trimmed}': expected cloud:<org>:<ws>");
+                }
+                let org = validate_target_segment(org_raw, "cloud organization")?;
+                let ws = validate_target_segment(ws_raw, "cloud workspace")?;
+                return Ok(SwarmMachineTarget {
+                    kind: SwarmMachineKind::CloudVm,
+                    host_id: format!("{org}:{ws}"),
+                    label: None,
+                });
+            }
+            _ => {}
+        }
+    }
+    bail!(
+        "invalid machine target '{trimmed}': expected local, auto, machine:<id>, ssh:<host>, cloud:<org>:<ws>, or cloud-vm:<id>"
+    )
+}
+
+/// Parse either a string machine-target token or a structured [`SwarmMachineTarget`] JSON object.
+pub fn parse_machine_target_value(val: &serde_json::Value) -> Result<SwarmMachineTarget> {
+    match val {
+        serde_json::Value::String(raw) => parse_machine_target_token(raw),
+        serde_json::Value::Object(_) => {
+            let target: SwarmMachineTarget = serde_json::from_value(val.clone())
+                .map_err(|err| anyhow!("invalid machineTarget object: {err}"))?;
+            let host_id = validate_target_segment(&target.host_id, "machineTarget.hostId")?;
+            if let Some(ref label) = target.label {
+                if label.len() > 256 || label.chars().any(char::is_control) {
+                    bail!("machineTarget.label must be at most 256 printable characters");
+                }
+            }
+            Ok(SwarmMachineTarget {
+                kind: target.kind,
+                host_id,
+                label: target.label,
+            })
+        }
+        _ => bail!(
+            "machine target must be a target token string (local, auto, machine:<id>, ssh:<host>, cloud:<org>:<ws>, cloud-vm:<id>) or a machineTarget object"
+        ),
+    }
+}
+
 /// A member on the swarm roster (wire-compatible superset of `SwarmWorker`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,12 +311,16 @@ pub struct SwarmMember {
     pub id: String,
     pub name: String,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub desired_model: String,
     #[serde(default)]
     pub applied_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub state: SwarmMemberState,
     #[serde(default)]
     pub wake_mode: SwarmWakeMode,
@@ -424,9 +584,13 @@ pub const OVERVIEW_SCHEMA_HINT: &str = "{ version: 1, goal?: { title, line? }, t
 pub struct CompactSwarmMember {
     pub name: String,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub state: SwarmMemberState,
     pub wake_mode: SwarmWakeMode,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub owned_slice: String,
     pub workspace_mode: SwarmWorkspaceMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,9 +612,11 @@ impl CompactSwarmMember {
         Self {
             name: member.name.clone(),
             role: member.role.clone(),
+            agent: member.agent.clone(),
             state: member.state,
             wake_mode: member.wake_mode,
             model: member.effective_model().to_string(),
+            effort: member.effort.clone(),
             owned_slice: member.owned_slice.clone(),
             workspace_mode: member.workspace_mode,
             worktree_path: member.worktree_path.clone(),
@@ -949,6 +1115,10 @@ pub enum SwarmBoardEvent {
         model: String,
         desired_model: String,
         applied_model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     MemberKilled {
         swarm_id: String,
@@ -2164,9 +2334,11 @@ impl SwarmManager {
             id: format!("member-coordinator-{}", &swarm_id[6..14]),
             name: "coordinator".to_string(),
             role: "Swarm Coordinator".to_string(),
+            agent: None,
             model: desired_model.clone(),
             desired_model,
             applied_model: String::new(),
+            effort: None,
             state: SwarmMemberState::Waiting,
             wake_mode: SwarmWakeMode::Mentions,
             wait_since: 0,
@@ -2515,6 +2687,94 @@ impl SwarmManager {
         Ok(updated)
     }
 
+    /// Bind a remote worker's `(session_id, tab_id, machine_target, worktree_path)` on the roster.
+    pub fn bind_remote_worker(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        session_id: impl Into<String>,
+        tab_id: impl Into<String>,
+        machine_target: SwarmMachineTarget,
+        worktree_path: Option<String>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let session_id = session_id.into().trim().to_string();
+        let tab_id = tab_id.into().trim().to_string();
+        if session_id.is_empty() || tab_id.is_empty() {
+            bail!("session_id and tab_id cannot be empty");
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let member = inst
+            .plan
+            .members
+            .iter_mut()
+            .find(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+        member.session_id = Some(session_id);
+        member.tab_id = Some(tab_id);
+        member.machine_target = machine_target;
+        if let Some(wt) = worktree_path
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+        {
+            member.worktree_path = Some(wt);
+        }
+        member.last_active_at = Some(now.clone());
+        let updated = member.clone();
+        inst.plan.updated_at = now;
+        inst.persist_state_files()?;
+        Ok(updated)
+    }
+
+    /// Populate a member's `agent` and/or `effort` metadata when currently unset.
+    pub fn set_member_agent_and_effort_if_unset(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        agent: Option<String>,
+        effort: Option<String>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let normalized_agent = match agent {
+            Some(a) => normalize_swarm_agent(&a)?,
+            None => None,
+        };
+        let normalized_effort = match effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(e) => Some(normalize_swarm_effort(e)?),
+            None => None,
+        };
+        let now = Utc::now().to_rfc3339();
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let member = inst
+            .plan
+            .members
+            .iter_mut()
+            .find(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+        let mut changed = false;
+        if member.agent.is_none() && normalized_agent.is_some() {
+            member.agent = normalized_agent;
+            changed = true;
+        }
+        if member.effort.is_none() && normalized_effort.is_some() {
+            member.effort = normalized_effort;
+            changed = true;
+        }
+        let updated = member.clone();
+        if changed {
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+        }
+        Ok(updated)
+    }
+
     /// Look up the `(swarm_id, member_name)` currently bound to `(session_id, tab_id)`.
     pub fn lookup_member_by_tab(&self, session_id: &str, tab_id: &str) -> Option<(String, String)> {
         let sid = session_id.trim();
@@ -2671,12 +2931,55 @@ impl SwarmManager {
         workspace: &WorkerWorkspaceRequest,
         max_members: Option<usize>,
     ) -> Result<SwarmMember> {
+        self.add_worker_configured(
+            swarm_id,
+            name,
+            role,
+            None,
+            model,
+            None,
+            workspace_mode,
+            brief,
+            machine_target,
+            owned_slice,
+            thread_id,
+            workspace,
+            max_members,
+        )
+    }
+
+    /// [`Self::add_worker_within`] with heterogeneous `agent` and `effort` metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_worker_configured(
+        &self,
+        swarm_id: &str,
+        name: impl Into<String>,
+        role: impl Into<String>,
+        agent: Option<String>,
+        model: impl Into<String>,
+        effort: Option<String>,
+        workspace_mode: SwarmWorkspaceMode,
+        brief: impl Into<String>,
+        machine_target: Option<SwarmMachineTarget>,
+        owned_slice: Option<String>,
+        thread_id: Option<String>,
+        workspace: &WorkerWorkspaceRequest,
+        max_members: Option<usize>,
+    ) -> Result<SwarmMember> {
         let handle = validate_handle(&name.into())?;
         let role_raw = role.into();
         let role = if role_raw.trim().is_empty() {
             "Worker".to_string()
         } else {
             role_raw.trim().to_string()
+        };
+        let resolved_agent = match agent {
+            Some(a) => normalize_swarm_agent(&a)?,
+            None => None,
+        };
+        let resolved_effort = match effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(e) => Some(normalize_swarm_effort(e)?),
+            None => None,
         };
         let model_raw = model.into();
         let explicit_model = model_raw.trim().to_string();
@@ -2692,7 +2995,7 @@ impl SwarmManager {
 
         // Phase 1: validate membership, resolve inherited coordinator model, and prepare workspace
         // outside heavy locks.
-        let (root_dir, worktrees_dir, default_thread_id, inherited_model) = {
+        let (root_dir, worktrees_dir, default_thread_id, inherited_model, coordinator_agent) = {
             let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get(swarm_id)
@@ -2708,28 +3011,47 @@ impl SwarmManager {
             // Early, before a worktree is made; checked again under the write lock below.
             inst.ensure_member_slot(max_members)?;
             let fallback_thread = inst.plan.threads.first().map(|t| t.id.clone());
+            let coord_agent = inst
+                .plan
+                .members
+                .iter()
+                .find(|m| m.name == "coordinator")
+                .and_then(|m| m.agent.clone());
             (
                 inst.plan.root_dir.clone(),
                 inst.worktrees_dir(),
                 fallback_thread,
                 inst.coordinator_model(),
+                coord_agent,
             )
         };
 
-        let resolved_model = if explicit_model.is_empty() {
+        let same_agent_as_coordinator = match (resolved_agent.as_deref(), coordinator_agent.as_deref()) {
+            (None, _) => true,
+            (Some(a), Some(c)) => a.eq_ignore_ascii_case(c),
+            (Some(_), None) => false,
+        };
+        let resolved_model = if !explicit_model.is_empty() {
+            explicit_model
+        } else if same_agent_as_coordinator {
             inherited_model
         } else {
-            explicit_model
+            String::new()
         };
 
-        let worktree_path = prepare_worker_workspace(
-            swarm_id,
-            &handle,
-            &root_dir,
-            &worktrees_dir,
-            workspace_mode,
-            workspace,
-        )?;
+        let resolved_machine_target = machine_target.unwrap_or_default();
+        let worktree_path = if resolved_machine_target.kind.is_local() {
+            prepare_worker_workspace(
+                swarm_id,
+                &handle,
+                &root_dir,
+                &worktrees_dir,
+                workspace_mode,
+                workspace,
+            )?
+        } else {
+            None
+        };
 
         let effective_thread = thread_id
             .map(|t| t.trim().to_string())
@@ -2744,9 +3066,11 @@ impl SwarmManager {
             ),
             name: handle.clone(),
             role,
+            agent: resolved_agent,
             model: resolved_model.clone(),
             desired_model: resolved_model,
             applied_model: String::new(),
+            effort: resolved_effort,
             state: SwarmMemberState::Working,
             wake_mode: SwarmWakeMode::Working,
             wait_since: 0,
@@ -2761,7 +3085,7 @@ impl SwarmManager {
             owned_slice: slice,
             workspace_mode,
             worktree_path,
-            machine_target: machine_target.unwrap_or_default(),
+            machine_target: resolved_machine_target,
             last_active_at: Some(now.clone()),
             active_thread_id: effective_thread.clone(),
             last_post_seq: 0,
@@ -2836,7 +3160,38 @@ impl SwarmManager {
         name: &str,
         model: Option<String>,
     ) -> Result<SwarmMember> {
+        self.switch_model_with_options(swarm_id, name, model, None, None)
+    }
+
+    /// Switch a live member's desired `model`, `agent` (harness), and/or `effort`.
+    ///
+    /// - When `model` is `Some(m)` (non-empty), updates `desired_model`, clears `applied_model`,
+    ///   and syncs `model`.
+    /// - When `model` is `None` AND neither `agent` nor `effort` is given, inherits
+    ///   `@coordinator`'s effective model for workers (preserving legacy reset behavior).
+    /// - When `agent` is `Some(a)` (non-empty), updates `member.agent`.
+    /// - When `effort` is `Some(e)` (non-empty), validates against [`VALID_SWARM_EFFORTS`] and
+    ///   updates `member.effort`.
+    pub fn switch_model_with_options(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        model: Option<String>,
+        agent: Option<String>,
+        effort: Option<String>,
+    ) -> Result<SwarmMember> {
         let handle = normalize_handle(name);
+        let next_agent = match agent {
+            Some(a) => normalize_swarm_agent(&a)?,
+            None => None,
+        };
+        let next_effort = match effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(e) => Some(normalize_swarm_effort(e)?),
+            None => None,
+        };
+        let requested_model = model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
         let now = Utc::now().to_rfc3339();
         let (updated, tx) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
@@ -2853,17 +3208,25 @@ impl SwarmManager {
             if !member.is_live() {
                 bail!("cannot switch model of killed member '@{handle}'");
             }
-            let requested = model
-                .map(|m| m.trim().to_string())
-                .filter(|m| !m.is_empty());
-            let target_model = match requested {
-                Some(m) => m,
-                None if handle != "coordinator" => coord_model,
-                None => String::new(),
-            };
-            member.desired_model = target_model;
-            member.applied_model.clear();
-            member.sync_model();
+            if let Some(m) = requested_model {
+                member.desired_model = m;
+                member.applied_model.clear();
+                member.sync_model();
+            } else if next_agent.is_none() && next_effort.is_none() {
+                member.desired_model = if handle != "coordinator" {
+                    coord_model
+                } else {
+                    String::new()
+                };
+                member.applied_model.clear();
+                member.sync_model();
+            }
+            if let Some(a) = next_agent {
+                member.agent = Some(a);
+            }
+            if let Some(e) = next_effort {
+                member.effort = Some(e);
+            }
             member.last_active_at = Some(now.clone());
             let updated = member.clone();
             if handle == "coordinator" {
@@ -2872,6 +3235,9 @@ impl SwarmManager {
                 } else {
                     Some(updated.effective_model().to_string())
                 };
+                if let Some(ref a) = updated.agent {
+                    inst.host_stats.adapter = Some(a.clone());
+                }
             }
             inst.plan.updated_at = now;
             inst.persist_state_files()?;
@@ -2887,6 +3253,8 @@ impl SwarmManager {
                 model: updated.model.clone(),
                 desired_model: updated.desired_model.clone(),
                 applied_model: updated.applied_model.clone(),
+                agent: updated.agent.clone(),
+                effort: updated.effort.clone(),
             },
         );
 
@@ -2935,6 +3303,8 @@ impl SwarmManager {
                 model: updated.model.clone(),
                 desired_model: updated.desired_model.clone(),
                 applied_model: updated.applied_model.clone(),
+                agent: updated.agent.clone(),
+                effort: updated.effort.clone(),
             },
         );
 
@@ -3416,13 +3786,46 @@ impl SwarmManager {
     /// busy can be read before [`Self::take_wake_within`] takes the board's lock: a tab's
     /// lock is never waited on under it.
     pub fn pending_wake_tabs(&self, swarm_id: &str) -> Vec<(String, String, String)> {
+        self.pending_wake_targets(swarm_id)
+            .into_iter()
+            .map(|(name, sid, tid, _)| (name, sid, tid))
+            .collect()
+    }
+
+    /// Pending wake targets including each member's [`SwarmMachineTarget`].
+    pub fn pending_wake_targets(
+        &self,
+        swarm_id: &str,
+    ) -> Vec<(String, String, String, SwarmMachineTarget)> {
         let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
-        let Some(inst) = swarms.get(swarm_id) else { return Vec::new() };
+        let Some(inst) = swarms.get(swarm_id) else {
+            return Vec::new();
+        };
         inst.pending
             .keys()
             .filter_map(|name| inst.plan.members.iter().find(|m| &m.name == name))
-            .filter_map(|m| Some((m.name.clone(), m.session_id.clone()?, m.tab_id.clone()?)))
+            .filter_map(|m| {
+                Some((
+                    m.name.clone(),
+                    m.session_id.clone()?,
+                    m.tab_id.clone()?,
+                    m.machine_target.clone(),
+                ))
+            })
             .collect()
+    }
+
+    /// Look up the [`SwarmMachineTarget`] recorded for `name` in `swarm_id`.
+    pub fn member_machine_target(&self, swarm_id: &str, name: &str) -> Option<SwarmMachineTarget> {
+        let handle = normalize_handle(name);
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        swarms
+            .get(swarm_id)?
+            .plan
+            .members
+            .iter()
+            .find(|m| m.name == handle)
+            .map(|m| m.machine_target.clone())
     }
 
     /// [`Self::take_wake_if`] under the swarm member cap.
@@ -4839,6 +5242,9 @@ pub(crate) fn remove_own_workspace(swarm_id: &str, member: &SwarmMember, root_di
 
 /// The worktree the swarm made for `member` alone, if it has one.
 fn own_workspace<'a>(member: &'a SwarmMember, worktrees_dir: &Path) -> Option<&'a str> {
+    if !member.machine_target.kind.is_local() {
+        return None;
+    }
     if matches!(member.workspace_mode, SwarmWorkspaceMode::Inherit) {
         return None;
     }
@@ -5154,10 +5560,13 @@ pub mod commands {
         swarm_id: String,
         name: String,
         role: Option<String>,
+        agent: Option<String>,
         model: Option<String>,
+        effort: Option<String>,
         workspace_mode: Option<SwarmWorkspaceMode>,
         brief: String,
         machine_target: Option<SwarmMachineTarget>,
+        project: Option<String>,
         owned_slice: Option<String>,
         thread_id: Option<String>,
         session_id: Option<String>,
@@ -5167,26 +5576,33 @@ pub mod commands {
             "swarmId": swarm_id,
             "name": name,
             "role": role,
+            "agent": agent,
             "model": model,
+            "effort": effort,
             "workspaceMode": workspace_mode,
             "brief": brief,
             "machineTarget": machine_target,
+            "project": project,
             "ownedSlice": owned_slice,
             "threadId": thread_id,
             "sessionId": session_id,
             "tabId": tab_id,
         });
         run_or_fallback(app_state, manager, "addWorker", params, move |mgr| {
-            let mut member = mgr.add_worker_with_options(
+            let mut member = mgr.add_worker_configured(
                 &swarm_id,
                 name,
                 role.unwrap_or_default(),
+                agent,
                 model.unwrap_or_default(),
+                effort,
                 workspace_mode.unwrap_or_default(),
                 brief,
                 machine_target,
                 owned_slice,
                 thread_id,
+                &super::WorkerWorkspaceRequest::default(),
+                None,
             )?;
             if let (Some(sid), Some(tid)) = (
                 session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
@@ -5206,14 +5622,18 @@ pub mod commands {
         swarm_id: String,
         name: String,
         model: Option<String>,
+        agent: Option<String>,
+        effort: Option<String>,
     ) -> Result<SwarmMember, String> {
         let params = json!({
             "swarmId": swarm_id,
             "name": name,
             "model": model,
+            "agent": agent,
+            "effort": effort,
         });
         run_or_fallback(app_state, manager, "switchModel", params, move |mgr| {
-            mgr.switch_model(&swarm_id, &name, model)
+            mgr.switch_model_with_options(&swarm_id, &name, model, agent, effort)
         })
         .await
     }
@@ -5438,9 +5858,11 @@ mod tests {
             id: format!("m-{name}"),
             name: name.to_string(),
             role: "Worker".to_string(),
+            agent: None,
             model: String::new(),
             desired_model: String::new(),
             applied_model: String::new(),
+            effort: None,
             state: SwarmMemberState::Waiting,
             wake_mode,
             wait_since,
@@ -6860,9 +7282,11 @@ mod tests {
                 id: "m-1".into(),
                 name: "p3-rpc".into(),
                 role: "RPC".into(),
+                agent: None,
                 model: "gpt-5.4".into(),
                 desired_model: "gpt-5.4".into(),
                 applied_model: String::new(),
+                effort: None,
                 state: SwarmMemberState::Working,
                 wake_mode: SwarmWakeMode::Working,
                 wait_since: 0,
@@ -7931,5 +8355,168 @@ mod sticky_tests {
             .set_sticky("scope-0", SwarmStickyUpdate::Patch(json!({ "workers": 6 })))
             .unwrap();
         assert_eq!(updated.workers, Some(6));
+    }
+
+    #[test]
+    fn machine_target_tokens_and_kinds_parse_and_roundtrip() {
+        assert!(SwarmMachineKind::Local.is_local());
+        assert!(!SwarmMachineKind::Auto.is_local());
+        assert!(!SwarmMachineKind::Machine.is_local());
+        assert!(!SwarmMachineKind::Ssh.is_local());
+        assert!(!SwarmMachineKind::CloudVm.is_local());
+
+        let cases = [
+            ("local", SwarmMachineKind::Local, "local"),
+            ("local:studio", SwarmMachineKind::Local, "studio"),
+            ("auto", SwarmMachineKind::Auto, "auto"),
+            ("machine:mac-studio-1", SwarmMachineKind::Machine, "mac-studio-1"),
+            ("ssh:gpu-box.internal", SwarmMachineKind::Ssh, "gpu-box.internal"),
+            ("cloud:acme:ws-42", SwarmMachineKind::CloudVm, "acme:ws-42"),
+            ("cloud-vm:vm-eu-1", SwarmMachineKind::CloudVm, "vm-eu-1"),
+        ];
+        for (token, expected_kind, expected_host) in cases {
+            let parsed = parse_machine_target_token(token).unwrap();
+            assert_eq!(parsed.kind, expected_kind, "token={token}");
+            assert_eq!(parsed.host_id, expected_host, "token={token}");
+            let serialized = serde_json::to_string(&parsed).unwrap();
+            let roundtripped: SwarmMachineTarget = serde_json::from_str(&serialized).unwrap();
+            assert_eq!(roundtripped, parsed);
+        }
+
+        // Verify kebab-case wire names for Auto and Machine.
+        assert_eq!(serde_json::to_string(&SwarmMachineKind::Auto).unwrap(), "\"auto\"");
+        assert_eq!(serde_json::to_string(&SwarmMachineKind::Machine).unwrap(), "\"machine\"");
+        assert_eq!(serde_json::to_string(&SwarmMachineKind::CloudVm).unwrap(), "\"cloud-vm\"");
+
+        for invalid in [
+            "",
+            "   ",
+            "unknown",
+            "machine:",
+            "ssh:",
+            "cloud-vm:",
+            "cloud:only-org",
+            "cloud::ws",
+            "cloud:org:",
+            "cloud:org:ws:extra",
+            "machine:bad\nchar",
+        ] {
+            assert!(
+                parse_machine_target_token(invalid).is_err(),
+                "expected error for invalid token '{invalid}'"
+            );
+        }
+    }
+
+    #[test]
+    fn heterogeneous_agent_and_effort_validate_persist_and_emit_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("swarms");
+        let mgr = SwarmManager::with_root(root.clone()).unwrap();
+        let mut rx = mgr.subscribe_all();
+
+        let snap = mgr
+            .create_swarm("Hetero Swarm", "Ship Track 1", "")
+            .unwrap();
+        mgr.set_member_agent_and_effort_if_unset(
+            &snap.swarm_id,
+            "coordinator",
+            Some("claude".into()),
+            Some("high".into()),
+        )
+        .unwrap();
+
+        // Invalid effort is rejected cleanly.
+        assert!(normalize_swarm_effort("turbo").is_err());
+        assert!(mgr
+            .add_worker_configured(
+                &snap.swarm_id,
+                "bad-effort",
+                "Worker",
+                Some("codex".into()),
+                "gpt-5.4",
+                Some("ultra".into()),
+                SwarmWorkspaceMode::Inherit,
+                "Should fail",
+                None,
+                None,
+                None,
+                &WorkerWorkspaceRequest::default(),
+                None,
+            )
+            .is_err());
+
+        // Valid heterogeneous worker with explicit agent + effort.
+        let worker = mgr
+            .add_worker_configured(
+                &snap.swarm_id,
+                "agy-worker",
+                "ACP Worker",
+                Some("antigravity".into()),
+                "gemini-3-pro",
+                Some("xhigh".into()),
+                SwarmWorkspaceMode::Inherit,
+                "Handle ACP slice",
+                None,
+                None,
+                None,
+                &WorkerWorkspaceRequest::default(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(worker.agent.as_deref(), Some("antigravity"));
+        assert_eq!(worker.effort.as_deref(), Some("xhigh"));
+        assert_eq!(worker.effective_model(), "gemini-3-pro");
+
+        // Switch agent + effort + model and check event payload.
+        let switched = mgr
+            .switch_model_with_options(
+                &snap.swarm_id,
+                "agy-worker",
+                Some("gpt-5.4".into()),
+                Some("codex".into()),
+                Some("max".into()),
+            )
+            .unwrap();
+        assert_eq!(switched.agent.as_deref(), Some("codex"));
+        assert_eq!(switched.effort.as_deref(), Some("max"));
+        assert_eq!(switched.desired_model, "gpt-5.4");
+
+        // Verify MemberModelSwitched event carries agent and effort.
+        let mut saw_switched = false;
+        while let Ok(evt) = rx.try_recv() {
+            if let SwarmBoardEvent::MemberModelSwitched {
+                name,
+                model,
+                agent,
+                effort,
+                ..
+            } = evt
+            {
+                if name == "agy-worker" && model == "gpt-5.4" {
+                    assert_eq!(agent.as_deref(), Some("codex"));
+                    assert_eq!(effort.as_deref(), Some("max"));
+                    saw_switched = true;
+                }
+            }
+        }
+        assert!(saw_switched, "expected MemberModelSwitched event with agent & effort");
+
+        // Reload from disk and confirm persistence of agent & effort.
+        let reloaded = SwarmManager::with_root(root).unwrap();
+        let loaded_snap = reloaded.get_swarm_snapshot(&snap.swarm_id).unwrap();
+        let loaded_worker = loaded_snap
+            .workers
+            .iter()
+            .find(|w| w.name == "agy-worker")
+            .unwrap();
+        assert_eq!(loaded_worker.agent.as_deref(), Some("codex"));
+        assert_eq!(loaded_worker.effort.as_deref(), Some("max"));
+        assert_eq!(loaded_worker.desired_model, "gpt-5.4");
+
+        let (compact, _) = compact_roster(&loaded_snap.workers, false, false);
+        let compact_worker = compact.iter().find(|w| w.name == "agy-worker").unwrap();
+        assert_eq!(compact_worker.agent.as_deref(), Some("codex"));
+        assert_eq!(compact_worker.effort.as_deref(), Some("max"));
     }
 }
