@@ -411,6 +411,19 @@ impl TransferStore {
             force_overwrite: slot.force_overwrite,
         };
 
+        // Validate any attached session-artifact archive and verify strict
+        // manifest equality BEFORE mutating the destination workspace so a
+        // malformed or tampered archive fails atomically with zero side effects.
+        if let Some(ref archive_path) = slot.session_artifacts_archive_path {
+            if slot.include_session_artifacts || slot.session_artifacts.is_some() {
+                session_artifacts::validate_session_artifacts_archive(
+                    archive_path,
+                    slot.session_artifacts.as_ref(),
+                )
+                .map_err(map_transfer_error)?;
+            }
+        }
+
         let applied =
             git_bundle::apply_workspace(&slot.payload_path, &opts).map_err(map_transfer_error)?;
 
@@ -420,17 +433,12 @@ impl TransferStore {
                     .map_err(RpcError::internal)?
                     .join("transferred-artifacts")
                     .join(transfer_id);
-                let report =
-                    session_artifacts::restore_session_artifacts_archive(archive_path, &restore_root)
-                        .map_err(map_transfer_error)?;
-                if let Some(ref expected_manifest) = slot.session_artifacts {
-                    if report.restored_paths.len() != expected_manifest.entries.len() {
-                        return Err(RpcError::new(
-                            "conflict",
-                            "Restored session artifact count does not match declared manifest.",
-                        ));
-                    }
-                }
+                let _report = session_artifacts::restore_session_artifacts_archive_checked(
+                    archive_path,
+                    &restore_root,
+                    slot.session_artifacts.as_ref(),
+                )
+                .map_err(map_transfer_error)?;
             }
         }
 

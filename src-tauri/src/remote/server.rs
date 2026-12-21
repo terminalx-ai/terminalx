@@ -5292,9 +5292,21 @@ impl WorkspaceRpc {
         match method {
             "transfer.pack" => {
                 let (cwd, project_name_hint) = self.resolve_transfer_pack_source(peer, params)?;
-                let packed = self
-                    .project_transfers
-                    .pack(&cwd, project_name_hint.as_deref())?;
+                let include_session_artifacts = params
+                    .get("includeSessionArtifacts")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let session_id = params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let packed = self.project_transfers.pack_with_options(
+                    &cwd,
+                    project_name_hint.as_deref(),
+                    include_session_artifacts,
+                    session_id,
+                )?;
                 Ok(json!(packed))
             }
             "transfer.readChunk" => {

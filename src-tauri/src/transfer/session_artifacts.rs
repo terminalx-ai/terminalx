@@ -148,8 +148,20 @@ fn token_secret_patterns() -> &'static [Regex] {
 fn assignment_secret_patterns() -> &'static [(Regex, bool)] {
     static PATTERNS: OnceLock<Vec<(Regex, bool)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
-        let key_group = r"[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)";
+        let key_group = r"[A-Z0-9_]*(?:API_KEY|APIKEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|AUTHORIZATION|COOKIE|CREDENTIAL|BEARER)";
         vec![
+            // Embedded JSON double-quoted key/value snippet: "password": "value"
+            (
+                Regex::new(&format!(r#"(?i)("{key_group}"\s*:\s*")([^"\r\n]+)(")"#))
+                    .expect("valid embedded json secret regex"),
+                true,
+            ),
+            // Escaped JSON key/value snippet inside stringified logs: \"password\":\"value\"
+            (
+                Regex::new(&format!(r#"(?i)(\\"{key_group}\\"\s*:\s*\\")([^"\\\r\n]+)(\\")"#))
+                    .expect("valid escaped json secret regex"),
+                true,
+            ),
             // Double-quoted assignment: KEY="value" -> KEY="[REDACTED:secret]"
             (
                 Regex::new(&format!(r#"(?i)(\b{key_group}\s*[:=]\s*")([^"\r\n]+)(")"#))
@@ -263,7 +275,31 @@ fn is_sensitive_json_key(key: &str) -> bool {
     false
 }
 
+const MAX_NESTED_JSON_SCRUB_DEPTH: usize = 6;
+
 fn scrub_string_leaf(raw: &str) -> (String, usize) {
+    scrub_string_leaf_depth(raw, 0)
+}
+
+fn scrub_string_leaf_depth(raw: &str, depth: usize) -> (String, usize) {
+    // If the string leaf itself is a serialized JSON document (common in tool
+    // stdout/response transcript fields), recursively scrub its JSON tree first.
+    if depth < MAX_NESTED_JSON_SCRUB_DEPTH {
+        let trimmed = raw.trim();
+        if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        {
+            if let Ok(mut nested) = serde_json::from_str::<Value>(trimmed) {
+                let nested_count = scrub_json_value_depth(&mut nested, depth + 1);
+                if nested_count > 0 {
+                    if let Ok(encoded) = serde_json::to_string(&nested) {
+                        return (encoded, nested_count);
+                    }
+                }
+            }
+        }
+    }
+
     let mut current = raw.to_string();
     let mut total_count = 0usize;
 
@@ -323,6 +359,10 @@ fn redact_all_sensitive_leaves(value: &mut Value) -> usize {
 }
 
 fn scrub_json_value(value: &mut Value) -> usize {
+    scrub_json_value_depth(value, 0)
+}
+
+fn scrub_json_value_depth(value: &mut Value, depth: usize) -> usize {
     match value {
         Value::Object(map) => {
             let mut count = 0usize;
@@ -330,17 +370,20 @@ fn scrub_json_value(value: &mut Value) -> usize {
                 if is_sensitive_json_key(key) {
                     count += redact_all_sensitive_leaves(val);
                 } else {
-                    count += scrub_json_value(val);
+                    count += scrub_json_value_depth(val, depth);
                 }
             }
             count
         }
-        Value::Array(items) => items.iter_mut().map(scrub_json_value).sum(),
+        Value::Array(items) => items
+            .iter_mut()
+            .map(|item| scrub_json_value_depth(item, depth))
+            .sum(),
         Value::String(s) => {
             if s.is_empty() || s == REDACTED_SECRET_MARKER {
                 return 0;
             }
-            let (scrubbed, n) = scrub_string_leaf(s);
+            let (scrubbed, n) = scrub_string_leaf_depth(s, depth);
             if n > 0 {
                 *s = scrubbed;
             }
@@ -857,14 +900,17 @@ fn write_new_artifact_file(target: &Path, bytes: &[u8]) -> Result<()> {
     }
 }
 
-/// Restore a gzip-compressed [`SessionArtifactPackage`] into `restore_root`,
-/// enforcing zero path traversal, symlink & hardlink refusal, non-clobbering
-/// exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` with mode `0600`), entry
-/// digest verification, size bounds, and defense-in-depth secret scrubbing.
-pub fn restore_session_artifacts_archive(
+/// Validate a gzip-compressed [`SessionArtifactPackage`] archive in full
+/// (size bounds, schema version, safe relative paths, case-collision check,
+/// per-entry SHA-256 content digests, and strict equality against an optional
+/// declared [`SessionArtifactsManifest`]) WITHOUT mutating the filesystem.
+///
+/// Callers MUST invoke this before mutating a destination workspace so malformed
+/// or tampered artifact archives fail atomically before any workspace changes.
+pub fn validate_session_artifacts_archive(
     archive_path: &Path,
-    restore_root: &Path,
-) -> Result<RestoredArtifactsReport> {
+    expected_manifest: Option<&SessionArtifactsManifest>,
+) -> Result<SessionArtifactPackage> {
     let file = File::open(archive_path)
         .with_context(|| format!("open session artifact archive {}", archive_path.display()))?;
     let gz = GzDecoder::new(file);
@@ -888,6 +934,76 @@ pub fn restore_session_artifacts_archive(
         package.items.len() <= MAX_SESSION_ARTIFACT_ENTRIES,
         "Session artifact archive exceeds maximum entry count."
     );
+    ensure!(
+        package.manifest.entries.len() == package.items.len(),
+        "Session artifact archive manifest entry count does not match packaged items."
+    );
+
+    let mut seen_rel: BTreeSet<String> = BTreeSet::new();
+    let mut total_bytes = 0u64;
+    for (idx, item) in package.items.iter().enumerate() {
+        let rel = validate_safe_artifact_rel_path(&item.entry.relative_path)?;
+        ensure!(
+            seen_rel.insert(rel.to_ascii_lowercase()),
+            "Duplicate or case-colliding session artifact path: {rel}"
+        );
+        ensure!(
+            package.manifest.entries[idx] == item.entry,
+            "Session artifact archive manifest entry mismatch at index {idx}."
+        );
+        let actual_digest = sha256_hex(item.content.as_bytes());
+        ensure!(
+            actual_digest.eq_ignore_ascii_case(&item.entry.entry_digest),
+            "Session artifact digest mismatch for {rel}."
+        );
+        ensure!(
+            item.content.len() as u64 == item.entry.byte_len,
+            "Session artifact byte length mismatch for {rel}."
+        );
+        total_bytes = total_bytes.saturating_add(item.content.len() as u64);
+        ensure!(
+            total_bytes <= MAX_SESSION_ARTIFACTS_BYTES,
+            "Session artifact archive exceeds 16 MiB size budget."
+        );
+    }
+
+    if let Some(expected) = expected_manifest {
+        ensure!(
+            package.manifest.version == expected.version,
+            "Session artifact manifest version does not match declared manifest."
+        );
+        ensure!(
+            package.manifest.source_tree_fingerprint == expected.source_tree_fingerprint,
+            "Session artifact manifest tree fingerprint does not match declared manifest."
+        );
+        ensure!(
+            package.manifest.entries == expected.entries,
+            "Session artifact archive entries do not match declared manifest."
+        );
+    }
+
+    Ok(package)
+}
+
+/// Restore a gzip-compressed [`SessionArtifactPackage`] into `restore_root`,
+/// enforcing zero path traversal, symlink & hardlink refusal, non-clobbering
+/// exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` with mode `0600`), entry
+/// digest verification, size bounds, and defense-in-depth secret scrubbing.
+pub fn restore_session_artifacts_archive(
+    archive_path: &Path,
+    restore_root: &Path,
+) -> Result<RestoredArtifactsReport> {
+    restore_session_artifacts_archive_checked(archive_path, restore_root, None)
+}
+
+/// Validate and restore a gzip-compressed [`SessionArtifactPackage`] into
+/// `restore_root`, optionally verifying strict equality with `expected_manifest`.
+pub fn restore_session_artifacts_archive_checked(
+    archive_path: &Path,
+    restore_root: &Path,
+    expected_manifest: Option<&SessionArtifactsManifest>,
+) -> Result<RestoredArtifactsReport> {
+    let package = validate_session_artifacts_archive(archive_path, expected_manifest)?;
 
     let root_canon = prepare_safe_restore_root(restore_root)?;
 
@@ -1171,5 +1287,43 @@ MIIEpAIBAAKCAQEA1234567890
             fs::read_to_string(&victim).unwrap(),
             "precious original content\n"
         );
+    }
+
+    #[test]
+    fn scrubs_embedded_json_secrets_inside_string_leaves_and_verifies_full_manifest() {
+        let embedded = concat!(
+            r#"{"role":"tool","text":"{\"password\":\"hunter2\",\"api_key\":\"my-nested-key\"}"}"#,
+            "\n",
+            r#"{"role":"tool","text":"stdout: {\"password\":\"inline-pw\",\"token\":\"inline-tok\"}"}"#,
+            "\n",
+        );
+        let (scrubbed, count) = scrub_transcript_secrets(embedded);
+        assert!(count >= 4);
+        assert!(!scrubbed.contains("hunter2"));
+        assert!(!scrubbed.contains("my-nested-key"));
+        assert!(!scrubbed.contains("inline-pw"));
+        assert!(!scrubbed.contains("inline-tok"));
+        for line in scrubbed.lines() {
+            assert!(serde_json::from_str::<Value>(line).is_ok());
+        }
+
+        // Manifest verification must reject altered entry digests/paths even with identical entry count.
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("s.jsonl");
+        fs::write(&src, "{\"ok\":true}\n").unwrap();
+        let pkg = collect_session_artifacts(&SessionArtifactSources {
+            claude_transcripts: vec![src],
+            codex_rollouts: vec![],
+            hidden_checkpoints: vec![],
+            source_tree_fingerprint: None,
+        })
+        .unwrap();
+        let archive_path = tmp.path().join("ok.json.gz");
+        write_session_artifacts_archive(&pkg, &archive_path).unwrap();
+        assert!(validate_session_artifacts_archive(&archive_path, Some(&pkg.manifest)).is_ok());
+
+        let mut wrong_manifest = pkg.manifest.clone();
+        wrong_manifest.entries[0].entry_digest = "0".repeat(64);
+        assert!(validate_session_artifacts_archive(&archive_path, Some(&wrong_manifest)).is_err());
     }
 }

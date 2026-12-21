@@ -123,6 +123,28 @@ pub fn has_explicit_window_id(params: &Value) -> bool {
             .is_some_and(|s| !s.is_empty())
 }
 
+fn extract_window_id_from_entry(entry: &Value) -> Option<(String, Option<u64>)> {
+    for key in ["id", "windowId"] {
+        if let Some(id) = entry.get(key).and_then(Value::as_u64) {
+            return Some((id.to_string(), Some(id)));
+        }
+        if let Some(id) = entry.get(key).and_then(Value::as_i64).filter(|n| *n >= 0) {
+            let as_u64 = id as u64;
+            return Some((as_u64.to_string(), Some(as_u64)));
+        }
+        if let Some(id) = entry
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let numeric = id.parse::<u64>().ok();
+            return Some((sanitize_window_id(id), numeric));
+        }
+    }
+    None
+}
+
 /// Extract the canonical native window ID for `target_index` from a provider
 /// `listWindows` response (`{"windows": [{"index": 0, "id": 555, ...}]}`).
 pub fn canonical_window_id_from_list(
@@ -139,39 +161,88 @@ pub fn canonical_window_id_from_list(
                 .and_then(|idx| windows.get(idx))
                 .filter(|w| w.get("index").is_none())
         })?;
-    for key in ["id", "windowId"] {
-        if let Some(id) = matched.get(key).and_then(Value::as_u64) {
-            return Some(id.to_string());
-        }
-        if let Some(id) = matched.get(key).and_then(Value::as_i64).filter(|n| *n >= 0) {
-            return Some(id.to_string());
-        }
-        if let Some(id) = matched
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(sanitize_window_id(id));
-        }
-    }
-    None
+    extract_window_id_from_entry(matched).map(|(key, _)| key)
 }
 
-/// Resolve a canonical window lease key from `params`.
-///
-/// If `params` already provides `windowId`, returns it directly. Otherwise,
-/// resolves `(app, windowIndex)` (defaulting `windowIndex` to `0`) through
-/// `resolve_windows` to the window's canonical native `windowId` so callers
-/// targeting the same physical window via `windowId` vs `app` + `windowIndex`
-/// contend on the exact same `flock` file. Falls back to `window_key_from_params`
-/// only when no canonical native ID is reported by the platform.
-pub fn resolve_window_key(
+/// Select the best matching window entry from a `listWindows` response using
+/// `windowTitle`, explicit `windowIndex`, or focused/main/onscreen preference
+/// (mirroring native macOS scoring rather than blindly assuming index 0).
+fn select_window_from_list<'a>(windows_response: &'a Value, params: &Value) -> Option<&'a Value> {
+    let windows = windows_response.get("windows").and_then(Value::as_array)?;
+    if windows.is_empty() {
+        return None;
+    }
+
+    if let Some(needle) = params
+        .get("windowTitle")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let needle_lower = needle.to_ascii_lowercase();
+        if let Some(exact) = windows.iter().find(|w| {
+            w.get("title")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case(needle))
+        }) {
+            return Some(exact);
+        }
+        if let Some(sub) = windows.iter().find(|w| {
+            w.get("title")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.to_ascii_lowercase().contains(&needle_lower))
+        }) {
+            return Some(sub);
+        }
+    }
+
+    if let Some(target_index) = params.get("windowIndex").and_then(Value::as_u64) {
+        return windows
+            .iter()
+            .find(|w| w.get("index").and_then(Value::as_u64) == Some(target_index))
+            .or_else(|| {
+                usize::try_from(target_index)
+                    .ok()
+                    .and_then(|idx| windows.get(idx))
+                    .filter(|w| w.get("index").is_none())
+            });
+    }
+
+    // No explicit selector: prefer focused / main / frontmost / on-screen window.
+    windows
+        .iter()
+        .find(|w| {
+            w.get("isFocused").and_then(Value::as_bool) == Some(true)
+                || w.get("focused").and_then(Value::as_bool) == Some(true)
+                || w.get("isMain").and_then(Value::as_bool) == Some(true)
+                || w.get("main").and_then(Value::as_bool) == Some(true)
+                || w.get("isFrontmost").and_then(Value::as_bool) == Some(true)
+        })
+        .or_else(|| {
+            windows
+                .iter()
+                .find(|w| w.get("isOnScreen").and_then(Value::as_bool) == Some(true))
+        })
+        .or_else(|| windows.first())
+}
+
+/// Resolve both the canonical lease key and optional numeric native `windowId`
+/// so callers can pin `windowId` onto the outgoing action params and prevent
+/// window reordering during lease/HID waits from redirecting the action.
+pub fn resolve_window_target(
     params: &Value,
     resolve_windows: impl FnOnce(&str) -> Option<Value>,
-) -> String {
-    if has_explicit_window_id(params) {
-        return window_key_from_params(params);
+) -> (String, Option<u64>) {
+    if let Some(id) = params.get("windowId").and_then(Value::as_u64) {
+        return (id.to_string(), Some(id));
+    }
+    if let Some(id) = params
+        .get("windowId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return (sanitize_window_id(id), id.parse::<u64>().ok());
     }
     if let Some(app) = params
         .get("app")
@@ -179,19 +250,28 @@ pub fn resolve_window_key(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let target_index = params
-            .get("windowIndex")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
         if let Some(windows_response) = resolve_windows(app) {
-            if let Some(canonical_id) =
-                canonical_window_id_from_list(&windows_response, target_index)
-            {
-                return canonical_id;
+            if let Some(matched) = select_window_from_list(&windows_response, params) {
+                if let Some((canonical_id, numeric_id)) = extract_window_id_from_entry(matched) {
+                    return (canonical_id, numeric_id);
+                }
             }
         }
     }
-    window_key_from_params(params)
+    (window_key_from_params(params), None)
+}
+
+/// Resolve a canonical window lease key from `params`.
+///
+/// If `params` already provides `windowId`, returns it directly. Otherwise,
+/// resolves `(app, windowTitle / windowIndex / focused)` through
+/// `resolve_windows` to the window's canonical native `windowId` so callers
+/// targeting the same physical window contend on the exact same `flock` file.
+pub fn resolve_window_key(
+    params: &Value,
+    resolve_windows: impl FnOnce(&str) -> Option<Value>,
+) -> String {
+    resolve_window_target(params, resolve_windows).0
 }
 
 /// Derive a stable, filesystem-safe window lease identifier from action params.

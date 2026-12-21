@@ -658,11 +658,24 @@ impl ComputerService {
             }
             other => match ActionMethod::from_wire(other) {
                 Some(action) => {
-                    validation::validate_action_params(action, &params)?;
-                    password_guard::check_pre_read_params(&params)?;
-                    let window_key = window_lease::resolve_window_key(&params, |app_name| {
-                        provider.list_windows(json!({ "app": app_name })).ok()
-                    });
+                    let mut action_params = params;
+                    validation::validate_action_params(action, &action_params)?;
+                    password_guard::check_pre_read_params(&action_params)?;
+                    let (window_key, resolved_window_id) =
+                        window_lease::resolve_window_target(&action_params, |app_name| {
+                            provider.list_windows(json!({ "app": app_name })).ok()
+                        });
+                    // Pin the resolved native windowId onto outgoing action params so
+                    // window reordering while waiting on the lease or HID gate cannot
+                    // redirect an index/title-addressed action to a different window.
+                    if let Some(wid) = resolved_window_id {
+                        if !window_lease::has_explicit_window_id(&action_params) {
+                            if let Some(obj) = action_params.as_object_mut() {
+                                obj.insert("windowId".to_string(), json!(wid));
+                                obj.remove("windowIndex");
+                            }
+                        }
+                    }
                     let _lease = if window_lease::requires_window_lease(action) {
                         Some(window_lease::WindowLease::acquire_with_config(
                             &window_key,
@@ -681,9 +694,9 @@ impl ComputerService {
                     check_confirmation_gate()?;
                     let _indicator_guard = self.indicator.activate(
                         window_key,
-                        indicator::WindowBounds::from_params(&params),
+                        indicator::WindowBounds::from_params(&action_params),
                     );
-                    provider.action(action, params).map(|mut result| {
+                    provider.action(action, action_params).map(|mut result| {
                         password_guard::sanitize_snapshot(&mut result);
                         normalize_action_result(&mut result);
                         screenshot::export_to_file(&mut result, request_id);

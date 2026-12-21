@@ -262,11 +262,11 @@ pub fn classify_automation_trigger(
 /// `None` whenever authorship is absent or unverified so callers fail closed
 /// to [`TriggerTrust::Untrusted`].
 pub fn extract_verified_actor_from_payload(payload: &serde_json::Value) -> Option<&str> {
-    let non_empty = |v: &serde_json::Value| {
+    fn non_empty(v: &serde_json::Value) -> Option<&str> {
         v.as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-    };
+    }
     let check_paths: &[&[&str]] = &[
         &["author_login"],
         &["authorLogin"],

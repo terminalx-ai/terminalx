@@ -380,48 +380,68 @@ fn now_rfc3339() -> String {
 
 #[derive(Debug)]
 struct IsolatedWorktree {
-    source_repo: PathBuf,
-    worktree_dir: PathBuf,
     parent_dir: PathBuf,
 }
 
 impl Drop for IsolatedWorktree {
     fn drop(&mut self) {
-        let mut remove_cmd = crate::git::git();
-        remove_cmd
-            .current_dir(&self.source_repo)
-            .args(["worktree", "remove", "--force"])
-            .arg(&self.worktree_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = remove_cmd.status();
-
         let _ = std::fs::remove_dir_all(&self.parent_dir);
-
-        let mut prune_cmd = crate::git::git();
-        prune_cmd
-            .current_dir(&self.source_repo)
-            .args(["worktree", "prune"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = prune_cmd.status();
     }
 }
 
-fn kill_process_group_and_reap(child: &mut Child) {
+/// Safe non-secret host environment variables forwarded to isolated local-host
+/// PR verification steps (deliberately excludes API tokens, cloud credentials,
+/// SSH agent sockets, and GitHub tokens).
+const VERIFY_SAFE_HOST_ENV_ALLOWLIST: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "NVM_DIR",
+    "VOLTA_HOME",
+    "PNPM_HOME",
+    "GOPATH",
+    "GOROOT",
+    "VIRTUAL_ENV",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+];
+
+fn kill_process_group_by_id(pgid_raw: u32) {
     #[cfg(unix)]
     {
-        let pgid = child.id() as libc::pid_t;
+        let pgid = pgid_raw as libc::pid_t;
         if pgid > 0 {
-            // SAFETY: child was spawned as leader of its own process group (`process_group(0)`)
-            // and has not been reaped yet, so its PGID cannot have been recycled.
+            // SAFETY: caller spawned the child as leader of its own process group (`process_group(0)`).
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
         }
     }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid_raw;
+    }
+}
+
+fn kill_process_group_and_reap(child: &mut Child) {
+    kill_process_group_by_id(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -701,30 +721,61 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
         ensure_private_dir(&parent_dir)?;
         let worktree_dir = parent_dir.join("checkout");
 
-        // Guard cleans up the worktree and private temp directory on any error or Drop.
+        // Guard cleans up the isolated clone and private temp directory on any error or Drop.
         let guard = IsolatedWorktree {
-            source_repo: repo_root.clone(),
-            worktree_dir: worktree_dir.clone(),
             parent_dir,
         };
 
-        let mut add_cmd = crate::git::git();
-        add_cmd
-            .current_dir(&repo_root)
-            .args(["worktree", "add", "--detach"])
+        // Create a fully standalone, non-hardlinked clone (NOT a linked git worktree)
+        // so PR-controlled scripts have zero shared `.git` metadata or hooks pointing
+        // back to the user's primary repository.
+        let mut clone_cmd = crate::git::git();
+        clone_cmd
+            .args(["clone", "--no-hardlinks", "--no-checkout", "--"])
+            .arg(&repo_root)
             .arg(&worktree_dir)
-            .arg(&resolved_sha)
             .stdin(Stdio::null());
-        let add_out = add_cmd
+        let clone_out = clone_cmd
             .output()
-            .context("failed to create isolated detached git worktree")?;
-        if !add_out.status.success() {
-            let stderr = redact_secrets(String::from_utf8_lossy(&add_out.stderr).trim());
+            .context("failed to create isolated git snapshot clone")?;
+        if !clone_out.status.success() {
+            let stderr = redact_secrets(String::from_utf8_lossy(&clone_out.stderr).trim());
             bail!(
-                "Failed to create isolated detached worktree for '{}': {}",
+                "Failed to create isolated git snapshot clone for '{}': {}",
                 ctx.plan.request.head_sha,
                 if stderr.is_empty() {
-                    "git worktree add failed".to_string()
+                    "git clone failed".to_string()
+                } else {
+                    stderr
+                }
+            );
+        }
+
+        // Sever the `origin` remote immediately so PR scripts cannot push back to or
+        // fetch from the host repository path.
+        let _ = crate::git::git()
+            .current_dir(&worktree_dir)
+            .args(["remote", "remove", "origin"])
+            .stdin(Stdio::null())
+            .output();
+
+        // Check out the exact verified PR commit in detached HEAD mode.
+        let mut co_cmd = crate::git::git();
+        co_cmd
+            .current_dir(&worktree_dir)
+            .args(["checkout", "--detach", "--"])
+            .arg(&resolved_sha)
+            .stdin(Stdio::null());
+        let co_out = co_cmd
+            .output()
+            .context("failed to check out PR commit in isolated clone")?;
+        if !co_out.status.success() {
+            let stderr = redact_secrets(String::from_utf8_lossy(&co_out.stderr).trim());
+            bail!(
+                "Failed to check out '{}' in isolated snapshot: {}",
+                ctx.plan.request.head_sha,
+                if stderr.is_empty() {
+                    "git checkout failed".to_string()
                 } else {
                     stderr
                 }
@@ -790,10 +841,20 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
         };
 
         let mut cmd = Command::new(&program);
+        cmd.env_clear();
+        for key in VERIFY_SAFE_HOST_ENV_ALLOWLIST {
+            if let Ok(val) = std::env::var(key) {
+                cmd.env(key, val);
+            }
+        }
         cmd.current_dir(&cwd)
             .args(&step.args)
             .env("PATH", crate::binpath::login_path())
             .env("CI", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "none")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -806,6 +867,7 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to start command '{}'", step.command))?;
+        let child_pgid = child.id();
 
         let stdout_rx = Self::drain_pipe_tail(child.stdout.take(), PIPE_READ_CAP_BYTES);
         let stderr_rx = Self::drain_pipe_tail(child.stderr.take(), PIPE_READ_CAP_BYTES);
@@ -816,6 +878,10 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
 
         let status = loop {
             if let Some(status) = child.try_wait()? {
+                // Terminate any lingering background descendants in the step's
+                // process group so leaked daemons and inherited pipe FDs cannot
+                // outlive verification or block pipe-reader cleanup.
+                kill_process_group_by_id(child_pgid);
                 break Some(status);
             }
             if cancel.load(Ordering::SeqCst) {

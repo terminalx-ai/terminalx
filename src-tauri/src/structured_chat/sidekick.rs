@@ -2185,6 +2185,7 @@ pub fn sidekick_plan_delegation(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn sidekick_run_delegation(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     session_id: String,
@@ -2193,6 +2194,7 @@ pub async fn sidekick_run_delegation(
     prompt: String,
     workspace_dir: Option<String>,
 ) -> Result<SidekickExecutionOutcome, String> {
+    crate::commands::require_main_window(&window)?;
     register_desktop_app_handle(&app);
     let settings = crate::store::settings::load().dual_model_loadouts;
     let engine = Arc::clone(&state.structured_chat);

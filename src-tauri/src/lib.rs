@@ -1187,6 +1187,9 @@ pub fn run() {
             commands::automation_delete,
             commands::automation_precheck_try,
             commands::automation_run_now,
+            commands::automation_list_pending_reviews,
+            commands::automation_approve_pending_review,
+            commands::automation_reject_pending_review,
             commands::bot_list,
             commands::bot_get,
             commands::bot_templates,
@@ -1805,6 +1808,7 @@ pub fn run() {
             structured_chat::sidekick::sidekick_get_settings,
             structured_chat::sidekick::sidekick_set_settings,
             structured_chat::sidekick::sidekick_plan_delegation,
+            structured_chat::sidekick::sidekick_run_delegation,
             structured_chat::sidekick::sidekick_stats,
             commands::antigravity_sign_in_start,
             commands::antigravity_sign_in_complete,
@@ -2130,6 +2134,10 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_decide_addition"
             | "set_security_profiles_settings"
             | "sidekick_set_settings"
+            | "sidekick_run_delegation"
+            | "automation_list_pending_reviews"
+            | "automation_approve_pending_review"
+            | "automation_reject_pending_review"
             | "skills_lock_sync"
             | "verify_pr_suggest_plan"
             | "verify_pr_start"
@@ -2226,6 +2234,10 @@ mod navigation_guard_tests {
             "mcp_gateway_decide_addition",
             "set_security_profiles_settings",
             "sidekick_set_settings",
+            "sidekick_run_delegation",
+            "automation_list_pending_reviews",
+            "automation_approve_pending_review",
+            "automation_reject_pending_review",
             "skills_lock_sync",
             "verify_pr_suggest_plan",
             "verify_pr_start",
