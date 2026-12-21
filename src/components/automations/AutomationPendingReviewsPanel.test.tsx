@@ -95,7 +95,10 @@ function HookHarness({
       items={queue.items}
       refreshing={queue.refreshing}
       error={queue.error}
+      loadError={queue.loadError}
       busyByKey={queue.busyByKey}
+      busyByAutomationId={queue.busyByAutomationId}
+      updatedVersionKeys={queue.updatedVersionKeys}
       onApprove={(item) => void queue.approve(item)}
       onReject={(item) => void queue.reject(item)}
       onRefresh={() => void queue.refresh()}
@@ -183,28 +186,33 @@ describe("AutomationPendingReviewsPanel", () => {
     expect(screen.getByTestId("pending-reviews-list")).toBeTruthy();
   });
 
-  it("shows per-item busy state without disabling unrelated items", () => {
+  it("disables sibling reviews of the SAME automation while a decision is in flight, without disabling unrelated automations", () => {
     const first = makeItem({
       automationId: "auto-1",
-      review: makeReview({ reviewId: "pr:1", subject: "PR #1", queuedAt: "2026-12-21T12:02:00Z" }),
+      review: makeReview({ reviewId: "pr:1", version: "v1", subject: "PR #1", queuedAt: "2026-12-21T12:03:00Z" }),
     });
-    const second = makeItem({
+    const sameAutoSibling = makeItem({
+      automationId: "auto-1",
+      review: makeReview({ reviewId: "pr:2", version: "v1", subject: "PR #2", queuedAt: "2026-12-21T12:02:00Z" }),
+    });
+    const otherAuto = makeItem({
       automationId: "auto-2",
       automationName: "Issue Triage",
-      review: makeReview({ reviewId: "issue:2", subject: "Issue #2", queuedAt: "2026-12-21T12:01:00Z" }),
+      review: makeReview({ reviewId: "issue:3", version: "v1", subject: "Issue #3", queuedAt: "2026-12-21T12:01:00Z" }),
     });
 
     render(
       <AutomationPendingReviewsPanel
-        items={[first, second]}
-        busyByKey={{ "auto-1:pr:1": "approving" }}
+        items={[first, sameAutoSibling, otherAuto]}
+        busyByKey={{ "auto-1:pr:1:v1": "approving" }}
+        busyByAutomationId={{ "auto-1": "approving" }}
         onApprove={vi.fn()}
         onReject={vi.fn()}
       />,
     );
 
     const cards = screen.getAllByTestId("pending-review-card");
-    expect(cards).toHaveLength(2);
+    expect(cards).toHaveLength(3);
 
     const firstApprove = within(cards[0]!).getByRole("button", { name: /Approve and run PR #1/i });
     const firstReject = within(cards[0]!).getByRole("button", { name: /Reject PR #1/i });
@@ -212,8 +220,42 @@ describe("AutomationPendingReviewsPanel", () => {
     expect((firstReject as HTMLButtonElement).disabled).toBe(true);
     expect(firstApprove.textContent).toContain("Approving…");
 
-    const secondApprove = within(cards[1]!).getByRole("button", { name: /Approve and run Issue #2/i });
-    expect((secondApprove as HTMLButtonElement).disabled).toBe(false);
+    // Sibling pending review on the SAME automation MUST also be disabled while auto-1 mutates.
+    const siblingApprove = within(cards[1]!).getByRole("button", { name: /Approve and run PR #2/i });
+    const siblingReject = within(cards[1]!).getByRole("button", { name: /Reject PR #2/i });
+    expect((siblingApprove as HTMLButtonElement).disabled).toBe(true);
+    expect((siblingReject as HTMLButtonElement).disabled).toBe(true);
+
+    // Unrelated automation remains enabled.
+    const otherApprove = within(cards[2]!).getByRole("button", { name: /Approve and run Issue #3/i });
+    expect((otherApprove as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("renders actor named trusted_owner as Untrusted without misleading Trusted owner badge", () => {
+    const spoofed = makeItem({
+      review: makeReview({
+        assessment: {
+          trust: "untrusted",
+          gate: "reviewBeforeSend",
+          requiresReview: true,
+          provenance: {
+            trust: "untrusted",
+            sourceKind: "github_pull_request",
+            actor: "trusted_owner",
+            origin: "acme/repo#55",
+            tags: ["taint:untrusted", "origin:github_pull_request", "actor:external_or_unverified", "actor:trusted_owner"],
+            reason: "External actor defaults to Untrusted.",
+          },
+        },
+      }),
+    });
+
+    render(<AutomationPendingReviewsPanel items={[spoofed]} onApprove={vi.fn()} onReject={vi.fn()} />);
+
+    const card = screen.getByTestId("pending-review-card");
+    expect(within(card).getByText("Untrusted")).toBeTruthy();
+    expect(within(card).getByText("Actor: trusted_owner")).toBeTruthy();
+    expect(within(card).queryByText("Trusted owner")).toBeNull();
   });
 });
 
@@ -280,12 +322,13 @@ describe("useAutomationPendingReviews integration", () => {
     expect(screen.getByText("PR #109")).toBeTruthy();
     expect(onMutated).toHaveBeenCalledWith("auto-1");
 
-    // Reject PR #109 -> queue empties and panel disappears completely.
+    // Reject PR #109 -> strictly forwards expectedVersion, queue empties and panel disappears completely.
     fireEvent.click(screen.getByRole("button", { name: /Reject PR #109/i }));
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("automation_reject_pending_review", {
         automationId: "auto-1",
         reviewId: "pr:109",
+        expectedVersion: "sha-109-v1",
       });
     });
     await waitFor(() => {
@@ -383,5 +426,176 @@ describe("useAutomationPendingReviews integration", () => {
     expect(await screen.findByText("External webhook payload #77")).toBeTruthy();
     expect(screen.getByText("Webhook")).toBeTruthy();
     expect(screen.getByText("https://hooks.example.test/deploy")).toBeTruthy();
+  });
+
+  it("remounts card and collapses payload inspection when a live refresh replaces an event version", async () => {
+    let queued: PendingReviewEvent[] = [
+      makeReview({
+        reviewId: "pr:300",
+        version: "sha-v1",
+        subject: "PR #300: Safe initial commit",
+        payloadSummary: JSON.stringify({ note: "v1-safe-body" }),
+      }),
+    ];
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "automation_list_pending_reviews") return [...queued];
+      return [];
+    });
+
+    render(<HookHarness automations={[{ id: "auto-1", name: "PR Triage" }]} />);
+
+    expect(await screen.findByText("PR #300: Safe initial commit")).toBeTruthy();
+    const cardV1 = screen.getByTestId("pending-review-card");
+    expect(cardV1.getAttribute("data-review-version")).toBe("sha-v1");
+
+    // Expand payload preview and focus the Approve button on v1.
+    fireEvent.click(within(cardV1).getByTestId("pending-review-payload-toggle"));
+    expect(screen.getByTestId("pending-review-payload-preview").textContent).toContain("v1-safe-body");
+    const approveBtnV1 = within(cardV1).getByRole("button", { name: /Approve and run PR #300/i });
+    approveBtnV1.focus();
+    expect(document.activeElement).toBe(approveBtnV1);
+
+    // Live replacement event arrives with same reviewId but newer version sha-v2.
+    queued = [
+      makeReview({
+        reviewId: "pr:300",
+        version: "sha-v2",
+        subject: "PR #300: Force-pushed malicious commit",
+        payloadSummary: JSON.stringify({ note: "v2-updated-body" }),
+      }),
+    ];
+    capturedListeners.get("automation_review_pending")?.({
+      payload: {
+        automationId: "auto-1",
+        reviewId: "pr:300",
+        subject: "PR #300: Force-pushed malicious commit",
+        taint: queued[0]!.assessment,
+      },
+    });
+
+    expect(await screen.findByText("PR #300: Force-pushed malicious commit")).toBeTruthy();
+    const cardV2 = screen.getByTestId("pending-review-card");
+    expect(cardV2.getAttribute("data-review-version")).toBe("sha-v2");
+    // Previous expansion MUST collapse, focus MUST reset, and Updated badge MUST appear.
+    expect(screen.queryByTestId("pending-review-payload-preview")).toBeNull();
+    expect(document.activeElement).not.toBe(approveBtnV1);
+    expect(within(cardV2).getByTestId("pending-review-version-updated")).toBeTruthy();
+  });
+
+  it("handles reject returning false and reject version-mismatch errors explicitly with conflict feedback", async () => {
+    let currentVersion = "sha-r1";
+    let rejectMode: "version_conflict" | "returns_false" = "version_conflict";
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "automation_list_pending_reviews") {
+        if (rejectMode === "returns_false" && currentVersion === "gone") return [];
+        return [
+          makeReview({
+            reviewId: "pr:400",
+            version: currentVersion,
+            subject: `PR #400 (${currentVersion})`,
+          }),
+        ];
+      }
+      if (cmd === "automation_reject_pending_review") {
+        if (rejectMode === "version_conflict") {
+          currentVersion = "sha-r2";
+          throw new Error(
+            "Pending review 'pr:400' version changed since inspection; refresh and re-review before rejecting.",
+          );
+        }
+        currentVersion = "gone";
+        return false;
+      }
+      throw new Error(`Unexpected command ${cmd}`);
+    });
+
+    render(<HookHarness automations={[{ id: "auto-1", name: "PR Triage" }]} />);
+    expect(await screen.findByText("PR #400 (sha-r1)")).toBeTruthy();
+
+    // 1. Version mismatch on reject -> conflict alert + refreshes to sha-r2.
+    fireEvent.click(screen.getByRole("button", { name: /Reject PR #400 \(sha-r1\)/i }));
+    const conflictAlert = await screen.findByTestId("pending-reviews-error");
+    expect(conflictAlert.textContent).toMatch(/changed since it was loaded/i);
+    expect(await screen.findByText("PR #400 (sha-r2)")).toBeTruthy();
+
+    // 2. Backend returns false -> explicit conflict alert (NOT silently swallowed as success) and panel stays visible!
+    rejectMode = "returns_false";
+    fireEvent.click(screen.getByRole("button", { name: /Reject PR #400 \(sha-r2\)/i }));
+    const missingAlert = await screen.findByTestId("pending-reviews-error");
+    expect(missingAlert.textContent).toMatch(/no longer pending/i);
+    expect(screen.getByTestId("automation-pending-reviews-panel")).toBeTruthy();
+  });
+
+  it("surfaces queue load failures with Retry instead of hiding the panel as an empty queue", async () => {
+    let shouldFail = true;
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "automation_list_pending_reviews") {
+        if (shouldFail) throw new Error("source store unreadable");
+        return [makeReview({ reviewId: "pr:500", subject: "PR #500 recovered" })];
+      }
+      return [];
+    });
+
+    render(<HookHarness automations={[{ id: "auto-1", name: "PR Triage" }]} />);
+
+    // Panel MUST remain visible with explicit failure alert + Retry button.
+    const loadErrorBanner = await screen.findByTestId("pending-reviews-load-error");
+    expect(loadErrorBanner.textContent).toContain("PR Triage");
+    expect(loadErrorBanner.textContent).toContain("source store unreadable");
+
+    // Clicking Retry recovers the queue and clears the load error.
+    shouldFail = false;
+    fireEvent.click(within(loadErrorBanner).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("PR #500 recovered")).toBeTruthy();
+    expect(screen.queryByTestId("pending-reviews-load-error")).toBeNull();
+  });
+
+  it("clears the manual refresh spinner when a background refresh supersedes it", async () => {
+    const pendingResolvers: Array<(value: PendingReviewEvent[]) => void> = [];
+    let callCount = 0;
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "automation_list_pending_reviews") {
+        callCount += 1;
+        if (callCount === 1) {
+          return [makeReview({ reviewId: "pr:600", subject: "PR #600" })];
+        }
+        return new Promise<PendingReviewEvent[]>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      }
+      return [];
+    });
+
+    render(<HookHarness automations={[{ id: "auto-1", name: "PR Triage" }]} />);
+    expect(await screen.findByText("PR #600")).toBeTruthy();
+
+    const refreshButton = screen.getByRole("button", { name: "Refresh pending reviews" }) as HTMLButtonElement;
+    expect(refreshButton.disabled).toBe(false);
+
+    // 1. User starts a manual refresh (callCount = 2 -> spinner turns ON).
+    fireEvent.click(refreshButton);
+    await waitFor(() => expect(refreshButton.disabled).toBe(true));
+
+    // 2. While manual refresh is in flight, a background automation_review_pending event arrives (callCount = 3).
+    capturedListeners.get("automation_review_pending")?.({
+      payload: {
+        automationId: "auto-1",
+        reviewId: "pr:600",
+        subject: "PR #600",
+        taint: makeReview().assessment,
+      },
+    });
+    await waitFor(() => expect(pendingResolvers.length).toBe(2));
+
+    // 3. Earlier manual request resolves first, then superseding background request resolves.
+    pendingResolvers[0]!([makeReview({ reviewId: "pr:600", subject: "PR #600" })]);
+    pendingResolvers[1]!([makeReview({ reviewId: "pr:600", subject: "PR #600" })]);
+
+    // Spinner MUST clear cleanly (never stuck disabled!).
+    await waitFor(() => expect(refreshButton.disabled).toBe(false));
   });
 });

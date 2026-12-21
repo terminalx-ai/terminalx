@@ -319,11 +319,14 @@ fn scrub_string_leaf_depth(raw: &str, depth: usize) -> (String, usize) {
     for (regex, has_closing_quote) in assignment_secret_patterns() {
         let mut count = 0usize;
         let replaced = regex.replace_all(&current, |caps: &Captures<'_>| {
+            let full_match = caps.get(0).expect("regex match group 0");
             let value = &caps[2];
-            if value == REDACTED_SECRET_MARKER
-                || value.starts_with(REDACTED_SECRET_MARKER)
-                || value.starts_with("[REDACTED:")
-            {
+            let unquoted_redacted_prefix = REDACTED_SECRET_MARKER.trim_end_matches(']');
+            let already_redacted = value == REDACTED_SECRET_MARKER
+                || (!*has_closing_quote
+                    && value == unquoted_redacted_prefix
+                    && current[full_match.end()..].starts_with(']'));
+            if already_redacted {
                 return caps[0].to_string();
             }
             count += 1;
@@ -1350,5 +1353,36 @@ MIIEpAIBAAKCAQEA1234567890
         let mut wrong_manifest = pkg.manifest.clone();
         wrong_manifest.entries[0].entry_digest = "0".repeat(64);
         assert!(validate_session_artifacts_archive(&archive_path, Some(&wrong_manifest)).is_err());
+    }
+
+    #[test]
+    fn redacts_spoofed_redacted_prefix_assignments_without_double_brackets_on_unquoted_keys() {
+        // 1. Unquoted token assignment already scrubbed by token_secret_patterns must not double-close `]]`.
+        let (unquoted_scrubbed, unquoted_count) =
+            scrub_transcript_secrets("OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop");
+        assert!(unquoted_count == 1);
+        assert!(unquoted_scrubbed == "OPENAI_API_KEY=[REDACTED:secret]");
+        assert!(!unquoted_scrubbed.contains("]]"));
+        assert!(!unquoted_scrubbed.contains("sk-proj-"));
+
+        // 2. Quoted values starting with a spoofed `[REDACTED:...]` prefix must NEVER bypass redaction.
+        let (spoofed_fake, fake_count) =
+            scrub_transcript_secrets(r#"PASSWORD="[REDACTED:fake] super-real-secret""#);
+        assert!(fake_count == 1);
+        assert!(spoofed_fake == r#"PASSWORD="[REDACTED:secret]""#);
+        assert!(!spoofed_fake.contains("super-real-secret"));
+
+        // 3. Even a quoted value starting with the exact marker followed by trailing secret text must be scrubbed.
+        let (spoofed_exact_prefix, exact_prefix_count) =
+            scrub_transcript_secrets(r#"PASSWORD="[REDACTED:secret] trailing-real-secret""#);
+        assert!(exact_prefix_count == 1);
+        assert!(spoofed_exact_prefix == r#"PASSWORD="[REDACTED:secret]""#);
+        assert!(!spoofed_exact_prefix.contains("trailing-real-secret"));
+
+        // 4. An already-exact redacted quoted assignment remains idempotent (0 extra replacements).
+        let (already_redacted, already_count) =
+            scrub_transcript_secrets(r#"PASSWORD="[REDACTED:secret]""#);
+        assert!(already_count == 0);
+        assert!(already_redacted == r#"PASSWORD="[REDACTED:secret]""#);
     }
 }

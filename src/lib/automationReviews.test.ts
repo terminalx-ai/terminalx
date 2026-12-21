@@ -24,6 +24,7 @@ const {
   approvePendingReview,
   filterAndSortPendingReviews,
   formatExecutionGate,
+  formatPendingReviewLoadErrors,
   formatTaintProvenance,
   formatTaintTag,
   formatTriggerSourceKind,
@@ -34,6 +35,7 @@ const {
   listPendingReviews,
   listPendingReviewsForAutomations,
   onAutomationReviewPending,
+  pendingReviewVersionKey,
   rejectPendingReview,
   sanitizePayloadPreview,
   sanitizeUntrustedText,
@@ -125,22 +127,35 @@ describe("automationReviews IPC client", () => {
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
-  it("rejects pending review with exact camelCase command args", async () => {
+  it("rejects pending review strictly forwarding expectedVersion", async () => {
     invokeMock.mockResolvedValueOnce(true);
 
     const result = await rejectPendingReview({
       automationId: "auto-1",
       reviewId: "pr:42",
+      expectedVersion: "sha-v1",
     });
 
     expect(invokeMock).toHaveBeenCalledWith("automation_reject_pending_review", {
       automationId: "auto-1",
       reviewId: "pr:42",
+      expectedVersion: "sha-v1",
     });
     expect(result).toBe(true);
   });
 
-  it("fetches and flattens unapproved pending reviews across multiple automations", async () => {
+  it("refuses rejection when expectedVersion is blank", async () => {
+    await expect(
+      rejectPendingReview({
+        automationId: "auto-1",
+        reviewId: "pr:42",
+        expectedVersion: "   ",
+      }),
+    ).rejects.toThrow(/expectedVersion is required/i);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("returns structured items and per-automation errors without discarding queue failures", async () => {
     invokeMock.mockImplementation(async (_cmd: string, args: { automationId: string }) => {
       if (args.automationId === "auto-1") {
         return [
@@ -154,22 +169,41 @@ describe("automationReviews IPC client", () => {
       return [makeReview({ reviewId: "issue:9", queuedAt: "2026-12-21T12:30:00Z", approved: false })];
     });
 
-    const items = await listPendingReviewsForAutomations([
+    const result = await listPendingReviewsForAutomations([
       { id: "auto-1", name: "PR Triage" },
       { id: "auto-2", name: "Broken Source" },
       { id: "auto-3", name: "Issue Triage" },
     ]);
 
-    expect(items.map((item) => `${item.automationId}:${item.review.reviewId}`)).toEqual([
+    expect(result.items.map((item) => `${item.automationId}:${item.review.reviewId}`)).toEqual([
       "auto-3:issue:9",
       "auto-1:pr:1",
     ]);
+    expect(result.errors).toEqual([
+      {
+        automationId: "auto-2",
+        automationName: "Broken Source",
+        message: "temporary failure",
+        tauriUnavailable: false,
+      },
+    ]);
+    expect(formatPendingReviewLoadErrors(result.errors)).toContain("Broken Source");
+    expect(formatPendingReviewLoadErrors(result.errors)).toContain("temporary failure");
   });
 
-  it("detects stale-version conflict errors from backend", () => {
+  it("builds version-scoped review keys from automationId, reviewId, and version", () => {
+    expect(pendingReviewVersionKey("auto-1", "pr:42", "sha-v2")).toBe("auto-1:pr:42:sha-v2");
+  });
+
+  it("detects stale-version conflict errors from approve and reject backend commands", () => {
     expect(
       isStaleVersionConflictError(
         new Error("Pending review 'pr:42' version changed since inspection; refresh and re-approve."),
+      ),
+    ).toBe(true);
+    expect(
+      isStaleVersionConflictError(
+        new Error("Pending review 'pr:42' version changed since inspection; refresh and re-review before rejecting."),
       ),
     ).toBe(true);
     expect(isStaleVersionConflictError("expected_version is required")).toBe(true);
@@ -298,9 +332,14 @@ describe("taint formatting and payload preview sanitization", () => {
 
     expect(formatTaintTag("taint:untrusted")).toMatchObject({ label: "Untrusted", tone: "warning" });
     expect(formatTaintTag("fork:true")).toMatchObject({ label: "Fork PR", tone: "warning" });
+    // Actor-controlled tags must NEVER be promoted into trust/role badges.
+    expect(formatTaintTag("actor:trusted_owner")).toMatchObject({
+      label: "Actor: trusted_owner",
+      tone: "neutral",
+    });
     expect(formatTaintTag("actor:external_or_unverified")).toMatchObject({
-      label: "Unverified actor",
-      tone: "warning",
+      label: "Actor: external_or_unverified",
+      tone: "neutral",
     });
     expect(formatTaintTag("origin:github_pull_request")).toMatchObject({
       label: "Origin: GitHub PR",
@@ -316,6 +355,59 @@ describe("taint formatting and payload preview sanitization", () => {
       "Origin: GitHub PR",
       "Fork PR",
       "Actor: external-contributor",
+    ]);
+  });
+
+  it("derives trust badges exclusively from assessment.trust even when actor text is 'trusted_owner'", () => {
+    const spoofedUntrusted = formatTaintProvenance(
+      makeAssessment({
+        trust: "untrusted",
+        provenance: {
+          trust: "untrusted",
+          sourceKind: "github_pull_request",
+          actor: "trusted_owner",
+          origin: "acme/repo#99",
+          tags: [
+            "taint:untrusted",
+            "taint:owner",
+            "origin:github_pull_request",
+            "actor:external_or_unverified",
+            "actor:trusted_owner",
+          ],
+          reason: "External actor defaults to Untrusted.",
+        },
+      }),
+    );
+
+    expect(spoofedUntrusted.trustLabel).toBe("Untrusted");
+    expect(spoofedUntrusted.tags.map((tag) => tag.label)).toEqual([
+      "Untrusted",
+      "Origin: GitHub PR",
+      "Actor: trusted_owner",
+    ]);
+    expect(spoofedUntrusted.tags.some((tag) => tag.label === "Trusted owner")).toBe(false);
+
+    const genuineOwner = formatTaintProvenance(
+      makeAssessment({
+        trust: "owner",
+        gate: "autoExecute",
+        requiresReview: false,
+        provenance: {
+          trust: "owner",
+          sourceKind: "github_pull_request",
+          actor: "alice",
+          origin: "acme/repo#100",
+          tags: ["taint:owner", "origin:github_pull_request", "actor:trusted_owner", "actor:alice"],
+          reason: "Trigger actor 'alice' matches configured trustedOwners.",
+        },
+      }),
+    );
+
+    expect(genuineOwner.trustLabel).toBe("Owner");
+    expect(genuineOwner.tags.map((tag) => tag.label)).toEqual([
+      "Trusted owner",
+      "Origin: GitHub PR",
+      "Actor: alice",
     ]);
   });
 

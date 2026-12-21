@@ -78,6 +78,20 @@ export interface ApprovePendingReviewInput {
 export interface RejectPendingReviewInput {
   automationId: string;
   reviewId: string;
+  expectedVersion: string;
+}
+
+export interface PendingReviewLoadFailure {
+  automationId: string;
+  automationName: string;
+  message: string;
+  /** True when the failure came from running outside a Tauri webview (browser or unmocked test). */
+  tauriUnavailable: boolean;
+}
+
+export interface PendingReviewsBatchResult {
+  items: AutomationPendingReview[];
+  errors: PendingReviewLoadFailure[];
 }
 
 export type TaintTagTone = "warning" | "danger" | "neutral";
@@ -133,10 +147,10 @@ export function isTauriUnavailableError(error: unknown): boolean {
   return /__TAURI_INTERNALS__|reading ['"]invoke['"]|reading ['"]transformCallback['"]|tauri/i.test(message);
 }
 
-/** Detect stale-version conflict errors returned by `automation_approve_pending_review`. */
+/** Detect stale-version conflict errors returned by approve/reject pending review commands. */
 export function isStaleVersionConflictError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
-  return /version changed since inspection|refresh and re-approve|expected_version/i.test(message);
+  return /version changed since inspection|refresh and re-(?:approve|review)|expected_version/i.test(message);
 }
 
 /** List pending human-approval events queued for one automation. */
@@ -173,18 +187,24 @@ export async function approvePendingReview(
   });
 }
 
-/** Explicitly reject one pending `ReviewBeforeSend` event so it is marked seen and never dispatched. */
+/**
+ * Explicitly reject one pending `ReviewBeforeSend` event ONLY if its version matches
+ * `expectedVersion`, marking it seen so it is never dispatched.
+ */
 export async function rejectPendingReview(
   input: RejectPendingReviewInput,
 ): Promise<boolean> {
   const automationId = input.automationId.trim();
   const reviewId = input.reviewId.trim();
+  const expectedVersion = input.expectedVersion.trim();
   if (!automationId) throw new Error("automationId is required to reject a pending review.");
   if (!reviewId) throw new Error("reviewId is required to reject a pending review.");
+  if (!expectedVersion) throw new Error("expectedVersion is required to reject a pending review.");
 
   const rejected = await invoke<boolean>("automation_reject_pending_review", {
     automationId,
     reviewId,
+    expectedVersion,
   });
   return Boolean(rejected);
 }
@@ -213,7 +233,7 @@ export function onAutomationReviewPending(
         (stop) => {
           if (disposed) {
             try {
-              stop();
+              void Promise.resolve(stop()).catch(() => {});
             } catch {
               /* ignore cleanup errors outside webview */
             }
@@ -236,7 +256,7 @@ export function onAutomationReviewPending(
       const stop = unlisten;
       unlisten = null;
       try {
-        stop();
+        void Promise.resolve(stop()).catch(() => {});
       } catch {
         /* ignore cleanup errors outside webview */
       }
@@ -244,11 +264,15 @@ export function onAutomationReviewPending(
   };
 }
 
-/** Fetch and flatten unapproved pending reviews across multiple automations. */
+/**
+ * Fetch and flatten unapproved pending reviews across multiple automations,
+ * returning both collected items and structured per-automation load errors so
+ * backend failures never masquerade as an empty approval queue.
+ */
 export async function listPendingReviewsForAutomations(
   automations: readonly { id: string; name: string }[],
-): Promise<AutomationPendingReview[]> {
-  if (automations.length === 0) return [];
+): Promise<PendingReviewsBatchResult> {
+  if (automations.length === 0) return { items: [], errors: [] };
   const settled = await Promise.allSettled(
     automations.map(async (automation) => {
       const reviews = await listPendingReviews({ automationId: automation.id });
@@ -261,17 +285,65 @@ export async function listPendingReviewsForAutomations(
   );
 
   const collected: AutomationPendingReview[] = [];
-  for (const entry of settled) {
+  const errors: PendingReviewLoadFailure[] = [];
+  settled.forEach((entry, index) => {
     if (entry.status === "fulfilled") {
       collected.push(...entry.value);
+    } else {
+      const automation = automations[index]!;
+      const reason = entry.reason;
+      const message =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === "string"
+            ? reason
+            : String(reason ?? "Unknown error");
+      errors.push({
+        automationId: automation.id,
+        automationName: automation.name,
+        message,
+        tauriUnavailable: isTauriUnavailableError(reason),
+      });
     }
+  });
+  return {
+    items: filterAndSortPendingReviews(collected),
+    errors,
+  };
+}
+
+/** Format a concise, user-facing summary of pending-review load failures. */
+export function formatPendingReviewLoadErrors(
+  errors: readonly PendingReviewLoadFailure[],
+): string | null {
+  if (errors.length === 0) return null;
+  if (errors.length === 1) {
+    const only = errors[0]!;
+    return `Could not load pending approvals for ${only.automationName}: ${only.message}`;
   }
-  return filterAndSortPendingReviews(collected);
+  const names = errors
+    .slice(0, 2)
+    .map((entry) => entry.automationName)
+    .join(", ");
+  const extra = errors.length > 2 ? ` and ${errors.length - 2} more` : "";
+  return `Could not load pending approvals for ${errors.length} automations (${names}${extra}).`;
 }
 
 /** Stable composite key for one pending review item across automations. */
 export function pendingReviewKey(automationId: string, reviewId: string): string {
   return `${automationId}:${reviewId}`;
+}
+
+/**
+ * Version-scoped composite key (`automationId:reviewId:version`) used for UI card
+ * identity and inspection/expansion state so replacement events always reset state.
+ */
+export function pendingReviewVersionKey(
+  automationId: string,
+  reviewId: string,
+  version: string,
+): string {
+  return `${automationId}:${reviewId}:${version}`;
 }
 
 /** Whether a pending review record still awaits explicit human approval. */
@@ -391,7 +463,12 @@ export function formatExecutionGate(gate: ExecutionGate): string {
   return "Auto execute";
 }
 
-/** Format one structured provenance tag (e.g. `"taint:untrusted"`, `"fork:true"`, `"actor:octocat"`). */
+/**
+ * Format one structured provenance tag (e.g. `"fork:true"`, `"origin:github_pull_request"`,
+ * `"actor:octocat"`). Actor-controlled `actor:*` strings are NEVER promoted into trust/role
+ * badges (`Trusted owner` / `Untrusted`); those badges are derived exclusively from the
+ * authoritative `assessment.trust` field in `formatTaintProvenance`.
+ */
 export function formatTaintTag(rawTag: string): FormattedTaintTag {
   const cleaned = sanitizeInlineText(rawTag) ?? "";
   const colonIndex = cleaned.indexOf(":");
@@ -415,12 +492,6 @@ export function formatTaintTag(rawTag: string): FormattedTaintTag {
     return { raw: cleaned, prefix, value, label: `Origin: ${label}`, tone };
   }
   if (prefix === "actor") {
-    if (value.toLowerCase() === "external_or_unverified") {
-      return { raw: cleaned, prefix, value, label: "Unverified actor", tone: "warning" };
-    }
-    if (value.toLowerCase() === "trusted_owner") {
-      return { raw: cleaned, prefix, value, label: "Trusted owner", tone: "neutral" };
-    }
     return { raw: cleaned, prefix, value, label: `Actor: ${value}`, tone: "neutral" };
   }
 
@@ -433,25 +504,85 @@ export function formatTaintTag(rawTag: string): FormattedTaintTag {
   };
 }
 
-/** Format a full `TaintAssessment` into safe, human-readable provenance metadata. */
+/**
+ * Format a full `TaintAssessment` into safe, human-readable provenance metadata.
+ * Trust badges (`Trusted owner` vs `Untrusted`) are derived EXCLUSIVELY from the
+ * authoritative `assessment.trust` enum, never from actor-controlled tag text.
+ */
 export function formatTaintProvenance(assessment: TaintAssessment): FormattedTaintProvenance {
   const { provenance } = assessment;
+  const actorLabel = sanitizeInlineText(provenance.actor);
+  const actorLower = actorLabel?.toLowerCase() ?? null;
   const seen = new Set<string>();
   const tags: FormattedTaintTag[] = [];
+
+  const pushUnique = (tag: FormattedTaintTag) => {
+    if (!tag.raw) return;
+    const dedupeKey = tag.label.toLowerCase();
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    tags.push(tag);
+  };
+
+  // Authoritative trust badge derived solely from `assessment.trust`.
+  if (assessment.trust === "owner") {
+    pushUnique({
+      raw: "trust:owner",
+      prefix: "trust",
+      value: "owner",
+      label: "Trusted owner",
+      tone: "neutral",
+    });
+  } else {
+    pushUnique({
+      raw: "trust:untrusted",
+      prefix: "trust",
+      value: "untrusted",
+      label: "Untrusted",
+      tone: "warning",
+    });
+  }
+
   for (const rawTag of provenance.tags ?? []) {
     const formatted = formatTaintTag(rawTag);
     if (!formatted.raw) continue;
-    const dedupeKey = formatted.label.toLowerCase();
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    tags.push(formatted);
+    // Ignore untrusted/redundant `taint:*` tags — trust badge is already emitted authoritatively above.
+    if (formatted.prefix === "taint") continue;
+    // Skip backend's synthetic sentinel actor tags unless they are the actual actor identifier.
+    if (formatted.prefix === "actor") {
+      const valueLower = formatted.value.toLowerCase();
+      if (
+        assessment.trust === "owner" &&
+        valueLower === "trusted_owner" &&
+        actorLower !== "trusted_owner"
+      ) {
+        continue;
+      }
+      if (
+        assessment.trust === "untrusted" &&
+        valueLower === "external_or_unverified" &&
+        actorLower !== "external_or_unverified"
+      ) {
+        if (!actorLabel) {
+          pushUnique({
+            raw: "trust:unverified_actor",
+            prefix: "trust",
+            value: "unverified_actor",
+            label: "Unverified actor",
+            tone: "warning",
+          });
+        }
+        continue;
+      }
+    }
+    pushUnique(formatted);
   }
 
   return {
     sourceLabel: formatTriggerSourceKind(provenance.sourceKind),
     trustLabel: formatTriggerTrust(assessment.trust),
     gateLabel: formatExecutionGate(assessment.gate),
-    actorLabel: sanitizeInlineText(provenance.actor),
+    actorLabel,
     originLabel: sanitizeInlineText(provenance.origin),
     reason: sanitizeInlineText(provenance.reason) ?? "Held for human review before execution.",
     tags,

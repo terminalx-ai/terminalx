@@ -1415,4 +1415,71 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(screen.getByTestId("resident-personas-preview-badge").textContent).toBe("Read-only preview");
     expect(screen.queryByTestId("resident-persona-card")).toBeNull();
   });
+
+  it("includes bot-duty automations in the Approval Queue UI even when bot duties are hidden from the main list", async () => {
+    const botDuty: Automation = {
+      ...automation("duty-bot-1", "Argus PR Watch"),
+      bot: { id: "bot-argus", reportsTo: "terminalx" },
+    };
+    automationStore.automations = [
+      automation("automation-1", "Dependency audit"),
+      botDuty,
+    ];
+
+    const previousInternals = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    onTestFinished(() => {
+      if (previousInternals === undefined) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = previousInternals;
+      }
+    });
+
+    const listedIds: string[] = [];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      transformCallback: () => 0,
+      invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
+        if (cmd === "automation_list_pending_reviews") {
+          const automationId = String(args.automationId ?? "");
+          listedIds.push(automationId);
+          if (automationId === "duty-bot-1") {
+            return [
+              {
+                reviewId: "pr:77",
+                subject: "PR #77: Bot duty untrusted event",
+                version: "sha-duty-v1",
+                record: [["pr:77", "sha-duty-v1"]],
+                assessment: {
+                  trust: "untrusted",
+                  gate: "reviewBeforeSend",
+                  requiresReview: true,
+                  provenance: {
+                    trust: "untrusted",
+                    sourceKind: "github_pull_request",
+                    actor: "external-contributor",
+                    origin: "acme/repo#77",
+                    tags: ["taint:untrusted", "origin:github_pull_request", "fork:true"],
+                    reason: "Fork pull request requires human approval.",
+                  },
+                },
+                payloadSummary: JSON.stringify({ pr: 77 }),
+                queuedAt: "2026-12-21T12:00:00Z",
+                eventAt: "2026-12-21T11:59:00Z",
+                approved: false,
+                approvedAt: null,
+              },
+            ];
+          }
+          return [];
+        }
+        return null;
+      },
+    };
+
+    render(<AutomationsView />);
+
+    expect(await screen.findByText("PR #77: Bot duty untrusted event")).toBeTruthy();
+    expect(screen.getByText("Argus PR Watch")).toBeTruthy();
+    expect(listedIds).toContain("duty-bot-1");
+  });
 });

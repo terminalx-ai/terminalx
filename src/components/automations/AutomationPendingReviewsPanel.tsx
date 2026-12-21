@@ -18,16 +18,19 @@ import { errorMessage } from "@/lib/api";
 import {
   approvePendingReview,
   filterAndSortPendingReviews,
+  formatPendingReviewLoadErrors,
   formatTaintProvenance,
   isStaleVersionConflictError,
   isTauriUnavailableError,
   listPendingReviewsForAutomations,
   onAutomationReviewPending,
   pendingReviewKey,
+  pendingReviewVersionKey,
   rejectPendingReview,
   sanitizePayloadPreview,
   sanitizeUntrustedText,
   type AutomationPendingReview,
+  type PendingReviewLoadFailure,
 } from "@/lib/automationReviews";
 import { cn } from "@/lib/cn";
 import { relativeTime } from "@/lib/time";
@@ -43,19 +46,27 @@ export interface UseAutomationPendingReviewsResult {
   items: AutomationPendingReview[];
   refreshing: boolean;
   error: string | null;
+  loadError: string | null;
+  loadErrors: PendingReviewLoadFailure[];
   busyByKey: Record<string, PendingReviewActionState>;
+  busyByAutomationId: Record<string, PendingReviewActionState>;
+  updatedVersionKeys: ReadonlySet<string>;
   refresh: () => Promise<void>;
   approve: (item: AutomationPendingReview) => Promise<void>;
   reject: (item: AutomationPendingReview) => Promise<void>;
   dismissError: () => void;
 }
 
-const STALE_VERSION_MESSAGE =
+const STALE_APPROVE_VERSION_MESSAGE =
   "This event changed since it was loaded. The queue was refreshed — inspect the updated details before approving.";
+const STALE_REJECT_VERSION_MESSAGE =
+  "This event changed since it was loaded. The queue was refreshed — inspect the updated details before rejecting.";
+const STALE_REJECT_MISSING_MESSAGE =
+  "This event was no longer pending in the queue (it may have already been decided or replaced). The queue was refreshed.";
 
 /**
  * Loads unapproved `ReviewBeforeSend` events across loaded automations, subscribes to live
- * `"automation_review_pending"` Tauri events, and exposes safe per-item Approve & Reject handlers.
+ * `"automation_review_pending"` Tauri events, and exposes safe per-automation Approve & Reject handlers.
  */
 export function useAutomationPendingReviews(
   automations: readonly { id: string; name: string }[],
@@ -64,10 +75,16 @@ export function useAutomationPendingReviews(
   const [items, setItems] = useState<AutomationPendingReview[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadErrors, setLoadErrors] = useState<PendingReviewLoadFailure[]>([]);
   const [busyByKey, setBusyByKey] = useState<Record<string, PendingReviewActionState>>({});
+  const [busyByAutomationId, setBusyByAutomationId] = useState<
+    Record<string, PendingReviewActionState>
+  >({});
+  const [updatedVersionKeys, setUpdatedVersionKeys] = useState<Set<string>>(() => new Set());
 
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
+  const inFlightAutomationsRef = useRef<Set<string>>(new Set());
   const onMutatedRef = useRef(options.onMutated);
   onMutatedRef.current = options.onMutated;
 
@@ -95,6 +112,8 @@ export function useAutomationPendingReviews(
     if (targets.length === 0) {
       if (mountedRef.current && requestSeqRef.current === seq) {
         setItems([]);
+        setLoadErrors([]);
+        setUpdatedVersionKeys(new Set());
         setRefreshing(false);
       }
       return;
@@ -105,16 +124,92 @@ export function useAutomationPendingReviews(
     }
 
     try {
-      const next = await listPendingReviewsForAutomations(targets);
+      const batch = await listPendingReviewsForAutomations(targets);
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
-      setItems(next);
+
+      const realErrors = batch.errors.filter((entry) => !entry.tauriUnavailable);
+      const failedAutomationIds = new Set(realErrors.map((entry) => entry.automationId));
+      const targetIds = new Set(targets.map((entry) => entry.id));
+
+      setLoadErrors(realErrors);
+      setItems((prev) => {
+        const preservedFromFailed =
+          failedAutomationIds.size > 0
+            ? prev.filter(
+                (entry) =>
+                  targetIds.has(entry.automationId) &&
+                  failedAutomationIds.has(entry.automationId),
+              )
+            : [];
+        const merged = filterAndSortPendingReviews([...preservedFromFailed, ...batch.items]);
+
+        // Detect live replacement events whose version changed for an already-loaded reviewId.
+        const prevVersionsByReview = new Map<string, string>();
+        for (const entry of prev) {
+          prevVersionsByReview.set(
+            pendingReviewKey(entry.automationId, entry.review.reviewId),
+            entry.review.version,
+          );
+        }
+        const activeVersionKeys = new Set(
+          merged.map((entry) =>
+            pendingReviewVersionKey(
+              entry.automationId,
+              entry.review.reviewId,
+              entry.review.version,
+            ),
+          ),
+        );
+        const newlyReplaced: string[] = [];
+        for (const entry of merged) {
+          const baseKey = pendingReviewKey(entry.automationId, entry.review.reviewId);
+          const prevVersion = prevVersionsByReview.get(baseKey);
+          if (prevVersion && prevVersion !== entry.review.version) {
+            newlyReplaced.push(
+              pendingReviewVersionKey(
+                entry.automationId,
+                entry.review.reviewId,
+                entry.review.version,
+              ),
+            );
+          }
+        }
+        setUpdatedVersionKeys((prevUpdated) => {
+          const nextUpdated = new Set<string>();
+          for (const key of prevUpdated) {
+            if (activeVersionKeys.has(key)) nextUpdated.add(key);
+          }
+          for (const key of newlyReplaced) {
+            nextUpdated.add(key);
+          }
+          if (
+            nextUpdated.size === prevUpdated.size &&
+            [...nextUpdated].every((key) => prevUpdated.has(key))
+          ) {
+            return prevUpdated;
+          }
+          return nextUpdated;
+        });
+
+        return merged;
+      });
     } catch (cause) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
-      if (!isTauriUnavailableError(cause) && showSpinner) {
-        setError(errorMessage(cause));
+      if (!isTauriUnavailableError(cause)) {
+        const message = errorMessage(cause);
+        setLoadErrors([
+          {
+            automationId: "*",
+            automationName: "approval queue",
+            message,
+            tauriUnavailable: false,
+          },
+        ]);
       }
     } finally {
-      if (mountedRef.current && requestSeqRef.current === seq && showSpinner) {
+      // Always clear the spinner when the latest request completes, even if a background
+      // refresh superseded an earlier manual refresh.
+      if (mountedRef.current && requestSeqRef.current === seq) {
         setRefreshing(false);
       }
     }
@@ -135,22 +230,40 @@ export function useAutomationPendingReviews(
     await loadQueue(true);
   }, [loadQueue]);
 
-  const setItemBusy = useCallback((key: string, action: PendingReviewActionState | null) => {
-    setBusyByKey((prev) => {
-      if (action === null) {
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      }
-      return { ...prev, [key]: action };
-    });
-  }, []);
+  const setDecisionBusy = useCallback(
+    (automationId: string, versionKey: string, action: PendingReviewActionState | null) => {
+      setBusyByKey((prev) => {
+        if (action === null) {
+          if (!(versionKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[versionKey];
+          return next;
+        }
+        return { ...prev, [versionKey]: action };
+      });
+      setBusyByAutomationId((prev) => {
+        if (action === null) {
+          if (!(automationId in prev)) return prev;
+          const next = { ...prev };
+          delete next[automationId];
+          return next;
+        }
+        return { ...prev, [automationId]: action };
+      });
+    },
+    [],
+  );
 
   const approve = useCallback(
     async (item: AutomationPendingReview) => {
-      const key = pendingReviewKey(item.automationId, item.review.reviewId);
-      setItemBusy(key, "approving");
+      if (inFlightAutomationsRef.current.has(item.automationId)) return;
+      const versionKey = pendingReviewVersionKey(
+        item.automationId,
+        item.review.reviewId,
+        item.review.version,
+      );
+      inFlightAutomationsRef.current.add(item.automationId);
+      setDecisionBusy(item.automationId, versionKey, "approving");
       setError(null);
       try {
         await approvePendingReview({
@@ -161,7 +274,12 @@ export function useAutomationPendingReviews(
         if (!mountedRef.current) return;
         setItems((prev) =>
           prev.filter(
-            (entry) => pendingReviewKey(entry.automationId, entry.review.reviewId) !== key,
+            (entry) =>
+              pendingReviewVersionKey(
+                entry.automationId,
+                entry.review.reviewId,
+                entry.review.version,
+              ) !== versionKey,
           ),
         );
         await loadQueue(false);
@@ -169,57 +287,86 @@ export function useAutomationPendingReviews(
       } catch (cause) {
         if (!mountedRef.current) return;
         if (isStaleVersionConflictError(cause)) {
-          setError(STALE_VERSION_MESSAGE);
+          setError(STALE_APPROVE_VERSION_MESSAGE);
           await loadQueue(true);
         } else {
           setError(errorMessage(cause));
         }
       } finally {
+        inFlightAutomationsRef.current.delete(item.automationId);
         if (mountedRef.current) {
-          setItemBusy(key, null);
+          setDecisionBusy(item.automationId, versionKey, null);
         }
       }
     },
-    [loadQueue, setItemBusy],
+    [loadQueue, setDecisionBusy],
   );
 
   const reject = useCallback(
     async (item: AutomationPendingReview) => {
-      const key = pendingReviewKey(item.automationId, item.review.reviewId);
-      setItemBusy(key, "rejecting");
+      if (inFlightAutomationsRef.current.has(item.automationId)) return;
+      const versionKey = pendingReviewVersionKey(
+        item.automationId,
+        item.review.reviewId,
+        item.review.version,
+      );
+      inFlightAutomationsRef.current.add(item.automationId);
+      setDecisionBusy(item.automationId, versionKey, "rejecting");
       setError(null);
       try {
-        await rejectPendingReview({
+        const rejected = await rejectPendingReview({
           automationId: item.automationId,
           reviewId: item.review.reviewId,
+          expectedVersion: item.review.version,
         });
         if (!mountedRef.current) return;
+        if (!rejected) {
+          setError(STALE_REJECT_MISSING_MESSAGE);
+          await loadQueue(true);
+          return;
+        }
         setItems((prev) =>
           prev.filter(
-            (entry) => pendingReviewKey(entry.automationId, entry.review.reviewId) !== key,
+            (entry) =>
+              pendingReviewVersionKey(
+                entry.automationId,
+                entry.review.reviewId,
+                entry.review.version,
+              ) !== versionKey,
           ),
         );
         await loadQueue(false);
         await onMutatedRef.current?.(item.automationId);
       } catch (cause) {
         if (!mountedRef.current) return;
-        setError(errorMessage(cause));
+        if (isStaleVersionConflictError(cause)) {
+          setError(STALE_REJECT_VERSION_MESSAGE);
+          await loadQueue(true);
+        } else {
+          setError(errorMessage(cause));
+        }
       } finally {
+        inFlightAutomationsRef.current.delete(item.automationId);
         if (mountedRef.current) {
-          setItemBusy(key, null);
+          setDecisionBusy(item.automationId, versionKey, null);
         }
       }
     },
-    [loadQueue, setItemBusy],
+    [loadQueue, setDecisionBusy],
   );
 
   const dismissError = useCallback(() => setError(null), []);
+  const loadError = useMemo(() => formatPendingReviewLoadErrors(loadErrors), [loadErrors]);
 
   return {
     items,
     refreshing,
     error,
+    loadError,
+    loadErrors,
     busyByKey,
+    busyByAutomationId,
+    updatedVersionKeys,
     refresh,
     approve,
     reject,
@@ -231,7 +378,10 @@ export interface AutomationPendingReviewsPanelProps {
   items: readonly AutomationPendingReview[];
   refreshing?: boolean;
   error?: string | null;
+  loadError?: string | null;
   busyByKey?: Readonly<Record<string, PendingReviewActionState>>;
+  busyByAutomationId?: Readonly<Record<string, PendingReviewActionState>>;
+  updatedVersionKeys?: ReadonlySet<string>;
   onApprove: (item: AutomationPendingReview) => void;
   onReject: (item: AutomationPendingReview) => void;
   onRefresh?: () => void;
@@ -246,13 +396,16 @@ export interface AutomationPendingReviewsPanelProps {
 /**
  * High-signal Onyx amber/warning approval queue for untrusted automation events
  * held by `ExecutionGate::ReviewBeforeSend`. Renders nothing when no unapproved
- * reviews are queued.
+ * reviews are queued AND no queue/action errors need user attention.
  */
 export function AutomationPendingReviewsPanel({
   items,
   refreshing = false,
   error = null,
+  loadError = null,
   busyByKey = {},
+  busyByAutomationId = {},
+  updatedVersionKeys,
   onApprove,
   onReject,
   onRefresh,
@@ -265,7 +418,20 @@ export function AutomationPendingReviewsPanel({
   const pendingItems = useMemo(() => filterAndSortPendingReviews(items), [items]);
   const [expanded, setExpanded] = useState(defaultExpanded);
 
-  if (pendingItems.length === 0) return null;
+  const busyAutomationIds = useMemo(() => {
+    const busy = new Set<string>();
+    for (const [automationId, action] of Object.entries(busyByAutomationId)) {
+      if (action) busy.add(automationId);
+    }
+    for (const [key, action] of Object.entries(busyByKey)) {
+      if (!action) continue;
+      const idx = key.indexOf(":");
+      busy.add(idx > 0 ? key.slice(0, idx) : key);
+    }
+    return busy;
+  }, [busyByAutomationId, busyByKey]);
+
+  if (pendingItems.length === 0 && !error && !loadError) return null;
 
   const count = pendingItems.length;
 
@@ -294,12 +460,21 @@ export function AutomationPendingReviewsPanel({
               <h2 className="text-sm font-semibold tracking-tight text-foreground">
                 Pending approvals
               </h2>
-              <span
-                data-testid="pending-reviews-count"
-                className="tx-status-pill tx-pill-waiting whitespace-nowrap text-2xs tabular-nums"
-              >
-                {count} {count === 1 ? "event awaiting review" : "events awaiting review"}
-              </span>
+              {count > 0 ? (
+                <span
+                  data-testid="pending-reviews-count"
+                  className="tx-status-pill tx-pill-waiting whitespace-nowrap text-2xs tabular-nums"
+                >
+                  {count} {count === 1 ? "event awaiting review" : "events awaiting review"}
+                </span>
+              ) : (
+                <span
+                  data-testid="pending-reviews-count"
+                  className="tx-status-pill tx-pill-error whitespace-nowrap text-2xs"
+                >
+                  Queue status unavailable
+                </span>
+              )}
             </div>
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
               Untrusted external triggers held by ReviewBeforeSend until you approve or reject them.
@@ -324,25 +499,49 @@ export function AutomationPendingReviewsPanel({
               )}
             </Button>
           )}
-          <Button
-            variant="secondary"
-            size="sm"
-            className="rounded-full px-3"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((current) => !current)}
-          >
-            {expanded ? (
-              <>
-                <ChevronDown className="size-3.5 text-muted-foreground" /> Hide queue
-              </>
-            ) : (
-              <>
-                <ChevronRight className="size-3.5 text-muted-foreground" /> Review ({count})
-              </>
-            )}
-          </Button>
+          {count > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="rounded-full px-3"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((current) => !current)}
+            >
+              {expanded ? (
+                <>
+                  <ChevronDown className="size-3.5 text-muted-foreground" /> Hide queue
+                </>
+              ) : (
+                <>
+                  <ChevronRight className="size-3.5 text-muted-foreground" /> Review ({count})
+                </>
+              )}
+            </Button>
+          )}
         </div>
       </div>
+
+      {loadError && (
+        <div
+          role="alert"
+          data-testid="pending-reviews-load-error"
+          className="mx-4 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <CircleAlert aria-hidden className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 break-words">{loadError}</span>
+          {onRefresh && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-6 rounded-full px-2.5 text-2xs"
+              disabled={refreshing}
+              onClick={onRefresh}
+            >
+              Retry
+            </Button>
+          )}
+        </div>
+      )}
 
       {error && (
         <div
@@ -365,19 +564,28 @@ export function AutomationPendingReviewsPanel({
         </div>
       )}
 
-      {expanded && (
+      {expanded && count > 0 && (
         <div
           data-testid="pending-reviews-list"
           className="divide-y divide-hairline border-t border-warning/25 bg-card/90"
         >
           {pendingItems.map((item) => {
-            const key = pendingReviewKey(item.automationId, item.review.reviewId);
-            const busyAction = busyByKey[key] ?? null;
+            const versionKey = pendingReviewVersionKey(
+              item.automationId,
+              item.review.reviewId,
+              item.review.version,
+            );
+            const legacyKey = pendingReviewKey(item.automationId, item.review.reviewId);
+            const busyAction = busyByKey[versionKey] ?? busyByKey[legacyKey] ?? null;
+            const automationBusy = busyAutomationIds.has(item.automationId);
+            const versionUpdated = updatedVersionKeys?.has(versionKey) ?? false;
             return (
               <PendingReviewCard
-                key={key}
+                key={versionKey}
                 item={item}
                 busyAction={busyAction}
+                automationBusy={automationBusy}
+                versionUpdated={versionUpdated}
                 showAutomationLink={scopedAutomationId !== item.automationId}
                 onSelectAutomation={onSelectAutomation}
                 onApprove={onApprove}
@@ -394,6 +602,8 @@ export function AutomationPendingReviewsPanel({
 function PendingReviewCard({
   item,
   busyAction,
+  automationBusy,
+  versionUpdated,
   showAutomationLink,
   onSelectAutomation,
   onApprove,
@@ -401,6 +611,8 @@ function PendingReviewCard({
 }: {
   item: AutomationPendingReview;
   busyAction: PendingReviewActionState | null;
+  automationBusy: boolean;
+  versionUpdated: boolean;
   showAutomationLink: boolean;
   onSelectAutomation?: (automationId: string) => void;
   onApprove: (item: AutomationPendingReview) => void;
@@ -412,7 +624,7 @@ function PendingReviewCard({
   const [payloadOpen, setPayloadOpen] = useState(false);
 
   const safeSubject = sanitizeUntrustedText(review.subject).trim() || review.reviewId;
-  const isBusy = busyAction !== null;
+  const isBusy = busyAction !== null || automationBusy;
   const isApproving = busyAction === "approving";
   const isRejecting = busyAction === "rejecting";
 
@@ -420,6 +632,7 @@ function PendingReviewCard({
     <article
       data-testid="pending-review-card"
       data-review-id={review.reviewId}
+      data-review-version={review.version}
       data-automation-id={item.automationId}
       className="px-4 py-3.5"
     >
@@ -447,6 +660,14 @@ function PendingReviewCard({
             <span className="tx-status-pill tx-pill-waiting text-2xs">
               {provenance.gateLabel}
             </span>
+            {versionUpdated && (
+              <span
+                data-testid="pending-review-version-updated"
+                className="inline-flex items-center rounded-full border border-warning/35 bg-warning/15 px-2 py-0.5 font-medium text-warning"
+              >
+                Updated — re-inspect
+              </span>
+            )}
             <span
               title={review.queuedAt}
               className="inline-flex items-center gap-1 whitespace-nowrap text-faint"

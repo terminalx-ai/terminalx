@@ -34,6 +34,7 @@ import {
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { AutomationPendingReviewsPanel, useAutomationPendingReviews } from "./AutomationPendingReviewsPanel";
+import { formatPendingReviewLoadErrors } from "@/lib/automationReviews";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 import { ResidentPersonasSection } from "./ResidentPersonasSection";
 import { AutomationEditor } from "@/components/automations/AutomationEditor";
@@ -268,7 +269,9 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   const activeRun = runs.find((entry) => entry.status === "running" || entry.status === "pending") ?? null;
   const hasLiveRun = activeRun !== null;
 
-  const pendingReviews = useAutomationPendingReviews(automationStore.automations, {
+  // Include ALL loaded automations (including bot duties) so held untrusted bot-duty
+  // events always surface in the Approval Queue UI.
+  const pendingReviews = useAutomationPendingReviews(store.automations, {
     onMutated: async (automationId) => {
       await refreshAutomations().catch(() => {});
       if (selectedId === automationId) {
@@ -289,6 +292,14 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     () => (selected ? pendingReviews.items.filter((entry) => entry.automationId === selected.id) : []),
     [pendingReviews.items, selected],
   );
+
+  const selectedPendingLoadError = useMemo(() => {
+    if (!selected) return null;
+    const scoped = pendingReviews.loadErrors.filter(
+      (entry) => entry.automationId === selected.id || entry.automationId === "*",
+    );
+    return formatPendingReviewLoadErrors(scoped);
+  }, [pendingReviews.loadErrors, selected]);
 
   // Live-ticking relative/elapsed timers: 1s while viewing an active run, 30s otherwise.
   useEffect(() => {
@@ -652,7 +663,10 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
             items={selectedPendingReviews}
             refreshing={pendingReviews.refreshing}
             error={pendingReviews.error}
+            loadError={selectedPendingLoadError}
             busyByKey={pendingReviews.busyByKey}
+            busyByAutomationId={pendingReviews.busyByAutomationId}
+            updatedVersionKeys={pendingReviews.updatedVersionKeys}
             scopedAutomationId={selected.id}
             onApprove={(item) => void pendingReviews.approve(item)}
             onReject={(item) => void pendingReviews.reject(item)}
@@ -859,14 +873,19 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
             items={pendingReviews.items}
             refreshing={pendingReviews.refreshing}
             error={pendingReviews.error}
+            loadError={pendingReviews.loadError}
             busyByKey={pendingReviews.busyByKey}
+            busyByAutomationId={pendingReviews.busyByAutomationId}
+            updatedVersionKeys={pendingReviews.updatedVersionKeys}
             onApprove={(item) => void pendingReviews.approve(item)}
             onReject={(item) => void pendingReviews.reject(item)}
             onRefresh={() => void pendingReviews.refresh()}
             onDismissError={pendingReviews.dismissError}
             onSelectAutomation={(automationId) => {
-              setSelectedId(automationId);
-              setExpandedRun(null);
+              if (owned.some((automation) => automation.id === automationId)) {
+                setSelectedId(automationId);
+                setExpandedRun(null);
+              }
             }}
             className="mb-4"
           />
