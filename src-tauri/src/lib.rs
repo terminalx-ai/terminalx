@@ -1896,6 +1896,8 @@ pub fn run() {
             transfer::commands::transfer_write_local_chunk,
             transfer::commands::transfer_commit_apply_local,
             transfer::commands::transfer_cancel_local,
+            commands::fleet_placement_preview,
+            commands::sessions_handoff_device,
             mcp_gateway::mcp_gateway_get_config,
             mcp_gateway::mcp_gateway_save_config,
             mcp_gateway::mcp_gateway_set_token,
@@ -2159,6 +2161,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "transfer_write_local_chunk"
             | "transfer_commit_apply_local"
             | "transfer_cancel_local"
+            | "sessions_handoff_device"
             | "mcp_gateway_save_config"
             | "mcp_gateway_set_token"
             | "mcp_gateway_clear_token"
@@ -2270,6 +2273,7 @@ mod navigation_guard_tests {
             "transfer_write_local_chunk",
             "transfer_commit_apply_local",
             "transfer_cancel_local",
+            "sessions_handoff_device",
             "mcp_gateway_save_config",
             "mcp_gateway_set_token",
             "mcp_gateway_clear_token",

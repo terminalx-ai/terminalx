@@ -139,10 +139,6 @@ pub struct FleetHostCandidate {
 
 impl FleetHostCandidate {
     /// Convert this candidate into a [`SwarmMachineTarget`] suitable for Swarm dispatch.
-    ///
-    /// Note: paired `FleetHostKind::Machine` targets encode `machine:<id>` in `host_id`
-    /// under `SwarmMachineKind::Ssh` so they stay wire-compatible before `SwarmMachineKind::Machine`
-    /// is wired during integration.
     pub fn to_swarm_machine_target(&self) -> SwarmMachineTarget {
         let label = (!self.label.trim().is_empty()).then(|| self.label.clone());
         match self.kind {
@@ -165,12 +161,14 @@ impl FleetHostCandidate {
                 label,
             },
             FleetHostKind::Machine => SwarmMachineTarget {
-                kind: SwarmMachineKind::Ssh,
-                host_id: if self.target_token.trim().starts_with("machine:") {
-                    self.target_token.trim().to_string()
-                } else {
-                    format!("machine:{}", self.host_id.trim())
-                },
+                kind: SwarmMachineKind::Machine,
+                host_id: self
+                    .target_token
+                    .trim()
+                    .strip_prefix("machine:")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(self.host_id.trim())
+                    .to_string(),
                 label,
             },
             FleetHostKind::Ssh => SwarmMachineTarget {

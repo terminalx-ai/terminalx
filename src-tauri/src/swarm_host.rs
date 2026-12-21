@@ -465,7 +465,19 @@ impl SwarmHost {
         manager.set_event_sink(move |event| {
             sink.emit(SWARM_BOARD_EVENT, &event);
         });
-        Arc::new(Self::new(manager, Arc::new(sessions)))
+        let local_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let local_agents: Vec<String> = crate::harness::catalog()
+            .into_iter()
+            .filter(|h| h.available)
+            .map(|h| h.id)
+            .collect();
+        let transport = Arc::new(crate::fleet::ProductionHostRpcTransport::new(
+            local_root,
+            "This computer",
+            local_agents,
+        ));
+        let relay = Arc::new(crate::fleet::FleetSwarmRelay::new(transport));
+        Arc::new(Self::new(manager, Arc::new(sessions)).with_remote_dispatcher(relay))
     }
 
     /// Access the underlying persistent [`SwarmManager`].

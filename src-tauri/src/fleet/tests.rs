@@ -343,7 +343,8 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
         .relay
         .resolve_auto_target(Some("antigravity"))
         .expect("auto target for antigravity");
-    assert_eq!(resolved_neon_target.host_id, "machine:linux-box");
+    assert_eq!(resolved_neon_target.kind, SwarmMachineKind::Machine);
+    assert_eq!(resolved_neon_target.host_id, "linux-box");
 
     // Restore Host C to healthy idle before spawning Codex Astra there.
     bed.transport

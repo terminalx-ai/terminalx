@@ -614,7 +614,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "manage_swarm",
-            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief and optional heterogeneous `agent`/`model`/`effort`/`machine`/`project` (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), publish a validated structured overview (`publish_overview`, coordinator only), rename the swarm (`title`, coordinator only), or switch a member's `model`, `agent`, or `effort` (`model`).",
+            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief and optional heterogeneous `agent`/`model`/`effort`/`machine`/`project` (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), publish a validated structured overview (`publish_overview`, coordinator only), rename the swarm (`title`, coordinator only), or switch a member's `model`, `agent`, or `effort` (`model`). Batching guidance: avoid batching `publish_overview` together with multiple large `action='add'` worker briefs in one parallel turn (prefer 1-2 worker spawns per turn) to prevent oversized streaming function-call payloads.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -2336,6 +2336,18 @@ mod tests {
         assert_eq!(props["n"]["type"], "integer");
         assert_eq!(props["tasks"]["type"], "array");
         assert_eq!(props["tasks"]["items"]["type"], "string");
+    }
+
+    #[test]
+    fn manage_swarm_schema_documents_batching_guidance() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        let desc = manage["description"].as_str().expect("description string");
+        assert!(desc.contains("publish_overview"));
+        assert!(desc.contains("1-2 worker spawns per turn"));
     }
 
     #[test]

@@ -709,6 +709,9 @@ impl FleetSwarmRelay {
         if target.kind == SwarmMachineKind::Local || lower == "local" {
             bail!("target '{host}' is local and does not require remote RPC relay");
         }
+        if target.kind == SwarmMachineKind::Auto || lower == "auto" {
+            bail!("target 'auto' must be resolved to a concrete host before remote RPC relay");
+        }
         if target.kind == SwarmMachineKind::CloudVm
             || lower.starts_with("cloud:")
             || lower.starts_with("cloud-vm:")
@@ -720,7 +723,15 @@ impl FleetSwarmRelay {
             };
             return Ok((token, RemoteRpcTargetKind::CloudVm));
         }
-        let token = if lower.starts_with("machine:") || lower.starts_with("ssh:") {
+        if target.kind == SwarmMachineKind::Machine || lower.starts_with("machine:") {
+            let token = if lower.starts_with("machine:") {
+                host.to_string()
+            } else {
+                format!("machine:{host}")
+            };
+            return Ok((token, RemoteRpcTargetKind::PairedMachine));
+        }
+        let token = if lower.starts_with("ssh:") {
             host.to_string()
         } else {
             format!("ssh:{host}")
@@ -1027,5 +1038,63 @@ impl FleetSwarmRelay {
             .collect();
         out.sort_by(|a, b| a.worker_name.cmp(&b.worker_name));
         out
+    }
+}
+
+impl crate::swarm_host::SwarmRemoteDispatcher for FleetSwarmRelay {
+    fn spawn_remote_worker(
+        &self,
+        req: &crate::swarm_host::RemoteWorkerSpawnRequest,
+    ) -> Result<crate::swarm_host::RemoteWorkerBinding> {
+        let input = RemoteWorkerSpawnInput {
+            swarm_id: req.swarm_id.clone(),
+            worker_name: req.worker_name.clone(),
+            role: req.role.clone(),
+            harness: req.harness.clone(),
+            model: req.model.clone(),
+            effort: req.effort.clone(),
+            workspace_mode: req.workspace_mode,
+            brief: req.brief.clone(),
+            initial_prompt: req.initial_prompt.clone(),
+            machine_target: req.machine_target.clone(),
+            project: req.project.clone(),
+            cwd: req.cwd.clone(),
+            base_ref: req.base_ref.clone(),
+            board_context: None,
+        };
+        let bound = FleetSwarmRelay::spawn_remote_worker(self, &input)?;
+        Ok(crate::swarm_host::RemoteWorkerBinding {
+            session_id: bound.session_id,
+            tab_id: bound.tab_id,
+            machine_target: bound.machine_target,
+            worktree_path: bound.worktree_path,
+        })
+    }
+
+    fn send_remote_prompt(
+        &self,
+        target: &SwarmMachineTarget,
+        session_id: &str,
+        tab_id: &str,
+        prompt: String,
+    ) -> Result<()> {
+        FleetSwarmRelay::send_remote_prompt(self, target, session_id, tab_id, prompt)
+    }
+
+    fn cancel_remote_turn(
+        &self,
+        target: &SwarmMachineTarget,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Result<()> {
+        FleetSwarmRelay::cancel_remote_turn(self, target, session_id, tab_id)
+    }
+
+    fn is_remote_busy(&self, target: &SwarmMachineTarget, session_id: &str, tab_id: &str) -> bool {
+        FleetSwarmRelay::is_remote_busy(self, target, session_id, tab_id)
+    }
+
+    fn resolve_auto_target(&self, required_agent: Option<&str>) -> Result<SwarmMachineTarget> {
+        FleetSwarmRelay::resolve_auto_target(self, required_agent)
     }
 }

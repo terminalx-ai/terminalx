@@ -10649,6 +10649,156 @@ pub async fn restore_undo(state: State<'_, AppState>, session_id: String, tab_id
     }).await.map_err(err)?
 }
 
+/// Preview deterministic fleet placement across the local machine and connected remote hosts.
+#[tauri::command]
+pub async fn fleet_placement_preview(
+    state: State<'_, AppState>,
+    required_agent: Option<String>,
+    preferred_target: Option<String>,
+) -> CmdResult<crate::fleet::FleetPlacementPreview> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let local_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let local_agents: Vec<String> = crate::harness::catalog()
+            .into_iter()
+            .filter(|h| h.available)
+            .map(|h| h.id)
+            .collect();
+        let active_turns = sessions
+            .as_ref()
+            .map(|_| {
+                crate::store::index::load()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|s| !s.archived)
+                    .flat_map(|s| s.tabs)
+                    .filter(|t| matches!(t.status, crate::store::index::TabStatus::InProgress | crate::store::index::TabStatus::Waiting))
+                    .count() as u32
+            })
+            .unwrap_or(0);
+        let local_label = crate::machine_name::recent_computer_name()
+            .unwrap_or_else(|| "This computer".to_string());
+        let mut candidates = vec![crate::fleet::local_candidate_from_resources(
+            &local_root,
+            local_label,
+            active_turns,
+            local_agents,
+        )];
+        if let Some(pref) = preferred_target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(local) = candidates.first_mut() {
+                if pref.eq_ignore_ascii_case("local") {
+                    local.weight = 1.25;
+                }
+            }
+        }
+        let now_ms = crate::cloud_agents::now_ms();
+        Ok(crate::fleet::choose_best_fleet_host(
+            &candidates,
+            now_ms,
+            required_agent.as_deref(),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Live cross-device session handoff entry point.
+///
+/// Remote paired-machine and Cloud VM handoffs use the frontend's authenticated
+/// `WorkspaceRpcClient` transport (`src/lib/crossDeviceHandoff.ts`), while local
+/// sessions can validate fencing and request structure directly.
+#[tauri::command]
+pub async fn sessions_handoff_device(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: Option<String>,
+    target: String,
+    target_agent: Option<String>,
+    target_model: Option<String>,
+    target_effort: Option<String>,
+    context_mode: Option<String>,
+) -> CmdResult<serde_json::Value> {
+    let trimmed_target = target.trim().to_string();
+    if trimmed_target.is_empty() {
+        return Err("Handoff target cannot be empty.".to_string());
+    }
+    if !trimmed_target.eq_ignore_ascii_case("local") {
+        return Err("Remote handoff transport not supported directly in local IPC; use WorkspaceRpcClient handoff.".to_string());
+    }
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = crate::store::index::get(&session_id).map_err(err)?;
+        let active_tab = tab_id
+            .as_deref()
+            .and_then(|id| entry.tab(id))
+            .or_else(|| entry.tabs.first())
+            .ok_or_else(|| "Source tab not found for handoff.".to_string())?;
+        let harness = target_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&active_tab.harness)
+            .to_string();
+        let model = target_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&active_tab.model)
+            .to_string();
+        let effort = target_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| active_tab.effort.clone());
+        let mode = match context_mode.as_deref().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("full") => crate::fleet::HandoffContextMode::Full,
+            _ => crate::fleet::HandoffContextMode::Focused,
+        };
+        let _ = sessions.stop(&entry.id, &active_tab.id);
+        let continuation_prompt = format!(
+            "Live session handoff ({:?} context) into local workspace `{}`{}.\nActive runtime configuration: agent={}, model={}, effort={}.\nContinue the in-progress task seamlessly without duplicating prior work.",
+            mode,
+            entry.cwd,
+            entry
+                .branch
+                .as_deref()
+                .map(|b| format!(" on branch `{b}`"))
+                .unwrap_or_default(),
+            harness,
+            if model.is_empty() { "default" } else { model.as_str() },
+            effort.as_deref().unwrap_or("default"),
+        );
+        let mut new_tab = crate::session_ops::NewTab {
+            harness,
+            transport: crate::store::index::AgentTransport::Pty,
+            model,
+            effort,
+            permission_mode: Some(active_tab.permission_mode.clone()),
+        };
+        crate::session_ops::select_default_chat_transport(&mut new_tab, false);
+        let added = sessions
+            .add_tab(&entry.id, &new_tab)
+            .map_err(err)?;
+        sessions
+            .send(&entry.id, &added.id, continuation_prompt.clone(), Vec::new())
+            .map_err(err)?;
+        Ok(serde_json::json!({
+            "handoffId": format!("handoff-{}", uuid::Uuid::new_v4().simple()),
+            "status": "completed",
+            "target": "local",
+            "destinationSessionId": entry.id,
+            "destinationTabId": added.id,
+            "targetProjectPath": entry.cwd,
+            "branch": entry.branch,
+            "continuationPrompt": continuation_prompt,
+            "message": "Continued live session locally.",
+        }))
+    })
+    .await
+    .map_err(err)?
+}
+
 #[cfg(test)]
 mod working_tree_containment_tests {
     use super::working_tree_path_contained;
