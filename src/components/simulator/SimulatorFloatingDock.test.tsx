@@ -1,7 +1,11 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SimulatorFloatingDock } from "./SimulatorFloatingDock";
 import { SimulatorPanel } from "./SimulatorPanel";
+// The app draws everything inside one tooltip provider.
+const render = (ui: ReactElement) => baseRender(<TooltipProvider>{ui}</TooltipProvider>);
 import {
   closeFloatingSimulator,
   openFloatingSimulator,
@@ -145,5 +149,15 @@ describe("SimulatorFloatingDock & SimulatorPanel", () => {
     // Top bar sits before the bezel in document/flex-column flow (y-axis top, not z-index overlay).
     expect(topBar.compareDocumentPosition(bezel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(topBar.className).not.toContain("absolute");
+  });
+
+  it("labels Open in Right Panel with the app's tooltip rather than a native title, since it moves the device and toggles nothing", () => {
+    act(() => {
+      openFloatingSimulator({ platform: "ios", deviceId: "UDID-IOS-1", name: "iPhone 17 Pro Max" });
+    });
+    render(<SimulatorFloatingDock />);
+    const dock = screen.getByRole("button", { name: "Open in Right Panel" });
+    expect(dock.hasAttribute("title")).toBe(false);
+    expect(dock.hasAttribute("aria-pressed")).toBe(false);
   });
 });

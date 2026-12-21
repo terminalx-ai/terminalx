@@ -9,7 +9,8 @@ import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
-import { ArrowDown, ArrowLeft, CheckCircle2, CircleDot, DiffMultiple, DiffSingle, GitCommitHorizontal, Layers, MessageSquare, PanelRight, Search, X } from "@/icons";
+import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
+import { ArrowDown, ArrowLeft, CheckCircle2, CircleDot, DiffMultiple, DiffSingle, GitCommitHorizontal, Layers, MessageSquare, Search, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { AgentEvent } from "@/types/events";
 import type { BranchInfo, ChangedFile, UnfinishedMerge, WorkStatus } from "@/types/session";
@@ -579,6 +580,18 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     }
   };
 
+  // The one Show/Hide for the file rail, last in whichever bar is shown: the turn review's or the Changes bar.
+  const railToggle = (
+    <PanelToggleButton
+      side="right"
+      compact
+      open={railOpen}
+      onToggle={toggleAgentEditsRail}
+      label={turnReview ? "Agent Edits" : "changed files"}
+      data-testid="toggle-agent-edits-rail"
+    />
+  );
+
   return (
     <div ref={panelRef} className="@container flex h-full min-h-0 flex-col">
       {turnReview ? (
@@ -667,21 +680,11 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             >
               <Search className="size-3.5" />
             </Button>
-            <Button
-              size="icon-xs"
-              variant={railOpen ? "secondary" : "ghost"}
-              aria-label="Toggle Agent Edits sidebar"
-              aria-pressed={railOpen}
-              data-testid="toggle-agent-edits-rail"
-              title="Toggle Agent Edits sidebar"
-              onClick={toggleAgentEditsRail}
-            >
-              <PanelRight className="size-3.5" />
-            </Button>
+            {railToggle}
           </div>
         </div>
       ) : (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1.5">
+        <div data-testid="changes-header" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <ScopePicker source={source} choice={choice} onChoose={choose} checkpoints={checkpoints} showTurn={showTurn} live={live} open={scopeOpen} onOpenChange={setScopeOpen}
               currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
@@ -721,18 +724,6 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                 ]}
               />
             )}
-            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && (
-              <Button
-                size="icon-xs"
-                variant={railOpen ? "secondary" : "ghost"}
-                aria-label="Toggle changed files sidebar"
-                aria-pressed={railOpen}
-                title="Toggle changed files sidebar"
-                onClick={toggleAgentEditsRail}
-              >
-                <PanelRight className="size-3.5" />
-              </Button>
-            )}
             {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
               <Button
                 type="button"
@@ -755,6 +746,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
               </Button>
             )}
             {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
+            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && railToggle}
           </div>
         </div>
       )}

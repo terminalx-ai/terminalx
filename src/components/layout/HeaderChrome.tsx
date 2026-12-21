@@ -1,17 +1,10 @@
 import { useEffect, useState } from "react";
-import { PanelRight } from "@/icons";
-import { Button } from "@/components/ui/button";
-import { WithTooltip } from "@/components/ui/tooltip";
+import { HEADER_ICON_BUTTON, PanelToggleButton } from "@/components/ui/PanelToggleButton";
 import { cn } from "@/lib/cn";
 import { useReducedMotion } from "@/lib/reducedMotion";
 
-/**
- * One look for every icon button in a title strip: the sidebar's, the new-session header's and a session's.
- * 28px square, one radius, one hover token, and a ring drawn inside the button so a strip's edge or a
- * collapsing slot never clips it.
- */
-export const HEADER_ICON_BUTTON =
-  "size-7 rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4";
+/** One look for every icon button in a title strip; it lives beside the panel toggle that is built on it. */
+export { HEADER_ICON_BUTTON };
 
 /** How long the panel takes to open, in ms: the --duration-panel token. */
 export const PANEL_MOTION_MS = 280;
@@ -57,20 +50,18 @@ export function HeaderPanelToggle({ panelOpen, onToggle, legacy = false, classNa
       )}
     >
       {rendered && (
-        <WithTooltip label="Show panel" shortcut="app.togglePanel">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Toggle panel"
-            aria-pressed={panelOpen}
-            tabIndex={panelOpen ? -1 : undefined}
-            data-testid="header-panel-toggle"
-            className={HEADER_ICON_BUTTON}
-            onClick={onToggle}
-          >
-            <PanelRight />
-          </Button>
-        </WithTooltip>
+        // Only ever the Show half of the toggle: while it folds away the open panel's own Hide panel takes over.
+        <PanelToggleButton
+          side="right"
+          open={false}
+          label="panel"
+          shortcut="app.togglePanel"
+          aria-label="Toggle panel"
+          aria-pressed={panelOpen}
+          tabIndex={panelOpen ? -1 : undefined}
+          data-testid="header-panel-toggle"
+          onToggle={onToggle}
+        />
       )}
     </span>
   );
