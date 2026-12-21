@@ -3071,6 +3071,7 @@ impl SessionManager {
     }
 
     /// `StructuredStdio` tab without holding `Mutex<TabRuntime>`.
+    #[cfg(test)]
     fn prepare_structured_stdio_launch(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
