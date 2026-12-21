@@ -20,8 +20,10 @@ use crate::issues::jira::{
 
 const COMMENTS_PAGE_SIZE: usize = 50;
 
+type PriorityMapCache = HashMap<u64, Vec<(u8, String, String)>>;
+
 static OPTIONS_CACHE: Mutex<Option<HashMap<(u64, String), IssueOptions>>> = Mutex::new(None);
-static PRIORITY_MAP_CACHE: Mutex<Option<HashMap<u64, Vec<(u8, String, String)>>>> = Mutex::new(None);
+static PRIORITY_MAP_CACHE: Mutex<Option<PriorityMapCache>> = Mutex::new(None);
 
 fn creds_hash(creds: &JiraCredentials) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -361,10 +363,10 @@ pub fn options(creds: &JiraCredentials, id: Option<&str>, team_id: Option<&str>,
 
     let members_res = if let Some(ref key) = issue_key {
         Some(jira::get(creds, "/rest/api/3/user/assignable/search", &[("issueKey", key.as_str()), ("maxResults", "50")]))
-    } else if let Some(ref proj) = project_key {
-        Some(jira::get(creds, "/rest/api/3/user/assignable/search", &[("project", proj.as_str()), ("maxResults", "50")]))
     } else {
-        None
+        project_key
+            .as_ref()
+            .map(|proj| jira::get(creds, "/rest/api/3/user/assignable/search", &[("project", proj.as_str()), ("maxResults", "50")]))
     };
     let members_ok = members_res.as_ref().is_none_or(Result::is_ok);
     let members: Vec<IssueUser> = members_res

@@ -38,6 +38,8 @@ class CompiledIconsTest(unittest.TestCase):
         shutil.copytree(REPO / "mobile/assets", project / "assets")
         if (REPO / "mobile/plugins").is_dir():
             shutil.copytree(REPO / "mobile/plugins", project / "plugins")
+        if (REPO / "mobile/modules").is_dir():
+            shutil.copytree(REPO / "mobile/modules", project / "modules")
         (project / "node_modules").symlink_to(REPO / "mobile/node_modules", target_is_directory=True)
         for variant in ("production", "development", "production"):
             env = {**os.environ, "APP_VARIANT": variant, "CI": "1"}

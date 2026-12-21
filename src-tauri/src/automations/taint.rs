@@ -261,6 +261,7 @@ pub fn classify_automation_trigger(
 /// NEVER reads `assignee`, `assignees`, or mutable display names. Returns
 /// `None` whenever authorship is absent or unverified so callers fail closed
 /// to [`TriggerTrust::Untrusted`].
+#[allow(dead_code)]
 pub fn extract_verified_actor_from_payload(payload: &serde_json::Value) -> Option<&str> {
     fn non_empty(v: &serde_json::Value) -> Option<&str> {
         v.as_str()

@@ -1609,7 +1609,7 @@ pub fn extract_sidekick_findings(
         let detail_raw = trimmed
             .replacen(raw_token, "", 1)
             .trim()
-            .trim_start_matches(|c: char| matches!(c, ':' | '-' | '—' | '–' | '|'))
+            .trim_start_matches([':', '-', '—', '–', '|'])
             .trim()
             .to_string();
         let detail = if detail_raw.is_empty() {
@@ -2184,6 +2184,7 @@ pub fn sidekick_plan_delegation(
 /// are enabled and the classifier routes `task_kind` to the Sidekick.
 #[cfg(feature = "desktop")]
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn sidekick_run_delegation(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,

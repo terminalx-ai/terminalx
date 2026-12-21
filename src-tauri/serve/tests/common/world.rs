@@ -578,6 +578,7 @@ impl Kept {
                 label: OPERATOR_LABEL.into(),
                 platform: "macos".into(),
                 relay: None,
+                ssh: None,
             }),
             described: Mutex::new(Vec::new()),
         })

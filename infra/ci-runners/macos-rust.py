@@ -38,6 +38,7 @@ EVERYTHING = (".github/workflows/ci.yml", "infra/ci-runners/")
 APPLE_ONLY = (
     "src-tauri/serve/tests/local_platform.rs",
     "src-tauri/src/computer/code_identity.rs",
+    "src-tauri/src/computer/hid_gate.rs",
     "src-tauri/src/computer/macos_native.rs",
     "src-tauri/src/dictation.rs",
     "src-tauri/src/harness/codex/browser_use_macos",
@@ -87,9 +88,9 @@ MACOS_FILTERS = (
     "github::", "github_process", "graphite::", "harness::codex::",
     "harness::read_only", "harness::setup::", "hooks::", "host_command_policy::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
     "machine_name::", "machines::", "native_menu::", "notification_permission::", "notifications_native::", "orchestration_archive::",
-    "pairing::", "phone::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
+    "os_sandbox::", "pairing::", "phone::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
     "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "simulator::", "skills::", "startup::", "status::",
-    "store::activity", "store::environment", "store::settings", "store::managed_configuration", "stray_processes::", "team_artifact_control::", "transcription::",
+    "store::activity", "store::environment", "store::settings", "store::managed_configuration", "stray_processes::", "structured_chat::claude_prewarm", "team_artifact_control::", "transcription::",
     "transparency::", "updater::", "worktree_cleanup::",
 )
 
