@@ -41,7 +41,6 @@ import { appendToDraftAndFocus } from "@/lib/drafts";
 import { BranchTab } from "@/components/changes/BranchTab";
 import { FileTree } from "@/components/files/FileTree";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
-import { TerminalDock } from "@/components/terminal/TerminalDock";
 import { ComputerPanel } from "@/components/computer/ComputerPanel";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
 import { SimulatorPanel } from "@/components/simulator/SimulatorPanel";
@@ -2569,10 +2568,8 @@ export const RightPanel = memo(function RightPanel({
             />
           </div>
         </div>
-        {/* Bottom terminal dock: collapsed 40px bar by default; hide via dock header or + More menu (`showBottomDock`). */}
-        {showBottomDock && terminals && sessionId && (
-          <TerminalDock sessionId={sessionId} cwd={cwd} onHideDock={handleHideBottomDock} />
-        )}
+        {/* A cloud or paired machine session's terminal dock: collapsed 40px bar by default; hide via its header or
+            + More menu (`showBottomDock`). A local session's terminals live in the drawer under the chat instead. */}
         {showBottomDock && (renderDock ? renderDock(handleHideBottomDock) : dock)}
       </div>
     </aside>

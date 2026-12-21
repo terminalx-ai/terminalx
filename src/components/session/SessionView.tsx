@@ -72,6 +72,7 @@ import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostic
 import { CloudMirrorChip, CloudMirrorDialog, CloudMirrorMenuItem } from "@/components/cloud/CloudMirrorDialog";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
 import { CloudTerminalDock } from "@/components/cloud/CloudTerminalDock";
+import { TerminalDrawer } from "@/components/terminal/TerminalDrawer";
 import { consumePendingCloudDesktop, OPEN_CLOUD_DESKTOP_EVENT, peekPendingCloudDesktop, useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -1925,6 +1926,8 @@ export const SessionView = memo(function SessionView({
             </div>
             {!start && hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active selectedTab={selected} /></Suspense>}
           </div>
+          {/* The session's terminals, in a drawer under the chat and its composer (Ctrl+`). */}
+          {!cloud && <TerminalDrawer sessionId={session.id} cwd={session.cwd} />}
         </section>
       </div>
       {/* The Run view's open piece, full height beside the title bar (18.01–18.04); empty, it takes no room. */}

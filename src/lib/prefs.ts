@@ -99,6 +99,14 @@ export interface Prefs {
   panelTerminalDock: boolean;
   panelTerminalOpen: boolean;
   panelTerminalHeight: number;
+  /**
+   * The terminal drawer under the chat in the middle column: whether it is
+   * open and its height. Both start from the right panel dock's saved
+   * values. Anything that still unfolds the old dock (`panelTerminalOpen: true`)
+   * opens the drawer too.
+   */
+  terminalDrawerOpen: boolean;
+  terminalDrawerHeight: number;
   editorPaneWidth: number;
   /** A file tab's source view (PRO-297): wrap long lines, and draw spaces and tabs. Separate from the diff view's options. */
   editorWrap: boolean;
@@ -353,6 +361,8 @@ const DEFAULTS: Prefs = {
   panelTerminalDock: true,
   panelTerminalOpen: false,
   panelTerminalHeight: 260,
+  terminalDrawerOpen: false,
+  terminalDrawerHeight: 260,
   editorPaneWidth: 520,
   editorWrap: false,
   editorShowWhitespace: false,
@@ -576,6 +586,8 @@ function load(legacyOnly = false): Prefs {
     prefs.zenMode = prefs.zenMode === true;
     prefs.panelTerminalDock = prefs.panelTerminalDock !== false;
     prefs.panelTerminalOpen = prefs.panelTerminalOpen === true;
+    prefs.terminalDrawerOpen = typeof parsed.terminalDrawerOpen === "boolean" ? parsed.terminalDrawerOpen : parsed.panelTerminalOpen === true;
+    prefs.terminalDrawerHeight = [parsed.terminalDrawerHeight, parsed.panelTerminalHeight].find((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0) ?? DEFAULTS.terminalDrawerHeight;
     for (const key of ["sidebarFilters", "sidebarSections"] as const) {
       if (!prefs[key] || typeof prefs[key] !== "object" || Array.isArray(prefs[key])) prefs[key] = {};
     }
@@ -789,6 +801,8 @@ export function getSidebarSortChoice(): Prefs["sidebarSort"] | null {
 }
 
 function writePrefs(patch: Partial<Prefs>): Promise<void> | null {
+  // A request to unfold the old dock ("Move to dock", "Show setup log", a run) opens the drawer.
+  if (patch.panelTerminalOpen === true && patch.terminalDrawerOpen === undefined) patch = { ...patch, terminalDrawerOpen: true };
   if (patch.sidebarSort !== undefined) hasSidebarSortChoice = true;
   state = { ...state, ...patch };
   persistLocal(patch);
