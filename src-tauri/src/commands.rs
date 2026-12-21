@@ -9525,9 +9525,17 @@ pub struct OrchestratorPatch {
     reset_routing: bool,
     /// Swarm defaults (PRO-624); app-wide or per-project.
     #[serde(default, deserialize_with = "given")]
+    swarm_coordinator_agent: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
     swarm_coordinator_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
+    swarm_coordinator_effort: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_worker_agent: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
     swarm_worker_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_worker_effort: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
     swarm_workspace_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
@@ -9622,11 +9630,25 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             ));
         }
     }
+    for (label, raw_effort) in [
+        ("Swarm coordinator effort", &patch.swarm_coordinator_effort),
+        ("Swarm worker effort", &patch.swarm_worker_effort),
+    ] {
+        if let Some(Some(ref raw)) = raw_effort {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !crate::store::settings::valid_swarm_effort(trimmed) {
+                return Err(format!(
+                    "{label} must be one of {}, not {trimmed}.",
+                    crate::store::settings::SWARM_EFFORTS.join(", ")
+                ));
+            }
+        }
+    }
     if let Some(Some(ref raw_target)) = patch.swarm_default_target {
         let trimmed = raw_target.trim();
         if !trimmed.is_empty() && !crate::store::settings::valid_swarm_default_target(trimmed) {
             return Err(format!(
-                "Default swarm target must be local, ssh:<id>, or cloud-vm:<id>, not {trimmed}."
+                "Default swarm target must be auto, local, machine:<id>, ssh:<host>, cloud:<org>:<ws>, or cloud-vm:<id>, not {trimmed}."
             ));
         }
     }
@@ -9673,11 +9695,23 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
                     (!trimmed.is_empty()).then(|| trimmed.to_owned())
                 })
             };
+            if let Some(value) = patch.swarm_coordinator_agent {
+                project.swarm_coordinator_agent = trim_opt(value);
+            }
             if let Some(value) = patch.swarm_coordinator_model {
                 project.swarm_coordinator_model = trim_opt(value);
             }
+            if let Some(value) = patch.swarm_coordinator_effort {
+                project.swarm_coordinator_effort = trim_opt(value);
+            }
+            if let Some(value) = patch.swarm_worker_agent {
+                project.swarm_worker_agent = trim_opt(value);
+            }
             if let Some(value) = patch.swarm_worker_model {
                 project.swarm_worker_model = trim_opt(value);
+            }
+            if let Some(value) = patch.swarm_worker_effort {
+                project.swarm_worker_effort = trim_opt(value);
             }
             if let Some(value) = patch.swarm_workspace_mode {
                 project.swarm_workspace_mode = value;
@@ -9722,14 +9756,38 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             if let Some(value) = patch.lead_when_ladder_ends { orchestrator.lead_when_ladder_ends = value; }
             if let Some(value) = patch.resume_after_reset { orchestrator.resume_after_reset = value; }
             if let Some(value) = patch.lead_takes_over { orchestrator.lead_takes_over = value; }
+            if let Some(value) = patch.swarm_coordinator_agent {
+                orchestrator.swarm_coordinator_agent = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
             if let Some(value) = patch.swarm_coordinator_model {
                 orchestrator.swarm_coordinator_model = value.and_then(|s| {
                     let trimmed = s.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_owned())
                 });
             }
+            if let Some(value) = patch.swarm_coordinator_effort {
+                orchestrator.swarm_coordinator_effort = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
+            if let Some(value) = patch.swarm_worker_agent {
+                orchestrator.swarm_worker_agent = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
             if let Some(value) = patch.swarm_worker_model {
                 orchestrator.swarm_worker_model = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
+            if let Some(value) = patch.swarm_worker_effort {
+                orchestrator.swarm_worker_effort = value.and_then(|s| {
                     let trimmed = s.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_owned())
                 });

@@ -972,7 +972,52 @@ impl ControlService {
                     None => None,
                 };
                 let base_role = params.get("role").and_then(Value::as_str).map(str::to_owned);
+                let base_agent = match params
+                    .get("agent")
+                    .or_else(|| params.get("harness"))
+                    .and_then(Value::as_str)
+                {
+                    Some(raw) => crate::swarm_board::normalize_swarm_agent(raw).map_err(|err| {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        ControlError::invalid(msg)
+                    })?,
+                    None => None,
+                };
                 let base_model = params.get("model").and_then(Value::as_str).map(str::to_owned);
+                let base_effort = match params
+                    .get("effort")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => Some(crate::swarm_board::normalize_swarm_effort(raw).map_err(|err| {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        ControlError::invalid(msg)
+                    })?),
+                    None => None,
+                };
+                let base_machine_target = match params
+                    .get("machine")
+                    .or_else(|| params.get("machine_target"))
+                    .or_else(|| params.get("machineTarget"))
+                {
+                    Some(val) if !val.is_null() => Some(
+                        crate::swarm_board::parse_machine_target_value(val).map_err(|err| {
+                            let msg = format!("{err:#}");
+                            let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                            ControlError::invalid(msg)
+                        })?,
+                    ),
+                    _ => None,
+                };
+                let base_project = params
+                    .get("project")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
                 let base_owned_slice = params
                     .get("owned_slice")
                     .or_else(|| params.get("ownedSlice"))
@@ -1018,10 +1063,13 @@ impl ControlService {
                             .map(|idx| crate::swarm_host::SpawnWorkerInput {
                                 name: format!("{name}-{idx}"),
                                 role: base_role.clone(),
+                                agent: base_agent.clone(),
                                 model: base_model.clone(),
+                                effort: base_effort.clone(),
                                 workspace_mode,
                                 brief: brief.clone(),
-                                machine_target: None,
+                                machine_target: base_machine_target.clone(),
+                                project: base_project.clone(),
                                 owned_slice: base_owned_slice.clone(),
                                 thread_id: base_thread_id.clone(),
                                 cwd: base_cwd.clone(),
@@ -1070,10 +1118,13 @@ impl ControlService {
                                 crate::swarm_host::SpawnWorkerInput {
                                     name: format!("{name}-{}", idx + 1),
                                     role: base_role.clone(),
+                                    agent: base_agent.clone(),
                                     model: base_model.clone(),
+                                    effort: base_effort.clone(),
                                     workspace_mode,
                                     brief: format!("{brief}\n\nAssigned target slice ({} of {total}): {slice}", idx + 1),
-                                    machine_target: None,
+                                    machine_target: base_machine_target.clone(),
+                                    project: base_project.clone(),
                                     owned_slice: Some(combined_slice),
                                     thread_id: base_thread_id.clone(),
                                     cwd: base_cwd.clone(),
@@ -1108,10 +1159,13 @@ impl ControlService {
                 let input = crate::swarm_host::SpawnWorkerInput {
                     name,
                     role: base_role,
+                    agent: base_agent,
                     model: base_model,
+                    effort: base_effort,
                     workspace_mode,
                     brief,
-                    machine_target: None,
+                    machine_target: base_machine_target,
+                    project: base_project,
                     owned_slice: base_owned_slice,
                     thread_id: base_thread_id,
                     max_members: None,
@@ -1260,12 +1314,41 @@ impl ControlService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                if target_name == "coordinator" && next_model.is_none() {
-                    let msg = "model is required when switching @coordinator's model.";
+                let next_agent = match params
+                    .get("agent")
+                    .or_else(|| params.get("harness"))
+                    .and_then(Value::as_str)
+                {
+                    Some(raw) => crate::swarm_board::normalize_swarm_agent(raw).map_err(|err| {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        ControlError::invalid(msg)
+                    })?,
+                    None => None,
+                };
+                let next_effort = match params
+                    .get("effort")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => Some(crate::swarm_board::normalize_swarm_effort(raw).map_err(|err| {
+                        let msg = format!("{err:#}");
+                        let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
+                        ControlError::invalid(msg)
+                    })?),
+                    None => None,
+                };
+                if target_name == "coordinator"
+                    && next_model.is_none()
+                    && next_agent.is_none()
+                    && next_effort.is_none()
+                {
+                    let msg = "model, agent, or effort is required when switching @coordinator.";
                     let _ = mgr.record_host_tool_event(&swarm_id, true, Some(msg));
                     return Err(ControlError::invalid(msg));
                 }
-                match mgr.switch_model(&swarm_id, &target_name, next_model) {
+                match host.switch_model(&swarm_id, &target_name, next_model, next_agent, next_effort) {
                     Ok(member) => {
                         let _ = mgr.record_host_tool_event(&swarm_id, false, None);
                         Ok(json!({
@@ -2225,7 +2308,10 @@ mod swarm_mcp_tests {
         let target_dir = tmp.path().join("other-worktree");
         std::fs::create_dir_all(&coord_dir).unwrap();
         std::fs::create_dir_all(&target_dir).unwrap();
-        let target_str = target_dir.to_string_lossy().into_owned();
+        let target_str = crate::paths::canonicalize(&target_dir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         // A swarm's root is the top of a git work tree.
         assert!(crate::git::git().args(["init", "-q"]).current_dir(&target_dir).status().unwrap().success());
 
@@ -2533,7 +2619,10 @@ mod swarm_mcp_tests {
         let target_dir = tmp.path().join("other-worktree");
         std::fs::create_dir_all(&coord_dir).unwrap();
         std::fs::create_dir_all(&target_dir).unwrap();
-        let target_str = target_dir.to_string_lossy().into_owned();
+        let target_str = crate::paths::canonicalize(&target_dir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
 
         let sink = Arc::new(BroadcastSink::new(64));
         let endpoint = crate::hooks::prepare_control().unwrap();
@@ -2576,5 +2665,179 @@ mod swarm_mcp_tests {
             )
             .unwrap();
         assert_eq!(status["rootDir"], coord_dir.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn mcp_manage_swarm_supports_heterogeneous_agent_effort_machine_and_project() {
+        use crate::swarm_board::{SwarmMachineKind, SwarmMachineTarget};
+        use crate::swarm_host::{
+            RemoteWorkerBinding, RemoteWorkerSpawnRequest, SwarmRemoteDispatcher,
+        };
+
+        struct FakeRemote {
+            spawned: Mutex<Vec<RemoteWorkerSpawnRequest>>,
+        }
+        impl SwarmRemoteDispatcher for FakeRemote {
+            fn spawn_remote_worker(
+                &self,
+                req: &RemoteWorkerSpawnRequest,
+            ) -> anyhow::Result<RemoteWorkerBinding> {
+                self.spawned.lock().unwrap().push(req.clone());
+                Ok(RemoteWorkerBinding {
+                    session_id: format!("rem-s-{}", req.worker_name),
+                    tab_id: format!("rem-t-{}", req.worker_name),
+                    machine_target: req.machine_target.clone(),
+                    worktree_path: None,
+                })
+            }
+            fn send_remote_prompt(
+                &self,
+                _target: &SwarmMachineTarget,
+                _session_id: &str,
+                _tab_id: &str,
+                _prompt: String,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn cancel_remote_turn(
+                &self,
+                _target: &SwarmMachineTarget,
+                _session_id: &str,
+                _tab_id: &str,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn is_remote_busy(
+                &self,
+                _target: &SwarmMachineTarget,
+                _session_id: &str,
+                _tab_id: &str,
+            ) -> bool {
+                false
+            }
+        }
+
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(BroadcastSink::new(64));
+        let endpoint = crate::hooks::prepare_control().unwrap();
+        let sessions = SessionManager::new(
+            sink.clone(),
+            Arc::new(NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            endpoint.clone(),
+        );
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(TestDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-hetero-mcp".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "claude-opus-4-6".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            false,
+        );
+        let remote = Arc::new(FakeRemote {
+            spawned: Mutex::new(Vec::new()),
+        });
+        let host = Arc::new(SwarmHost::new(mgr, driver.clone()).with_remote_dispatcher(remote.clone()));
+        assert!(sessions.set_swarm_host(host));
+        let service = ControlService::headless(sink, sessions, endpoint, "test".into());
+
+        // Invalid effort is rejected.
+        let bad_effort = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "bad-w",
+                    "brief": "Bad effort",
+                    "effort": "extreme",
+                    "caller": {"session": "sess-hetero-mcp", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(bad_effort.code, "invalid_arguments");
+
+        // Single remote worker with `harness` alias, `model`, `effort`, `machine`, and `project`.
+        let added = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "remote-codex",
+                    "harness": "codex",
+                    "model": "gpt-5.4",
+                    "effort": "high",
+                    "machine": "cloud:acme:ws-7",
+                    "project": "acme/web",
+                    "brief": "Build remote feature",
+                    "caller": {"session": "sess-hetero-mcp", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(added["member"]["agent"], "codex");
+        assert_eq!(added["member"]["effort"], "high");
+        assert_eq!(added["member"]["machineTarget"]["kind"], "cloud-vm");
+        assert_eq!(added["member"]["machineTarget"]["hostId"], "acme:ws-7");
+
+        // Sharded `n` spawns inherit agent, model, effort, machine, and project.
+        let sharded = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "add",
+                    "name": "fleet",
+                    "n": 2,
+                    "agent": "antigravity",
+                    "model": "gemini-3-pro",
+                    "effort": "xhigh",
+                    "machine_target": "machine:mac-studio",
+                    "project": "acme/api",
+                    "brief": "Audit API endpoints",
+                    "caller": {"session": "sess-hetero-mcp", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        let members = sharded["members"].as_array().expect("sharded members");
+        assert_eq!(members.len(), 2);
+        for m in members {
+            assert_eq!(m["agent"], "antigravity");
+            assert_eq!(m["effort"], "xhigh");
+            assert_eq!(m["machineTarget"]["kind"], "machine");
+            assert_eq!(m["machineTarget"]["hostId"], "mac-studio");
+        }
+        {
+            let spawned = remote.spawned.lock().unwrap();
+            assert_eq!(spawned.len(), 3);
+            assert_eq!(spawned[0].project.as_deref(), Some("acme/web"));
+            assert_eq!(spawned[1].machine_target.kind, SwarmMachineKind::Machine);
+            assert_eq!(spawned[1].project.as_deref(), Some("acme/api"));
+            assert_eq!(spawned[2].effort.as_deref(), Some("xhigh"));
+        }
+
+        // `action="model"` switches agent + effort + model cleanly.
+        let switched = service
+            .execute_for_tests(
+                "mcp.manage_swarm",
+                json!({
+                    "action": "model",
+                    "name": "remote-codex",
+                    "agent": "claude",
+                    "model": "claude-sonnet-4-6",
+                    "effort": "max",
+                    "caller": {"session": "sess-hetero-mcp", "tab": "tab-coord"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(switched["member"]["agent"], "claude");
+        assert_eq!(switched["member"]["desiredModel"], "claude-sonnet-4-6");
+        assert_eq!(switched["member"]["effort"], "max");
     }
 }

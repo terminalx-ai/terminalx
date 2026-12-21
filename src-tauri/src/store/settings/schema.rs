@@ -162,8 +162,12 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     cap("orchestrator.windowCeiling", 100.0, PERCENT),
     cap("orchestrator.projects.*.windowCeiling", 100.0, PERCENT),
     // PRO-624: Swarm Mode defaults.
+    Constraint { key: "orchestrator.swarmCoordinatorAgent", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.swarmCoordinatorModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.swarmCoordinatorEffort", rule: Rule::OneOfOrNull(&crate::orchestration::routing::EFFORTS), why: CEILING },
+    Constraint { key: "orchestrator.swarmWorkerAgent", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.swarmWorkerModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.swarmWorkerEffort", rule: Rule::OneOfOrNull(&crate::orchestration::routing::EFFORTS), why: CEILING },
     one_of("orchestrator.swarmWorkspaceMode", &super::SWARM_WORKSPACE_MODES),
     whole(
         "orchestrator.swarmMaxMembers",
@@ -176,8 +180,12 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     Constraint { key: "orchestrator.swarmDefaultTarget", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.projects.*.swarmEnabledByDefault", rule: Rule::BoolOrNull, why: "expected true or false" },
     whole_or_null("orchestrator.projects.*.swarmDefaultWorkers", 1, super::MAX_SWARM_DEFAULT_WORKERS, "expected a number of swarm workers from 1 to 15"),
+    Constraint { key: "orchestrator.projects.*.swarmCoordinatorAgent", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.projects.*.swarmCoordinatorModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.projects.*.swarmCoordinatorEffort", rule: Rule::OneOfOrNull(&crate::orchestration::routing::EFFORTS), why: CEILING },
+    Constraint { key: "orchestrator.projects.*.swarmWorkerAgent", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.projects.*.swarmWorkerModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.projects.*.swarmWorkerEffort", rule: Rule::OneOfOrNull(&crate::orchestration::routing::EFFORTS), why: CEILING },
     one_of_or_null("orchestrator.projects.*.swarmWorkspaceMode", &super::SWARM_WORKSPACE_MODES),
     whole_or_null(
         "orchestrator.projects.*.swarmMaxMembers",
