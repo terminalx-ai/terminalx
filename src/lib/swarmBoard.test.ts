@@ -5,6 +5,7 @@ import {
   extractMentions,
   filterSwarmMessages,
   filterSwarmWorkers,
+  formatMachineTargetKindBadge,
   formatMachineTargetLabel,
   formatMentionReplyPrefix,
   GENERAL_THREAD_ID,
@@ -204,8 +205,16 @@ describe("swarmBoard (PRO-616)", () => {
     expect(filterSwarmWorkers(state.workers, "cloud-vm").map((w) => w.name)).toEqual(["p3-rpc"]);
 
     expect(formatMachineTargetLabel({ kind: "local", hostId: "local" })).toBe("local");
+    expect(formatMachineTargetLabel({ kind: "auto", hostId: "auto" })).toBe("Auto");
+    expect(formatMachineTargetLabel({ kind: "machine", hostId: "mac-studio" })).toBe("machine:mac-studio");
     expect(formatMachineTargetLabel({ kind: "ssh", hostId: "gpu-box-1" })).toBe("ssh:gpu-box-1");
     expect(formatMachineTargetLabel({ kind: "cloud-vm", hostId: "vm-us-east-42" })).toBe("vm:vm-us-east-42");
+
+    expect(formatMachineTargetKindBadge("local")).toBe("Local");
+    expect(formatMachineTargetKindBadge("auto")).toBe("Auto");
+    expect(formatMachineTargetKindBadge("machine")).toBe("Machine");
+    expect(formatMachineTargetKindBadge("ssh")).toBe("SSH");
+    expect(formatMachineTargetKindBadge("cloud-vm")).toBe("Cloud VM");
 
     expect(formatMentionReplyPrefix("p3-rpc", 3)).toBe("@p3-rpc (re #3) ");
     expect(formatMentionReplyPrefix("@all")).toBe("@all ");

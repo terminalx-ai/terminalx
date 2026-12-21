@@ -144,6 +144,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "swarm.workerModel",
   "swarm.workspaceMode",
   "swarm.maxMembers",
+  "swarm.defaultTarget",
   "account.dataPrivacy",
   "general.websiteLinks",
   "general.linkActions",

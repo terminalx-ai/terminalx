@@ -72,9 +72,12 @@ describe("parseSwarmCommand", () => {
     });
   });
 
-  it("parses machine target tokens across local, ssh, and cloud-vm", () => {
+  it("parses machine target tokens across auto, local, machine, ssh, cloud, and cloud-vm", () => {
+    expect(parseMachineTargetToken("auto")).toEqual({ kind: "auto", hostId: "auto" });
     expect(parseMachineTargetToken("local")).toEqual({ kind: "local", hostId: "local" });
+    expect(parseMachineTargetToken("machine:mac-studio")).toEqual({ kind: "machine", hostId: "mac-studio" });
     expect(parseMachineTargetToken("ssh:mac-mini")).toEqual({ kind: "ssh", hostId: "mac-mini" });
+    expect(parseMachineTargetToken("cloud:org-1:ws-42")).toEqual({ kind: "cloud-vm", hostId: "org-1:ws-42" });
     expect(parseMachineTargetToken("vm:west-1")).toEqual({ kind: "cloud-vm", hostId: "west-1" });
     expect(parseMachineTargetToken("cloud-vm:eu-2")).toEqual({ kind: "cloud-vm", hostId: "eu-2" });
   });

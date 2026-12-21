@@ -453,8 +453,11 @@ export function LiveSwarmBoard({
     await addWorker({
       name: draft.name,
       brief: draft.brief,
+      ...(draft.agent ? { agent: draft.agent } : {}),
       model: draft.model,
+      ...(draft.effort ? { effort: draft.effort } : {}),
       workspaceMode: draft.workspaceMode,
+      ...(draft.machineTarget ? { machineTarget: draft.machineTarget } : {}),
     });
   };
 
@@ -510,7 +513,10 @@ export function LiveSwarmBoard({
       inlineWorkerInspector={inlineWorkerInspector}
       questionPending={questionPending}
       defaultWorkspaceMode={effectiveSwarm.workspaceMode}
+      defaultWorkerAgent={effectiveSwarm.workerAgent}
       defaultWorkerModel={effectiveSwarm.workerModel}
+      defaultWorkerEffort={effectiveSwarm.workerEffort}
+      defaultMachineTarget={effectiveSwarm.machineTarget}
       className={className}
     />
   );

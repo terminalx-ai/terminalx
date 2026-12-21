@@ -523,8 +523,12 @@ export interface OrchestratorSettings {
   leadWhenLadderEnds: boolean;
   resumeAfterReset: boolean;
   /** Optional Swarm defaults (PRO-624): null/absent inherits the active tab or coordinator model. */
+  swarmCoordinatorAgent?: string | null;
   swarmCoordinatorModel?: string | null;
+  swarmCoordinatorEffort?: string | null;
+  swarmWorkerAgent?: string | null;
   swarmWorkerModel?: string | null;
+  swarmWorkerEffort?: string | null;
   swarmWorkspaceMode?: "inherit" | "share" | "branch";
   swarmMaxMembers?: number;
   swarmEnabledByDefault?: boolean;
@@ -574,8 +578,12 @@ export interface ProjectOrchestratorSettings {
   routing?: RoutingRows;
   swarmEnabledByDefault?: boolean;
   swarmDefaultWorkers?: number | null;
+  swarmCoordinatorAgent?: string | null;
   swarmCoordinatorModel?: string | null;
+  swarmCoordinatorEffort?: string | null;
+  swarmWorkerAgent?: string | null;
   swarmWorkerModel?: string | null;
+  swarmWorkerEffort?: string | null;
   swarmWorkspaceMode?: "inherit" | "share" | "branch";
   swarmMaxMembers?: number;
   swarmDefaultTarget?: string | null;
@@ -609,8 +617,12 @@ export interface OrchestratorPatch {
   leadWhenLadderEnds?: boolean;
   resumeAfterReset?: boolean;
   /** Swarm defaults (PRO-624). */
+  swarmCoordinatorAgent?: string | null;
   swarmCoordinatorModel?: string | null;
+  swarmCoordinatorEffort?: string | null;
+  swarmWorkerAgent?: string | null;
   swarmWorkerModel?: string | null;
+  swarmWorkerEffort?: string | null;
   swarmWorkspaceMode?: "inherit" | "share" | "branch" | null;
   swarmMaxMembers?: number | null;
   swarmEnabledByDefault?: boolean | null;
