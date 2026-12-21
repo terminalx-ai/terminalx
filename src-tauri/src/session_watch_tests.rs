@@ -4143,6 +4143,138 @@ fn prompt_told(rig: &Rig) -> Option<Option<tui::ScreenPrompt>> {
 }
 
 #[test]
+fn claude_folder_trust_dialog_is_surfaced_without_hitting_no_exit_and_records_approval() {
+    let Some(python) = crate::binpath::python3_path() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("trust.py");
+    let chosen = dir.path().join("chosen");
+    let delivered = dir.path().join("delivered");
+    std::fs::write(&script, r#"
+import os, sys
+if os.name == "nt":
+    import ctypes, msvcrt
+    console = ctypes.windll.kernel32
+    console.SetConsoleOutputCP(65001)
+    console.SetConsoleMode(console.GetStdHandle(-10), 0x0200)
+    console.SetConsoleMode(console.GetStdHandle(-11), 0x0005)
+    msvcrt.setmode(0, os.O_BINARY)
+    msvcrt.setmode(1, os.O_BINARY)
+else:
+    import tty
+    tty.setraw(0)
+options = ["No, exit", "Yes, I trust this folder"]
+chosen_path, delivered_path = sys.argv[1], sys.argv[2]
+at = 0
+def draw_trust():
+    out = "\x1b[2J\x1b[1;1H" + "─" * 80 + "\r\n Accessing workspace:\r\n\r\n"
+    out += " Quick safety check: Is this a project you created or one you trust?\r\n\r\n"
+    for i, label in enumerate(options):
+        out += "   " + ("❯ " if i == at else "  ") + label + "\r\n"
+    out += "\r\n   \x1b[2mEnter to confirm · Esc to cancel\x1b[22m"
+    os.write(1, out.encode())
+draw_trust()
+trusted = False
+buf = b""
+while True:
+    keys = os.read(0, 64)
+    if not keys:
+        break
+    if not trusted:
+        if b"\x1b[A" in keys or b"\x1bOA" in keys: at = max(0, at - 1); draw_trust()
+        elif b"\x1b[B" in keys or b"\x1bOB" in keys: at = min(len(options) - 1, at + 1); draw_trust()
+        elif b"\r" in keys or b"\n" in keys:
+            with open(chosen_path, "w", encoding="utf-8") as out:
+                out.write(options[at])
+                out.flush()
+            if at == 0:
+                os.write(1, b"\r\nRun claude again and choose Yes, or run it in another folder.\r\n")
+                sys.exit(1)
+            trusted = True
+            rule = "─" * 80
+            os.write(1, ("\x1b[2J\x1b[1;1H\x1b[20;1H" + rule + "\r\n❯ \r\n" + rule).encode())
+            rest = keys.split(b"\r", 1)[-1] if b"\r" in keys else keys.split(b"\n", 1)[-1]
+            if rest:
+                buf += rest
+    else:
+        buf += keys
+        if b"\r" in buf:
+            with open(delivered_path, "wb") as out:
+                out.write(buf)
+                out.flush()
+            os.write(1, b"\x1b[2J\x1b[1;1Hworking...\r\n")
+            break
+"#).unwrap();
+    let mut rig = Rig::new();
+    rig.pane = SessionManager::pane_id(TAB);
+    if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine {
+        p.pane_id = rig.pane.clone();
+    }
+    rig.run(&format!("'{}' '{}' '{}' '{}'", python.display(), script.display(), chosen.display(), delivered.display()));
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+        "title": "trust-test", "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": TAB, "harness": "claude", "created": index::now() }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+    let tab_cwd = entry.cwd.clone();
+    assert!(!crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)));
+
+    // Wait for the stand-in to paint Claude's folder trust dialog (with "No, exit" selected).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !rig.manager.terminals.screen(&rig.pane, |s| s.contents()).unwrap().contains("Yes, I trust this folder") {
+        assert!(Instant::now() < deadline, "the stand-in never drew its trust dialog");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Send a prompt before answering trust: TerminalX must NOT press Enter on "No, exit";
+    // instead it surfaces the trust dialog as a TerminalPromptCard and waits.
+    let prompt_text = PromptText {
+        display: "hello after trust".into(),
+        agent: "hello after trust".into(),
+        files: Vec::new(),
+        author: None,
+        shared_connection: None,
+        mobile: None,
+        collaboration: None,
+        bot: None,
+        request_id: None,
+        hold_if_busy: None,
+    };
+    rig.manager
+        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None)
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let prompt = loop {
+        if let Some(Some(p)) = prompt_told(&rig) {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "trust dialog was never surfaced as TerminalPrompt");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(prompt.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["No, exit", "Yes, I trust this folder"]);
+    assert!(!chosen.exists(), "must not press Enter on No, exit before the user answers");
+
+    // User clicks "Yes, I trust this folder": records hash-bound trust and lets the waiting prompt send.
+    rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !chosen.exists() {
+        assert!(Instant::now() < deadline, "stand-in never recorded the trust choice");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "Yes, I trust this folder");
+    assert!(crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)), "explicit Yes records hash-bound agent trust");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !delivered.exists() {
+        assert!(Instant::now() < deadline, "waiting prompt was never delivered after accepting trust");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let bytes = std::fs::read(&delivered).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("hello after trust"));
+}
+
+#[test]
 fn progress_clears_recovery_but_keeps_a_claude_terminal_question_waiting() {
     let Some((rig, _dir, _chosen)) = offer_rig() else { return };
     rig.start_turn();

@@ -264,7 +264,7 @@ describe("a send native Codex refuses while it works (#815)", () => {
     expect(field().value).toBe("Keep my draft");
   });
 
-  it("shows the failed turn's sentence once, with its recovery controls", async () => {
+  it("shows only the inline failure card in chat for a settled failed turn, and keeps the recovery banner in terminal view", async () => {
     const view = render(<Tab />);
     const message = "The agent encountered an error. Review the conversation before continuing.";
     emit({ type: "user_message", text: "Run the tests", queued: false });
@@ -272,11 +272,22 @@ describe("a send native Codex refuses while it works (#815)", () => {
     emit({ type: "recovery", kind: "failed" });
     emit({ type: "turn_completed", status: "error", finalText: message, authFailed: false });
     expect(await screen.findByTestId("turn-failure")).toBeTruthy();
-    expect(within(banner()!).getByRole("button", { name: "Retry safely" })).toBeTruthy();
+    expect(banner()).toBeNull();
     expect(screen.getAllByText(message)).toHaveLength(1);
     mocks.views.views[tab()] = "terminal";
     view.rerender(<Tab />);
     expect(within(banner()!).getByText(message)).toBeTruthy();
+    expect(within(banner()!).getByRole("button", { name: "Retry safely" })).toBeTruthy();
+  });
+
+  it("keeps the recovery banner in chat for specialized recoveries like capacity even after a failed turn", async () => {
+    render(<Tab />);
+    const message = "The provider is at capacity. Retry or choose another available model.";
+    emit({ type: "user_message", text: "Run the tests", queued: false });
+    emit({ type: "recovery", kind: "capacity" });
+    emit({ type: "turn_completed", status: "error", finalText: message, authFailed: false });
+    expect(await screen.findByTestId("turn-failure")).toBeTruthy();
+    expect(within(banner()!).getByRole("button", { name: "Retry safely" })).toBeTruthy();
   });
 
   it("tells the terminal user when Stop session fails while the agent is running", async () => {

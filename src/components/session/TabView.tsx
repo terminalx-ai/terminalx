@@ -553,7 +553,25 @@ export function TabView({
     () => (local && backend.caps.recovery && !readOnly ? reporterFor(backend.logSessionId, tab.id, active) : null),
     [local, backend.caps.recovery, readOnly, backend.logSessionId, tab.id, active],
   );
-  const warningUp = !!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length);
+  const lastTurn = transcript.turns.at(-1);
+  // A settled failed turn already renders a single inline FailureCard in chat
+  // (with its error text, agent detail, Retry, and Retry in a new chat / Compact).
+  // Suppress the composer RecoveryBanner when it would only duplicate that card
+  // with a bare "Needs attention" heading and redundant retry buttons.
+  const settledFailureText = useMemo(() => {
+    if (!lastTurn || !lastTurn.completed || lastTurn.completed.status === "ok" || lastTurn.completed.status === "aborted") {
+      return null;
+    }
+    const text = lastTurn.finalText ?? lastTurn.work.filter((item) => item.kind === "error").at(-1)?.text;
+    return text?.trim() ? text : null;
+  }, [lastTurn]);
+  const failureCardHandlesRecovery =
+    !terminalMode &&
+    transcript.pendingAsks.length === 0 &&
+    (recovery === "failed" || recovery === "context_limit") &&
+    !!settledFailureText &&
+    !!lastTurn?.prompt;
+  const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
   const notice = busyNotice ?? (recovery && actionError === RECOVERY_MESSAGES[recovery] ? null : actionError);
@@ -1874,7 +1892,6 @@ export function TabView({
   } : null;
   // Continue in new session: this computer's dialog for a local tab, the runtime's handoff for a cloud one.
   const continueElsewhere = local ? continueInNewSession : handOffTab(tab.harness);
-  const lastTurn = transcript.turns.at(-1);
   const failureInChat = useMemo(() => {
     if (!lastTurn || !recovery) return;
     const message = RECOVERY_MESSAGES[recovery];
@@ -1905,7 +1922,7 @@ export function TabView({
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
-  ) : (placement === "composer" && asksInChat ? null :
+  ) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
     <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}

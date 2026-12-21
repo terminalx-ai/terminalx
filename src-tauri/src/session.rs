@@ -4634,7 +4634,7 @@ impl SessionManager {
                 _ => bail!("That question is no longer showing in the agent's terminal."),
             }
         };
-        {
+        let trust_approved = {
             // Nothing else types into the pane meanwhile.
             let _typing = match writer.as_ref().map(|writer| writer.try_lock()) {
                 Some(Err(std::sync::TryLockError::WouldBlock)) => bail!("A message is being typed into the agent right now. Try again in a moment."),
@@ -4643,6 +4643,7 @@ impl SessionManager {
                 None => None,
             };
             let (prompt, application) = still_up("answering")?;
+            let trust_approved = claude::pty::is_trust_approval(&prompt, choice);
             match choice {
                 None => {
                     if prompt.dismiss.is_none() {
@@ -4675,6 +4676,17 @@ impl SessionManager {
                         bail!("The agent's terminal did not move to that option. Open the terminal to answer there.");
                     }
                     self.terminals.write(&pane, tui::SUBMIT).context("Could not reach the agent's terminal")?;
+                }
+            }
+            trust_approved
+        };
+        if trust_approved {
+            if let Ok(entry) = index::get(session_id) {
+                if let Some(tab) = entry.tab(tab_id) {
+                    let tab_cwd = tab.effective_cwd(&entry.cwd);
+                    if let Err(error) = store::configuration::approve_agent_trust(Path::new(tab_cwd)) {
+                        log::warn!("record explicit agent trust approval for {tab_cwd}: {error:#}");
+                    }
                 }
             }
         }
@@ -12858,6 +12870,10 @@ impl SessionManager {
                 codex::pty::blocking_screen(&out)
             })
         };
+        let has_terminal_prompt = || {
+            ready.announces_start()
+                && self.terminals.screen(pane, claude::pty::terminal_prompt).flatten().is_some()
+        };
         loop {
             if self.delivery_revoked(shared, mobile) {
                 return Readiness::Cancelled;
@@ -12876,9 +12892,20 @@ impl SessionManager {
                 return Readiness::TimedOut;
             }
             if Instant::now() >= deadline {
+                if has_terminal_prompt() {
+                    return Readiness::Ready;
+                }
                 return blocked().map_or(Readiness::TimedOut, Readiness::Blocked);
             }
             if let Some(quiet) = self.terminals.quiet_for(pane) {
+                // Claude Code's interactive dialogs (such as the folder trust
+                // prompt) can be answered directly in chat via TerminalPromptCard.
+                // Hand off to `wait_for_empty_input` as soon as the dialog has
+                // settled so the card surfaces immediately and no keystrokes
+                // are ever typed into a default "No, exit" choice.
+                if quiet >= tui::READY_SETTLE && has_terminal_prompt() {
+                    return Readiness::Ready;
+                }
                 // Codex fires no SessionStart hook before the first prompt, so once
                 // its interactive composer is already painted empty and settled for
                 // READY_SETTLE (300ms), skip the remaining ~2.7s READY_QUIET wait.
@@ -12892,6 +12919,9 @@ impl SessionManager {
                     return Readiness::Ready;
                 }
                 if quiet >= tui::READY_QUIET {
+                    if has_terminal_prompt() {
+                        return Readiness::Ready;
+                    }
                     if let Some(message) = blocked() {
                         return Readiness::Blocked(message);
                     }
@@ -12956,10 +12986,6 @@ impl SessionManager {
             Engine::Cli(p) => (p.harness, p.ready.clone()),
             _ => return InputWait::Type("unseen"),
         };
-        let reader = match kind {
-            CliKind::Claude => claude::pty::composer,
-            CliKind::Codex => codex::pty::composer,
-        };
         // When the box was first seen holding something, and whether the
         // prompt has been said to be waiting on it since.
         let mut held_since: Option<Instant> = None;
@@ -12967,7 +12993,35 @@ impl SessionManager {
         let mut last_choice = false;
         let max_wait = input_occupied_timeout();
         let outcome = loop {
-            match self.terminals.screen(pane, reader).unwrap_or(tui::Composer::Unseen) {
+            let screen_state = match kind {
+                CliKind::Claude => {
+                    let (composer, prompt) = self
+                        .terminals
+                        .screen(pane, |screen| (claude::pty::composer(screen), claude::pty::terminal_prompt(screen)))
+                        .unwrap_or((tui::Composer::Unseen, None));
+                    if let Some(prompt) = prompt {
+                        // Surface the interactive prompt in chat immediately so
+                        // the user can answer it (e.g. Claude's folder trust
+                        // dialog) without waiting for the watcher, and never
+                        // fall through to typing Enter into a default "No, exit".
+                        let mut rt = rt_arc.lock().unwrap();
+                        if matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, &ready)) {
+                            self.screen_prompt_is(&mut rt, Some(prompt));
+                        }
+                        tui::Composer::Choice
+                    } else if composer == tui::Composer::Unseen
+                        && held_since.is_none()
+                        && !ready.marked()
+                        && self.terminals.read_output(pane).and_then(|out| claude::pty::blocking_screen(&out)).is_some()
+                    {
+                        tui::Composer::Choice
+                    } else {
+                        composer
+                    }
+                }
+                CliKind::Codex => self.terminals.screen(pane, codex::pty::composer).unwrap_or(tui::Composer::Unseen),
+            };
+            match screen_state {
                 tui::Composer::Empty => break InputWait::Type(if held_since.is_some() { "cleared" } else { "empty" }),
                 tui::Composer::Unseen if held_since.is_none() => break InputWait::Type("unseen"),
                 tui::Composer::Unseen => {}
@@ -13018,8 +13072,10 @@ impl SessionManager {
             }
             *held = None;
             std::thread::sleep(tui::INPUT_POLL);
-            *held = Some(ticket.take());
         };
+        if matches!(outcome, InputWait::Type(_)) && held.is_none() {
+            *held = Some(ticket.take());
+        }
         if waiting {
             let withdrawn = matches!(outcome, InputWait::Withdrawn | InputWait::TimedOut { .. }).then_some(seq).flatten();
             self.input_free(&mut rt_arc.lock().unwrap(), withdrawn);
