@@ -14,7 +14,7 @@ import { useTheme } from "./theme";
  * In a tab the page has its own top bar (#984): content scrolls under it and is
  * never drawn over the status bar. Elsewhere the stack's header sits on top.
  */
-export function Screen({ children, contentContainerStyle, title, titleActions, aboveTitle, refreshControl, ...props }: ScrollViewProps & { title?: string; titleActions?: ReactNode; aboveTitle?: ReactNode }) {
+export function Screen({ children, contentContainerStyle, title, titleActions, aboveTitle, refreshControl, maxWidth, ...props }: ScrollViewProps & { title?: string; titleActions?: ReactNode; aboveTitle?: ReactNode; maxWidth?: number }) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   // In a tab on iOS, the bar floats over the foot of the page: the last of it scrolls clear.
@@ -22,7 +22,8 @@ export function Screen({ children, contentContainerStyle, title, titleActions, a
   const bar = useTabBarInset();
   const top = useTopBar();
   const style = { backgroundColor: palette.page };
-  const content = [styles.screen, { paddingBottom: (inTabs ? bar : insets.bottom) + 24 }, contentContainerStyle];
+  const constrained = maxWidth ? { maxWidth, width: "100%" as const, alignSelf: "center" as const } : null;
+  const content = [styles.screen, constrained, { paddingBottom: (inTabs ? bar : insets.bottom) + 24 }, contentContainerStyle];
   if (!inTabs) return <ScrollView automaticallyAdjustContentInsets contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" style={style} contentContainerStyle={content} refreshControl={refreshControl} {...props}>{aboveTitle}{title ? <LargeTitle title={title}>{titleActions}</LargeTitle> : null}{children}</ScrollView>;
   const { contentInset, contentOffset, scrollIndicatorInsets, paddingTop } = top.insets;
   // Where the content is padded rather than inset, the pull-to-refresh spinner is moved below the bar.
@@ -58,6 +59,11 @@ export function SectionTitle({ children }: { children: string }) {
 }
 
 export function StatusDot({ color }: { color: string }) { return <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />; }
+
+/** Centers unsplit hero/onboarding/form content to a comfortable reading column on tablets and foldables. */
+export function CenteredReadingColumn({ children, maxWidth = 520, style, ...props }: ViewProps & { maxWidth?: number }) {
+  return <View style={[{ width: "100%", maxWidth, alignSelf: "center" }, style]} {...props}>{children}</View>;
+}
 
 const styles = StyleSheet.create({
   page: { flex: 1 },

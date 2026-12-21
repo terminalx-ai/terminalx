@@ -22,6 +22,8 @@ import {
   GitPullRequest,
   Link2,
   Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   ShieldCheck,
   Sparkles,
@@ -55,6 +57,7 @@ import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { ChatLink } from "@mobile/ui/LinkedText";
 import { Markdown } from "@mobile/ui/Markdown";
 import { Button, Card, EmptyState, SectionTitle } from "@mobile/ui/primitives";
+import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
 import { WorkClaimCollisionDialog } from "@mobile/components/issues/WorkClaimCollisionDialog";
@@ -123,8 +126,16 @@ function pipelineMatchesIssue(pipeline: SanitizedPipeline, issue: IssueDetails |
   );
 }
 
+export interface IssueDetailViewProps {
+  issueId: string;
+  provider?: string;
+  projectId?: string;
+  sessionId?: string;
+  projectName?: string;
+  embedded?: boolean;
+}
+
 export default function IssueDetailScreen() {
-  const router = useRouter();
   const params = useLocalSearchParams<{
     issueId: string;
     provider?: string;
@@ -132,6 +143,35 @@ export default function IssueDetailScreen() {
     sessionId?: string;
     projectName?: string;
   }>();
+  return (
+    <IssueDetailView
+      issueId={params.issueId}
+      provider={params.provider}
+      projectId={params.projectId}
+      sessionId={params.sessionId}
+      projectName={params.projectName}
+    />
+  );
+}
+
+export function IssueDetailView({
+  issueId: propIssueId,
+  provider: propProvider,
+  projectId: propProjectId,
+  sessionId: propSessionId,
+  projectName: propProjectName,
+  embedded = false,
+}: IssueDetailViewProps) {
+  const router = useRouter();
+  const split = useSplitPane();
+  const isEmbedded = embedded || split.isEmbeddedInSplit;
+  const params = {
+    issueId: propIssueId,
+    provider: propProvider,
+    projectId: propProjectId,
+    sessionId: propSessionId,
+    projectName: propProjectName,
+  };
   const app = useApp();
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
@@ -399,7 +439,7 @@ export default function IssueDetailScreen() {
 
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
-      <Stack.Screen options={{ title: issue?.identifier ?? "Issue", headerShown: false }} />
+      {isEmbedded ? null : <Stack.Screen options={{ title: issue?.identifier ?? "Issue", headerShown: false }} />}
 
       {/* Header */}
       <View
@@ -408,12 +448,26 @@ export default function IssueDetailScreen() {
           { paddingTop: insets.top + 6, backgroundColor: palette.page },
         ]}
       >
-        <GlassIconButton
-          label="Back to Issues"
-          size={40}
-          icon={<ChevronLeft size={23} color={palette.ink} strokeWidth={2.2} />}
-          onPress={() => router.back()}
-        />
+        {isEmbedded ? (
+          split.onToggleSidebar ? (
+            <GlassIconButton
+              testID="split-sidebar-toggle"
+              label={split.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+              size={40}
+              icon={split.sidebarCollapsed
+                ? <PanelLeftOpen size={19} color={palette.ink} strokeWidth={1.9} />
+                : <PanelLeftClose size={19} color={palette.ink} strokeWidth={1.9} />}
+              onPress={split.onToggleSidebar}
+            />
+          ) : null
+        ) : (
+          <GlassIconButton
+            label="Back to Issues"
+            size={40}
+            icon={<ChevronLeft size={23} color={palette.ink} strokeWidth={2.2} />}
+            onPress={() => router.back()}
+          />
+        )}
 
         <View style={styles.headerTitleCol}>
           <View style={styles.headerIdRow}>

@@ -29,6 +29,9 @@ import {
 import { useApp } from "@mobile/state/AppProvider";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
+import { ScreenHeader } from "@mobile/ui/SessionChrome";
+import { GlassIconButton } from "@mobile/ui/glass";
+import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { Spinner } from "@mobile/ui/Spinner";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme, type Palette } from "@mobile/ui/theme";
@@ -102,6 +105,7 @@ function quotaColor(usedPercent: number, palette: Palette): string {
 export default function StatsScreen() {
   const app = useApp();
   const { palette } = useTheme();
+  const split = useSplitPane();
   const [timeframe, setTimeframe] = useState<TimeframeKey>("30d");
   const [selectedCell, setSelectedCell] = useState<UsageHeatmapCell | null>(null);
   const [resourcesOpen, setResourcesOpen] = useState(false);
@@ -191,29 +195,48 @@ export default function StatsScreen() {
       : "15-week activity";
 
   return (
-    <>
-      <Stack.Screen
-        options={{
-          title: "Stats & usage",
-          headerLargeTitle: false,
-          headerRight: () =>
+    <View style={{ flex: 1, backgroundColor: palette.page }}>
+      {split.isEmbeddedInSplit ? (
+        <ScreenHeader
+          title="Stats & usage"
+          trailing={
             statsApi ? (
-              <Pressable
+              <GlassIconButton
                 testID="stats-refresh-btn"
-                accessibilityRole="button"
-                accessibilityLabel="Refresh stats"
-                disabled={stats.loading}
+                label="Refresh stats"
+                size={40}
+                icon={<RefreshCw size={18} color={palette.ink} />}
                 onPress={() => {
                   void stats.refresh(true);
                 }}
-                hitSlop={10}
-                style={({ pressed }) => ({ opacity: pressed || stats.loading ? 0.5 : 1 })}
-              >
-                <RefreshCw size={18} color={palette.ink} />
-              </Pressable>
-            ) : null,
-        }}
-      />
+              />
+            ) : undefined
+          }
+        />
+      ) : (
+        <Stack.Screen
+          options={{
+            title: "Stats & usage",
+            headerLargeTitle: false,
+            headerRight: () =>
+              statsApi ? (
+                <Pressable
+                  testID="stats-refresh-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh stats"
+                  disabled={stats.loading}
+                  onPress={() => {
+                    void stats.refresh(true);
+                  }}
+                  hitSlop={10}
+                  style={({ pressed }) => ({ opacity: pressed || stats.loading ? 0.5 : 1 })}
+                >
+                  <RefreshCw size={18} color={palette.ink} />
+                </Pressable>
+              ) : null,
+          }}
+        />
+      )}
       <Screen
         testID="stats-screen"
         refreshControl={
@@ -704,7 +727,7 @@ export default function StatsScreen() {
         onRefresh={stats.refreshResources}
         onKillProcess={stats.killProcess}
       />
-    </>
+    </View>
   );
 }
 

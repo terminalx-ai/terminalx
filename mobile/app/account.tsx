@@ -10,6 +10,7 @@ import { useApp } from "@mobile/state/AppProvider";
 import { Button, Card, SectionTitle } from "@mobile/ui/primitives";
 import { Spinner } from "@mobile/ui/Spinner";
 import { OrganizationDeleteBulk } from "@mobile/ui/OrganizationDeleteBulk";
+import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 
 /**
@@ -21,6 +22,7 @@ import { useTheme } from "@mobile/ui/theme";
 export default function AccountScreen() {
   const app = useApp();
   const router = useRouter();
+  const split = useSplitPane();
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const connectedCatalog = useCloudCatalog();
@@ -47,7 +49,7 @@ export default function AccountScreen() {
     setSignOutError(null);
     try {
       await app.signOut();
-      router.back();
+      if (!split.isEmbeddedInSplit) router.back();
     } catch (cause) {
       setSignOutError(cause instanceof Error ? cause.message : String(cause));
     } finally {

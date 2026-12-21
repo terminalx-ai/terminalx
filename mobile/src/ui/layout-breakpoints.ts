@@ -7,19 +7,29 @@
  */
 import { useMemo } from "react";
 
-/** Minimum logical width (dp/pt) at which the two-column split layout activates. */
+/** Minimum logical width (dp/pt) at which foldable phones (Pixel Fold, Z Fold, Surface Duo, iPhone Duo) activate split layout. */
+export const FOLDABLE_SPLIT_MIN_WIDTH = 600;
+/** Minimum logical height (dp/pt) for app split layout so narrow phone landscape (~440pt tall) stays compact. */
+export const MIN_SPLIT_HEIGHT = 480;
+/** Minimum logical width (dp/pt) at which the tablet two-column split layout activates. */
 export const SPLIT_VIEW_MIN_WIDTH = 768;
 /** Minimum logical width for the wide desktop-class three-pane / expanded split tier. */
 export const WIDE_SPLIT_MIN_WIDTH = 1024;
 
+export const FOLDABLE_MIN_SIDEBAR_WIDTH = 256;
+export const FOLDABLE_MAX_SIDEBAR_WIDTH = 300;
+export const FOLDABLE_MIN_DETAIL_WIDTH = 330;
 export const MIN_SIDEBAR_WIDTH = 280;
 export const MAX_SIDEBAR_WIDTH = 380;
 export const DEFAULT_SIDEBAR_RATIO = 0.34;
 export const MIN_DETAIL_WIDTH = 420;
 export const SPLIT_DIVIDER_WIDTH = 1;
+/** Comfortable max line/card width for centered unsplit hero, onboarding, and form screens on tablets/foldables. */
+export const READING_MAX_WIDTH = 520;
 
 export type ViewportLayoutMode = "compact" | "split";
 export type ViewportSizeClass = "phone" | "tablet" | "desktop";
+export type ViewportFormFactor = "phone" | "foldable" | "tablet" | "desktop";
 export type ViewportOrientation = "portrait" | "landscape";
 
 export interface SplitPaneGeometry {
@@ -40,15 +50,20 @@ export interface ViewportLayout {
   height: number;
   mode: ViewportLayoutMode;
   sizeClass: ViewportSizeClass;
+  formFactor: ViewportFormFactor;
   orientation: ViewportOrientation;
   isSplit: boolean;
   isCompact: boolean;
+  isFoldable: boolean;
+  readingMaxWidth: number;
   panes: SplitPaneGeometry;
 }
 
 export interface ViewportLayoutOptions {
   /** Override the split-view width threshold (defaults to `SPLIT_VIEW_MIN_WIDTH` = 768). */
   splitMinWidth?: number;
+  /** Optional minimum viewport height required for split view (prevents cramped phone landscape splits). */
+  minSplitHeight?: number;
   /** Preferred sidebar fraction of viewport width in split mode (defaults to 0.34). */
   sidebarRatio?: number;
   /** Optional user-collapsed sidebar override in split mode. */
@@ -62,7 +77,8 @@ function sanitizeDimension(value: number): number {
 
 /**
  * Classifies a logical viewport `(width, height)` into `"compact"` or `"split"`
- * and computes master/detail pane widths for iPad and landscape form factors.
+ * and computes master/detail pane widths for foldable phones (including iPhone Duo),
+ * iPad, and Android tablet form factors.
  */
 export function classifyViewportLayout(
   rawWidth: number,
@@ -72,6 +88,7 @@ export function classifyViewportLayout(
   const width = sanitizeDimension(rawWidth);
   const height = sanitizeDimension(rawHeight);
   const splitMinWidth = Math.max(320, sanitizeDimension(options.splitMinWidth ?? SPLIT_VIEW_MIN_WIDTH));
+  const minSplitHeight = sanitizeDimension(options.minSplitHeight ?? 0);
   const sidebarRatio =
     typeof options.sidebarRatio === "number" &&
     Number.isFinite(options.sidebarRatio) &&
@@ -81,10 +98,24 @@ export function classifyViewportLayout(
       : DEFAULT_SIDEBAR_RATIO;
 
   const orientation: ViewportOrientation = width >= height && width > 0 ? "landscape" : "portrait";
-  const sizeClass: ViewportSizeClass =
-    width >= WIDE_SPLIT_MIN_WIDTH ? "desktop" : width >= splitMinWidth ? "tablet" : "phone";
-  const isSplit = width >= splitMinWidth;
+  const meetsHeight = minSplitHeight === 0 || height >= minSplitHeight;
+  const isSplit = width >= splitMinWidth && meetsHeight;
   const mode: ViewportLayoutMode = isSplit ? "split" : "compact";
+  const isFoldable = isSplit && width < SPLIT_VIEW_MIN_WIDTH;
+  const formFactor: ViewportFormFactor = !isSplit
+    ? "phone"
+    : width >= WIDE_SPLIT_MIN_WIDTH
+      ? "desktop"
+      : width >= SPLIT_VIEW_MIN_WIDTH
+        ? "tablet"
+        : "foldable";
+  const sizeClass: ViewportSizeClass =
+    width >= WIDE_SPLIT_MIN_WIDTH && meetsHeight
+      ? "desktop"
+      : isSplit
+        ? "tablet"
+        : "phone";
+  const readingMaxWidth = width > 0 ? Math.min(width, READING_MAX_WIDTH) : READING_MAX_WIDTH;
 
   if (!isSplit) {
     return {
@@ -92,9 +123,12 @@ export function classifyViewportLayout(
       height,
       mode,
       sizeClass,
+      formFactor,
       orientation,
       isSplit: false,
       isCompact: true,
+      isFoldable: false,
+      readingMaxWidth,
       panes: {
         sidebarWidth: 0,
         detailWidth: width,
@@ -112,9 +146,12 @@ export function classifyViewportLayout(
       height,
       mode,
       sizeClass,
+      formFactor,
       orientation,
       isSplit: true,
       isCompact: false,
+      isFoldable,
+      readingMaxWidth,
       panes: {
         sidebarWidth: 0,
         detailWidth: width,
@@ -125,11 +162,14 @@ export function classifyViewportLayout(
     };
   }
 
-  const maxAllowedSidebar = Math.max(MIN_SIDEBAR_WIDTH, width - MIN_DETAIL_WIDTH - SPLIT_DIVIDER_WIDTH);
-  const preferredSidebar = Math.round(width * sidebarRatio);
+  const minSidebar = isFoldable ? FOLDABLE_MIN_SIDEBAR_WIDTH : MIN_SIDEBAR_WIDTH;
+  const maxSidebar = isFoldable ? FOLDABLE_MAX_SIDEBAR_WIDTH : MAX_SIDEBAR_WIDTH;
+  const minDetail = isFoldable ? FOLDABLE_MIN_DETAIL_WIDTH : MIN_DETAIL_WIDTH;
+  const maxAllowedSidebar = Math.max(minSidebar, width - minDetail - SPLIT_DIVIDER_WIDTH);
+  const preferredSidebar = Math.round(width * (isFoldable ? Math.max(sidebarRatio, 0.38) : sidebarRatio));
   const sidebarWidth = Math.max(
-    MIN_SIDEBAR_WIDTH,
-    Math.min(MAX_SIDEBAR_WIDTH, maxAllowedSidebar, preferredSidebar),
+    minSidebar,
+    Math.min(maxSidebar, maxAllowedSidebar, preferredSidebar),
   );
   const detailWidth = Math.max(0, width - sidebarWidth - SPLIT_DIVIDER_WIDTH);
   const canShowAuxiliaryPane = detailWidth >= 700;
@@ -140,9 +180,12 @@ export function classifyViewportLayout(
     height,
     mode,
     sizeClass,
+    formFactor,
     orientation,
     isSplit: true,
     isCompact: false,
+    isFoldable,
+    readingMaxWidth,
     panes: {
       sidebarWidth,
       detailWidth,
@@ -162,9 +205,9 @@ export function useAdaptiveLayout(
   options: ViewportLayoutOptions = {},
 ): ViewportLayout {
   const { width, height } = dimensions;
-  const { splitMinWidth, sidebarRatio, sidebarCollapsed } = options;
+  const { splitMinWidth, minSplitHeight, sidebarRatio, sidebarCollapsed } = options;
   return useMemo(
-    () => classifyViewportLayout(width, height, { splitMinWidth, sidebarRatio, sidebarCollapsed }),
-    [width, height, splitMinWidth, sidebarRatio, sidebarCollapsed],
+    () => classifyViewportLayout(width, height, { splitMinWidth, minSplitHeight, sidebarRatio, sidebarCollapsed }),
+    [width, height, splitMinWidth, minSplitHeight, sidebarRatio, sidebarCollapsed],
   );
 }

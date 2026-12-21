@@ -51,6 +51,7 @@ import { workspaceActions } from "@mobile/ui/workspace-actions";
 import { WorkspaceActionsButton } from "@mobile/ui/WorkspaceActionsButton";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
 import { useLargeText } from "@mobile/ui/text-size";
+import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 import { CompactingLine, PermissionCard, QuestionCard, ReaderBubble, TurnCard } from "@mobile/ui/transcript";
 import { ComposerStepsPanel, latestTurnSteps } from "@mobile/ui/RunningStepsBox";
@@ -88,8 +89,45 @@ import { addPasteImageListener, type PastedImage } from "../../modules/paste-ima
  * the composer it says so, with Start for someone who may start it (#988).
  * Under the title, one line says its state and the person's role.
  */
+export interface CloudWorkspaceDetailViewProps {
+  workspaceId: string;
+  orgId?: string;
+  tabId?: string;
+  title?: string;
+  operationId?: string;
+  embedded?: boolean;
+}
+
 export default function CloudWorkspaceScreen() {
   const params = useLocalSearchParams<{ workspaceId: string; orgId?: string; tabId?: string; title?: string; operationId?: string }>();
+  return (
+    <CloudWorkspaceDetailView
+      workspaceId={params.workspaceId}
+      orgId={params.orgId}
+      tabId={params.tabId}
+      title={params.title}
+      operationId={params.operationId}
+    />
+  );
+}
+
+export function CloudWorkspaceDetailView({
+  workspaceId: propWorkspaceId,
+  orgId: propOrgId,
+  tabId: propTabId,
+  title: propTitle,
+  operationId: propOperationId,
+  embedded = false,
+}: CloudWorkspaceDetailViewProps) {
+  const params = {
+    workspaceId: propWorkspaceId,
+    orgId: propOrgId,
+    tabId: propTabId,
+    title: propTitle,
+    operationId: propOperationId,
+  };
+  const split = useSplitPane();
+  const isEmbedded = embedded || split.isEmbeddedInSplit;
   const { palette } = useTheme();
   const router = useRouter();
   const catalog = useCloudCatalog();
@@ -127,9 +165,9 @@ export default function CloudWorkspaceScreen() {
   const [launchTab, setLaunchTab] = useState<string | null>(null);
   const launchId = params.operationId && past !== params.operationId ? params.operationId : listedLaunch && past !== listedLaunch ? listedLaunch : null;
   if (catalog && orgId && launchId && access !== "deleted") return <View style={[styles.page, { backgroundColor: palette.page }]}>
-    <Stack.Screen options={{ title: params.title ?? "Workspace", headerShown: false }} />
+    {isEmbedded ? null : <Stack.Screen options={{ title: params.title ?? "Workspace", headerShown: false }} />}
     <LaunchProgress key={launchId} catalog={catalog} orgId={orgId} operationId={launchId} title={(listed ? workspaceTitle(snapshot, listed) : null) ?? params.title ?? "Workspace"}
-      onOpen={(tabId) => { setLaunchTab(tabId); setPast(launchId); }} onRetried={() => setPast(launchId)} onBack={() => router.back()}
+      onOpen={(tabId) => { setLaunchTab(tabId); setPast(launchId); }} onRetried={() => setPast(launchId)} onBack={() => { if (!isEmbedded) router.back(); else split.onToggleSidebar?.(); }}
       onDelete={(workspaceId) => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } })}
       // The canceled launch's first task is put back in the form.
       onLaunchAgain={() => router.replace({ pathname: "/cloud/new", params: { orgId, from: params.workspaceId } })}
@@ -137,11 +175,11 @@ export default function CloudWorkspaceScreen() {
       onAgentLogins={() => router.push({ pathname: "/agent-logins", params: { orgId } })} />
   </View>;
   return <View style={[styles.page, { backgroundColor: palette.page }]}>
-    <Stack.Screen options={{ title: (listed ? workspaceTitle(snapshot, listed) : null) ?? params.title ?? "Workspace" }} />
+    {isEmbedded ? null : <Stack.Screen options={{ title: (listed ? workspaceTitle(snapshot, listed) : null) ?? params.title ?? "Workspace" }} />}
     {!catalog ? <EmptyState title="Workspace unavailable" detail="Sign in, then open it again from the Cloud tab." />
       // Access ended, also while this screen was open: the conversation goes at once, with the reason.
       : closed ? <EmptyState title={closed.title} detail={closed.detail} />
-      : session && orgId ? <Workspace key={`${orgId}/${params.workspaceId}`} catalog={catalog} session={session} orgId={orgId} workspaceId={params.workspaceId} listedState={listed?.state ?? null} initialTabId={launchTab ?? params.tabId ?? null} />
+      : session && orgId ? <Workspace key={`${orgId}/${params.workspaceId}`} catalog={catalog} session={session} orgId={orgId} workspaceId={params.workspaceId} listedState={listed?.state ?? null} initialTabId={launchTab ?? params.tabId ?? null} isEmbedded={isEmbedded} />
       : <EmptyState title="Checking access…" detail="Reading the list of workspaces from your account." busy />}
   </View>;
 }
@@ -163,7 +201,7 @@ function useNowUntil(at: number | null): number {
   return now;
 }
 
-function Workspace({ catalog, session, orgId, workspaceId, listedState, initialTabId }: { catalog: CloudCatalog; session: CloudWorkspaceSession; orgId: string; workspaceId: string; listedState: string | null; initialTabId: string | null }) {
+function Workspace({ catalog, session, orgId, workspaceId, listedState, initialTabId, isEmbedded = false }: { catalog: CloudCatalog; session: CloudWorkspaceSession; orgId: string; workspaceId: string; listedState: string | null; initialTabId: string | null; isEmbedded?: boolean }) {
   const { palette } = useTheme();
   const router = useRouter();
   const nameOf = useNames(catalog);
@@ -322,7 +360,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
 
   return <>
     {/* The bar a session has (22.06, 32.02): back, the title over its state and the person's role as plain words, Chat <-> Terminal, Changes, Sharing, Actions. */}
-    <Stack.Screen options={{ title, headerShown: false }} />
+    {isEmbedded ? null : <Stack.Screen options={{ title, headerShown: false }} />}
     <ScreenHeader title={title} onBack={() => router.back()}
       subtitle={<HeaderLine testID="workspace-state-line" text={subtitle} label={[line.tone === "live" ? line.text : line.short, role].filter(Boolean).join(", ")} />}
       trailing={<>

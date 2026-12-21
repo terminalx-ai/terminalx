@@ -26,6 +26,8 @@ export interface SessionListRowProps {
   selected?: boolean;
   selectionDisabled?: boolean;
   onToggleSelection?: () => void;
+  /** True when this session is currently open in the split detail pane on tablet/iPad/foldable. */
+  active?: boolean;
 }
 
 /**
@@ -55,6 +57,7 @@ export const SessionListRow = memo(function SessionListRow({
   selected,
   selectionDisabled = false,
   onToggleSelection,
+  active = false,
 }: SessionListRowProps) {
   const { palette } = useTheme();
   const [open, setOpen] = useState(false);
@@ -95,13 +98,14 @@ export const SessionListRow = memo(function SessionListRow({
   return (
     <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }, first && styles.top, last && styles.bottom]}>
       {first ? null : <View style={[styles.divider, { backgroundColor: palette.border }]} />}
-      <View style={[styles.rowShell, row.archived && styles.archivedRow, first && styles.top, last && !open && styles.bottom]}>
+      <View style={[styles.rowShell, row.archived && styles.archivedRow, active && !selecting && { backgroundColor: palette.selected }, first && styles.top, last && !open && styles.bottom]}>
+        {active && !selecting ? <View testID={`session-row-active-bar-${row.session.id}`} style={[styles.activeBar, { backgroundColor: palette.accent }]} /> : null}
         <Pressable
           testID={`session-row-${row.session.id}`}
           accessibilityRole={selecting ? "checkbox" : "button"}
           accessibilityLabel={selecting ? `Select ${row.title}` : label}
           accessibilityHint={selecting ? "Selects this session for bulk actions" : many ? `${open ? "Hides" : "Shows"} its tabs. ${statusTooltip(row.status.status)}` : statusTooltip(row.status.status)}
-          accessibilityState={selecting ? { checked: selected, disabled: selectionDisabled } : many ? { expanded: open } : undefined}
+          accessibilityState={selecting ? { checked: selected, disabled: selectionDisabled } : many ? { expanded: open, selected: active || undefined } : active ? { selected: true } : undefined}
           {...(selecting ? {} : gestureProps)}
           disabled={selecting && selectionDisabled}
           onPress={() => selecting ? onToggleSelection?.() : (many ? setOpen(!open) : onOpen(row.tabId))}
@@ -189,7 +193,8 @@ const styles = StyleSheet.create({
   top: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: RADIUS, borderTopRightRadius: RADIUS },
   bottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: RADIUS, borderBottomRightRadius: RADIUS },
   divider: { height: StyleSheet.hairlineWidth },
-  rowShell: { flexDirection: "row", alignItems: "center" },
+  rowShell: { flexDirection: "row", alignItems: "center", position: "relative" },
+  activeBar: { position: "absolute", left: 0, top: 8, bottom: 8, width: 3, borderTopRightRadius: 3, borderBottomRightRadius: 3, zIndex: 2 },
   row: { flex: 1, flexDirection: "row", alignItems: "flex-start", gap: 12, minHeight: 56, paddingHorizontal: 14, paddingVertical: 12 },
   archivedRow: { opacity: 0.78 },
   restoreWrap: { paddingRight: 12, justifyContent: "center" },

@@ -18,6 +18,8 @@ import {
   Gauge,
   KeyRound,
   Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
   PlugZap,
   Puzzle,
   RefreshCw,
@@ -29,6 +31,7 @@ import {
 import { useApp } from "@mobile/state/AppProvider";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { GlassIconButton } from "@mobile/ui/glass";
+import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { Notice } from "@mobile/ui/Notice";
 import { Card, EmptyState } from "@mobile/ui/primitives";
 import { withTextSizePage } from "@mobile/ui/text-size";
@@ -46,6 +49,7 @@ type CustomizationFilter = "all" | "mcp" | "skills" | "plugins";
 
 function CustomizationsScreen() {
   const router = useRouter();
+  const split = useSplitPane();
   const params = useLocalSearchParams<{ sessionId?: string; projectId?: string }>();
   const app = useApp();
   const { palette } = useTheme();
@@ -143,7 +147,7 @@ function CustomizationsScreen() {
 
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
-      <Stack.Screen options={{ title: "Customizations", headerShown: false }} />
+      {split.isEmbeddedInSplit ? null : <Stack.Screen options={{ title: "Customizations", headerShown: false }} />}
 
       {/* Sticky Header */}
       <View
@@ -157,12 +161,26 @@ function CustomizationsScreen() {
         ]}
       >
         <View style={styles.headerTop}>
-          <GlassIconButton
-            label="Back"
-            size={40}
-            icon={<ChevronLeft size={22} color={palette.ink} strokeWidth={2.2} />}
-            onPress={() => router.back()}
-          />
+          {split.isEmbeddedInSplit ? (
+            split.onToggleSidebar ? (
+              <GlassIconButton
+                testID="split-sidebar-toggle"
+                label={split.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+                size={40}
+                icon={split.sidebarCollapsed
+                  ? <PanelLeftOpen size={19} color={palette.ink} strokeWidth={1.9} />
+                  : <PanelLeftClose size={19} color={palette.ink} strokeWidth={1.9} />}
+                onPress={split.onToggleSidebar}
+              />
+            ) : null
+          ) : (
+            <GlassIconButton
+              label="Back"
+              size={40}
+              icon={<ChevronLeft size={22} color={palette.ink} strokeWidth={2.2} />}
+              onPress={() => router.back()}
+            />
+          )}
 
           <View style={styles.flex}>
             <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.ink }]}>
