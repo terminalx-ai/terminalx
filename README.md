@@ -35,12 +35,13 @@ TerminalX runs Claude Code, Codex, and 22 other agent CLIs on your own subscript
 
 ## What you get
 
-- **Your subscriptions, every agent.** Drives the CLIs you already pay for — no resold tokens, no lock-in. 24 agents built in plus any [ACP](https://agentclientprotocol.com) agent, with structured chat, five [permission modes](docs/PERMISSION-MODES.md), undo/rewind, and local macOS voice dictation (Apple Speech or optional on-device models).
-- **Parallel worktrees, zero collisions.** Run sessions in isolated git worktrees with optional [setup scripts](docs/WORKSPACE-SETUP.md), or work directly in your shared checkout. Track all projects from the Agent Dashboard, split up to four panes, schedule automations, or use **Swarm Mode** to fan tasks across collaborating worker agents.
-- **Issues to pull requests.** Start sessions from GitHub or Linear issues, review turn-scoped or full diffs next to an editor and persistent terminals, run automated second-session PR reviews, and merge when ready.
-- **Tools built for agents.** In-app browser (with click-to-attach DOM/React source), iOS/Android simulators, cross-platform computer use, a first-party CLI (`terminalx` / `tnx`), built-in MCP server, plugin marketplace, and chat-approved 1Password (`op://`) secret injection.
-- **Run anywhere, reply from your phone.** Pair a Mac, Windows PC, [headless Linux server](docs/HEADLESS-SERVER.md) over SSH, or TerminalX Cloud workspace via the background runtime (`terminalx-serve`), and approve or reply from the [iOS/Android companion](mobile/README.md).
-- **Private, native, and open.** Built with Tauri, Rust, and React under the MIT license. Zero telemetry, zero analytics, and everything local works signed out.
+- **Your subscriptions, every agent.** Drives the CLIs you already pay for — no resold tokens, no lock-in. 24 agents built in plus any [ACP](https://agentclientprotocol.com) agent, with structured chat, pre-warmed standby sessions, **Lead + Sidekick dual-model loadouts** (route routine read-only subtasks to a fast or local model while saving frontier quota), five [permission modes](docs/PERMISSION-MODES.md), undo/rewind, and local macOS voice dictation (Apple Speech or optional on-device ONNX models).
+- **Parallel worktrees, zero collisions.** Run sessions in isolated git worktrees with optional [setup scripts](docs/WORKSPACE-SETUP.md), or work directly in your shared checkout. Track all projects from the Agent Dashboard, split up to four panes, preserve live sessions across restarts via **zero-downtime structured handover**, schedule automations with deterministic zero-LLM pre-filters and taint-gated external triggers, or use **Swarm Mode** to fan tasks across collaborating worker agents.
+- **Issues to verified pull requests.** Start sessions from GitHub, Linear, or Jira issues; inspect diffs in **Semantic Review Guide View** (logical grouping, move/copy detection, and Bug Catcher with 1-click session autofix); run **1-Click Verify & Record PR** in an isolated standalone commit clone with redacted verification reports; and merge when ready.
+- **Security, sandboxing & secret hygiene.** Native OS sandboxing (`sandbox-exec` on macOS, Landlock/bubblewrap on Linux), a centralized **MCP Gateway** with per-session tokens and approval gating, chat-approved 1Password (`op://`) secret injection, background computer-use safeguards (per-window leases, HID quiet gate, secure-field redaction), and tree-fingerprinted project transfers with anti-clobber protection and secret-scrubbed session artifacts.
+- **Tools built for agents.** In-app browser (with click-to-attach DOM/React source), iOS/Android simulators, cross-platform computer use, a first-party CLI (`terminalx` / `tnx`), built-in MCP server, and plugin marketplace.
+- **Run anywhere, reply from your phone.** Pair a Mac, Windows PC, [headless Linux server](docs/HEADLESS-SERVER.md) over SSH, or TerminalX Cloud workspace via the background runtime (`terminalx-serve`), and track or approve live runs from the [iOS/Android companion](mobile/README.md) with iOS Live Activities and Android ongoing notifications.
+- **Private, native, and open.** Built with Tauri, Rust, and React under the MIT license. Zero telemetry, zero analytics, everything local works signed out, and backed by an [open reproducible benchmark suite](bench/README.md).
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
@@ -51,9 +52,9 @@ Use the coding agents and subscriptions you already have. Choose where each sess
 | Run on | How it works |
 | --- | --- |
 | **Your computer** | Run installed agent CLIs across isolated git worktrees or your shared checkout, review diffs, and use the in-app browser, simulators, and computer-use tools. Local features work without a TerminalX account. |
-| **Your server (SSH)** | Connect a supported Linux or Apple Silicon Mac host over SSH. TerminalX installs the background runtime, pairs the machine with automatic multi-route failover, and supports bidirectional project transfer. |
+| **Your server (SSH)** | Connect a supported Linux or Apple Silicon Mac host over SSH. TerminalX installs the background runtime, pairs the machine with automatic multi-route failover, and supports tree-fingerprinted, anti-clobber bidirectional project transfer. |
 | **TerminalX Cloud** | Start a managed cloud workspace with an interactive Linux desktop, end-to-end encrypted remote connections, encrypted command queues, and transcript checkpoints. Compute availability depends on your organization and plan. |
-| **Your phone** | Review diffs, monitor swarms, answer questions, and approve agent requests from the iOS (TestFlight) or Android companion while sessions keep running on the connected host. |
+| **Your phone** | Review diffs, monitor swarms, track live progress via iOS Live Activities / Android ongoing notifications, answer questions, and approve agent requests from the iOS (TestFlight) or Android companion while sessions keep running on the connected host. |
 
 ### Desktop availability
 
@@ -153,6 +154,7 @@ TerminalX has **no telemetry, no analytics, and no crash reporting**. Signed out
 | [Privacy and data](docs/PRIVACY.md) | Every outbound connection and file written outside your repo |
 | [Releasing](docs/RELEASING.md) | Dev/release builds, signing, and the update feed |
 | [Phone companion](mobile/README.md) | Building the iOS and Android companion |
+| [Benchmarks](bench/README.md) | Open reproducible cold-start, memory, first-word, diff-render, and survival benchmarks |
 | [Changelog](CHANGELOG.md) | Release-by-release history |
 
 ## Development
