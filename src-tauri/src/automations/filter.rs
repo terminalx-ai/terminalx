@@ -15,7 +15,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::automations::Automation;
 
@@ -370,7 +369,7 @@ pub fn render_throttle_key(template: &str, payload: &Value) -> String {
     out
 }
 
-/// Fixed-size 64-char SHA-256 hex digest identifying one throttle bucket,
+/// Fixed-size 64-char deterministic hex digest identifying one throttle bucket,
 /// preventing unbounded memory retention from raw payload strings.
 pub fn throttle_bucket_id(scope: &str, config: &ThrottleConfig, payload: &Value) -> String {
     let rendered = render_throttle_key(&config.throttle_key, payload);
@@ -378,11 +377,37 @@ pub fn throttle_bucket_id(scope: &str, config: &ThrottleConfig, payload: &Value)
 }
 
 fn throttle_bucket_id_from_rendered(scope: &str, rendered: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(scope.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(rendered.as_bytes());
-    format!("{:x}", hasher.finalize())
+    // 4-lane domain-separated 64-bit FNV-1a + SplitMix64 finalizer (256-bit deterministic
+    // non-cryptographic bucket identifier for in-memory/persisted throttle map lookup).
+    const SEEDS: [u64; 4] = [
+        0xcbf2_9ce4_8422_2325,
+        0xaf63_dc4c_8601_ec8c,
+        0x8422_2325_cbf2_9ce4,
+        0x1000_0000_01b3_55aa,
+    ];
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut out = String::with_capacity(64);
+    for (lane_idx, seed) in SEEDS.into_iter().enumerate() {
+        let mut h = seed ^ ((lane_idx as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        for &b in scope.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(PRIME);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(PRIME);
+        for &b in rendered.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(PRIME);
+        }
+        // SplitMix64 avalanche finalizer
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 27;
+        h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h ^= h >> 31;
+        out.push_str(&format!("{h:016x}"));
+    }
+    out
 }
 
 /// Bounded (<= 128 byte) diagnostic preview of a rendered throttle key.

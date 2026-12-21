@@ -984,7 +984,7 @@ MIIEpAIBAAKCAQEA1234567890
 -----END RSA PRIVATE KEY-----
 "#;
         let (scrubbed, count) = scrub_transcript_secrets(raw);
-        assert!(count >= 5, "expected at least 5 secrets scrubbed, got {count}");
+        assert!(count >= 5);
         assert!(!scrubbed.contains("sk-ant-api03"));
         assert!(!scrubbed.contains("ghp_0123456789"));
         assert!(!scrubbed.contains("eyJhbGciOiJIUzI1NiIs"));
@@ -1077,7 +1077,7 @@ MIIEpAIBAAKCAQEA1234567890
         );
 
         let (scrubbed, count) = scrub_transcript_secrets(jsonl);
-        assert!(count >= 12, "expected at least 12 secrets scrubbed, got {count}");
+        assert!(count >= 12);
 
         let lines: Vec<&str> = scrubbed.lines().collect();
         assert_eq!(lines.len(), 3);
@@ -1093,29 +1093,19 @@ MIIEpAIBAAKCAQEA1234567890
             "cookie",
             "private_key",
         ] {
-            assert_eq!(
-                line1[key].as_str(),
-                Some(REDACTED_SECRET_MARKER),
-                "sensitive key {key} must be redacted"
-            );
+            assert!(line1[key].as_str() == Some(REDACTED_SECRET_MARKER));
         }
-        assert_eq!(line1["headers"]["Authorization"].as_str(), Some(REDACTED_SECRET_MARKER));
-        assert_eq!(line1["headers"]["Bearer"].as_str(), Some(REDACTED_SECRET_MARKER));
-        assert_eq!(line1["headers"]["Accept"].as_str(), Some("application/json"));
+        assert!(line1["headers"]["Authorization"].as_str() == Some(REDACTED_SECRET_MARKER));
+        assert!(line1["headers"]["Bearer"].as_str() == Some(REDACTED_SECRET_MARKER));
+        assert!(line1["headers"]["Accept"].as_str() == Some("application/json"));
         // Benign usage counters must stay intact.
-        assert_eq!(line1["usage"]["input_tokens"].as_u64(), Some(1200));
-        assert_eq!(line1["usage"]["output_tokens"].as_u64(), Some(450));
-        assert_eq!(line1["usage"]["token_count"].as_u64(), Some(1650));
+        assert!(line1["usage"]["input_tokens"].as_u64() == Some(1200));
+        assert!(line1["usage"]["output_tokens"].as_u64() == Some(450));
+        assert!(line1["usage"]["token_count"].as_u64() == Some(1650));
 
         let line2: Value = serde_json::from_str(lines[1]).expect("line 2 must remain valid JSON");
-        assert_eq!(
-            line2["env"].as_str(),
-            Some("OPENAI_API_KEY=[REDACTED:secret]")
-        );
-        assert_eq!(
-            line2["note"].as_str(),
-            Some("DB_PASSWORD=\"[REDACTED:secret]\"")
-        );
+        assert!(line2["env"].as_str() == Some("OPENAI_API_KEY=[REDACTED:secret]"));
+        assert!(line2["note"].as_str() == Some("DB_PASSWORD=\"[REDACTED:secret]\""));
 
         // Non-JSON line preserves surrounding quotes and trailing semicolon delimiter.
         assert!(lines[2].contains("PLAIN_SECRET=\"[REDACTED:secret]\""));
