@@ -329,6 +329,7 @@ pub mod swarm_board;
 pub mod swarm_host;
 pub mod terminal_host;
 pub mod voice_duplex;
+pub mod verify_pr;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -1882,6 +1883,13 @@ pub fn run() {
             commands::project_memory_list,
             commands::project_memory_upsert,
             commands::project_memory_delete,
+            verify_pr::verify_pr_suggest_plan,
+            verify_pr::verify_pr_start,
+            verify_pr::verify_pr_status,
+            verify_pr::verify_pr_list_runs,
+            verify_pr::verify_pr_cancel,
+            verify_pr::verify_pr_render_report,
+            verify_pr::verify_pr_publish_comment,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -2113,6 +2121,9 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_decide_addition"
             | "set_security_profiles_settings"
             | "skills_lock_sync"
+            | "verify_pr_start"
+            | "verify_pr_cancel"
+            | "verify_pr_publish_comment"
     )
 }
 
@@ -2197,6 +2208,9 @@ mod navigation_guard_tests {
             "mcp_gateway_decide_addition",
             "set_security_profiles_settings",
             "skills_lock_sync",
+            "verify_pr_start",
+            "verify_pr_cancel",
+            "verify_pr_publish_comment",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }
