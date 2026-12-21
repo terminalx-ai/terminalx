@@ -175,6 +175,228 @@
       },
       "type": "object"
     },
+    "dualModelLoadouts": {
+      "additionalProperties": false,
+      "description": "Opt-in Lead + Sidekick dual-model loadout routing that pairs a frontier Lead model with a fast, low-cost Sidekick model for read-only search, log analysis, test loops, and diff summaries. Off by default.",
+      "properties": {
+        "activeProfileId": {
+          "description": "Active Lead + Sidekick profile identifier (matching a custom profile id or a built-in preset such as frontier-fast or frontier-local-ollama).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Enable Lead + Sidekick dual-model routing for eligible subtasks. Off by default for zero behavioral change on existing sessions.",
+          "type": "boolean"
+        },
+        "profiles": {
+          "description": "Custom Lead + Sidekick dual-model loadout profiles pairing a Lead model, a Sidekick model (including optional Ollama or OpenRouter routes), and per-profile delegation rules.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "id": {
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              "lead": {
+                "additionalProperties": false,
+                "properties": {
+                  "baseUrl": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "effort": {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "harness": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "model": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "routeProvider": {
+                    "enum": [
+                      "native",
+                      "ollama",
+                      "openrouter",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "harness",
+                  "model"
+                ],
+                "type": "object"
+              },
+              "name": {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "rules": {
+                "additionalProperties": false,
+                "properties": {
+                  "delegateDiffSummaries": {
+                    "type": "boolean"
+                  },
+                  "delegateLogParsing": {
+                    "type": "boolean"
+                  },
+                  "delegateRepoSearch": {
+                    "type": "boolean"
+                  },
+                  "delegateTestLoops": {
+                    "type": "boolean"
+                  },
+                  "maxSidekickTurns": {
+                    "maximum": 16,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "maxSummaryChars": {
+                    "maximum": 32000,
+                    "minimum": 512,
+                    "type": "integer"
+                  },
+                  "readOnlySidekick": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "sidekick": {
+                "additionalProperties": false,
+                "properties": {
+                  "baseUrl": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "effort": {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "harness": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "model": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "routeProvider": {
+                    "enum": [
+                      "native",
+                      "ollama",
+                      "openrouter",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "harness",
+                  "model"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "lead",
+              "sidekick"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "rules": {
+          "additionalProperties": false,
+          "description": "Default declarative delegation rules controlling which subtasks route to the Sidekick and how compact summaries are bounded.",
+          "properties": {
+            "delegateDiffSummaries": {
+              "description": "Delegate git diff inspection and summarization to the Sidekick model.",
+              "type": "boolean"
+            },
+            "delegateLogParsing": {
+              "description": "Delegate verbose build log and stack-trace parsing to the Sidekick model.",
+              "type": "boolean"
+            },
+            "delegateRepoSearch": {
+              "description": "Delegate read-only repository search and symbol lookup to the Sidekick model.",
+              "type": "boolean"
+            },
+            "delegateTestLoops": {
+              "description": "Delegate test execution and failing-test triage loops to the Sidekick model.",
+              "type": "boolean"
+            },
+            "maxSidekickTurns": {
+              "description": "Maximum isolated Sidekick turns allowed per delegation cycle (1 to 16, default 4).",
+              "maximum": 16,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxSummaryChars": {
+              "description": "Maximum characters kept in the compacted, citation-anchored summary returned to the Lead model (512 to 32000, default 4000).",
+              "maximum": 32000,
+              "minimum": 512,
+              "type": "integer"
+            },
+            "readOnlySidekick": {
+              "description": "Enforce strictly read-only exploration and verification safety on the Sidekick model unless explicitly turned off.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "experimental": {
       "additionalProperties": false,
       "properties": {

@@ -1,30 +1,54 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const tauriMocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: tauriMocks.invoke,
+}));
+
 import {
   applyModelLoadoutSlot,
   assignNextEmptyLoadoutSlot,
   buildUnifiedModelChoices,
+  BUILTIN_DUAL_MODEL_PRESETS,
+  calculateByteReductionPercent,
+  calculateDelegationRate,
+  calculateSidekickSavings,
   clearModelLoadoutSlot,
+  DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
+  estimateTokensFromChars,
   filterUnifiedModels,
   findLoadoutSlotFor,
   formatLoadoutSummary,
+  formatSidekickSavingsSummary,
+  getBuiltinDualModelPresets,
   getFavoriteModels,
   getModelLoadoutSlot,
   getModelLoadoutSlots,
+  getSidekickSettings,
+  getSidekickStats,
   isFavoriteModel,
   MODEL_LOADOUTS_STORAGE_KEY,
   moveModelLoadoutSlot,
   parseLoadoutHotkey,
+  planSidekickDelegation,
   reloadModelLoadoutsFromStorage,
   resetModelLoadoutsForTest,
   setModelLoadoutSlot,
+  setSidekickSettings,
   toggleFavoriteModel,
+  toModelLoadoutSlot,
   useFavoriteModels,
   useModelLoadoutSlots,
+  type DualModelLoadoutSettings,
   type UnifiedModelChoice,
 } from "./modelLoadouts";
 
 beforeEach(() => {
+  tauriMocks.invoke.mockReset();
   resetModelLoadoutsForTest(true);
 });
 
@@ -185,5 +209,107 @@ describe("modelLoadouts (PRO-611)", () => {
       "opencode:deepseek-r1",
       "gemini:gemini-2.5-pro",
     ]);
+  });
+
+  it("persists optional sidekick pairing metadata on loadout slots and converts built-in dual-model presets", () => {
+    expect(DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS.enabled).toBe(false);
+    expect(BUILTIN_DUAL_MODEL_PRESETS.map((p) => p.id)).toEqual([
+      "frontier-fast",
+      "frontier-local-ollama",
+      "codex-fast",
+      "frontier-openrouter-fast",
+    ]);
+
+    const presets = getBuiltinDualModelPresets();
+    const ollamaPreset = presets.find((p) => p.id === "frontier-local-ollama")!;
+    const slot = toModelLoadoutSlot(ollamaPreset);
+    expect(slot.provider).toBe("claude");
+    expect(slot.sidekick).toMatchObject({
+      provider: "ollama",
+      model: "qwen2.5-coder:14b",
+      routeProvider: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+    });
+
+    setModelLoadoutSlot(1, slot);
+    expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("Sidekick");
+    expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("Ollama");
+
+    // Verify persistence across storage reload.
+    resetModelLoadoutsForTest(false);
+    reloadModelLoadoutsFromStorage(false);
+    const reloaded = getModelLoadoutSlot(1);
+    expect(reloaded?.sidekick?.provider).toBe("ollama");
+    expect(reloaded?.sidekick?.model).toBe("qwen2.5-coder:14b");
+    expect(reloaded?.sidekick?.routeProvider).toBe("ollama");
+  });
+
+  it("wraps Lead + Sidekick Tauri IPC commands with exact command names and payloads", async () => {
+    const sampleSettings: DualModelLoadoutSettings = {
+      ...DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
+      enabled: true,
+      activeProfileId: "frontier-fast",
+      rules: { ...DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS.rules },
+      profiles: [],
+    };
+    tauriMocks.invoke.mockResolvedValueOnce(sampleSettings);
+    expect(await getSidekickSettings()).toEqual(sampleSettings);
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_get_settings");
+
+    tauriMocks.invoke.mockResolvedValueOnce(sampleSettings);
+    expect(await setSidekickSettings(sampleSettings)).toEqual(sampleSettings);
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_set_settings", {
+      settings: sampleSettings,
+    });
+
+    tauriMocks.invoke.mockResolvedValueOnce({ decision: { route: "sidekick" } });
+    await planSidekickDelegation("repoSearch", "Find all settings tests", "/repo");
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_plan_delegation", {
+      taskKind: "repoSearch",
+      prompt: "Find all settings tests",
+      workspaceDir: "/repo",
+    });
+
+    tauriMocks.invoke.mockResolvedValueOnce({
+      delegatedTurns: 3,
+      leadTurns: 2,
+      rawInputBytesOffloaded: 40000,
+      compactSummaryBytesReturned: 2000,
+      estimatedLeadTokensSaved: 9500,
+      compressionRatio: 20,
+    });
+    const stats = await getSidekickStats();
+    expect(stats.delegatedTurns).toBe(3);
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_stats");
+  });
+
+  it("computes Lead + Sidekick token and compression savings accurately", () => {
+    expect(estimateTokensFromChars(0)).toBe(0);
+    expect(estimateTokensFromChars(400)).toBe(100);
+    expect(estimateTokensFromChars(401)).toBe(101);
+
+    const snapshot = calculateSidekickSavings({
+      delegatedTurns: 3,
+      leadTurns: 2,
+      rawInputBytesOffloaded: 50_000,
+      compactSummaryBytesReturned: 2_500,
+    });
+    expect(snapshot.estimatedLeadTokensSaved).toBe(11_875);
+    expect(snapshot.compressionRatio).toBe(20);
+    expect(calculateDelegationRate(snapshot)).toBeCloseTo(0.6);
+    expect(calculateByteReductionPercent(snapshot)).toBeCloseTo(95.0);
+    expect(formatSidekickSavingsSummary(snapshot)).toContain("3/5 delegated");
+    expect(formatSidekickSavingsSummary(snapshot)).toContain("~11.9k lead tokens saved");
+    expect(formatSidekickSavingsSummary(snapshot)).toContain("20.0x compression");
+
+    const empty = calculateSidekickSavings({
+      delegatedTurns: 0,
+      leadTurns: 0,
+      rawInputBytesOffloaded: 0,
+      compactSummaryBytesReturned: 0,
+    });
+    expect(empty.compressionRatio).toBe(1);
+    expect(calculateDelegationRate(empty)).toBe(0);
+    expect(calculateByteReductionPercent(empty)).toBe(0);
   });
 });

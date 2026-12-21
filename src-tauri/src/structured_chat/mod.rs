@@ -19,6 +19,7 @@ pub mod pi_rpc;
 pub mod provider;
 pub mod relay_spool;
 pub mod runtime_request;
+pub mod sidekick;
 
 use std::collections::HashMap;
 use std::sync::{
@@ -137,6 +138,7 @@ pub struct StructuredChatEngine {
     requests: Arc<RuntimeRequestStore>,
     command_outputs: Arc<CommandOutputHub>,
     secret_handles: Arc<ApprovedSecretHandleStore>,
+    sidekick: Arc<sidekick::SidekickCoordinator>,
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
     /// Per-tab in-flight start gates so background pre-warming and foreground
     /// prompt sends coalesce instead of spawning duplicate child processes.
@@ -174,6 +176,7 @@ impl StructuredChatEngine {
             requests: Arc::new(RuntimeRequestStore::new()),
             command_outputs: Arc::new(CommandOutputHub::default()),
             secret_handles,
+            sidekick: Arc::new(sidekick::SidekickCoordinator::default()),
             sessions: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
             #[cfg(unix)]
@@ -186,6 +189,28 @@ impl StructuredChatEngine {
 
     pub fn secret_handles(&self) -> &Arc<ApprovedSecretHandleStore> {
         &self.secret_handles
+    }
+
+    pub fn sidekick(&self) -> &Arc<sidekick::SidekickCoordinator> {
+        &self.sidekick
+    }
+
+    /// Plan an isolated Lead + Sidekick delegation turn using the active
+    /// dual-model loadout settings.
+    pub fn plan_sidekick_delegation(
+        &self,
+        task_kind: sidekick::DelegationTaskKind,
+        prompt: &str,
+        workspace_dir: Option<&str>,
+        settings: &sidekick::DualModelLoadoutSettings,
+    ) -> sidekick::SidekickExecutionPlan {
+        self.sidekick
+            .plan_delegation(task_kind, prompt, workspace_dir, settings)
+    }
+
+    /// Return global Lead + Sidekick token/quota savings telemetry.
+    pub fn sidekick_stats(&self) -> sidekick::SidekickSavingsSnapshot {
+        self.sidekick.stats()
     }
 
     pub fn codex_pool(&self) -> &Arc<CodexServerPool<SharedCodexServer>> {
@@ -1254,6 +1279,7 @@ impl StructuredChatEngine {
             .requests
             .cancel_session(&key, "session_stopped", now_ms);
         self.secret_handles.revoke_for_tab(session_id, tab_id);
+        self.sidekick.reset_session(&key);
         let entry = self
             .sessions
             .lock()

@@ -140,6 +140,7 @@ pub(super) static TEMPLATE: LazyLock<Value> = LazyLock::new(|| {
     value["orchestrator"]["swarmDefaultTarget"] = Value::Null;
     value["mcpGateway"]["defaultProfile"] = Value::Null;
     value["securityProfiles"]["enforcementOverride"] = Value::Null;
+    value["dualModelLoadouts"]["activeProfileId"] = Value::Null;
     value["preferences"] = PREFERENCE_DEFAULTS.clone();
     value
 });

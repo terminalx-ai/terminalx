@@ -57,6 +57,8 @@ pub(crate) enum Rule {
     FailoverChain,
     /// User-defined OS sandbox security profiles (`crate::os_sandbox::SecurityProfile`).
     SecurityProfiles,
+    /// User-defined Lead + Sidekick dual-model loadout profiles (`crate::structured_chat::sidekick::DualModelLoadoutProfile`).
+    DualModelLoadoutProfiles,
 }
 
 pub(crate) struct Constraint {
@@ -223,6 +225,29 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
         rule: Rule::SecurityProfiles,
         why: "expected a list of valid custom security profiles",
     },
+    // Lead + Sidekick dual-model loadout routing settings (default: enabled = false).
+    Constraint {
+        key: "dualModelLoadouts.activeProfileId",
+        rule: Rule::StringOrNull,
+        why: "expected a string or null",
+    },
+    whole(
+        "dualModelLoadouts.rules.maxSummaryChars",
+        crate::structured_chat::sidekick::MIN_MAX_SUMMARY_CHARS as u32,
+        crate::structured_chat::sidekick::MAX_MAX_SUMMARY_CHARS as u32,
+        "expected a summary length limit from 512 to 32000 characters",
+    ),
+    whole(
+        "dualModelLoadouts.rules.maxSidekickTurns",
+        crate::structured_chat::sidekick::MIN_MAX_SIDEKICK_TURNS,
+        crate::structured_chat::sidekick::MAX_MAX_SIDEKICK_TURNS,
+        "expected a sidekick turn limit from 1 to 16",
+    ),
+    Constraint {
+        key: "dualModelLoadouts.profiles",
+        rule: Rule::DualModelLoadoutProfiles,
+        why: "expected a list of valid Lead + Sidekick dual-model loadout profiles",
+    },
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {
@@ -324,6 +349,9 @@ impl Rule {
                     seen.insert(profile.id.clone()) && profile.validate_custom().valid
                 })
             }),
+            Rule::DualModelLoadoutProfiles => {
+                crate::structured_chat::sidekick::validate_profiles_json(value)
+            }
         }
     }
 }
@@ -442,6 +470,57 @@ pub(crate) mod generator {
                         }
                     }
                 }),
+                Rule::DualModelLoadoutProfiles => {
+                    let role_schema = json!({
+                        "type": "object",
+                        "required": ["harness", "model"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "harness": {"type": "string", "minLength": 1, "maxLength": 64},
+                            "model": {"type": "string", "minLength": 1, "maxLength": 200},
+                            "effort": {"type": ["string", "null"], "enum": ["low", "medium", "high", "xhigh", "max", null]},
+                            "routeProvider": {"type": ["string", "null"], "enum": ["native", "ollama", "openrouter", null]},
+                            "baseUrl": {"type": ["string", "null"]}
+                        }
+                    });
+                    json!({
+                        "type": "array",
+                        "maxItems": crate::structured_chat::sidekick::MAX_DUAL_MODEL_PROFILES,
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "name", "lead", "sidekick"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"},
+                                "name": {"type": "string", "minLength": 1, "maxLength": 120},
+                                "description": {"type": "string", "maxLength": 512},
+                                "lead": role_schema.clone(),
+                                "sidekick": role_schema,
+                                "rules": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "delegateRepoSearch": {"type": "boolean"},
+                                        "delegateLogParsing": {"type": "boolean"},
+                                        "delegateTestLoops": {"type": "boolean"},
+                                        "delegateDiffSummaries": {"type": "boolean"},
+                                        "maxSummaryChars": {
+                                            "type": "integer",
+                                            "minimum": crate::structured_chat::sidekick::MIN_MAX_SUMMARY_CHARS,
+                                            "maximum": crate::structured_chat::sidekick::MAX_MAX_SUMMARY_CHARS
+                                        },
+                                        "maxSidekickTurns": {
+                                            "type": "integer",
+                                            "minimum": crate::structured_chat::sidekick::MIN_MAX_SIDEKICK_TURNS,
+                                            "maximum": crate::structured_chat::sidekick::MAX_MAX_SIDEKICK_TURNS
+                                        },
+                                        "readOnlySidekick": {"type": "boolean"}
+                                    }
+                                }
+                            }
+                        }
+                    })
+                }
             }
         }
     }

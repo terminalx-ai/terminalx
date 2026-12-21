@@ -7,6 +7,7 @@
  * in `localStorage` (with an automatic in-memory fallback), independent of any specific
  * agent provider so users can mix Claude, Codex, OpenCode, Cursor, Gemini, Ollama, etc.
  */
+import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import { EFFORT_LABEL, prettyModelId } from "@/lib/models";
 
@@ -16,11 +17,101 @@ export const LOADOUT_SLOT_INDICES = [1, 2, 3, 4, 5] as const;
 
 export type LoadoutSlotIndex = (typeof LOADOUT_SLOT_INDICES)[number];
 
+export type SidekickRouteProvider = "native" | "ollama" | "openrouter";
+
+export interface SidekickPairingMetadata {
+  provider: string;
+  model: string;
+  effort?: string | null;
+  label?: string;
+  routeProvider?: SidekickRouteProvider;
+  baseUrl?: string | null;
+}
+
 export interface ModelLoadoutSlot {
   provider: string;
   model: string;
   effort: string | null;
   label: string;
+  /** Optional Sidekick sub-model paired with this Lead slot for dual-model delegation. */
+  sidekick?: SidekickPairingMetadata | null;
+}
+
+export type DelegationTaskKind =
+  | "repoSearch"
+  | "logAnalysis"
+  | "testRun"
+  | "diffSummary"
+  | "architectureOrEdit";
+
+export type DelegationRoute = "lead" | "sidekick";
+
+export interface ModelRoleConfig {
+  harness: string;
+  model: string;
+  effort?: string | null;
+  routeProvider?: SidekickRouteProvider | null;
+  baseUrl?: string | null;
+}
+
+export interface SidekickRoutingRules {
+  delegateRepoSearch: boolean;
+  delegateLogParsing: boolean;
+  delegateTestLoops: boolean;
+  delegateDiffSummaries: boolean;
+  maxSummaryChars: number;
+  maxSidekickTurns: number;
+  readOnlySidekick: boolean;
+}
+
+export interface DualModelLoadoutProfile {
+  id: string;
+  name: string;
+  description?: string;
+  lead: ModelRoleConfig;
+  sidekick: ModelRoleConfig;
+  rules: SidekickRoutingRules;
+}
+
+export interface DualModelLoadoutSettings {
+  enabled: boolean;
+  activeProfileId?: string | null;
+  rules: SidekickRoutingRules;
+  profiles: DualModelLoadoutProfile[];
+}
+
+export interface DelegationDecision {
+  route: DelegationRoute;
+  requestedTaskKind: DelegationTaskKind;
+  effectiveTaskKind: DelegationTaskKind;
+  reason: string;
+  confidence: number;
+  readOnlyEnforced: boolean;
+  maxSummaryChars: number;
+  maxSidekickTurns: number;
+}
+
+export interface SidekickExecutionPlan {
+  decision: DelegationDecision;
+  profileId: string;
+  profileName: string;
+  lead: ModelRoleConfig;
+  sidekick: ModelRoleConfig;
+  workspaceDir?: string | null;
+  systemFraming: string;
+  promptEnvelope: string;
+  maxSummaryChars: number;
+  maxSidekickTurns: number;
+  readOnlyEnforced: boolean;
+}
+
+export interface SidekickSavingsSnapshot {
+  delegatedTurns: number;
+  leadTurns: number;
+  rawInputBytesOffloaded: number;
+  compactSummaryBytesReturned: number;
+  estimatedLeadTokensSaved: number;
+  compressionRatio: number;
 }
 
 export interface FavoriteModelEntry {
@@ -101,6 +192,37 @@ function normalizeProvider(raw: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function normalizeSidekickRouteProvider(raw: unknown): SidekickRouteProvider | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "native" || trimmed === "ollama" || trimmed === "openrouter") {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function sanitizeSidekickMetadata(raw: unknown): SidekickPairingMetadata | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const provider = normalizeProvider(record.provider);
+  const model = typeof record.model === "string" && record.model.trim() ? record.model.trim() : null;
+  if (!provider || !model) return undefined;
+  const effort = typeof record.effort === "string" && record.effort.trim() ? record.effort.trim() : null;
+  const label =
+    typeof record.label === "string" && record.label.trim() ? record.label.trim() : prettyModelId(model);
+  const routeProvider = normalizeSidekickRouteProvider(record.routeProvider);
+  const baseUrl =
+    typeof record.baseUrl === "string" && record.baseUrl.trim() ? record.baseUrl.trim() : undefined;
+  return {
+    provider,
+    model,
+    effort,
+    label,
+    ...(routeProvider ? { routeProvider } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+  };
+}
+
 function sanitizeSlot(raw: unknown): ModelLoadoutSlot | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
@@ -110,7 +232,8 @@ function sanitizeSlot(raw: unknown): ModelLoadoutSlot | null {
   const effort = typeof record.effort === "string" && record.effort.trim() ? record.effort.trim() : null;
   const label =
     typeof record.label === "string" && record.label.trim() ? record.label.trim() : prettyModelId(model);
-  return { provider, model, effort, label };
+  const sidekick = sanitizeSidekickMetadata(record.sidekick);
+  return sidekick ? { provider, model, effort, label, sidekick } : { provider, model, effort, label };
 }
 
 function sanitizeFavorite(raw: unknown): FavoriteModelEntry | null {
@@ -379,7 +502,240 @@ export function providerDisplayName(provider: string): string {
 export function formatLoadoutSummary(slot: ModelLoadoutSlot): string {
   const parts = [providerDisplayName(slot.provider), slot.label || prettyModelId(slot.model)];
   if (slot.effort) parts.push(EFFORT_LABEL[slot.effort] ?? slot.effort);
-  return parts.join(" · ");
+  const leadSummary = parts.join(" · ");
+  if (!slot.sidekick) return leadSummary;
+  const skParts = [
+    providerDisplayName(slot.sidekick.provider),
+    slot.sidekick.label || prettyModelId(slot.sidekick.model),
+  ];
+  if (slot.sidekick.effort) skParts.push(EFFORT_LABEL[slot.sidekick.effort] ?? slot.sidekick.effort);
+  return `${leadSummary} + Sidekick (${skParts.join(" · ")})`;
+}
+
+export const DEFAULT_SIDEKICK_ROUTING_RULES: Readonly<SidekickRoutingRules> = Object.freeze({
+  delegateRepoSearch: true,
+  delegateLogParsing: true,
+  delegateTestLoops: true,
+  delegateDiffSummaries: true,
+  maxSummaryChars: 4000,
+  maxSidekickTurns: 4,
+  readOnlySidekick: true,
+});
+
+export const DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS: Readonly<DualModelLoadoutSettings> = Object.freeze({
+  enabled: false,
+  activeProfileId: null,
+  rules: DEFAULT_SIDEKICK_ROUTING_RULES,
+  profiles: [],
+});
+
+/** Built-in Lead + Sidekick dual-model loadout presets matching the Rust engine defaults. */
+export const BUILTIN_DUAL_MODEL_PRESETS: readonly DualModelLoadoutProfile[] = Object.freeze([
+  {
+    id: "frontier-fast",
+    name: "Frontier Lead + Fast Sidekick",
+    description:
+      "Pairs a high-reasoning Lead model with a fast cloud Sidekick for search, logs, tests, and diffs.",
+    lead: {
+      harness: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+      routeProvider: "native",
+    },
+    sidekick: {
+      harness: "claude",
+      model: "claude-haiku-5-5",
+      effort: "low",
+      routeProvider: "native",
+    },
+    rules: { ...DEFAULT_SIDEKICK_ROUTING_RULES },
+  },
+  {
+    id: "frontier-local-ollama",
+    name: "Frontier Lead + Local Ollama Sidekick",
+    description:
+      "Keeps architecture and edits on a frontier Lead while offloading noisy exploration to a local Ollama model at zero API quota cost.",
+    lead: {
+      harness: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+      routeProvider: "native",
+    },
+    sidekick: {
+      harness: "ollama",
+      model: "qwen2.5-coder:14b",
+      effort: null,
+      routeProvider: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+    },
+    rules: { ...DEFAULT_SIDEKICK_ROUTING_RULES },
+  },
+  {
+    id: "codex-fast",
+    name: "Codex Lead + Fast Sidekick",
+    description:
+      "Pairs a flagship Codex Lead model with a lightweight mini Sidekick for high-throughput triage.",
+    lead: {
+      harness: "codex",
+      model: "gpt-5.4",
+      effort: "high",
+      routeProvider: "native",
+    },
+    sidekick: {
+      harness: "codex",
+      model: "gpt-5.4-mini",
+      effort: "low",
+      routeProvider: "native",
+    },
+    rules: { ...DEFAULT_SIDEKICK_ROUTING_RULES },
+  },
+  {
+    id: "frontier-openrouter-fast",
+    name: "Frontier Lead + OpenRouter Fast Sidekick",
+    description:
+      "Pairs a frontier Lead with a low-latency OpenRouter Sidekick route for repository search and log digestion.",
+    lead: {
+      harness: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+      routeProvider: "native",
+    },
+    sidekick: {
+      harness: "opencode",
+      model: "google/gemini-2.5-flash",
+      effort: null,
+      routeProvider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+    },
+    rules: { ...DEFAULT_SIDEKICK_ROUTING_RULES },
+  },
+]);
+
+/** Return cloned built-in Lead + Sidekick presets. */
+export function getBuiltinDualModelPresets(): DualModelLoadoutProfile[] {
+  return BUILTIN_DUAL_MODEL_PRESETS.map((preset) => ({
+    ...preset,
+    lead: { ...preset.lead },
+    sidekick: { ...preset.sidekick },
+    rules: { ...preset.rules },
+  }));
+}
+
+/** Convert a Lead + Sidekick preset into a 5-slot `ModelLoadoutSlot` with paired Sidekick metadata. */
+export function toModelLoadoutSlot(profile: DualModelLoadoutProfile): ModelLoadoutSlot {
+  return {
+    provider: profile.lead.harness.trim().toLowerCase(),
+    model: profile.lead.model.trim(),
+    effort: profile.lead.effort ?? null,
+    label: prettyModelId(profile.lead.model),
+    sidekick: {
+      provider: profile.sidekick.harness.trim().toLowerCase(),
+      model: profile.sidekick.model.trim(),
+      effort: profile.sidekick.effort ?? null,
+      label: prettyModelId(profile.sidekick.model),
+      ...(profile.sidekick.routeProvider ? { routeProvider: profile.sidekick.routeProvider } : {}),
+      ...(profile.sidekick.baseUrl ? { baseUrl: profile.sidekick.baseUrl } : {}),
+    },
+  };
+}
+
+/** Read current Lead + Sidekick dual-model loadout settings from the Rust runtime. */
+export function getSidekickSettings(): Promise<DualModelLoadoutSettings> {
+  return invoke<DualModelLoadoutSettings>("sidekick_get_settings");
+}
+
+/** Validate and save Lead + Sidekick dual-model loadout settings (main window only). */
+export function setSidekickSettings(
+  settings: DualModelLoadoutSettings,
+): Promise<DualModelLoadoutSettings> {
+  return invoke<DualModelLoadoutSettings>("sidekick_set_settings", { settings });
+}
+
+/** Ask the Rust classifier and coordinator for a Lead vs Sidekick delegation plan. */
+export function planSidekickDelegation(
+  taskKind: DelegationTaskKind,
+  prompt: string,
+  workspaceDir?: string | null,
+): Promise<SidekickExecutionPlan> {
+  return invoke<SidekickExecutionPlan>("sidekick_plan_delegation", {
+    taskKind,
+    prompt,
+    workspaceDir: workspaceDir ?? null,
+  });
+}
+
+/** Fetch global Lead + Sidekick token/quota savings telemetry. */
+export function getSidekickStats(): Promise<SidekickSavingsSnapshot> {
+  return invoke<SidekickSavingsSnapshot>("sidekick_stats");
+}
+
+/** Transparent token estimator matching the Rust engine (`ceil(chars / 4)`). */
+export function estimateTokensFromChars(charCount: number): number {
+  if (!Number.isFinite(charCount) || charCount <= 0) return 0;
+  return Math.ceil(charCount / 4);
+}
+
+/** Compute a normalized `SidekickSavingsSnapshot` from raw counters. */
+export function calculateSidekickSavings(input: {
+  delegatedTurns: number;
+  leadTurns: number;
+  rawInputBytesOffloaded: number;
+  compactSummaryBytesReturned: number;
+}): SidekickSavingsSnapshot {
+  const delegatedTurns = Math.max(0, Math.floor(input.delegatedTurns));
+  const leadTurns = Math.max(0, Math.floor(input.leadTurns));
+  const rawInputBytesOffloaded = Math.max(0, Math.floor(input.rawInputBytesOffloaded));
+  const compactSummaryBytesReturned = Math.max(0, Math.floor(input.compactSummaryBytesReturned));
+  const savedBytes = Math.max(0, rawInputBytesOffloaded - compactSummaryBytesReturned);
+  const estimatedLeadTokensSaved = estimateTokensFromChars(savedBytes);
+  const compressionRatio =
+    rawInputBytesOffloaded === 0
+      ? 1.0
+      : compactSummaryBytesReturned === 0
+        ? rawInputBytesOffloaded
+        : Math.round((rawInputBytesOffloaded / compactSummaryBytesReturned) * 100) / 100;
+  return {
+    delegatedTurns,
+    leadTurns,
+    rawInputBytesOffloaded,
+    compactSummaryBytesReturned,
+    estimatedLeadTokensSaved,
+    compressionRatio,
+  };
+}
+
+/** Fraction (`0..1`) of total turns handled by the Sidekick. */
+export function calculateDelegationRate(
+  snapshot: Pick<SidekickSavingsSnapshot, "delegatedTurns" | "leadTurns">,
+): number {
+  const total = Math.max(0, snapshot.delegatedTurns) + Math.max(0, snapshot.leadTurns);
+  if (total === 0) return 0;
+  return Math.max(0, snapshot.delegatedTurns) / total;
+}
+
+/** Percentage (`0..100`) of raw offloaded bytes removed before returning to the Lead context. */
+export function calculateByteReductionPercent(
+  snapshot: Pick<
+    SidekickSavingsSnapshot,
+    "rawInputBytesOffloaded" | "compactSummaryBytesReturned"
+  >,
+): number {
+  if (snapshot.rawInputBytesOffloaded <= 0) return 0;
+  const saved = Math.max(
+    0,
+    snapshot.rawInputBytesOffloaded - Math.max(0, snapshot.compactSummaryBytesReturned),
+  );
+  return Math.round((saved / snapshot.rawInputBytesOffloaded) * 1000) / 10;
+}
+
+/** Format a compact single-line summary of Lead + Sidekick savings telemetry. */
+export function formatSidekickSavingsSummary(snapshot: SidekickSavingsSnapshot): string {
+  const totalTurns = Math.max(0, snapshot.delegatedTurns) + Math.max(0, snapshot.leadTurns);
+  const tokenLabel =
+    snapshot.estimatedLeadTokensSaved >= 1000
+      ? `~${(snapshot.estimatedLeadTokensSaved / 1000).toFixed(1)}k`
+      : `~${snapshot.estimatedLeadTokensSaved}`;
+  return `${snapshot.delegatedTurns}/${totalTurns} delegated · ${tokenLabel} lead tokens saved · ${snapshot.compressionRatio.toFixed(1)}x compression`;
 }
 
 /**

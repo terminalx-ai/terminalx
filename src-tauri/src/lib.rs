@@ -1801,6 +1801,10 @@ pub fn run() {
             commands::structured_chat_discover_models,
             commands::prewarm_claude_standby,
             commands::cancel_claude_prewarm,
+            structured_chat::sidekick::sidekick_get_settings,
+            structured_chat::sidekick::sidekick_set_settings,
+            structured_chat::sidekick::sidekick_plan_delegation,
+            structured_chat::sidekick::sidekick_stats,
             commands::antigravity_sign_in_start,
             commands::antigravity_sign_in_complete,
             commands::antigravity_sign_in_cancel,
@@ -2120,6 +2124,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_propose_addition"
             | "mcp_gateway_decide_addition"
             | "set_security_profiles_settings"
+            | "sidekick_set_settings"
             | "skills_lock_sync"
             | "verify_pr_start"
             | "verify_pr_cancel"
@@ -2207,6 +2212,7 @@ mod navigation_guard_tests {
             "mcp_gateway_propose_addition",
             "mcp_gateway_decide_addition",
             "set_security_profiles_settings",
+            "sidekick_set_settings",
             "skills_lock_sync",
             "verify_pr_start",
             "verify_pr_cancel",
