@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 
 use super::plan::{validate_github_host, validate_repo_slug};
 use super::recorder::WalkthroughMode;
-use super::runner::{redact_secrets, VerifyPrRunRecord, VerifyPrRunState, VerifyStepStatus};
+use super::runner::{
+    redact_secrets, VerifyPrRunRecord, VerifyPrRunState, VerifyStepResult, VerifyStepStatus,
+};
 
 /// HTML comment marker used to locate and update a single idempotent comment on the PR.
 pub const PR_COMMENT_MARKER: &str = "<!-- terminalx-verify-pr -->";
@@ -76,6 +78,120 @@ fn sanitize_path_basename(raw_path: &str) -> String {
         .filter(|n| !n.is_empty())
         .unwrap_or("artifact")
         .to_string()
+}
+
+/// Map a step failure into a strictly allowlisted, non-sensitive public error
+/// category. Raw SSH, Git, curl, or shell stderr strings MUST NEVER be
+/// published into GitHub PR comments.
+fn public_step_error_category(step: &VerifyStepResult) -> String {
+    if step.status == VerifyStepStatus::Cancelled {
+        return "Step cancelled".to_string();
+    }
+    let lower = step
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return "Step timed out".to_string();
+    }
+    if lower.contains("cancelled") || lower.contains("canceled") {
+        return "Step cancelled".to_string();
+    }
+    if lower.contains("transport")
+        || lower.contains("guest vm")
+        || lower.contains("unreachable")
+        || lower.contains("not running")
+        || lower.contains("ssh")
+        || lower.contains("container")
+    {
+        return "Guest transport error".to_string();
+    }
+    if lower.contains("symlink")
+        || lower.contains("escapes")
+        || lower.contains("working directory")
+    {
+        return "Invalid working directory".to_string();
+    }
+    if step.kind == "httpHealthCheck" {
+        return match step.http_status {
+            Some(status) => format!("HTTP health check failed (status {status})"),
+            None => "HTTP health check failed".to_string(),
+        };
+    }
+    if step.kind == "browserFlow" {
+        return match step.http_status {
+            Some(status) => format!("Browser flow failed (status {status})"),
+            None => "Browser flow failed".to_string(),
+        };
+    }
+    if step.kind == "visualAssert" {
+        return match step.http_status {
+            Some(status) => format!("Visual assertion failed (status {status})"),
+            None => "Visual assertion failed".to_string(),
+        };
+    }
+    if let Some(code) = step.exit_code {
+        return format!("Step exited with code {code}");
+    }
+    "Step failed (see local diagnostics)".to_string()
+}
+
+/// Map a run-level error into a strictly allowlisted, non-sensitive public
+/// summary category so raw transport/git/shell diagnostics never leave the host.
+fn public_run_error_category(run: &VerifyPrRunRecord, failed_count: usize) -> Option<String> {
+    if run.state == VerifyPrRunState::Cancelled {
+        return Some("Verification run cancelled".to_string());
+    }
+    let err = run.error.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if err.is_none() && failed_count == 0 {
+        return None;
+    }
+    let lower = err.unwrap_or("").to_ascii_lowercase();
+    if lower.contains("provisioning")
+        || lower.contains("refusing to fall back")
+        || lower.contains("guest transport")
+        || lower.contains("unreachable")
+        || lower.contains("not running")
+        || lower.contains("ssh")
+    {
+        return Some("Guest runtime provisioning or transport error".to_string());
+    }
+    if lower.contains("checkout")
+        || lower.contains("branch")
+        || lower.contains("commit")
+        || lower.contains("archive")
+        || lower.contains("bundle")
+    {
+        return Some("Branch checkout failed".to_string());
+    }
+    if lower.contains("cleanup") {
+        return Some("Guest cleanup error (see local diagnostics)".to_string());
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return Some("Verification step timed out".to_string());
+    }
+    if lower.contains("publish") {
+        return Some("PR comment publication failed".to_string());
+    }
+    if failed_count > 0 {
+        return Some(format!(
+            "{failed_count} verification step{} failed",
+            if failed_count == 1 { "" } else { "s" }
+        ));
+    }
+    Some("Verification run failed (see local diagnostics)".to_string())
+}
+
+fn public_walkthrough_fallback_note(reason: &str) -> &'static str {
+    let lower = reason.to_ascii_lowercase();
+    if lower.contains("ffmpeg") {
+        "FFmpeg unavailable; generated storyboard keyframes."
+    } else if lower.contains("no frames") {
+        "No frames captured for this run."
+    } else {
+        "Video encoding unavailable; generated storyboard keyframes."
+    }
 }
 
 /// Render a crisp, zero-private-info GitHub PR verification Markdown comment.
@@ -142,9 +258,8 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
     ));
     md.push_str(&format!("- **Duration:** {total_duration}\n"));
 
-    if let Some(err) = run.error.as_deref().filter(|s| !s.trim().is_empty()) {
-        let safe_err = escape_md_cell(&redact_secrets(err));
-        md.push_str(&format!("- **Summary:** {safe_err}\n"));
+    if let Some(summary_cat) = public_run_error_category(run, failed_count) {
+        md.push_str(&format!("- **Summary:** {summary_cat}\n"));
     }
 
     md.push_str("\n### Checklist Results\n\n");
@@ -166,8 +281,10 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
                 .duration_ms
                 .map(format_duration_ms)
                 .unwrap_or_else(|| "—".to_string());
-            let detail = if let Some(err) = step.error.as_deref().filter(|s| !s.trim().is_empty()) {
-                escape_md_cell(&redact_secrets(err))
+            let detail = if step.status == VerifyStepStatus::Failed
+                || step.error.as_deref().is_some_and(|s| !s.trim().is_empty())
+            {
+                public_step_error_category(step)
             } else if let Some(code) = step.exit_code {
                 format!("exit {code}")
             } else if let Some(status) = step.http_status {
@@ -188,8 +305,8 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
         }
     }
 
-    // Redacted structured failure summary only: never publish raw command stdout/stderr tails
-    // into public GitHub PR comments.
+    // Allowlisted structured failure categories only: never publish raw command
+    // stdout/stderr or raw transport/git/curl error text into public GitHub PR comments.
     let failed_steps: Vec<_> = run
         .steps
         .iter()
@@ -214,13 +331,11 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
             if let Some(status) = step.http_status {
                 md.push_str(&format!("- **HTTP status:** `{status}`\n"));
             }
-            if let Some(err) = step.error.as_deref().filter(|s| !s.trim().is_empty()) {
-                md.push_str(&format!(
-                    "- **Summary:** {}\n",
-                    escape_md_cell(&redact_secrets(err))
-                ));
-            }
-            md.push_str("\n_Raw command stdout/stderr logs remain local only and are omitted from PR comments._\n\n");
+            md.push_str(&format!(
+                "- **Category:** {}\n",
+                public_step_error_category(step)
+            ));
+            md.push_str("\n_Raw command stdout/stderr and transport diagnostics remain local only and are omitted from PR comments._\n\n");
             md.push_str("</details>\n\n");
         }
     }
@@ -250,7 +365,7 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
                 if let Some(reason) = walkthrough.fallback_reason.as_deref() {
                     md.push_str(&format!(
                         "- **Note:** {}\n",
-                        escape_md_cell(&redact_secrets(reason))
+                        public_walkthrough_fallback_note(reason)
                     ));
                 }
             }

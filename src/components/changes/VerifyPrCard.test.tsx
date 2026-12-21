@@ -107,6 +107,12 @@ function runningRunRecord(): VerifyPrRunRecord {
     ],
     createdAt: "2026-12-21T08:00:00Z",
     updatedAt: "2026-12-21T08:00:05Z",
+    runtimeHandle: {
+      runtime: "localHost",
+      runtimeId: "local-host-vpr418",
+      workingDir: "/tmp/terminalx-verify-wt-vpr418/checkout",
+      checkedOutSha: DEFAULT_PROPS.headSha,
+    },
     steps: [
       {
         stepId: "typecheck",
@@ -291,13 +297,18 @@ describe("VerifyPrCard", () => {
     await waitFor(() =>
       expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "localVm"),
     );
-    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Local Sandbox VM");
+    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Local VM Guest");
 
     fireEvent.click(screen.getByTestId("verify-runtime-cloudVm"));
     await waitFor(() =>
       expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "cloudVm"),
     );
-    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Cloud VM");
+    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Cloud Workspace Guest");
+
+    // Record video toggle is disabled on guest VMs and sends recordVideo: false (#16)
+    const recordToggle = screen.getByTestId("verify-record-video-toggle") as HTMLInputElement;
+    expect(recordToggle.disabled).toBe(true);
+    expect(recordToggle.checked).toBe(false);
 
     mocks.start.mockResolvedValue(passedRunRecord());
     fireEvent.click(screen.getByTestId("verify-start-button"));
@@ -306,6 +317,7 @@ describe("VerifyPrCard", () => {
         expect.objectContaining({
           targetRuntime: "cloudVm",
           vmId: "cloud-vm-9",
+          recordVideo: false,
         }),
       ),
     );
@@ -565,17 +577,34 @@ describe("VerifyPrCard", () => {
       ),
     );
     expect(await screen.findByTestId("verify-isolation-badge")).toBeTruthy();
-    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Isolated Local VM");
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Local VM Guest");
   });
 
-  it("displays Isolated Cloud VM badge for cloud VM verification runs", async () => {
-    mocks.suggestPlan.mockResolvedValue(samplePlan("cloudVm"));
+  it("displays Cloud Workspace Guest badge for cloud VM verification runs and never auto-selects global cloudVmId", async () => {
+    mocks.suggestPlan.mockImplementation(async (_dir, rt) => ({
+      ...samplePlan((rt as "cloudVm" | "localVm" | "localHost") ?? "localHost"),
+      runtimeAvailability: {
+        localVmId: null,
+        localVmReason: "Local VM stopped",
+        // Even if a backend returns a global cloudVmId, the card must ignore it (#1).
+        cloudVmId: "unrelated-org-vm",
+        cloudVmReason: null,
+      },
+    }));
+
+    const { rerender } = render(<VerifyPrCard {...DEFAULT_PROPS} />);
+    await waitFor(() => expect(mocks.suggestPlan).toHaveBeenCalled());
+    expect(screen.getByTestId("verify-runtime-localHost").getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByTestId("verify-runtime-cloudVm") as HTMLButtonElement).disabled).toBe(true);
+
+    // Explicit workspace-bound cloudVmId unlocks Cloud VM and shows honest Cloud Workspace Guest badge.
     mocks.start.mockResolvedValue({
       ...passedRunRecord(),
       request: {
         ...passedRunRecord().request,
         targetRuntime: "cloudVm",
         vmId: "ws-cloud-77",
+        recordVideo: false,
       },
       runtimeHandle: {
         runtime: "cloudVm",
@@ -585,22 +614,66 @@ describe("VerifyPrCard", () => {
       },
     });
 
-    render(<VerifyPrCard {...DEFAULT_PROPS} cloudVmId="ws-cloud-77" />);
-
-    await waitFor(() =>
-      expect(screen.getByTestId("verify-runtime-cloudVm").getAttribute("aria-checked")).toBe("true"),
-    );
-
+    rerender(<VerifyPrCard {...DEFAULT_PROPS} cloudVmId="ws-cloud-77" defaultRuntime="cloudVm" />);
+    fireEvent.click(screen.getByTestId("verify-runtime-cloudVm"));
     fireEvent.click(screen.getByTestId("verify-start-button"));
     await waitFor(() =>
       expect(mocks.start).toHaveBeenCalledWith(
         expect.objectContaining({
           targetRuntime: "cloudVm",
           vmId: "ws-cloud-77",
+          recordVideo: false,
         }),
       ),
     );
     expect(await screen.findByTestId("verify-isolation-badge")).toBeTruthy();
-    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Isolated Cloud VM");
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Cloud Workspace Guest");
+  });
+
+  it("never silently falls back to localHost when a selected VM is unavailable or disconnects (#2) and hides isolation badge on failed provisioning (#16)", async () => {
+    mocks.suggestPlan.mockImplementation(async (_dir, rt) => ({
+      ...samplePlan((rt as "cloudVm" | "localVm" | "localHost") ?? "localVm"),
+      runtimeAvailability: {
+        localVmId: null,
+        localVmReason: "Local VM container is stopped",
+        cloudVmId: null,
+        cloudVmReason: null,
+      },
+    }));
+
+    const { rerender } = render(
+      <VerifyPrCard {...DEFAULT_PROPS} defaultRuntime="localVm" localVmId="local-vm-99" />,
+    );
+    await waitFor(() => expect(mocks.suggestPlan).toHaveBeenCalled());
+    expect(screen.getByTestId("verify-runtime-localVm").getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByTestId("verify-start-button") as HTMLButtonElement).disabled).toBe(false);
+
+    // VM disconnects (localVmId becomes null): runtime MUST stay on localVm, Verify button disables,
+    // and notice instructs explicit click on Local Detached Clone.
+    rerender(<VerifyPrCard {...DEFAULT_PROPS} defaultRuntime="localVm" localVmId={null} />);
+    expect(screen.getByTestId("verify-runtime-localVm").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("verify-runtime-localHost").getAttribute("aria-checked")).toBe("false");
+    expect((screen.getByTestId("verify-start-button") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("verify-runtime-unavailable-notice").textContent).toContain(
+      "Local Detached Clone",
+    );
+
+    // Explicit click on Local Detached Clone opts into localHost and re-enables Verify.
+    fireEvent.click(screen.getByTestId("verify-runtime-localHost"));
+    expect(screen.getByTestId("verify-runtime-localHost").getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByTestId("verify-start-button") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId("verify-runtime-unavailable-notice")).toBeNull();
+
+    // Failed provisioning (runtimeHandle: null) must NOT render the isolation badge (#16).
+    mocks.start.mockResolvedValue({
+      ...passedRunRecord(),
+      state: "failed",
+      runtimeHandle: null,
+      error: "Provisioning failed",
+      walkthrough: null,
+    });
+    fireEvent.click(screen.getByTestId("verify-start-button"));
+    await screen.findByTestId("verify-error-banner");
+    expect(screen.queryByTestId("verify-isolation-badge")).toBeNull();
   });
 });

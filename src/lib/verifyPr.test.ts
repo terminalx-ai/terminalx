@@ -11,6 +11,7 @@ import {
   formatVerifyRuntimeLabel,
   isTerminalVerifyState,
   summarizeVerifyRun,
+  supportsWalkthroughRecording,
   validateVerifyPrRequest,
   verifyPr,
   type VerifyPrRequest,
@@ -211,9 +212,12 @@ describe("verifyPr IPC and validation helpers", () => {
     expect(formatVerifyRuntimeLabel("cloudVm")).toBe("Cloud VM");
     expect(formatVerifyRuntimeLabel("localVm")).toBe("Local VM");
     expect(formatVerifyRuntimeLabel("localHost")).toBe("Local Host");
-    expect(formatVerifyIsolationBadge("cloudVm")).toBe("Isolated Cloud VM");
-    expect(formatVerifyIsolationBadge("localVm")).toBe("Isolated Local VM");
+    expect(formatVerifyIsolationBadge("cloudVm")).toBe("Cloud Workspace Guest");
+    expect(formatVerifyIsolationBadge("localVm")).toBe("Local VM Guest");
     expect(formatVerifyIsolationBadge("localHost")).toBe("Local Detached Clone");
+    expect(supportsWalkthroughRecording("localHost")).toBe(true);
+    expect(supportsWalkthroughRecording("localVm")).toBe(false);
+    expect(supportsWalkthroughRecording("cloudVm")).toBe(false);
 
     const run: VerifyPrRunRecord = {
       runId: "vpr-abc",

@@ -806,6 +806,8 @@ export function PrPanel({
             headSha={pr.headSha ?? ""}
             workspaceDir={verifyWorkspaceDir}
             githubHost={verifyTarget.githubHost}
+            defaultRuntime={source.cloud ? "cloudVm" : undefined}
+            isRemoteWorkspace={Boolean(source.cloud)}
             cloudVmId={boundCloudVmId}
             localVmId={localVmId}
             onClose={() => setVerifyOpenPrs((old) => ({ ...old, [row.identity]: false }))}

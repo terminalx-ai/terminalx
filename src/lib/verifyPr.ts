@@ -256,12 +256,16 @@ export function formatVerifyRuntimeLabel(runtime: VerifyTargetRuntime): string {
 export function formatVerifyIsolationBadge(runtime: VerifyTargetRuntime): string {
   switch (runtime) {
     case "cloudVm":
-      return "Isolated Cloud VM";
+      return "Cloud Workspace Guest";
     case "localVm":
-      return "Isolated Local VM";
+      return "Local VM Guest";
     case "localHost":
       return "Local Detached Clone";
   }
+}
+
+export function supportsWalkthroughRecording(runtime: VerifyTargetRuntime): boolean {
+  return runtime === "localHost";
 }
 
 function isLoopbackHostname(rawHost: string): boolean {
@@ -364,8 +368,14 @@ export function validateVerifyPrRequest(request: VerifyPrRequest): string | null
     switch (step.type) {
       case "shellCommand": {
         const cmd = step.command.trim();
-        if (!cmd || CONTROL_CHARS_RE.test(cmd) || /\s/.test(cmd)) {
-          return `Step '${id}' command must be a single executable without whitespace.`;
+        if (
+          !cmd ||
+          CONTROL_CHARS_RE.test(cmd) ||
+          /\s/.test(cmd) ||
+          cmd.startsWith("-") ||
+          cmd.includes("=")
+        ) {
+          return `Step '${id}' command must be a single executable without whitespace, '=', or leading '-'.`;
         }
         if (step.timeoutSecs !== undefined && (step.timeoutSecs < 1 || step.timeoutSecs > 1800)) {
           return `Step '${id}' timeout must be between 1 and 1800 seconds.`;

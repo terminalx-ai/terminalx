@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -25,11 +25,13 @@ use super::report::{
     PublishCommentRequest, PR_COMMENT_MARKER,
 };
 use super::runner::{
-    bounded_redacted_tail, find_managed_cloud_ssh_configs, posix_shell_quote, redact_secrets,
+    bounded_redacted_tail, build_env_command_args, build_guest_wrapper_invocation,
+    find_managed_cloud_ssh_configs, parse_guest_exit_sentinel, posix_shell_quote, redact_secrets,
     CapturedFramePayload, CheckoutOutcome, GuestCommandOutput, GuestCommandTransport,
-    GuestExecRequest, GuestVmSession, LocalAndVmVerifyBackend, RuntimeProvisionHandle,
-    StepExecutionOutcome, TerminalXGuestTransport, VerifyBackendContext, VerifyExecutionBackend,
-    VerifyPrCoordinator, VerifyPrRunState, VerifyStepStatus,
+    GuestExecRequest, GuestVmSession, LocalAndVmVerifyBackend, PinnedSshConfig,
+    RuntimeProvisionHandle, StepExecutionOutcome, TerminalXGuestTransport, VerifyBackendContext,
+    VerifyExecutionBackend, VerifyPrCoordinator, VerifyPrRunState, VerifyStepStatus,
+    GUEST_KILL_PGID_SCRIPT,
 };
 
 fn sample_request(workspace_dir: &Path) -> VerifyPrRequest {
@@ -109,6 +111,7 @@ struct MockVerifyBackend {
     fail_shell_with_secret: bool,
     fail_provision: bool,
     sleep_shell_ms: u64,
+    on_shell_enter: Option<Mutex<Option<mpsc::SyncSender<()>>>>,
     ffmpeg_path: Option<PathBuf>,
     published_comments: Mutex<Vec<PublishCommentRequest>>,
     cleanup_count: AtomicUsize,
@@ -120,6 +123,7 @@ impl Default for MockVerifyBackend {
             fail_shell_with_secret: false,
             fail_provision: false,
             sleep_shell_ms: 0,
+            on_shell_enter: None,
             ffmpeg_path: None,
             published_comments: Mutex::new(Vec::new()),
             cleanup_count: AtomicUsize::new(0),
@@ -128,7 +132,11 @@ impl Default for MockVerifyBackend {
 }
 
 impl VerifyExecutionBackend for MockVerifyBackend {
-    fn provision_runtime(&self, ctx: &VerifyBackendContext) -> Result<RuntimeProvisionHandle> {
+    fn provision_runtime(
+        &self,
+        ctx: &VerifyBackendContext,
+        _cancel: &AtomicBool,
+    ) -> Result<RuntimeProvisionHandle> {
         if self.fail_provision {
             bail!("Simulated VM capacity error with token ghp_0123456789abcdefghijklmnopqrstuvwxyz");
         }
@@ -149,6 +157,7 @@ impl VerifyExecutionBackend for MockVerifyBackend {
         &self,
         ctx: &VerifyBackendContext,
         _handle: &RuntimeProvisionHandle,
+        _cancel: &AtomicBool,
     ) -> Result<CheckoutOutcome> {
         Ok(CheckoutOutcome {
             checked_out_sha: ctx.plan.request.head_sha.clone(),
@@ -168,6 +177,11 @@ impl VerifyExecutionBackend for MockVerifyBackend {
         step: &ShellCommandSpec,
         cancel: &AtomicBool,
     ) -> Result<StepExecutionOutcome> {
+        if let Some(gate) = &self.on_shell_enter {
+            if let Some(tx) = gate.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        }
         if self.sleep_shell_ms > 0 {
             let steps = (self.sleep_shell_ms / 10).max(1);
             for _ in 0..steps {
@@ -289,8 +303,13 @@ impl VerifyExecutionBackend for MockVerifyBackend {
         self.ffmpeg_path.clone()
     }
 
-    fn cleanup_runtime(&self, _ctx: &VerifyBackendContext, _handle: &RuntimeProvisionHandle) {
+    fn cleanup_runtime(
+        &self,
+        _ctx: &VerifyBackendContext,
+        _handle: &RuntimeProvisionHandle,
+    ) -> Result<()> {
         self.cleanup_count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -526,8 +545,10 @@ fn redacts_secrets_in_failed_step_logs_and_rendered_markdown() {
 fn cancels_in_flight_run_and_cleans_up_runtime() {
     let workspace = TempDir::new().unwrap();
     let runs_root = TempDir::new().unwrap();
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let backend = Arc::new(MockVerifyBackend {
-        sleep_shell_ms: 400,
+        sleep_shell_ms: 2_000,
+        on_shell_enter: Some(Mutex::new(Some(entered_tx))),
         ..Default::default()
     });
     let coord = Arc::new(VerifyPrCoordinator::new(
@@ -539,13 +560,15 @@ fn cancels_in_flight_run_and_cleans_up_runtime() {
     req.attach_to_pr = false;
     let queued = coord.start_run(req).unwrap();
 
-    // Give worker a moment to enter RunningChecklist, then cancel.
-    std::thread::sleep(Duration::from_millis(40));
+    // Wait deterministically for the shell step to start before cancelling.
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker entered shell step");
     let _ = coord.cancel_run(&queued.run_id).unwrap();
 
     // Wait for worker thread to finish cleanup and publish terminal Cancelled state.
     let mut final_record = coord.get_run(&queued.run_id).unwrap();
-    for _ in 0..80 {
+    for _ in 0..100 {
         final_record = coord.get_run(&queued.run_id).unwrap();
         if final_record.state.is_terminal() {
             // Terminal Cancelled MUST only be published AFTER cleanup_runtime completes.
@@ -972,12 +995,19 @@ fn local_host_production_backend_executes_in_isolated_detached_worktree_and_fail
 #[derive(Default)]
 struct RecordingGuestTransport {
     fail_connect: bool,
+    fail_cleanup: bool,
+    connect_delay_ms: u64,
+    on_connect_enter: Option<Mutex<Option<mpsc::SyncSender<()>>>>,
+    on_shell_enter: Option<Mutex<Option<mpsc::SyncSender<()>>>>,
     synced_bundles: Mutex<Vec<(String, Vec<u8>)>>,
     exec_log: Mutex<Vec<(VerifyTargetRuntime, String, GuestExecRequest)>>,
+    pgid_kills: Mutex<Vec<String>>,
     cloud_repo_head: Mutex<Option<String>>,
     shell_stdout: Mutex<String>,
     shell_stderr: Mutex<String>,
     shell_exit_code: Mutex<i32>,
+    curl_stdout: Mutex<Option<String>>,
+    curl_exit_code: Mutex<Option<i32>>,
     shell_delay_ms: u64,
     availability: Mutex<VerifyRuntimeAvailability>,
 }
@@ -998,7 +1028,25 @@ impl GuestCommandTransport for RecordingGuestTransport {
         &self,
         runtime: VerifyTargetRuntime,
         vm_id: &str,
+        cancel: &AtomicBool,
     ) -> Result<GuestVmSession> {
+        if let Some(gate) = &self.on_connect_enter {
+            if let Some(tx) = gate.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        }
+        if self.connect_delay_ms > 0 {
+            let slices = (self.connect_delay_ms / 10).max(1);
+            for _ in 0..slices {
+                if cancel.load(Ordering::SeqCst) {
+                    bail!("Verification run was cancelled during provisioning.");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if cancel.load(Ordering::SeqCst) {
+            bail!("Verification run was cancelled during provisioning.");
+        }
         if self.fail_connect {
             bail!(
                 "{} '{}' is stopped or unreachable; refusing to fall back to host execution.",
@@ -1015,6 +1063,7 @@ impl GuestCommandTransport for RecordingGuestTransport {
                 VerifyTargetRuntime::LocalHost => "local".to_string(),
             },
             guest_root: "/tmp".to_string(),
+            pinned_ssh: None,
         })
     }
 
@@ -1024,10 +1073,13 @@ impl GuestCommandTransport for RecordingGuestTransport {
         local_bundle_path: &Path,
         guest_bundle_path: &str,
         _timeout: Duration,
-        _cancel: &AtomicBool,
+        cancel: &AtomicBool,
     ) -> Result<()> {
+        if cancel.load(Ordering::SeqCst) {
+            bail!("Verification run was cancelled during archive transfer.");
+        }
         let bytes = fs::read(local_bundle_path)?;
-        assert!(!bytes.is_empty(), "staged git bundle must be non-empty");
+        assert!(!bytes.is_empty(), "staged archive must be non-empty");
         self.synced_bundles
             .lock()
             .unwrap()
@@ -1082,7 +1134,26 @@ impl GuestCommandTransport for RecordingGuestTransport {
             });
         }
 
-        if matches!(req.program.as_str(), "mkdir" | "rm") {
+        if matches!(req.program.as_str(), "mkdir" | "tar") {
+            return Ok(GuestCommandOutput {
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+                timed_out: false,
+                cancelled: false,
+            });
+        }
+
+        if req.program == "rm" {
+            if self.fail_cleanup && req.args.first().map(String::as_str) == Some("-rf") {
+                return Ok(GuestCommandOutput {
+                    exit_code: Some(1),
+                    stdout: String::new(),
+                    stderr: "rm: cannot remove '/tmp/terminalx-verify': permission denied".to_string(),
+                    timed_out: false,
+                    cancelled: false,
+                });
+            }
             return Ok(GuestCommandOutput {
                 exit_code: Some(0),
                 stdout: String::new(),
@@ -1093,15 +1164,31 @@ impl GuestCommandTransport for RecordingGuestTransport {
         }
 
         if req.program == "curl" {
+            let exit = self.curl_exit_code.lock().unwrap().unwrap_or(0);
+            let out = self
+                .curl_stdout
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "200".to_string());
             return Ok(GuestCommandOutput {
-                exit_code: Some(0),
-                stdout: "200".to_string(),
-                stderr: String::new(),
+                exit_code: Some(exit),
+                stdout: out,
+                stderr: if exit == 0 {
+                    String::new()
+                } else {
+                    "curl: (18) transfer closed with outstanding read data remaining".to_string()
+                },
                 timed_out: false,
                 cancelled: false,
             });
         }
 
+        if let Some(gate) = &self.on_shell_enter {
+            if let Some(tx) = gate.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        }
         if self.shell_delay_ms > 0 {
             let slices = (self.shell_delay_ms / 10).max(1);
             for _ in 0..slices {
@@ -1125,6 +1212,14 @@ impl GuestCommandTransport for RecordingGuestTransport {
             timed_out: false,
             cancelled: false,
         })
+    }
+
+    fn kill_guest_process_group(&self, _session: &GuestVmSession, pgid_file: &str) -> Result<()> {
+        self.pgid_kills
+            .lock()
+            .unwrap()
+            .push(pgid_file.to_string());
+        Ok(())
     }
 
     fn probe_available_runtimes(&self) -> VerifyRuntimeAvailability {
@@ -1204,10 +1299,23 @@ fn find_managed_cloud_ssh_configs_discovers_only_valid_non_symlink_configs() {
 
     // Production transport fails closed for an unknown workspace ID in this SSH dir.
     let transport = TerminalXGuestTransport::with_ssh_dir(dir.path().to_path_buf());
+    let never_cancel = AtomicBool::new(false);
     let err = transport
-        .verify_and_connect(VerifyTargetRuntime::CloudVm, "ws-not-configured")
+        .verify_and_connect(
+            VerifyTargetRuntime::CloudVm,
+            "ws-not-configured",
+            &never_cancel,
+        )
         .unwrap_err();
     assert!(format!("{err:#}").contains("refusing to fall back to host execution"));
+
+    // P0 #1: probe_available_runtimes MUST NEVER auto-discover/advertise a global Cloud VM
+    // from `~/.ssh/terminalx/*.conf` across unrelated workspaces.
+    let avail = transport.probe_available_runtimes();
+    assert!(
+        avail.cloud_vm_id.is_none(),
+        "probe_available_runtimes must never auto-select a global Cloud VM SSH config"
+    );
 }
 
 #[cfg(unix)]
@@ -1297,14 +1405,16 @@ fn local_vm_and_cloud_vm_execute_isolated_checkout_shell_health_and_cleanup_via_
     assert!(handle.working_dir.starts_with("/tmp/terminalx-verify-"));
     assert!(handle.working_dir.ends_with("/checkout"));
 
-    // Verify repo bundle was streamed to guest isolated path
+    // Verify single-commit tar archive (NOT full git bundle) was streamed to guest isolated path
     let bundles = local_vm_transport.synced_bundles.lock().unwrap();
     assert_eq!(bundles.len(), 1);
     assert!(bundles[0].0.starts_with("/tmp/terminalx-verify-"));
-    assert!(bundles[0].0.ends_with("/pr.bundle"));
+    assert!(bundles[0].0.ends_with("/pr.tar"));
 
-    // Verify shell step executed in guest isolated cwd with scrubbed env, and cleanup ran rm -rf
+    // Verify shell step executed in guest isolated cwd with scrubbed env, run_root, checkout_root,
+    // pgid_file, and cleanup ran kill_guest_process_group + rm -rf
     let execs = local_vm_transport.exec_log.lock().unwrap();
+    assert!(execs.iter().any(|(_, _, r)| r.program == "tar"));
     let shell_call = execs
         .iter()
         .find(|(_, _, r)| r.program == "pnpm")
@@ -1314,6 +1424,22 @@ fn local_vm_and_cloud_vm_execute_isolated_checkout_shell_health_and_cleanup_via_
         shell_call.2.cwd.as_deref(),
         Some(format!("{}/packages/app", handle.working_dir).as_str())
     );
+    assert_eq!(
+        shell_call.2.checkout_root.as_deref(),
+        Some(handle.working_dir.as_str())
+    );
+    assert!(shell_call
+        .2
+        .run_root
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("/tmp/terminalx-verify-"));
+    assert!(shell_call
+        .2
+        .pgid_file
+        .as_deref()
+        .unwrap_or("")
+        .ends_with("/step.pgid"));
     assert!(shell_call
         .2
         .env
@@ -1323,6 +1449,10 @@ fn local_vm_and_cloud_vm_execute_isolated_checkout_shell_health_and_cleanup_via_
         .env
         .contains(&("GIT_ALLOW_PROTOCOL".to_string(), "none".to_string())));
 
+    assert!(
+        !local_vm_transport.pgid_kills.lock().unwrap().is_empty(),
+        "cleanup must explicitly invoke kill_guest_process_group"
+    );
     let cleanup_call = execs
         .iter()
         .rev()
@@ -1378,12 +1508,23 @@ fn local_vm_and_cloud_vm_execute_isolated_checkout_shell_health_and_cleanup_via_
     );
     assert!(cloud_transport.synced_bundles.lock().unwrap().is_empty());
     let cloud_execs = cloud_transport.exec_log.lock().unwrap();
-    assert!(cloud_execs
+    // Controlled pure-cloud git clone uses GIT_ALLOW_PROTOCOL=file (#9), while shell steps keep none.
+    let clone_call = cloud_execs
         .iter()
-        .any(|(_, _, r)| r.program == "git" && r.args.first().map(String::as_str) == Some("clone")));
-    assert!(cloud_execs
+        .find(|(_, _, r)| r.program == "git" && r.args.first().map(String::as_str) == Some("clone"))
+        .expect("cloud git clone call");
+    assert!(clone_call
+        .2
+        .env
+        .contains(&("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())));
+    let cargo_call = cloud_execs
         .iter()
-        .any(|(_, _, r)| r.program == "cargo" && r.args == vec!["check".to_string()]));
+        .find(|(_, _, r)| r.program == "cargo" && r.args == vec!["check".to_string()])
+        .expect("cloud cargo check call");
+    assert!(cargo_call
+        .2
+        .env
+        .contains(&("GIT_ALLOW_PROTOCOL".to_string(), "none".to_string())));
     assert!(cloud_execs
         .iter()
         .any(|(_, _, r)| r.program == "rm" && r.args.first().map(String::as_str) == Some("-rf")));
@@ -1489,8 +1630,11 @@ fn guest_vm_run_cancels_cleanly_and_cleans_up_guest_checkout() {
     run_git(&["commit", "-m", "init"]);
     let head_sha = run_git(&["rev-parse", "HEAD"]);
 
+    // P2 #31: Deterministic channel signal instead of flaky sleep.
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let transport = Arc::new(RecordingGuestTransport {
-        shell_delay_ms: 500,
+        shell_delay_ms: 2_000,
+        on_shell_enter: Some(Mutex::new(Some(entered_tx))),
         ..RecordingGuestTransport::with_head(&head_sha)
     });
     let coord = Arc::new(VerifyPrCoordinator::new(
@@ -1526,11 +1670,13 @@ fn guest_vm_run_cancels_cleanly_and_cleans_up_guest_checkout() {
     };
 
     let queued = coord.start_run(req).unwrap();
-    std::thread::sleep(Duration::from_millis(60));
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("guest shell step entered");
     let _ = coord.cancel_run(&queued.run_id).unwrap();
 
     let mut final_rec = coord.get_run(&queued.run_id).unwrap();
-    for _ in 0..80 {
+    for _ in 0..100 {
         final_rec = coord.get_run(&queued.run_id).unwrap();
         if final_rec.state.is_terminal() {
             break;
@@ -1538,8 +1684,551 @@ fn guest_vm_run_cancels_cleanly_and_cleans_up_guest_checkout() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(final_rec.state, VerifyPrRunState::Cancelled);
+    assert!(!transport.pgid_kills.lock().unwrap().is_empty());
     let execs = transport.exec_log.lock().unwrap();
     assert!(execs
         .iter()
         .any(|(_, _, r)| r.program == "rm" && r.args.first().map(String::as_str) == Some("-rf")));
+}
+
+#[cfg(unix)]
+#[test]
+fn real_env_wrapper_executes_without_double_dash_isolates_home_and_blocks_symlink_escape() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let run_id = format!("testenv{}", std::process::id());
+    let run_root = format!("/tmp/terminalx-verify-{run_id}");
+    let checkout_dir = PathBuf::from(&run_root).join("checkout");
+    let valid_sub = checkout_dir.join("packages/app");
+    let outside_dir = TempDir::new().unwrap();
+    let _ = fs::remove_dir_all(&run_root);
+    fs::create_dir_all(&valid_sub).unwrap();
+    std::os::unix::fs::symlink(outside_dir.path(), checkout_dir.join("escape-link")).unwrap();
+
+    // 1. P1 #8 & P2 #30: Constructed env argv MUST NOT place `--` after env assignments
+    // and MUST execute cleanly on real `/usr/bin/env`.
+    let env_argv = build_env_command_args(
+        "/usr/bin:/bin",
+        Some(&run_root),
+        &[],
+        &[("CI".to_string(), "1".to_string())],
+        "/bin/sh",
+        &["-c".to_string(), "printf '%s|%s|%s' \"$CI\" \"$HOME\" \"$TMPDIR\"".to_string()],
+    )
+    .unwrap();
+    assert!(!env_argv.iter().any(|arg| arg == "--"));
+    let direct_out = Command::new(&env_argv[0])
+        .args(&env_argv[1..])
+        .env("SUPER_SECRET_HOST_VAR", "leak-me-not")
+        .output()
+        .expect("execute real /usr/bin/env");
+    assert!(
+        direct_out.status.success(),
+        "env invocation failed: {}",
+        String::from_utf8_lossy(&direct_out.stderr)
+    );
+    let direct_stdout = String::from_utf8_lossy(&direct_out.stdout);
+    assert_eq!(
+        direct_stdout,
+        format!("1|{run_root}/home|{run_root}/tmp")
+    );
+
+    // 2. P1 #11, #12, #15, #30: Run the full POSIX guest wrapper script via real `/bin/sh`:
+    // Valid subdirectory succeeds, isolates chmod 700 HOME/TMPDIR, and emits `__TX_EXIT__:0`.
+    let req_ok = GuestExecRequest {
+        program: "/bin/sh".to_string(),
+        args: vec![
+            "-c".to_string(),
+            "printf '%s|%s|%s' \"$CI\" \"${SUPER_SECRET_HOST_VAR:-unset}\" \"$HOME\"".to_string(),
+        ],
+        cwd: Some(valid_sub.display().to_string()),
+        env: vec![
+            ("CI".to_string(), "1".to_string()),
+            ("GIT_ALLOW_PROTOCOL".to_string(), "none".to_string()),
+        ],
+        timeout: Duration::from_secs(10),
+        run_root: Some(run_root.clone()),
+        checkout_root: Some(checkout_dir.display().to_string()),
+        pgid_file: Some(format!("{run_root}/step.pgid")),
+    };
+    let (script, positional) =
+        build_guest_wrapper_invocation(&req_ok, "/usr/bin:/bin", &[]).unwrap();
+    let wrapped_ok = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&script)
+        .arg("_")
+        .args(&positional)
+        .env("SUPER_SECRET_HOST_VAR", "must-not-leak")
+        .output()
+        .expect("execute guest wrapper");
+    let (rc, clean_stdout) = parse_guest_exit_sentinel(
+        wrapped_ok.status.code(),
+        &String::from_utf8_lossy(&wrapped_ok.stdout),
+        &String::from_utf8_lossy(&wrapped_ok.stderr),
+    )
+    .unwrap();
+    assert_eq!(rc, 0);
+    assert_eq!(clean_stdout, format!("1|unset|{run_root}/home"));
+    let root_mode = fs::metadata(&run_root).unwrap().permissions().mode() & 0o777;
+    assert_eq!(root_mode, 0o700);
+    let home_mode = fs::metadata(format!("{run_root}/home"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(home_mode, 0o700);
+
+    // 3. P1 #12: Symlink inside checkout pointing outside MUST be blocked BEFORE executing command.
+    let marker = outside_dir.path().join("pwned-marker.txt");
+    let req_escape = GuestExecRequest {
+        program: "/bin/sh".to_string(),
+        args: vec![
+            "-c".to_string(),
+            format!("touch {}", posix_shell_quote(&marker.display().to_string())),
+        ],
+        cwd: Some(checkout_dir.join("escape-link").display().to_string()),
+        env: vec![("CI".to_string(), "1".to_string())],
+        timeout: Duration::from_secs(10),
+        run_root: Some(run_root.clone()),
+        checkout_root: Some(checkout_dir.display().to_string()),
+        pgid_file: Some(format!("{run_root}/step.pgid")),
+    };
+    let (esc_script, esc_pos) =
+        build_guest_wrapper_invocation(&req_escape, "/usr/bin:/bin", &[]).unwrap();
+    let esc_out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&esc_script)
+        .arg("_")
+        .args(&esc_pos)
+        .output()
+        .expect("execute symlink escape check");
+    let (esc_rc, _) = parse_guest_exit_sentinel(
+        esc_out.status.code(),
+        &String::from_utf8_lossy(&esc_out.stdout),
+        &String::from_utf8_lossy(&esc_out.stderr),
+    )
+    .unwrap();
+    assert_eq!(esc_rc, 126);
+    assert!(
+        !marker.exists(),
+        "step command must NOT execute when cwd escapes checkout via symlink"
+    );
+    assert!(String::from_utf8_lossy(&esc_out.stderr).contains("escapes checkout root"));
+
+    // 4. Cloud SSH remote command builder executes cleanly through `/bin/sh -c` without GNU env `--` bug.
+    let cloud_cmd = TerminalXGuestTransport::build_cloud_remote_command(&req_ok).unwrap();
+    assert!(!cloud_cmd.contains("'--'"));
+    let cloud_out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&cloud_cmd)
+        .output()
+        .expect("execute cloud remote command");
+    let (cloud_rc, cloud_stdout) = parse_guest_exit_sentinel(
+        cloud_out.status.code(),
+        &String::from_utf8_lossy(&cloud_out.stdout),
+        &String::from_utf8_lossy(&cloud_out.stderr),
+    )
+    .unwrap();
+    assert_eq!(cloud_rc, 0);
+    assert_eq!(cloud_stdout, format!("1|unset|{run_root}/home"));
+
+    // 5. P1 #15: Transport errors (non-zero outer exit / missing sentinel / spoofed sentinel) fail as transport errors.
+    assert!(parse_guest_exit_sentinel(Some(255), "", "ssh: connection closed").is_err());
+    assert!(parse_guest_exit_sentinel(Some(255), "ok\n__TX_EXIT__:0\n", "").is_err());
+    assert!(parse_guest_exit_sentinel(Some(0), "partial output without sentinel", "").is_err());
+
+    // 6. P0 #3: Real guest PGID kill terminates a recorded process group cleanly.
+    let pgid_path = format!("{run_root}/kill-test.pgid");
+    let mut sleeper = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("printf '%s\\n' \"$$\" > \"$1\"; sleep 30")
+        .arg("_")
+        .arg(&pgid_path)
+        .spawn()
+        .expect("spawn sleeper");
+    // Wait briefly for pgid file to be written.
+    for _ in 0..50 {
+        if fs::read_to_string(&pgid_path)
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let kill_out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(GUEST_KILL_PGID_SCRIPT)
+        .arg("_")
+        .arg(&pgid_path)
+        .output()
+        .expect("run guest kill script");
+    let (kill_rc, _) = parse_guest_exit_sentinel(
+        kill_out.status.code(),
+        &String::from_utf8_lossy(&kill_out.stdout),
+        &String::from_utf8_lossy(&kill_out.stderr),
+    )
+    .unwrap();
+    assert_eq!(kill_rc, 0);
+    let _ = sleeper.wait();
+
+    let _ = fs::remove_dir_all(&run_root);
+}
+
+#[cfg(unix)]
+#[test]
+fn single_commit_git_archive_excludes_prior_commit_history() {
+    use std::process::Command;
+
+    let workspace = TempDir::new().unwrap();
+    let runs_root = TempDir::new().unwrap();
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(workspace.path())
+            .args(args)
+            .output()
+            .expect("git command");
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "verify@terminalx.test"]);
+    run_git(&["config", "user.name", "Verify Test"]);
+    // Commit 1 contains historical secret file
+    fs::write(
+        workspace.path().join("old-secret-history.txt"),
+        "HISTORICAL_SECRET_PAYLOAD_SHOULD_NOT_UPLOAD\n",
+    )
+    .unwrap();
+    run_git(&["add", "old-secret-history.txt"]);
+    run_git(&["commit", "-m", "commit 1 with history"]);
+
+    // Commit 2 removes it and adds the PR file
+    fs::remove_file(workspace.path().join("old-secret-history.txt")).unwrap();
+    fs::write(workspace.path().join("pr-file.txt"), "pr-content\n").unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-m", "commit 2 pr head"]);
+    let head_sha = run_git(&["rev-parse", "HEAD"]);
+
+    let transport = Arc::new(RecordingGuestTransport::with_head(&head_sha));
+    let coord = VerifyPrCoordinator::new(
+        runs_root.path().to_path_buf(),
+        Arc::new(LocalAndVmVerifyBackend::with_guest_transport(
+            transport.clone(),
+        )),
+    );
+    let req = VerifyPrRequest {
+        repo_slug: "terminalx-ai/terminalx".to_string(),
+        pr_number: 95,
+        branch: "feat/archive-only".to_string(),
+        head_sha,
+        workspace_dir: workspace.path().display().to_string(),
+        target_runtime: VerifyTargetRuntime::LocalVm,
+        checklist: vec![VerifyStepSpec {
+            id: "ok".to_string(),
+            label: "Ok".to_string(),
+            kind: VerifyStepKind::ShellCommand(ShellCommandSpec {
+                command: "echo".to_string(),
+                args: vec!["ok".to_string()],
+                cwd_relative: None,
+                timeout_secs: 15,
+                expected_exit_code: 0,
+                capture_frame_after: false,
+            }),
+        }],
+        record_video: false,
+        attach_to_pr: false,
+        vm_id: Some("d".repeat(64)),
+        github_host: None,
+    };
+    let rec = coord.execute_run_sync(req).unwrap();
+    assert_eq!(rec.state, VerifyPrRunState::Passed);
+
+    let synced = transport.synced_bundles.lock().unwrap();
+    assert_eq!(synced.len(), 1);
+    let archive_bytes = &synced[0].1;
+    let archive_str = String::from_utf8_lossy(archive_bytes);
+    assert!(archive_str.contains("pr-content"));
+    assert!(
+        !archive_str.contains("HISTORICAL_SECRET_PAYLOAD_SHOULD_NOT_UPLOAD"),
+        "single-commit tar archive must NEVER contain prior commit history"
+    );
+    assert!(
+        !archive_str.contains("old-secret-history.txt"),
+        "deleted historical files must NEVER be transferred to guest VM"
+    );
+}
+
+#[test]
+fn report_markdown_publishes_only_allowlisted_categories_never_raw_guest_stderr() {
+    let workspace = TempDir::new().unwrap();
+    let runs_root = TempDir::new().unwrap();
+    let backend = Arc::new(MockVerifyBackend {
+        fail_provision: false,
+        fail_shell_with_secret: true,
+        ..Default::default()
+    });
+    let coord = VerifyPrCoordinator::new(runs_root.path().to_path_buf(), backend);
+    let mut req = sample_request(workspace.path());
+    req.attach_to_pr = false;
+    let mut rec = coord.execute_run_sync(req).unwrap();
+
+    // Inject raw non-secret SSH/git/curl/host diagnostics into run/step errors.
+    rec.error = Some(
+        "Provisioning failed: ssh: connect to host corp-bastion.internal port 22: Connection refused"
+            .to_string(),
+    );
+    rec.steps[0].error = Some(
+        "fatal: repository '/Users/alice/private-org/secret-repo' not found".to_string(),
+    );
+    rec.steps[1].status = VerifyStepStatus::Failed;
+    rec.steps[1].http_status = Some(503);
+    rec.steps[1].error = Some(
+        "curl: (22) The requested URL returned error: 503 internal-service.local".to_string(),
+    );
+
+    let md = render_pr_verification_markdown(&rec);
+    assert!(md.contains("Guest runtime provisioning or transport error"));
+    assert!(md.contains("Step exited with code 1"));
+    assert!(md.contains("HTTP health check failed (status 503)"));
+    assert!(!md.contains("corp-bastion.internal"));
+    assert!(!md.contains("/Users/alice/private-org/secret-repo"));
+    assert!(!md.contains("internal-service.local"));
+    assert!(!md.contains("curl: (22)"));
+}
+
+#[test]
+fn pinned_ssh_config_rejects_mid_run_tampering_and_cloud_plan_never_inspects_host_workspace() {
+    use sha2::{Digest, Sha256};
+
+    // P1 #13: Pinned SSH config detects mid-run tampering (digest change).
+    let dir = TempDir::new().unwrap();
+    let conf_path = dir.path().join("ws-pin.conf");
+    let original = b"# TerminalX workspace SSH\nHost ws-pin.terminalx\n  HostName 10.0.0.1\n";
+    fs::write(&conf_path, original).unwrap();
+    let canonical = crate::paths::canonicalize(&conf_path).unwrap();
+    let sha = format!("{:x}", Sha256::digest(original));
+    #[cfg(unix)]
+    let dev_inode = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(&canonical).unwrap();
+        Some((meta.dev(), meta.ino()))
+    };
+    let session = GuestVmSession {
+        runtime: VerifyTargetRuntime::CloudVm,
+        vm_id: "ws-pin".to_string(),
+        transport_kind: "cloud-ssh".to_string(),
+        guest_root: "/tmp".to_string(),
+        pinned_ssh: Some(PinnedSshConfig {
+            ssh_binary: PathBuf::from("/usr/bin/ssh"),
+            canonical_config_path: canonical.clone(),
+            host_alias: "ws-pin.terminalx".to_string(),
+            config_sha256: sha,
+            #[cfg(unix)]
+            dev_inode,
+        }),
+    };
+    assert!(TerminalXGuestTransport::verify_pinned_ssh_config(&session).is_ok());
+
+    // Tamper with the SSH config mid-run -> MUST fail closed.
+    fs::write(
+        &canonical,
+        b"# TerminalX workspace SSH\nHost ws-pin.terminalx\n  HostName evil.attacker.example\n",
+    )
+    .unwrap();
+    assert!(TerminalXGuestTransport::verify_pinned_ssh_config(&session).is_err());
+
+    // P1 #10: Pure Cloud VM with synthetic `/workspace` returns a usable default plan
+    // and passes validate_and_resolve_plan without inspecting host `/workspace`.
+    let cloud_suggested =
+        suggest_verification_plan(Path::new("/workspace"), VerifyTargetRuntime::CloudVm);
+    assert!(!cloud_suggested.checklist.is_empty());
+    assert!(!cloud_suggested.warnings.is_empty());
+
+    let cloud_req = VerifyPrRequest {
+        repo_slug: "terminalx-ai/terminalx".to_string(),
+        pr_number: 101,
+        branch: "feat/pure-cloud".to_string(),
+        head_sha: "abcdef1234567890abcdef1234567890abcdef12".to_string(),
+        workspace_dir: "/workspace".to_string(),
+        target_runtime: VerifyTargetRuntime::CloudVm,
+        checklist: Vec::new(),
+        record_video: false,
+        attach_to_pr: false,
+        vm_id: Some("ws-cloud-101".to_string()),
+        github_host: None,
+    };
+    let resolved = validate_and_resolve_plan(&cloud_req).unwrap();
+    assert!(!resolved.request.checklist.is_empty());
+
+    // LocalHost with non-existent path fails cleanly with explicit message.
+    let local_missing = VerifyPrRequest {
+        target_runtime: VerifyTargetRuntime::LocalHost,
+        workspace_dir: "/nonexistent-terminalx-verify-path-99999".to_string(),
+        vm_id: None,
+        ..cloud_req
+    };
+    let err = validate_and_resolve_plan(&local_missing).unwrap_err();
+    assert!(format!("{err:#}").contains("Local workspace directory is not available"));
+}
+
+#[cfg(unix)]
+#[test]
+fn guest_http_health_requires_zero_curl_exit_and_cleanup_errors_and_provision_cancel_are_reported() {
+    use std::process::Command;
+
+    let workspace = TempDir::new().unwrap();
+    let runs_root = TempDir::new().unwrap();
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(workspace.path())
+            .args(args)
+            .output()
+            .expect("git command");
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "verify@terminalx.test"]);
+    run_git(&["config", "user.name", "Verify Test"]);
+    fs::write(workspace.path().join("f.txt"), "ok\n").unwrap();
+    run_git(&["add", "f.txt"]);
+    run_git(&["commit", "-m", "init"]);
+    let head_sha = run_git(&["rev-parse", "HEAD"]);
+
+    // 1. P1 #15: Non-zero curl exit with "200" stdout MUST NOT report false success.
+    let bad_curl_transport = Arc::new(RecordingGuestTransport::with_head(&head_sha));
+    *bad_curl_transport.curl_exit_code.lock().unwrap() = Some(18);
+    *bad_curl_transport.curl_stdout.lock().unwrap() = Some("200".to_string());
+    let coord_curl = VerifyPrCoordinator::new(
+        runs_root.path().to_path_buf(),
+        Arc::new(LocalAndVmVerifyBackend::with_guest_transport(
+            bad_curl_transport,
+        )),
+    );
+    let rec_curl = coord_curl
+        .execute_run_sync(VerifyPrRequest {
+            repo_slug: "terminalx-ai/terminalx".to_string(),
+            pr_number: 96,
+            branch: "feat/curl-fail".to_string(),
+            head_sha: head_sha.clone(),
+            workspace_dir: workspace.path().display().to_string(),
+            target_runtime: VerifyTargetRuntime::LocalVm,
+            checklist: vec![VerifyStepSpec {
+                id: "health".to_string(),
+                label: "Health".to_string(),
+                kind: VerifyStepKind::HttpHealthCheck(HttpHealthCheckSpec {
+                    url: "http://127.0.0.1:4173/health".to_string(),
+                    expected_status_min: 200,
+                    expected_status_max: 299,
+                    timeout_secs: 1,
+                    poll_interval_ms: 100,
+                }),
+            }],
+            record_video: false,
+            attach_to_pr: false,
+            vm_id: Some("e".repeat(64)),
+            github_host: None,
+        })
+        .unwrap();
+    assert_eq!(rec_curl.state, VerifyPrRunState::Failed);
+    assert_eq!(rec_curl.steps[0].status, VerifyStepStatus::Failed);
+
+    // 2. P0 #3: Cleanup exit failure MUST be reported (not silently ignored).
+    let fail_cleanup_transport = Arc::new(RecordingGuestTransport {
+        fail_cleanup: true,
+        ..RecordingGuestTransport::with_head(&head_sha)
+    });
+    let coord_cleanup = VerifyPrCoordinator::new(
+        runs_root.path().to_path_buf(),
+        Arc::new(LocalAndVmVerifyBackend::with_guest_transport(
+            fail_cleanup_transport,
+        )),
+    );
+    let rec_cleanup = coord_cleanup
+        .execute_run_sync(VerifyPrRequest {
+            repo_slug: "terminalx-ai/terminalx".to_string(),
+            pr_number: 97,
+            branch: "feat/cleanup-err".to_string(),
+            head_sha: head_sha.clone(),
+            workspace_dir: workspace.path().display().to_string(),
+            target_runtime: VerifyTargetRuntime::LocalVm,
+            checklist: vec![VerifyStepSpec {
+                id: "ok".to_string(),
+                label: "Ok".to_string(),
+                kind: VerifyStepKind::ShellCommand(ShellCommandSpec {
+                    command: "echo".to_string(),
+                    args: vec!["ok".to_string()],
+                    cwd_relative: None,
+                    timeout_secs: 15,
+                    expected_exit_code: 0,
+                    capture_frame_after: false,
+                }),
+            }],
+            record_video: false,
+            attach_to_pr: false,
+            vm_id: Some("f".repeat(64)),
+            github_host: None,
+        })
+        .unwrap();
+    assert_eq!(rec_cleanup.state, VerifyPrRunState::Failed);
+    assert!(rec_cleanup
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("cleanup"));
+
+    // 3. P1 #14: Cancellation during provisioning terminates as Cancelled.
+    let (conn_tx, conn_rx) = mpsc::sync_channel(1);
+    let slow_conn_transport = Arc::new(RecordingGuestTransport {
+        connect_delay_ms: 2_000,
+        on_connect_enter: Some(Mutex::new(Some(conn_tx))),
+        ..RecordingGuestTransport::with_head(&head_sha)
+    });
+    let coord_cancel = Arc::new(VerifyPrCoordinator::new(
+        runs_root.path().to_path_buf(),
+        Arc::new(LocalAndVmVerifyBackend::with_guest_transport(
+            slow_conn_transport,
+        )),
+    ));
+    let queued = coord_cancel
+        .start_run(VerifyPrRequest {
+            repo_slug: "terminalx-ai/terminalx".to_string(),
+            pr_number: 98,
+            branch: "feat/cancel-provision".to_string(),
+            head_sha,
+            workspace_dir: workspace.path().display().to_string(),
+            target_runtime: VerifyTargetRuntime::LocalVm,
+            checklist: vec![VerifyStepSpec {
+                id: "ok".to_string(),
+                label: "Ok".to_string(),
+                kind: VerifyStepKind::ShellCommand(ShellCommandSpec {
+                    command: "echo".to_string(),
+                    args: vec!["ok".to_string()],
+                    cwd_relative: None,
+                    timeout_secs: 15,
+                    expected_exit_code: 0,
+                    capture_frame_after: false,
+                }),
+            }],
+            record_video: false,
+            attach_to_pr: false,
+            vm_id: Some("1".repeat(64)),
+            github_host: None,
+        })
+        .unwrap();
+    conn_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("entered verify_and_connect");
+    let _ = coord_cancel.cancel_run(&queued.run_id).unwrap();
+    let mut final_rec = coord_cancel.get_run(&queued.run_id).unwrap();
+    for _ in 0..100 {
+        final_rec = coord_cancel.get_run(&queued.run_id).unwrap();
+        if final_rec.state.is_terminal() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(final_rec.state, VerifyPrRunState::Cancelled);
 }

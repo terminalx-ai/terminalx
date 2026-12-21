@@ -33,6 +33,7 @@ import {
   formatVerifyRuntimeLabel,
   isTerminalVerifyState,
   summarizeVerifyRun,
+  supportsWalkthroughRecording,
   validateVerifyPrRequest,
   verifyPr,
   type PrCommentPublication,
@@ -51,7 +52,7 @@ const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const FRAME_PLAYBACK_INTERVAL_MS = 1_200;
 
 const RUNTIMES: { id: VerifyTargetRuntime; label: string; Icon: typeof Cloud }[] = [
-  { id: "localHost", label: "Local Host", Icon: Monitor },
+  { id: "localHost", label: "Local Detached Clone", Icon: Monitor },
   { id: "localVm", label: "Local VM", Icon: Laptop },
   { id: "cloudVm", label: "Cloud VM", Icon: Cloud },
 ];
@@ -76,11 +77,11 @@ export function parseGithubPrTarget(
 function runtimeDescription(runtime: VerifyTargetRuntime): string {
   switch (runtime) {
     case "cloudVm":
-      return "Ephemeral Cloud VM · Isolated Linux guest · Cloud Browser attached";
+      return "Cloud Workspace Guest · Attached cloud workspace · Isolated per-run checkout";
     case "localVm":
-      return "Local Sandbox VM · Isolated Linux guest · Local Browser attached";
+      return "Local VM Guest · Attached Linux container · Isolated per-run checkout";
     case "localHost":
-      return "Local Host · Isolated detached git worktree pinned to PR head SHA";
+      return "Local Host · Local Detached Clone pinned to PR head SHA";
   }
 }
 
@@ -182,10 +183,11 @@ function pickInitialRuntime(
   explicit: VerifyTargetRuntime | undefined,
   localId: string | null,
   cloudId: string | null,
+  isRemoteWorkspace: boolean,
 ): VerifyTargetRuntime {
-  if (explicit === "localHost") return "localHost";
-  if (explicit === "localVm" && localId) return "localVm";
-  if (explicit === "cloudVm" && cloudId) return "cloudVm";
+  // Always honor an explicit runtime choice — NEVER silently fall back to localHost.
+  if (explicit) return explicit;
+  if (isRemoteWorkspace) return "cloudVm";
   if (localId) return "localVm";
   if (cloudId) return "cloudVm";
   return "localHost";
@@ -212,6 +214,7 @@ export interface VerifyPrCardProps {
   workspaceDir: string;
   githubHost?: string | null;
   defaultRuntime?: VerifyTargetRuntime;
+  isRemoteWorkspace?: boolean;
   cloudVmId?: string | null;
   localVmId?: string | null;
   pollIntervalMs?: number;
@@ -222,9 +225,9 @@ export interface VerifyPrCardProps {
 
 /**
  * 1-Click "Verify & Record PR" workflow card for `PrPanel`:
- * suggests a verification plan, runs it inside an isolated local detached worktree
- * (or a bound Cloud VM / Local VM when wired), streams checklist step statuses & durations,
- * previews walkthrough frames, and publishes a structured Markdown report to the GitHub PR.
+ * suggests a verification plan, runs it inside an isolated local detached clone
+ * (or a workspace-bound Cloud VM / Local VM guest), streams checklist step statuses & durations,
+ * previews walkthrough frames where supported, and publishes a structured Markdown report to the GitHub PR.
  */
 export function VerifyPrCard({
   repoSlug,
@@ -234,6 +237,7 @@ export function VerifyPrCard({
   workspaceDir,
   githubHost = null,
   defaultRuntime,
+  isRemoteWorkspace = false,
   cloudVmId = null,
   localVmId = null,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -242,22 +246,35 @@ export function VerifyPrCard({
   className,
 }: VerifyPrCardProps) {
   const [plan, setPlan] = useState<SuggestedVerifyPlan | null>(null);
+  // Cloud VM ID MUST come exclusively from an explicit workspace-bound `cloudVmId` prop —
+  // never from global host SSH config discovery.
   const boundVmIds = useMemo(
     () => ({
-      cloudVm: cloudVmId?.trim() || plan?.runtimeAvailability?.cloudVmId?.trim() || null,
-      localVm: localVmId?.trim() || plan?.runtimeAvailability?.localVmId?.trim() || null,
+      cloudVm: cloudVmId?.trim() || null,
+      localVm: isRemoteWorkspace
+        ? null
+        : localVmId?.trim() || plan?.runtimeAvailability?.localVmId?.trim() || null,
       localHost: null,
     }),
-    [cloudVmId, localVmId, plan?.runtimeAvailability?.cloudVmId, plan?.runtimeAvailability?.localVmId],
+    [cloudVmId, isRemoteWorkspace, localVmId, plan?.runtimeAvailability?.localVmId],
   );
   const isRuntimeAvailable = useCallback(
-    (target: VerifyTargetRuntime) => target === "localHost" || Boolean(boundVmIds[target]),
-    [boundVmIds],
+    (target: VerifyTargetRuntime) => {
+      if (isRemoteWorkspace && target !== "cloudVm") return false;
+      return target === "localHost" || Boolean(boundVmIds[target]);
+    },
+    [boundVmIds, isRemoteWorkspace],
   );
   const [runtime, setRuntime] = useState<VerifyTargetRuntime>(() =>
-    pickInitialRuntime(defaultRuntime, localVmId?.trim() || null, cloudVmId?.trim() || null),
+    pickInitialRuntime(
+      defaultRuntime,
+      isRemoteWorkspace ? null : localVmId?.trim() || null,
+      cloudVmId?.trim() || null,
+      isRemoteWorkspace,
+    ),
   );
   const userSelectedRuntimeRef = useRef(false);
+  const [recordVideo, setRecordVideo] = useState(true);
   const [planLoading, setPlanLoading] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [planAttempt, setPlanAttempt] = useState(0);
@@ -291,22 +308,21 @@ export function VerifyPrCard({
   const isRunning = Boolean(run && !isTerminalVerifyState(run.state));
   const activeRunId = run && !isTerminalVerifyState(run.state) ? run.runId : null;
 
-  // Fall back to localHost if the currently selected VM runtime loses its bound vmId while idle,
-  // or auto-select a newly discovered bound guest VM when the user hasn't explicitly chosen a runtime.
+  // Auto-select a newly discovered Local VM ONLY when the user has not explicitly picked
+  // a runtime and no defaultRuntime was supplied. NEVER silently fall back from a selected
+  // Local VM or Cloud VM back to Local Detached Clone (`localHost`).
   useEffect(() => {
     if (isRunning) return;
-    if (!isRuntimeAvailable(runtime)) {
-      setRuntime("localHost");
-      return;
+    if (
+      !userSelectedRuntimeRef.current &&
+      !defaultRuntime &&
+      !isRemoteWorkspace &&
+      runtime === "localHost" &&
+      boundVmIds.localVm
+    ) {
+      setRuntime("localVm");
     }
-    if (!userSelectedRuntimeRef.current && !defaultRuntime && runtime === "localHost") {
-      if (boundVmIds.localVm) {
-        setRuntime("localVm");
-      } else if (boundVmIds.cloudVm) {
-        setRuntime("cloudVm");
-      }
-    }
-  }, [isRunning, isRuntimeAvailable, runtime, defaultRuntime, boundVmIds.localVm, boundVmIds.cloudVm]);
+  }, [isRunning, runtime, defaultRuntime, isRemoteWorkspace, boundVmIds.localVm]);
 
   // Fetch suggested verification plan on mount and when runtime/workspace changes while idle.
   useEffect(() => {
@@ -412,9 +428,49 @@ export function VerifyPrCard({
   const activeFrame = frames[activeFrameIndex] ?? null;
   const effectiveComment = publishedComment ?? run?.prComment ?? null;
 
+  const recordingSupported = supportsWalkthroughRecording(runtime);
+  const effectiveRecordVideo = recordingSupported && recordVideo;
+  const selectedRuntimeAvailable = isRuntimeAvailable(runtime);
+  const selectedRuntimeChecking =
+    !selectedRuntimeAvailable && runtime === "localVm" && planLoading;
+  const selectedRuntimeUnavailableMessage = useMemo(() => {
+    if (selectedRuntimeAvailable) return null;
+    if (selectedRuntimeChecking) {
+      return `Checking ${formatVerifyRuntimeLabel(runtime)} availability…`;
+    }
+    const probedReason =
+      runtime === "localVm"
+        ? plan?.runtimeAvailability?.localVmReason?.trim()
+        : runtime === "cloudVm"
+          ? plan?.runtimeAvailability?.cloudVmReason?.trim()
+          : null;
+    const base =
+      probedReason ||
+      `${formatVerifyRuntimeLabel(runtime)} is unavailable because no bound guest VM runtime ID is active for this workspace.`;
+    if (isRemoteWorkspace) {
+      return `${base} Reconnect the bound Cloud VM to run verification.`;
+    }
+    return `${base} Click "Local Detached Clone" to explicitly opt into running on this host instead.`;
+  }, [
+    selectedRuntimeAvailable,
+    selectedRuntimeChecking,
+    runtime,
+    plan?.runtimeAvailability?.localVmReason,
+    plan?.runtimeAvailability?.cloudVmReason,
+    isRemoteWorkspace,
+  ]);
+
   const handleStart = useCallback(async () => {
     setActionError(null);
     setPlayingFrames(false);
+
+    if (!isRuntimeAvailable(runtime)) {
+      setActionError(
+        selectedRuntimeUnavailableMessage ??
+          `${formatVerifyRuntimeLabel(runtime)} is unavailable; refusing to fall back to local host execution.`,
+      );
+      return;
+    }
 
     const selectedVmId = boundVmIds[runtime];
     const request: VerifyPrRequest = {
@@ -425,7 +481,7 @@ export function VerifyPrCard({
       workspaceDir,
       targetRuntime: runtime,
       ...(plan?.checklist?.length ? { checklist: plan.checklist } : {}),
-      recordVideo: true,
+      recordVideo: effectiveRecordVideo,
       attachToPr: false,
       ...(selectedVmId ? { vmId: selectedVmId } : { vmId: null }),
       githubHost: githubHost ?? null,
@@ -450,7 +506,20 @@ export function VerifyPrCard({
     } finally {
       if (mountedRef.current) setStarting(false);
     }
-  }, [repoSlug, prNumber, branch, headSha, workspaceDir, runtime, boundVmIds, plan, githubHost]);
+  }, [
+    repoSlug,
+    prNumber,
+    branch,
+    headSha,
+    workspaceDir,
+    runtime,
+    isRuntimeAvailable,
+    selectedRuntimeUnavailableMessage,
+    effectiveRecordVideo,
+    boundVmIds,
+    plan,
+    githubHost,
+  ]);
 
   const handleCancel = useCallback(async () => {
     if (!run || isTerminalVerifyState(run.state)) return;
@@ -548,8 +617,8 @@ export function VerifyPrCard({
                   {formatRunStateLabel(run.state)}
                 </span>
               )}
-              {run && (() => {
-                const runRuntime = run.runtimeHandle?.runtime ?? run.request.targetRuntime;
+              {run?.runtimeHandle && (() => {
+                const runRuntime = run.runtimeHandle.runtime;
                 const BadgeIcon = runRuntime === "localHost" ? Monitor : ShieldCheck;
                 return (
                   <span
@@ -590,8 +659,10 @@ export function VerifyPrCard({
                     ? plan?.runtimeAvailability?.cloudVmReason
                     : null;
               const disabledReason = !available
-                ? probedReason?.trim() ||
-                  `${label} unavailable: no guest VM runtime ID is bound for this workspace`
+                ? isRemoteWorkspace && id !== "cloudVm"
+                  ? `${label} unavailable: no local repository checkout exists for this remote cloud workspace`
+                  : probedReason?.trim() ||
+                    `${label} unavailable: no guest VM runtime ID is bound for this workspace`
                 : runtimeDescription(id);
               return (
                 <button
@@ -620,6 +691,30 @@ export function VerifyPrCard({
             })}
           </div>
 
+          <label
+            title={
+              recordingSupported
+                ? "Capture walkthrough frames and video during verification"
+                : `Walkthrough video recording is unavailable on ${formatVerifyRuntimeLabel(runtime)} (frame capture is only supported on Local Detached Clone)`
+            }
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md border border-hairline bg-well px-2 py-1 text-2xs",
+              recordingSupported
+                ? "cursor-pointer text-foreground"
+                : "cursor-not-allowed text-faint opacity-60",
+            )}
+          >
+            <input
+              type="checkbox"
+              data-testid="verify-record-video-toggle"
+              checked={effectiveRecordVideo}
+              disabled={isRunning || starting || !recordingSupported}
+              onChange={(event) => setRecordVideo(event.target.checked)}
+              className="size-3 accent-primary"
+            />
+            <span>Record video</span>
+          </label>
+
           {isRunning ? (
             <Button
               size="xs"
@@ -639,7 +734,8 @@ export function VerifyPrCard({
             <Button
               size="xs"
               variant="default"
-              disabled={starting}
+              disabled={starting || !selectedRuntimeAvailable}
+              title={selectedRuntimeUnavailableMessage ?? undefined}
               onClick={() => void handleStart()}
               data-testid="verify-start-button"
             >
@@ -650,7 +746,13 @@ export function VerifyPrCard({
               ) : (
                 <Play className="size-3" />
               )}
-              {starting ? "Starting…" : run ? "Re-verify PR" : "Verify & Record PR"}
+              {starting
+                ? "Starting…"
+                : run
+                  ? "Re-verify PR"
+                  : effectiveRecordVideo
+                    ? "Verify & Record PR"
+                    : "Verify PR"}
             </Button>
           )}
 
@@ -705,6 +807,18 @@ export function VerifyPrCard({
         </div>
       )}
 
+      {/* Selected runtime unavailable / pending notice (never silently falls back to host) */}
+      {!isRunning && selectedRuntimeUnavailableMessage && (
+        <div
+          role="status"
+          data-testid="verify-runtime-unavailable-notice"
+          className="flex items-start gap-2 border-b border-warning/30 bg-warning/10 px-3.5 py-2 text-xs text-warning"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 break-words">{selectedRuntimeUnavailableMessage}</span>
+        </div>
+      )}
+
       {/* Action / run error banner */}
       {(actionError || run?.error) && (
         <div
@@ -718,17 +832,23 @@ export function VerifyPrCard({
       )}
 
       {/* Body: Checklist + Walkthrough Storyboard */}
+      {(() => {
+        const showWalkthrough = Boolean(
+          run?.walkthrough &&
+            (run.walkthrough.mode !== "disabled" || run.walkthrough.frames.length > 0),
+        );
+        return (
       <div
         className={cn(
           "grid grid-cols-1 divide-y divide-hairline",
-          run?.walkthrough && "lg:grid-cols-12 lg:divide-x lg:divide-y-0",
+          showWalkthrough && "lg:grid-cols-12 lg:divide-x lg:divide-y-0",
         )}
       >
         {/* Left: Step-by-step verification checklist */}
         <div
           className={cn(
             "space-y-2 bg-shell p-3.5",
-            run?.walkthrough ? "lg:col-span-5" : "col-span-1",
+            showWalkthrough ? "lg:col-span-5" : "col-span-1",
           )}
           data-testid="verify-checklist"
         >
@@ -890,7 +1010,7 @@ export function VerifyPrCard({
         </div>
 
         {/* Right: Walkthrough Storyboard Preview & Timeline */}
-        {run?.walkthrough && (
+        {showWalkthrough && run?.walkthrough && (
           <div
             className="flex flex-col justify-between space-y-3 p-3.5 lg:col-span-7"
             data-testid="verify-walkthrough-panel"
@@ -1054,6 +1174,8 @@ export function VerifyPrCard({
           </div>
         )}
       </div>
+        );
+      })()}
 
       {/* Footer Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline bg-frame px-3.5 py-2.5">
@@ -1087,7 +1209,8 @@ export function VerifyPrCard({
             <>
               <Paperclip className="size-3.5 shrink-0 text-faint" aria-hidden />
               <span className="truncate">
-                Runs checklist on <span className="font-mono text-foreground">{branch}</span> ({headSha ? headSha.slice(0, 7) : "HEAD"}) and captures walkthrough evidence.
+                Runs checklist on <span className="font-mono text-foreground">{branch}</span> ({headSha ? headSha.slice(0, 7) : "HEAD"})
+                {effectiveRecordVideo ? " and captures walkthrough evidence." : "."}
               </span>
             </>
           )}

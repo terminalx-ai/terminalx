@@ -35,10 +35,11 @@ pub use report::{
 pub use runner::{
     bounded_redacted_tail, posix_shell_quote, redact_secrets, verify_pr_runtime_availability,
     CapturedFramePayload, CheckoutOutcome, GuestCommandOutput, GuestCommandTransport,
-    GuestExecRequest, GuestVmSession, LocalAndVmVerifyBackend, RuntimeProvisionHandle,
-    StepExecutionOutcome, TerminalXGuestTransport, VerifyBackendContext, VerifyExecutionBackend,
-    VerifyPrCoordinator, VerifyPrRunRecord, VerifyPrRunState, VerifyPrRunSummary,
-    VerifyStateTransition, VerifyStepResult, VerifyStepStatus, DEFAULT_OUTPUT_TAIL_BYTES,
+    GuestExecRequest, GuestVmSession, LocalAndVmVerifyBackend, PinnedSshConfig,
+    RuntimeProvisionHandle, StepExecutionOutcome, TerminalXGuestTransport, VerifyBackendContext,
+    VerifyExecutionBackend, VerifyPrCoordinator, VerifyPrRunRecord, VerifyPrRunState,
+    VerifyPrRunSummary, VerifyStateTransition, VerifyStepResult, VerifyStepStatus,
+    DEFAULT_OUTPUT_TAIL_BYTES,
 };
 
 /// Default private artifact root under `~/.raccoon/verify-pr/runs`.
