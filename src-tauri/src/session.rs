@@ -2788,6 +2788,7 @@ impl SessionManager {
             effort: normalized_effort,
             permission_mode: Some(permission_mode),
             provider_session_id: None,
+            fork_from: None,
             account_key: resolved_account_key,
             env,
             extra_args,
@@ -2922,6 +2923,52 @@ impl SessionManager {
         })
     }
 
+    /// Clear `tab.fork_from` once a forked Claude tab has its own native
+    /// transcript on disk, preserving the parent's assistant record UUIDs in
+    /// `forkInheritedUuids` so `session_usage` never double-counts parent usage
+    /// while `agent_data` can clean up the parent transcript once deleted.
+    pub(crate) fn clear_fork_from_if_materialized(session_id: &str, tab_id: &str) {
+        let Ok(entry) = index::get(session_id) else { return };
+        let Some(tab) = entry.tab(tab_id) else { return };
+        if tab.harness != "claude" {
+            return;
+        }
+        let (Some(own_id), Some(parent_id)) = (tab.provider_session_id.as_deref(), tab.fork_from.as_deref()) else {
+            return;
+        };
+        let Some(projects) = crate::agent_data::claude_projects_root_of(tab)
+            .or_else(crate::agent_data::claude_projects_root)
+        else {
+            return;
+        };
+        let tab_cwd = tab.effective_cwd(&entry.cwd);
+        if !claude::transcript::transcript_in(&projects, tab_cwd, own_id).is_file() {
+            return;
+        }
+        let mut inherited: Vec<String> = Vec::new();
+        let parent_path = claude::transcript::locate_in(&projects, tab_cwd, parent_id);
+        if let Ok(text) = std::fs::read_to_string(&parent_path) {
+            for line in text.lines() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                    if v["type"] == "assistant" {
+                        if let Some(uuid) = v["uuid"].as_str().filter(|u| !u.is_empty()) {
+                            inherited.push(uuid.to_string());
+                        }
+                    }
+                }
+            }
+            inherited.sort();
+            inherited.dedup();
+        }
+        let _ = index::update_tab(session_id, tab_id, |t| {
+            t.fork_from = None;
+            if !inherited.is_empty() {
+                t.unknown.insert("forkInheritedUuids".into(), serde_json::json!(inherited));
+            }
+            Ok(())
+        });
+    }
+
     /// `StructuredStdio` tab without holding `Mutex<TabRuntime>`.
     fn prepare_structured_stdio_launch(
         &self,
@@ -2929,6 +2976,18 @@ impl SessionManager {
         entry: &index::SessionEntry,
         tab: &TabEntry,
     ) -> StructuredLaunchSpec {
+        self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab).0
+    }
+
+    /// Like [`Self::prepare_structured_stdio_launch`], also returning any newly
+    /// minted Claude session id that must be persisted to `tab.provider_session_id`
+    /// once the structured child starts.
+    fn prepare_structured_stdio_launch_with_minted(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        entry: &index::SessionEntry,
+        tab: &TabEntry,
+    ) -> (StructuredLaunchSpec, Option<String>) {
         use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
 
         let provider = ProviderKind::from_harness(&tab.harness);
@@ -3166,6 +3225,62 @@ impl SessionManager {
             (None, None) => (!tab.model.is_empty()).then(|| tab.model.clone()),
         };
 
+        let (provider_session_id, fork_from, minted_provider_session_id, fork_lost) =
+            if provider == ProviderKind::Claude {
+                let projects = env
+                    .get("CLAUDE_CONFIG_DIR")
+                    .map(|dir| PathBuf::from(dir).join("projects"))
+                    .or_else(|| crate::agent_data::claude_projects_root_of(tab))
+                    .or_else(crate::agent_data::claude_projects_root);
+                if let Some(parent) = tab.fork_from.as_deref().filter(|id| !id.trim().is_empty()) {
+                    let own_exists = tab
+                        .provider_session_id
+                        .as_deref()
+                        .zip(projects.as_deref())
+                        .is_some_and(|(own, root)| claude::transcript::transcript_in(root, tab_cwd, own).is_file());
+                    if own_exists {
+                        (tab.provider_session_id.clone(), None, None, false)
+                    } else if let Some(root) = projects.as_deref() {
+                        if !claude::transcript::transcript_in(root, tab_cwd, parent).is_file() {
+                            let _ = claude::transcript::rehome_in(root, tab_cwd, tab_cwd, parent, true);
+                        }
+                        if claude::transcript::transcript_in(root, tab_cwd, parent).is_file() {
+                            let new_id = tab
+                                .provider_session_id
+                                .clone()
+                                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                            let minted = tab.provider_session_id.is_none().then_some(new_id.clone());
+                            (Some(new_id), Some(parent.to_string()), minted, false)
+                        } else {
+                            (None, None, None, true)
+                        }
+                    } else {
+                        (None, None, None, true)
+                    }
+                } else {
+                    (tab.provider_session_id.clone(), None, None, false)
+                }
+            } else {
+                (tab.provider_session_id.clone(), None, None, false)
+            };
+        if fork_lost {
+            {
+                let mut rt = rt_arc.lock().unwrap();
+                self.publish(
+                    &mut rt,
+                    Payload::Status {
+                        text: crate::session_fork::FORK_LOST_NOTICE.to_string(),
+                        handoff: None,
+                    },
+                    None,
+                );
+            }
+            let _ = index::update_tab(&session_id, &tab_id, |t| {
+                t.fork_from = None;
+                Ok(())
+            });
+        }
+
         let config = StructuredSessionConfig {
             session_id,
             tab_id,
@@ -3175,7 +3290,8 @@ impl SessionManager {
             model: effective_model,
             effort: tab.effort.clone(),
             permission_mode: Some(permission_mode),
-            provider_session_id: tab.provider_session_id.clone(),
+            provider_session_id,
+            fork_from,
             account_key,
             env,
             extra_args,
@@ -3188,7 +3304,7 @@ impl SessionManager {
             system_prompt_append: None,
             mcp_servers,
         };
-        (provider, session_key, config, on_event)
+        ((provider, session_key, config, on_event), minted_provider_session_id)
     }
 
     /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
@@ -3283,6 +3399,7 @@ impl SessionManager {
                         Ok(())
                     });
                 }
+                Self::clear_fork_from_if_materialized(session_id, tab_id);
             }
             if !should_publish {
                 return;
@@ -3754,10 +3871,18 @@ impl SessionManager {
                     .ok()
                     .and_then(|s| s.tab(&tab.id).cloned())
                     .unwrap_or_else(|| tab.clone());
-                let (provider, session_key, config, on_event) =
-                    mgr.prepare_structured_stdio_launch(&rt_arc, &entry, &fresh_tab);
+                let ((provider, session_key, config, on_event), minted_provider_session_id) =
+                    mgr.prepare_structured_stdio_launch_with_minted(&rt_arc, &entry, &fresh_tab);
                 match mgr.structured_chat.start_session(config, Some(on_event)) {
                     Ok(info) => {
+                        if let Some(minted) = minted_provider_session_id.as_ref() {
+                            let _ = index::update_tab(&entry.id, &tab.id, |t| {
+                                if t.provider_session_id.is_none() {
+                                    t.provider_session_id = Some(minted.clone());
+                                }
+                                Ok(())
+                            });
+                        }
                         let mut latest_provider_session_id = None;
                         if let Ok(latest_session) = index::get(&entry.id) {
                             if let Some(latest_tab) = latest_session.tab(&tab.id) {
@@ -3832,10 +3957,20 @@ impl SessionManager {
             // files, or spawning/joining the provider process so status readers
             // and stdout callbacks never contend on this tab's lock.
             drop(rt);
-            let (provider, session_key, config, on_event) =
-                self.prepare_structured_stdio_launch(rt_arc, entry, tab);
+            let ((provider, session_key, config, on_event), minted_provider_session_id) =
+                self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab);
             let info = match self.structured_chat.start_session(config, Some(on_event)) {
-                Ok(info) => info,
+                Ok(info) => {
+                    if let Some(minted) = minted_provider_session_id.as_ref() {
+                        let _ = index::update_tab(&session_id, &tab_id, |t| {
+                            if t.provider_session_id.is_none() {
+                                t.provider_session_id = Some(minted.clone());
+                            }
+                            Ok(())
+                        });
+                    }
+                    info
+                }
                 Err(err) => {
                     if let Some(tx) = receipt {
                         let _ = tx.send(Err(err.to_string()));
@@ -8078,10 +8213,18 @@ impl SessionManager {
         if !self.structured_chat.is_alive(session_id, tab_id) {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
-                    let (provider, session_key, config, on_event) =
-                        self.prepare_structured_stdio_launch(rt_arc, &entry, &tab);
+                    let ((provider, session_key, config, on_event), minted_provider_session_id) =
+                        self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab);
                     match self.structured_chat.start_session(config, Some(on_event)) {
                         Ok(info) => {
+                            if let Some(minted) = minted_provider_session_id.as_ref() {
+                                let _ = index::update_tab(session_id, tab_id, |t| {
+                                    if t.provider_session_id.is_none() {
+                                        t.provider_session_id = Some(minted.clone());
+                                    }
+                                    Ok(())
+                                });
+                            }
                             let mut rt = rt_arc.lock().unwrap();
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
@@ -10769,9 +10912,14 @@ impl SessionManager {
                 })?;
             }
             if let Some(id) = launch.minted {
+                let clear_lost_fork = matches!(launch.restart, Some(unsent::Restart::ForkLost));
                 index::update_tab(&rt.session_id, &rt.tab_id, |t| {
                     t.provider_session_id = Some(id.clone());
-                    // Keep fork_from until the new CLI has its own transcript.
+                    // Keep fork_from until the new CLI has its own transcript, unless
+                    // the parent was lost and we are starting fresh.
+                    if clear_lost_fork {
+                        t.fork_from = None;
+                    }
                     Ok(())
                 })?;
             }
@@ -10825,13 +10973,24 @@ impl SessionManager {
             (provider_id, path, resume, minted)
         };
         // A fork is made from its parent until it has a file of its own, and
-        // only while the parent has one to make it from.
-        let fork_from = if resume { None } else { tab.fork_from.clone().filter(|parent| claude::transcript::locate_in(&projects, tab_cwd, parent).is_file()) };
+        // only when the parent transcript is present in the folder this CLI
+        // will actually read (`transcript_in`). Copy it there first (keeping
+        // the source) if it lives in another worktree/project folder.
+        let fork_from = if resume {
+            None
+        } else {
+            tab.fork_from.clone().filter(|parent| {
+                if !claude::transcript::transcript_in(&projects, tab_cwd, parent).is_file() {
+                    let _ = claude::transcript::rehome_in(&projects, tab_cwd, tab_cwd, parent, true);
+                }
+                claude::transcript::transcript_in(&projects, tab_cwd, parent).is_file()
+            })
+        };
         let restart = match (&tab.provider_session_id, &tab.fork_from) {
             _ if resume => None,
             // Never launched, so nothing was sent to it. A fork loses only
             // the parent it was to be made from.
-            (None, Some(_)) if fork_from.is_none() => Some(unsent::Restart::Lost),
+            (None, Some(_)) if fork_from.is_none() => Some(unsent::Restart::ForkLost),
             (None, _) => None,
             // What its agent answered is gone with the file, unless the
             // parent it is made from again still has it.
@@ -14527,6 +14686,7 @@ impl SessionManager {
                     });
                 }
                 if subagent.is_none() {
+                    Self::clear_fork_from_if_materialized(&rt.session_id, &rt.tab_id);
                     let sink = self.sink.clone();
                     crate::session_usage::schedule(&rt.session_id, &rt.tab_id, move |entry| sink.emit("session_updated", &entry));
                 }

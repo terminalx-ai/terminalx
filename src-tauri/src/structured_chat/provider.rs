@@ -426,6 +426,9 @@ pub struct StructuredSessionConfig {
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_session_id: Option<String>,
+    /// Parent conversation id to fork from (`--resume <parent> --fork-session --session-id <new>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<String>,
     /// Logical account slot key used for pool partitioning (e.g. `"local"` or account id).
     #[serde(default = "default_account_key")]
     pub account_key: String,
@@ -2537,6 +2540,7 @@ mod path_resolution_tests {
             effort: None,
             permission_mode: None,
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: BTreeMap::new(),
             extra_args: Vec::new(),

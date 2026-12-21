@@ -6469,3 +6469,108 @@ fn prewarm_handshake_turn_started_does_not_persist_unclosed_turn_or_trigger_disc
         );
     }
 }
+
+#[test]
+fn structured_stdio_claude_fork_emits_resume_fork_session_and_mints_id() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let parent_id = "32610000-0000-4000-8000-000000000101";
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+    let projects = crate::agent_data::claude_projects_root().unwrap();
+    let parent_file = claude::transcript::transcript_in(&projects, &cwd, parent_id);
+    std::fs::create_dir_all(parent_file.parent().unwrap()).unwrap();
+    std::fs::write(&parent_file, include_str!("harness/fixtures/claude-reset.jsonl")).unwrap();
+
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Claude Stdio Fork",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{
+            "id": TAB, "harness": "claude", "transport": "structuredStdio",
+            "forkFrom": parent_id, "created": index::now()
+        }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+    let cmd = crate::structured_chat::claude_stdio::build_claude_command(&config);
+    let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert!(
+        args.windows(2).any(|w| w == ["--resume", parent_id]),
+        "structured stdio fork must pass --resume <parent>, got: {args:?}"
+    );
+    assert!(
+        args.contains(&"--fork-session".to_string()),
+        "structured stdio fork must pass --fork-session, got: {args:?}"
+    );
+    let sid_pos = args.iter().position(|a| a == "--session-id").expect("structured stdio fork must pass --session-id <new>");
+    let minted = &args[sid_pos + 1];
+    assert_ne!(minted, parent_id);
+    assert!(uuid::Uuid::parse_str(minted).is_ok(), "minted session id must be a UUID: {minted}");
+}
+
+#[test]
+fn structured_stdio_claude_fork_missing_parent_emits_visible_notice() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let missing_parent = "32610000-0000-4000-8000-000000000102";
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Claude Stdio Lost Fork",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{
+            "id": TAB, "harness": "claude", "transport": "structuredStdio",
+            "forkFrom": missing_parent, "created": index::now()
+        }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+    let cmd = crate::structured_chat::claude_stdio::build_claude_command(&config);
+    let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert!(!args.contains(&"--fork-session".to_string()), "missing parent must not pass --fork-session: {args:?}");
+    assert!(
+        rig.events().iter().any(|ev| matches!(
+            &ev.payload,
+            Payload::Status { text, .. } if text.contains("This fork could not load the original conversation; the agent starts fresh.")
+        )),
+        "missing parent on structured stdio fork must publish visible notice, events: {:?}",
+        rig.events()
+    );
+}
+
+#[test]
+fn structured_stdio_claude_fork_clears_fork_from_once_own_transcript_exists() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let parent_id = "32610000-0000-4000-8000-000000000103";
+    let own_id = "32610000-0000-4000-8000-000000000104";
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+    let projects = crate::agent_data::claude_projects_root().unwrap();
+    let parent_file = claude::transcript::transcript_in(&projects, &cwd, parent_id);
+    std::fs::create_dir_all(parent_file.parent().unwrap()).unwrap();
+    std::fs::write(&parent_file, include_str!("harness/fixtures/claude-reset.jsonl")).unwrap();
+    let own_file = claude::transcript::transcript_in(&projects, &cwd, own_id);
+    std::fs::write(&own_file, include_str!("harness/fixtures/claude-reset.jsonl")).unwrap();
+
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Materialized Fork",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{
+            "id": TAB, "harness": "claude", "transport": "structuredStdio",
+            "providerSessionId": own_id, "forkFrom": parent_id, "created": index::now()
+        }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let streamed = Mutex::new(String::new());
+    let handshake = crate::structured_chat::provider::StructuredEvent::TurnStarted {
+        turn_id: None,
+        provider_session_id: Some(own_id.into()),
+        model: Some("claude-sonnet-4-6".into()),
+    };
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &handshake, &streamed);
+    let updated = index::get(SESSION).unwrap();
+    let tab = updated.tab(TAB).unwrap();
+    assert_eq!(tab.fork_from, None, "fork_from must be cleared once the fork has its own native transcript");
+    assert!(
+        !crate::agent_data::referenced_conversations(std::slice::from_ref(&updated)).contains(parent_id),
+        "parent conversation must no longer be pinned by fork_from once materialized"
+    );
+}

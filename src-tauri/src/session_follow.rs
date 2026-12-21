@@ -587,6 +587,7 @@ impl SessionManager {
             tab.requested_effort = None;
             tab.requested_permission_mode = None;
             tab.fork_from = None;
+            tab.unknown.remove("forkInheritedUuids");
             Ok((tab.follow.conversation.clone(), resumed))
         })?;
         rt.harness = harness.to_string();

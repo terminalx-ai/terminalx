@@ -444,6 +444,7 @@ fn structured_config(
         effort: None,
         permission_mode: Some("plan".into()),
         provider_session_id: None,
+        fork_from: None,
         account_key: "local".into(),
         env,
         extra_args: Vec::new(),

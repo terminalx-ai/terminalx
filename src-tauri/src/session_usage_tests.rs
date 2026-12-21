@@ -276,3 +276,20 @@ fn a_followed_transcript_is_parsed_on_from_where_the_last_read_stopped() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests.iter().map(|r| r.output).sum::<u64>(), 78);
 }
+
+#[test]
+fn a_fork_with_cleared_fork_from_still_skips_inherited_parent_usage_even_after_parent_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = assistant("p1", "m1", HAIKU, json!({"input_tokens": 100, "output_tokens": 10}));
+    let fork = parent + &assistant("f1", "m2", HAIKU, json!({"input_tokens": 7, "output_tokens": 3}));
+    // Parent transcript is already deleted from disk; only fork transcript remains.
+    let files = Files {
+        claude: HashMap::from([("fork".into(), write(dir.path(), "fork.jsonl", &fork))]),
+        ..Default::default()
+    };
+    let mut forked = tab("claude", "fork");
+    forked.fork_from = None;
+    forked.unknown.insert("forkInheritedUuids".into(), json!(["p1"]));
+    let usage = read_tab("/w", &forked, &files).unwrap();
+    assert_eq!((usage.models[0].input_tokens, usage.models[0].output_tokens), (7, 3));
+}

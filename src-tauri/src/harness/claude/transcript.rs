@@ -112,10 +112,11 @@ pub fn locate_in(projects: &Path, cwd: &str, session_id: &str) -> PathBuf {
 /// Put a conversation's transcript where the CLI will look for it when it is
 /// resumed in `to`.
 ///
-/// `--resume <id>` reads the folder named for the directory it is run in.
-/// That is the same folder for a renamed checkout or another worktree of the
-/// repository, but not when a session moves to an unrelated directory: a
-/// quick chat pointed at a folder, or moved into a project. `keep_source`
+/// `--resume <id>` reads the folder named for the directory it is run in
+/// (`~/.claude/projects/<encoded(cwd)>/`). Every distinct working directory —
+/// including another worktree of the same repository, a renamed checkout, or a
+/// quick chat's scratch folder — maps to its own folder, so the transcript
+/// must be placed in `to`'s folder before launching there. `keep_source`
 /// leaves the original where it was, for a fork, whose parent goes on being
 /// used from there.
 ///

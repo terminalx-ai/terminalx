@@ -8692,6 +8692,7 @@ fn build_claude_prewarm_config(
             .map(str::to_owned),
         permission_mode: Some(normalized_permission_mode),
         provider_session_id: None,
+        fork_from: None,
         account_key: account_key
             .as_deref()
             .map(str::trim)

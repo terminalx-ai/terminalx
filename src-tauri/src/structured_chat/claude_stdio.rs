@@ -99,12 +99,26 @@ fn build_claude_command_inner(config: &StructuredSessionConfig, print_flag: bool
         cmd.args(["--effort", effort]);
     }
     if !print_flag {
-        if let Some(session_id) = config
-            .provider_session_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-        {
-            cmd.args(["--resume", session_id]);
+        match (
+            config
+                .fork_from
+                .as_deref()
+                .filter(|id| !id.trim().is_empty()),
+            config
+                .provider_session_id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty()),
+        ) {
+            (Some(parent), Some(session_id)) => {
+                cmd.args(["--resume", parent, "--fork-session", "--session-id", session_id]);
+            }
+            (Some(parent), None) => {
+                cmd.args(["--resume", parent, "--fork-session"]);
+            }
+            (None, Some(session_id)) => {
+                cmd.args(["--resume", session_id]);
+            }
+            (None, None) => {}
         }
     }
 
@@ -1511,6 +1525,7 @@ mod tests {
             effort: Some("high".into()),
             permission_mode: Some("acceptEdits".into()),
             provider_session_id: Some("sess-123".into()),
+            fork_from: None,
             account_key: "local".into(),
             env: Default::default(),
             extra_args: Vec::new(),
@@ -1549,6 +1564,41 @@ mod tests {
             envs.get("CLAUDE_CODE_ENTRYPOINT").map(String::as_str),
             Some("terminalx")
         );
+    }
+
+    #[test]
+    fn claude_command_emits_fork_flags_when_fork_from_is_set() {
+        let cfg = StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            provider: ProviderKind::Claude,
+            cwd: "/tmp".into(),
+            binary: Some("/usr/local/bin/claude".into()),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: None,
+            permission_mode: Some("acceptEdits".into()),
+            provider_session_id: Some("fork-new-id".into()),
+            fork_from: Some("parent-id".into()),
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+        let cmd = build_claude_command(&cfg);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.windows(2).any(|w| w == ["--resume", "parent-id"]), "{args:?}");
+        assert!(args.contains(&"--fork-session".to_string()), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--session-id", "fork-new-id"]), "{args:?}");
     }
 
     #[test]
@@ -1844,6 +1894,7 @@ mod tests {
             effort: None,
             permission_mode: Some(mode.into()),
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: Default::default(),
             extra_args: Vec::new(),
