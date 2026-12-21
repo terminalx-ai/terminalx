@@ -124,9 +124,12 @@ import {
 import {
   DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
   getSidekickSettings,
+  onSidekickDelegationCompleted,
+  resolveEffectiveSidekickRules,
   type DualModelLoadoutSettings,
   type LoadoutSlotIndex,
   type ModelLoadoutSlot,
+  type SidekickDelegationCompletedEvent,
   type UnifiedModelChoice,
 } from "@/lib/modelLoadouts";
 import {
@@ -135,6 +138,7 @@ import {
   LeadSidekickLoadoutCard,
   resolveActiveSidekickProfile,
 } from "./LeadSidekickLoadoutCard";
+import { SidekickDelegationStrip } from "./SidekickDelegationStrip";
 import { cancelSideQuestionThread, formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
@@ -506,6 +510,7 @@ export function Composer({
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [sidekickSettings, setSidekickSettingsState] = useState<DualModelLoadoutSettings>(DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS);
   const [sidekickLoadoutOpen, setSidekickLoadoutOpen] = useState(false);
+  const [sidekickDelegations, setSidekickDelegations] = useState<SidekickDelegationCompletedEvent[]>([]);
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve(getSidekickSettings())
@@ -519,8 +524,25 @@ export function Composer({
       cancelled = true;
     };
   }, []);
+  useEffect(() => {
+    setSidekickDelegations([]);
+  }, [tab.id]);
+  useEffect(() => {
+    if (!sidekickSettings.enabled) {
+      setSidekickDelegations([]);
+      return;
+    }
+    return onSidekickDelegationCompleted((event) => {
+      if (event.tabId && event.tabId !== tab.id) return;
+      setSidekickDelegations((prev) => [...prev.slice(-2), event]);
+    });
+  }, [sidekickSettings.enabled, tab.id]);
   const activeSidekickProfile = useMemo(
     () => resolveActiveSidekickProfile(sidekickSettings),
+    [sidekickSettings],
+  );
+  const effectiveSidekickRules = useMemo(
+    () => resolveEffectiveSidekickRules(sidekickSettings),
     [sidekickSettings],
   );
   const activeSidekickLabel = useMemo(
@@ -1876,6 +1898,37 @@ export function Composer({
         requested={tab.requestedFastMode}
         onDismiss={onDismissFastModeNotice}
       />
+      {sidekickSettings.enabled && sidekickDelegations.length > 0 && (
+        <div
+          data-testid="composer-sidekick-delegations"
+          className="mb-2 space-y-1.5"
+        >
+          {sidekickDelegations.map((delegation, index) => {
+            const label =
+              delegation.sidekickRouteProvider === "ollama" ||
+              delegation.sidekickHarness.trim().toLowerCase() === "ollama"
+                ? "Local Ollama"
+                : prettyModelId(delegation.sidekickModel);
+            return (
+              <SidekickDelegationStrip
+                key={`${delegation.tabId}-${delegation.turnNumber}-${index}`}
+                sidekickLabel={label}
+                summary={delegation.summaryHeadline}
+                estimatedLeadTokensSaved={delegation.compacted.estimatedLeadTokensSaved}
+                rawTokens={delegation.rawTokens}
+                summaryTokens={delegation.summaryTokens}
+                durationMs={delegation.durationMs}
+                readOnlyEnforced={delegation.readOnlyEnforced}
+                findings={delegation.findings}
+                distilledText={delegation.compacted.summary}
+                onDismiss={() =>
+                  setSidekickDelegations((prev) => prev.filter((_, idx) => idx !== index))
+                }
+              />
+            );
+          })}
+        </div>
+      )}
       {onAskSideQuestion && sideQuestionOpen && (
         <SideQuestionDrawer
           sessionId={tab.id}
@@ -2360,7 +2413,7 @@ export function Composer({
                   aria-label={`Lead and Sidekick loadout: ${sidekickSettings.enabled ? `${modelName} + ${activeSidekickLabel}` : "Single Model"}`}
                   title={
                     sidekickSettings.enabled
-                      ? `Lead + Sidekick: ${modelName} + ${activeSidekickLabel}${sidekickSettings.rules.readOnlySidekick ? " (Read-Only Sidekick)" : ""}`
+                      ? `Lead + Sidekick: ${modelName} + ${activeSidekickLabel}${effectiveSidekickRules.readOnlySidekick ? " (Read-Only Sidekick)" : ""}`
                       : "Configure Lead + Sidekick loadout"
                   }
                   className={cn(
@@ -2374,7 +2427,7 @@ export function Composer({
                   <span className="min-w-0 truncate">
                     {sidekickSettings.enabled ? `+ ${activeSidekickLabel}` : "Sidekick"}
                   </span>
-                  {sidekickSettings.enabled && sidekickSettings.rules.readOnlySidekick && (
+                  {sidekickSettings.enabled && effectiveSidekickRules.readOnlySidekick && (
                     <Lock
                       aria-hidden
                       data-testid="composer-sidekick-lock-icon"

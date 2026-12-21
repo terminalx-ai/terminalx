@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronUp, GitFork, Lock } from "@/icons";
+import { ChevronDown, ChevronUp, GitFork, Lock, X } from "@/icons";
 import { cn } from "@/lib/cn";
 import { formatCompactTokenCount } from "./LeadSidekickLoadoutCard";
 
@@ -35,6 +35,8 @@ export interface SidekickDelegationStripProps {
   defaultExpanded?: boolean;
   /** Optional callback when the user clicks a file:line location. */
   onOpenLocation?: (location: string) => void;
+  /** Optional dismiss handler when rendered as a live delegation strip above the composer. */
+  onDismiss?: () => void;
   className?: string;
 }
 
@@ -57,6 +59,7 @@ export function SidekickDelegationStrip({
   sandboxToolsNote = "read_file, grep_search, log_slice (writes blocked)",
   defaultExpanded = false,
   onOpenLocation,
+  onDismiss,
   className,
 }: SidekickDelegationStripProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -77,59 +80,72 @@ export function SidekickDelegationStrip({
         className,
       )}
     >
-      <button
-        type="button"
-        aria-expanded={expanded}
-        data-testid="sidekick-delegation-toggle"
-        onClick={() => setExpanded((was) => !was)}
-        className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span
-            data-testid="sidekick-delegation-badge"
-            className="inline-flex items-center gap-1 rounded-pill border border-thinking/30 bg-thinking/15 px-2 py-0.5 text-3xs font-medium text-thinking"
-          >
-            <GitFork aria-hidden className="size-3 shrink-0" />
-            <span>Sidekick · {sidekickLabel}</span>
-          </span>
-
-          <span data-testid="sidekick-delegation-summary" className="text-xs text-secondary-foreground">
-            {summary}
-          </span>
-
-          <span
-            data-testid="sidekick-delegation-savings"
-            className="text-xs font-medium text-success tabular-nums"
-          >
-            · {savedLabel}
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {readOnlyEnforced && (
+      <div className="flex items-stretch">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          data-testid="sidekick-delegation-toggle"
+          onClick={() => setExpanded((was) => !was)}
+          className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span
-              data-testid="sidekick-delegation-readonly"
-              className="inline-flex items-center gap-1 rounded-md border border-pill-success-border bg-pill-success-bg px-1.5 py-0.5 text-3xs font-medium text-pill-success-fg"
+              data-testid="sidekick-delegation-badge"
+              className="inline-flex items-center gap-1 rounded-pill border border-thinking/30 bg-thinking/15 px-2 py-0.5 text-3xs font-medium text-thinking"
             >
-              <Lock aria-hidden className="size-2.5 shrink-0" />
-              <span>Read-Only</span>
+              <GitFork aria-hidden className="size-3 shrink-0" />
+              <span>Sidekick · {sidekickLabel}</span>
             </span>
-          )}
-          {durationLabel && (
+
+            <span data-testid="sidekick-delegation-summary" className="text-xs text-secondary-foreground">
+              {summary}
+            </span>
+
             <span
-              data-testid="sidekick-delegation-duration"
-              className="font-mono text-3xs text-faint tabular-nums"
+              data-testid="sidekick-delegation-savings"
+              className="text-xs font-medium text-success tabular-nums"
             >
-              {durationLabel}
+              · {savedLabel}
             </span>
-          )}
-          {expanded ? (
-            <ChevronUp aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          ) : (
-            <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
-        </div>
-      </button>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {readOnlyEnforced && (
+              <span
+                data-testid="sidekick-delegation-readonly"
+                className="inline-flex items-center gap-1 rounded-md border border-pill-success-border bg-pill-success-bg px-1.5 py-0.5 text-3xs font-medium text-pill-success-fg"
+              >
+                <Lock aria-hidden className="size-2.5 shrink-0" />
+                <span>Read-Only</span>
+              </span>
+            )}
+            {durationLabel && (
+              <span
+                data-testid="sidekick-delegation-duration"
+                className="font-mono text-3xs text-faint tabular-nums"
+              >
+                {durationLabel}
+              </span>
+            )}
+            {expanded ? (
+              <ChevronUp aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            ) : (
+              <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+          </div>
+        </button>
+        {onDismiss && (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label="Dismiss Sidekick summary"
+            data-testid="sidekick-delegation-dismiss"
+            className="inline-flex shrink-0 items-center justify-center border-l border-hairline px-2 text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+          >
+            <X aria-hidden className="size-3" />
+          </button>
+        )}
+      </div>
 
       {expanded && (
         <div

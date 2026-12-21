@@ -13,15 +13,24 @@
 //!   output into citation-anchored summaries bounded by `max_summary_chars`.
 //! - Never logs `session_id`, prompts, or credentials to `log::*`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
 };
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+use crate::structured_chat::provider::{
+    CustomRouteConfig, OllamaOverrideConfig, ProviderKind, StructuredSessionConfig,
+};
+
+/// Default wall-clock timeout for a single isolated Sidekick delegation turn.
+pub const DEFAULT_SIDEKICK_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Default maximum characters retained in a compacted sidekick summary.
 pub const DEFAULT_MAX_SUMMARY_CHARS: usize = 4_000;
@@ -318,7 +327,12 @@ impl DualModelLoadoutSettings {
     /// if a custom profile is explicitly active, uses that profile's rules;
     /// otherwise uses the top-level `self.rules` (clamped safely to bounds).
     pub fn effective_rules(&self) -> SidekickRoutingRules {
-        let mut rules = if let Some(id) = self.active_profile_id.as_deref() {
+        let mut rules = if let Some(id) = self
+            .active_profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
             if let Some(custom) = self.profiles.iter().find(|p| p.id == id) {
                 custom.rules.clone()
             } else {
@@ -506,6 +520,110 @@ fn normalize_role(role: &mut ModelRoleConfig) {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+}
+
+/// Strict IPC deserialization mirror of [`SidekickRoutingRules`].
+///
+/// Unlike [`SidekickRoutingRules`] (which gracefully normalizes corrupt or
+/// legacy persisted values when loading `settings.json`), this type preserves
+/// raw numeric inputs without silent fallback so `sidekick_set_settings`
+/// explicitly rejects invalid bounds such as `maxSidekickTurns: 0` or
+/// `maxSummaryChars: 10`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StrictSidekickRoutingRules {
+    delegate_repo_search: bool,
+    delegate_log_parsing: bool,
+    delegate_test_loops: bool,
+    delegate_diff_summaries: bool,
+    max_summary_chars: usize,
+    max_sidekick_turns: u32,
+    read_only_sidekick: bool,
+}
+
+impl Default for StrictSidekickRoutingRules {
+    fn default() -> Self {
+        Self {
+            delegate_repo_search: true,
+            delegate_log_parsing: true,
+            delegate_test_loops: true,
+            delegate_diff_summaries: true,
+            max_summary_chars: DEFAULT_MAX_SUMMARY_CHARS,
+            max_sidekick_turns: DEFAULT_MAX_SIDEKICK_TURNS,
+            read_only_sidekick: true,
+        }
+    }
+}
+
+impl From<StrictSidekickRoutingRules> for SidekickRoutingRules {
+    fn from(strict: StrictSidekickRoutingRules) -> Self {
+        Self {
+            delegate_repo_search: strict.delegate_repo_search,
+            delegate_log_parsing: strict.delegate_log_parsing,
+            delegate_test_loops: strict.delegate_test_loops,
+            delegate_diff_summaries: strict.delegate_diff_summaries,
+            max_summary_chars: strict.max_summary_chars,
+            max_sidekick_turns: strict.max_sidekick_turns,
+            read_only_sidekick: strict.read_only_sidekick,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StrictDualModelLoadoutProfile {
+    id: String,
+    name: String,
+    description: String,
+    lead: ModelRoleConfig,
+    sidekick: ModelRoleConfig,
+    rules: StrictSidekickRoutingRules,
+}
+
+impl From<StrictDualModelLoadoutProfile> for DualModelLoadoutProfile {
+    fn from(strict: StrictDualModelLoadoutProfile) -> Self {
+        Self {
+            id: strict.id,
+            name: strict.name,
+            description: strict.description,
+            lead: strict.lead,
+            sidekick: strict.sidekick,
+            rules: strict.rules.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StrictDualModelLoadoutSettings {
+    enabled: bool,
+    active_profile_id: Option<String>,
+    rules: StrictSidekickRoutingRules,
+    profiles: Vec<StrictDualModelLoadoutProfile>,
+}
+
+impl From<StrictDualModelLoadoutSettings> for DualModelLoadoutSettings {
+    fn from(strict: StrictDualModelLoadoutSettings) -> Self {
+        Self {
+            enabled: strict.enabled,
+            active_profile_id: strict.active_profile_id,
+            rules: strict.rules.into(),
+            profiles: strict.profiles.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Strictly deserialize and validate IPC settings writes without silently
+/// falling back to defaults on invalid or out-of-range numeric limits.
+pub fn parse_and_validate_settings_json(
+    value: serde_json::Value,
+) -> Result<DualModelLoadoutSettings, String> {
+    if !value.is_object() {
+        return Err("dual-model loadout settings must be a JSON object".into());
+    }
+    let strict: StrictDualModelLoadoutSettings = serde_json::from_value(value)
+        .map_err(|err| format!("invalid dual-model loadout settings: {err}"))?;
+    normalize_and_validate_settings(strict.into())
 }
 
 /// Schema validator hook for `dualModelLoadouts.profiles` in `settings.json`.
@@ -874,6 +992,92 @@ pub fn classify_delegation_task(
     }
 }
 
+/// Conservatively infer a [`DelegationTaskKind`] from a free-form user prompt.
+///
+/// Slash commands, empty prompts, and any prompt requesting code edits,
+/// refactors, or architectural decisions ALWAYS map to
+/// [`DelegationTaskKind::ArchitectureOrEdit`] so they stay on the Lead model.
+pub fn infer_delegation_task_kind(prompt: &str) -> DelegationTaskKind {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return DelegationTaskKind::ArchitectureOrEdit;
+    }
+    if prompt_requests_edit_or_architecture(trimmed) {
+        return DelegationTaskKind::ArchitectureOrEdit;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if [
+        "git diff",
+        "summarize diff",
+        "summarize the diff",
+        "summarise diff",
+        "summarise the diff",
+        "pr summary",
+        "changed files",
+        "diff summary",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return DelegationTaskKind::DiffSummary;
+    }
+    if [
+        "run tests",
+        "run the tests",
+        "run cargo test",
+        "run vitest",
+        "run pytest",
+        "run jest",
+        "cargo test",
+        "go test",
+        "test suite",
+        "failing spec",
+        "failing test",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return DelegationTaskKind::TestRun;
+    }
+    if [
+        "stack trace",
+        "traceback",
+        "panic",
+        "stderr",
+        "ci failure",
+        "build output",
+        "compile error",
+        "analyze log",
+        "analyse log",
+        "parse log",
+        "error log",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return DelegationTaskKind::LogAnalysis;
+    }
+    if [
+        "find ",
+        "search ",
+        "locate ",
+        "grep ",
+        "rg ",
+        "where is",
+        "where are",
+        "list files",
+        "callers",
+        "references",
+        "map the repo",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return DelegationTaskKind::RepoSearch;
+    }
+    DelegationTaskKind::ArchitectureOrEdit
+}
+
 /// Complete isolated execution plan returned when planning a delegation turn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1016,16 +1220,18 @@ fn contains_file_line_citation(line: &str) -> bool {
         return true;
     }
     // Look for `<path>.<ext>:<digits>` (e.g. `src/lib.rs:42`, `app/foo.ts:12:4`).
+    // Operate directly on raw UTF-8 bytes so backward lookbehind never slices
+    // across a multi-byte UTF-8 character boundary.
     let bytes = line.as_bytes();
     for (idx, &b) in bytes.iter().enumerate() {
         if b == b':' && idx >= 3 && idx + 1 < bytes.len() && bytes[idx + 1].is_ascii_digit() {
             // Walk backward to check there is a dot extension before ':' within 12 bytes.
             let start = idx.saturating_sub(12);
-            let before = &line[start..idx];
-            if before.contains('.')
-                && !before.ends_with('.')
-                && !before.ends_with("http")
-                && !before.ends_with("https")
+            let before = &bytes[start..idx];
+            if before.contains(&b'.')
+                && !before.ends_with(b".")
+                && !before.ends_with(b"http")
+                && !before.ends_with(b"https")
             {
                 return true;
             }
@@ -1205,6 +1411,337 @@ pub fn compact_sidekick_output(raw: &str, max_summary_chars: usize) -> Compacted
         raw_bytes,
         summary_bytes,
         estimated_lead_tokens_saved: estimate_tokens_from_chars(saved_chars),
+    }
+}
+
+/// Runtime options controlling a single isolated Sidekick execution.
+#[derive(Debug, Clone)]
+pub struct SidekickExecutionOptions {
+    /// Maximum wall-clock duration before cancelling and shutting down the Sidekick driver.
+    pub timeout: Duration,
+    /// Optional executable binary override (primarily for tests or custom CLI paths).
+    pub binary_override: Option<PathBuf>,
+}
+
+impl Default for SidekickExecutionOptions {
+    fn default() -> Self {
+        Self {
+            timeout: DEFAULT_SIDEKICK_TIMEOUT,
+            binary_override: None,
+        }
+    }
+}
+
+/// Structured `file:line` finding extracted from a compacted Sidekick summary
+/// for rendering in `SidekickDelegationStrip`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidekickDelegationFinding {
+    pub location: String,
+    pub detail: String,
+}
+
+/// Event payload emitted on `"sidekick_delegation_completed"` after an isolated
+/// Sidekick turn finishes and its output has been compacted.
+///
+/// Intentionally omits `session_id`, raw prompts, raw uncompacted output, and
+/// credentials.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidekickDelegationCompletedEvent {
+    pub tab_id: String,
+    pub profile_id: String,
+    pub profile_name: String,
+    pub task_kind: DelegationTaskKind,
+    pub sidekick_harness: String,
+    pub sidekick_model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidekick_route_provider: Option<String>,
+    pub turn_number: u32,
+    pub read_only_enforced: bool,
+    pub summary_headline: String,
+    pub compacted: CompactedSidekickOutput,
+    pub raw_tokens: u64,
+    pub summary_tokens: u64,
+    pub duration_ms: u64,
+    pub findings: Vec<SidekickDelegationFinding>,
+    pub stats: SidekickSavingsSnapshot,
+}
+
+/// Result returned by [`crate::structured_chat::StructuredChatEngine::execute_sidekick_subtask`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidekickExecutionOutcome {
+    /// Execution plan produced by the classifier and active profile.
+    pub plan: SidekickExecutionPlan,
+    /// Present when the task actually ran on an isolated Sidekick driver;
+    /// `None` when the classifier kept the task on the Lead model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<SidekickDelegationCompletedEvent>,
+}
+
+/// Build an isolated [`StructuredSessionConfig`] for a single Sidekick turn.
+///
+/// Enforces read-only `"plan"` permission mode whenever `plan.read_only_enforced`
+/// is `true`, isolates `tab_id` from the Lead session, and wires local Ollama or
+/// OpenRouter route settings when configured on the Sidekick profile.
+pub fn build_sidekick_session_config(
+    plan: &SidekickExecutionPlan,
+    session_id: &str,
+    tab_id: &str,
+    cwd: PathBuf,
+    turn_number: u32,
+    binary_override: Option<PathBuf>,
+) -> StructuredSessionConfig {
+    let harness_lower = plan.sidekick.harness.trim().to_ascii_lowercase();
+    let route_lower = plan
+        .sidekick
+        .route_provider
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase);
+    let is_ollama = harness_lower == "ollama" || route_lower.as_deref() == Some("ollama");
+    let is_openrouter = route_lower.as_deref() == Some("openrouter");
+
+    let provider = if harness_lower == "ollama" {
+        ProviderKind::OpenCode
+    } else {
+        ProviderKind::from_harness(&harness_lower)
+    };
+
+    let model = (!plan.sidekick.model.trim().is_empty()).then(|| plan.sidekick.model.clone());
+    let ollama = if is_ollama {
+        Some(OllamaOverrideConfig {
+            host: plan
+                .sidekick
+                .base_url
+                .clone()
+                .unwrap_or_else(|| "http://127.0.0.1:11434".to_string()),
+            api_key: None,
+            model: model.clone(),
+        })
+    } else {
+        None
+    };
+    let custom_route = if is_openrouter {
+        Some(CustomRouteConfig {
+            provider_id: Some("openrouter".to_string()),
+            base_url: plan.sidekick.base_url.clone(),
+            api_key: None,
+            model: model.clone(),
+        })
+    } else if !is_ollama && plan.sidekick.base_url.is_some() {
+        Some(CustomRouteConfig {
+            provider_id: plan.sidekick.route_provider.clone(),
+            base_url: plan.sidekick.base_url.clone(),
+            api_key: None,
+            model: model.clone(),
+        })
+    } else {
+        None
+    };
+
+    let permission_mode = if plan.read_only_enforced {
+        Some("plan".to_string())
+    } else {
+        Some("default".to_string())
+    };
+
+    StructuredSessionConfig {
+        session_id: session_id.to_string(),
+        tab_id: format!("{tab_id}-sidekick-{turn_number}"),
+        provider,
+        cwd,
+        binary: binary_override,
+        model,
+        effort: plan.sidekick.effort.clone(),
+        permission_mode,
+        provider_session_id: None,
+        account_key: "local".to_string(),
+        env: BTreeMap::new(),
+        extra_args: Vec::new(),
+        ollama,
+        custom_route,
+        auth_method: None,
+        api_key: None,
+        gcp_project: None,
+        gcp_location: None,
+        system_prompt_append: (!plan.system_framing.is_empty())
+            .then(|| plan.system_framing.clone()),
+        mcp_servers: Vec::new(),
+    }
+}
+
+/// Extract up to `max_findings` structured `file:line` findings from a
+/// compacted Sidekick summary without risking any UTF-8 boundary panic.
+pub fn extract_sidekick_findings(
+    summary: &str,
+    max_findings: usize,
+) -> Vec<SidekickDelegationFinding> {
+    if max_findings == 0 {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    let mut seen_locations = HashSet::new();
+    for raw_line in summary.lines() {
+        if findings.len() >= max_findings {
+            break;
+        }
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || !contains_file_line_citation(trimmed) {
+            continue;
+        }
+        let Some(raw_token) = trimmed
+            .split_whitespace()
+            .find(|tok| contains_file_line_citation(tok))
+        else {
+            continue;
+        };
+        let location = raw_token
+            .trim_matches(|c: char| {
+                matches!(c, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | ';')
+            })
+            .trim_end_matches(':')
+            .to_string();
+        if location.is_empty() || !seen_locations.insert(location.clone()) {
+            continue;
+        }
+        let detail_raw = trimmed
+            .replacen(raw_token, "", 1)
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, ':' | '-' | '—' | '–' | '|'))
+            .trim()
+            .to_string();
+        let detail = if detail_raw.is_empty() {
+            truncate_utf8_chars(trimmed, 140)
+        } else {
+            truncate_utf8_chars(&detail_raw, 140)
+        };
+        findings.push(SidekickDelegationFinding { location, detail });
+    }
+    findings
+}
+
+fn format_compact_bytes(bytes: usize) -> String {
+    if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Build a concise human-readable headline for `SidekickDelegationStrip`.
+pub fn format_sidekick_headline(
+    task_kind: DelegationTaskKind,
+    summary_bytes: usize,
+    citations: usize,
+) -> String {
+    let size = format_compact_bytes(summary_bytes);
+    let verb = match task_kind {
+        DelegationTaskKind::RepoSearch => "searched repo",
+        DelegationTaskKind::LogAnalysis => "analyzed logs",
+        DelegationTaskKind::TestRun => "ran test triage",
+        DelegationTaskKind::DiffSummary => "summarized diff",
+        DelegationTaskKind::ArchitectureOrEdit => "distilled context",
+    };
+    if citations > 0 {
+        let noun = if citations == 1 {
+            "citation"
+        } else {
+            "citations"
+        };
+        format!("{verb} ({citations} {noun}) → {size} summary")
+    } else {
+        format!("{verb} → {size} summary")
+    }
+}
+
+/// Append a completed compacted Sidekick summary to the original user prompt
+/// before forwarding to the Lead model.
+pub fn format_lead_handoff_prompt(
+    original_prompt: &str,
+    delegation: &SidekickDelegationCompletedEvent,
+) -> String {
+    format!(
+        "{original_prompt}\n\n\
+         [TerminalX Sidekick Summary ({model}, task={kind}, readOnly={ro})]\n\
+         {summary}\n\
+         [End Sidekick Summary]",
+        model = delegation.sidekick_model,
+        kind = delegation.task_kind,
+        ro = delegation.read_only_enforced,
+        summary = delegation.compacted.summary,
+    )
+}
+
+#[cfg(feature = "desktop")]
+static DESKTOP_APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+#[cfg(feature = "desktop")]
+static DESKTOP_SIDEKICK_TRACKER: std::sync::OnceLock<SidekickSavingsTracker> =
+    std::sync::OnceLock::new();
+
+#[cfg(feature = "desktop")]
+pub(crate) fn register_desktop_app_handle(app: &tauri::AppHandle) {
+    let _ = DESKTOP_APP_HANDLE.set(app.clone());
+}
+
+#[cfg(feature = "desktop")]
+fn desktop_tracker() -> &'static SidekickSavingsTracker {
+    DESKTOP_SIDEKICK_TRACKER.get_or_init(SidekickSavingsTracker::new)
+}
+
+pub(crate) fn record_desktop_delegated_turn(
+    session_key: Option<&str>,
+    raw_bytes: usize,
+    compact_summary_bytes: usize,
+    raw_chars: usize,
+    compact_summary_chars: usize,
+) {
+    #[cfg(all(feature = "desktop", not(test)))]
+    {
+        desktop_tracker().record_delegated_turn(
+            session_key,
+            raw_bytes,
+            compact_summary_bytes,
+            raw_chars,
+            compact_summary_chars,
+        );
+    }
+    #[cfg(not(all(feature = "desktop", not(test))))]
+    {
+        let _ = (
+            session_key,
+            raw_bytes,
+            compact_summary_bytes,
+            raw_chars,
+            compact_summary_chars,
+        );
+    }
+}
+
+pub(crate) fn record_desktop_lead_turn(session_key: Option<&str>) {
+    #[cfg(all(feature = "desktop", not(test)))]
+    {
+        desktop_tracker().record_lead_turn(session_key);
+    }
+    #[cfg(not(all(feature = "desktop", not(test))))]
+    {
+        let _ = session_key;
+    }
+}
+
+pub(crate) fn emit_sidekick_delegation_completed(event: &SidekickDelegationCompletedEvent) {
+    #[cfg(all(feature = "desktop", not(test)))]
+    {
+        use tauri::Emitter;
+        if let Some(app) = DESKTOP_APP_HANDLE.get() {
+            let _ = app.emit("sidekick_delegation_completed", event);
+        }
+    }
+    #[cfg(not(all(feature = "desktop", not(test))))]
+    {
+        let _ = event;
     }
 }
 
@@ -1476,6 +2013,16 @@ impl SidekickCoordinator {
 
     /// Acquire a bounded concurrency permit and consume one turn from
     /// `session_key`'s `max_turns` budget.
+    pub fn try_acquire(
+        &self,
+        session_key: &str,
+        max_turns: u32,
+    ) -> Result<SidekickTurnPermit, SidekickLimitError> {
+        self.try_begin_sidekick_turn(session_key, max_turns)
+    }
+
+    /// Acquire a bounded concurrency permit and consume one turn from
+    /// `session_key`'s `max_turns` budget.
     pub fn try_begin_sidekick_turn(
         &self,
         session_key: &str,
@@ -1528,6 +2075,17 @@ impl SidekickCoordinator {
 
     /// Compact raw Sidekick output to `max_summary_chars` and record telemetry
     /// in [`SidekickSavingsTracker`].
+    pub fn record_completion(
+        &self,
+        session_key: Option<&str>,
+        raw_output: &str,
+        max_summary_chars: usize,
+    ) -> CompactedSidekickOutput {
+        self.complete_delegated_turn(session_key, raw_output, max_summary_chars)
+    }
+
+    /// Compact raw Sidekick output to `max_summary_chars` and record telemetry
+    /// in [`SidekickSavingsTracker`].
     pub fn complete_delegated_turn(
         &self,
         session_key: Option<&str>,
@@ -1576,22 +2134,25 @@ impl SidekickCoordinator {
 /// Return the current `dualModelLoadouts` settings from `settings.json`.
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn sidekick_get_settings() -> DualModelLoadoutSettings {
+pub fn sidekick_get_settings(app: tauri::AppHandle) -> DualModelLoadoutSettings {
+    register_desktop_app_handle(&app);
     crate::store::settings::load().dual_model_loadouts
 }
 
 /// Validate and persist `dualModelLoadouts` settings to `settings.json`.
-/// Enforces main-window-only access and strict schema validation.
+/// Enforces main-window-only access and strict schema validation without
+/// silently falling back to defaults on invalid numeric bounds.
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn sidekick_set_settings(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
-    settings: DualModelLoadoutSettings,
+    settings: serde_json::Value,
 ) -> Result<DualModelLoadoutSettings, String> {
     use tauri::Emitter;
     crate::commands::require_main_window(&window)?;
-    let normalized = normalize_and_validate_settings(settings)?;
+    register_desktop_app_handle(&app);
+    let normalized = parse_and_validate_settings_json(settings)?;
     let mut all = crate::store::settings::load();
     all.dual_model_loadouts = normalized;
     crate::store::settings::save(&all).map_err(|e| format!("{e:#}"))?;
@@ -1603,11 +2164,13 @@ pub fn sidekick_set_settings(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn sidekick_plan_delegation(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     task_kind: DelegationTaskKind,
     prompt: String,
     workspace_dir: Option<String>,
 ) -> Result<SidekickExecutionPlan, String> {
+    register_desktop_app_handle(&app);
     let settings = crate::store::settings::load().dual_model_loadouts;
     Ok(state.structured_chat.plan_sidekick_delegation(
         task_kind,
@@ -1617,11 +2180,59 @@ pub fn sidekick_plan_delegation(
     ))
 }
 
+/// Execute an isolated Lead + Sidekick delegation turn when dual-model loadouts
+/// are enabled and the classifier routes `task_kind` to the Sidekick.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn sidekick_run_delegation(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session_id: String,
+    tab_id: String,
+    task_kind: DelegationTaskKind,
+    prompt: String,
+    workspace_dir: Option<String>,
+) -> Result<SidekickExecutionOutcome, String> {
+    register_desktop_app_handle(&app);
+    let settings = crate::store::settings::load().dual_model_loadouts;
+    let engine = Arc::clone(&state.structured_chat);
+    let cwd = workspace_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    tauri::async_runtime::spawn_blocking(move || {
+        engine
+            .execute_sidekick_subtask(
+                &session_id,
+                &tab_id,
+                task_kind,
+                &prompt,
+                cwd,
+                &settings,
+                SidekickExecutionOptions::default(),
+            )
+            .map_err(|err| format!("{err:#}"))
+    })
+    .await
+    .map_err(|err| format!("sidekick task join error: {err}"))?
+}
+
 /// Return global Lead + Sidekick token/quota savings telemetry.
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn sidekick_stats(state: tauri::State<'_, crate::AppState>) -> SidekickSavingsSnapshot {
-    state.structured_chat.sidekick_stats()
+pub fn sidekick_stats(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> SidekickSavingsSnapshot {
+    register_desktop_app_handle(&app);
+    let engine_stats = state.structured_chat.sidekick_stats();
+    if engine_stats.delegated_turns > 0 || engine_stats.lead_turns > 0 {
+        engine_stats
+    } else {
+        desktop_tracker().snapshot()
+    }
 }
 
 #[cfg(test)]
@@ -1900,5 +2511,193 @@ mod tests {
         assert!(coord.session_stats("sess-a:tab-1").is_none());
         assert_eq!(coord.session_turns_used("sess-a:tab-1"), 0);
         assert_eq!(coord.stats().delegated_turns, 1);
+    }
+
+    #[test]
+    fn compactor_handles_multibyte_utf8_near_colons_without_panicking() {
+        // Exact repro from P0 #8: 'é' is 2 bytes so idx - 12 lands on byte index 1 (inside 'é').
+        let repro = compact_sidekick_output("éabcdefgh.rs:7", 4_000);
+        assert!(!repro.truncated);
+        assert_eq!(repro.summary, "éabcdefgh.rs:7");
+        assert_eq!(repro.preserved_citations, 1);
+
+        // Multi-byte emoji, accented letters, and CJK characters at every offset before `.ext:line`.
+        let tricky_inputs = [
+            "éabcdefgh.rs:7: unused variable",
+            "🚀日本語/テスト.rs:42: assertion failed",
+            "🔥a.ts:1",
+            "ééééééa.py:99: ValueError",
+            "中文路径/模块.tsx:128: error: type mismatch",
+            "prefix 🚀🦀éé.go:55 suffix 日本語",
+        ];
+        for input in tricky_inputs {
+            for limit in [16usize, 24, 48, 64, 4_000] {
+                let compacted = compact_sidekick_output(input, limit);
+                assert!(compacted.summary.chars().count() <= limit);
+                let _ = extract_sidekick_findings(&compacted.summary, 4);
+            }
+        }
+
+        // Large noisy log with multi-byte citation lines preserves the exact citation without panic.
+        let mut noisy = String::new();
+        for i in 0..300 {
+            noisy.push_str(&format!("noise line {i} 日本語🚀 padding padding padding\n"));
+        }
+        noisy.push_str("éabcdefgh.rs:7: exact root cause\n");
+        noisy.push_str("🚀日本語/mod.ts:42: secondary hit\n");
+        let compacted = compact_sidekick_output(&noisy, 400);
+        assert!(compacted.truncated);
+        assert!(compacted.summary.chars().count() <= 400);
+        assert!(compacted.summary.contains("éabcdefgh.rs:7"));
+        let findings = extract_sidekick_findings(&compacted.summary, 4);
+        assert!(findings.iter().any(|f| f.location == "éabcdefgh.rs:7"));
+    }
+
+    #[test]
+    fn strict_ipc_parser_rejects_invalid_numeric_limits_while_legacy_loader_falls_back() {
+        // Legacy persisted settings.json deserialization still gracefully normalizes invalid limits.
+        let legacy: DualModelLoadoutSettings = serde_json::from_str(
+            r#"{"enabled":true,"rules":{"maxSidekickTurns":0,"maxSummaryChars":10}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.rules.max_sidekick_turns, DEFAULT_MAX_SIDEKICK_TURNS);
+        assert_eq!(legacy.rules.max_summary_chars, DEFAULT_MAX_SUMMARY_CHARS);
+
+        // Strict IPC write parser MUST reject out-of-range or invalid numeric limits.
+        let zero_turns = serde_json::json!({
+            "enabled": true,
+            "rules": { "maxSidekickTurns": 0 }
+        });
+        assert!(
+            parse_and_validate_settings_json(zero_turns)
+                .unwrap_err()
+                .contains("maxSidekickTurns")
+        );
+
+        let too_many_turns = serde_json::json!({
+            "enabled": true,
+            "rules": { "maxSidekickTurns": 17 }
+        });
+        assert!(
+            parse_and_validate_settings_json(too_many_turns)
+                .unwrap_err()
+                .contains("maxSidekickTurns")
+        );
+
+        let tiny_summary = serde_json::json!({
+            "enabled": true,
+            "rules": { "maxSummaryChars": 10 }
+        });
+        assert!(
+            parse_and_validate_settings_json(tiny_summary)
+                .unwrap_err()
+                .contains("maxSummaryChars")
+        );
+
+        let huge_summary = serde_json::json!({
+            "enabled": true,
+            "rules": { "maxSummaryChars": 50000 }
+        });
+        assert!(
+            parse_and_validate_settings_json(huge_summary)
+                .unwrap_err()
+                .contains("maxSummaryChars")
+        );
+
+        let non_numeric = serde_json::json!({
+            "enabled": true,
+            "rules": { "maxSidekickTurns": "4" }
+        });
+        assert!(parse_and_validate_settings_json(non_numeric).is_err());
+
+        let negative_turns = serde_json::json!({
+            "enabled": true,
+            "rules": { "maxSidekickTurns": -1 }
+        });
+        assert!(parse_and_validate_settings_json(negative_turns).is_err());
+
+        // Per-profile invalid numeric bounds are also strictly rejected.
+        let bad_profile_rules = serde_json::json!({
+            "enabled": true,
+            "activeProfileId": "custom-1",
+            "profiles": [{
+                "id": "custom-1",
+                "name": "Custom",
+                "lead": { "harness": "claude", "model": "claude-opus-5-5" },
+                "sidekick": { "harness": "claude", "model": "claude-haiku-5-5" },
+                "rules": { "maxSidekickTurns": 0, "maxSummaryChars": 10 }
+            }]
+        });
+        assert!(parse_and_validate_settings_json(bad_profile_rules).is_err());
+
+        // Valid IPC write succeeds cleanly.
+        let valid_ipc = serde_json::json!({
+            "enabled": true,
+            "activeProfileId": "frontier-fast",
+            "rules": {
+                "maxSidekickTurns": 6,
+                "maxSummaryChars": 2048,
+                "readOnlySidekick": true
+            }
+        });
+        let parsed = parse_and_validate_settings_json(valid_ipc).unwrap();
+        assert!(parsed.enabled);
+        assert_eq!(parsed.rules.max_sidekick_turns, 6);
+        assert_eq!(parsed.rules.max_summary_chars, 2048);
+    }
+
+    #[test]
+    fn infer_task_kind_and_build_sidekick_config_enforce_read_only_and_routes() {
+        assert_eq!(
+            infer_delegation_task_kind("Find all callers of send_prompt_with_images"),
+            DelegationTaskKind::RepoSearch
+        );
+        assert_eq!(
+            infer_delegation_task_kind("Analyze the CI panic stack trace from stderr"),
+            DelegationTaskKind::LogAnalysis
+        );
+        assert_eq!(
+            infer_delegation_task_kind("Run cargo test for structured_chat"),
+            DelegationTaskKind::TestRun
+        );
+        assert_eq!(
+            infer_delegation_task_kind("Summarize git diff for settings.rs"),
+            DelegationTaskKind::DiffSummary
+        );
+        assert_eq!(
+            infer_delegation_task_kind("Refactor the authentication middleware and fix the bug"),
+            DelegationTaskKind::ArchitectureOrEdit
+        );
+        assert_eq!(
+            infer_delegation_task_kind("/compact"),
+            DelegationTaskKind::ArchitectureOrEdit
+        );
+
+        let coord = SidekickCoordinator::default();
+        let mut settings = enabled_settings();
+        settings.active_profile_id = Some(PRESET_FRONTIER_LOCAL_OLLAMA.into());
+        let plan = coord.plan_delegation(
+            DelegationTaskKind::RepoSearch,
+            "Find all Tauri commands",
+            Some("/repo"),
+            &settings,
+        );
+        let cfg = build_sidekick_session_config(
+            &plan,
+            "sess-1",
+            "tab-1",
+            PathBuf::from("/repo"),
+            1,
+            None,
+        );
+        assert_eq!(cfg.provider, ProviderKind::OpenCode);
+        assert_eq!(cfg.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(cfg.tab_id, "tab-1-sidekick-1");
+        assert!(cfg.ollama.is_some());
+        assert_eq!(
+            cfg.ollama.as_ref().unwrap().host,
+            "http://127.0.0.1:11434"
+        );
+        assert!(cfg.system_prompt_append.as_deref().unwrap_or("").contains("STRICT READ-ONLY MODE"));
     }
 }

@@ -24,7 +24,9 @@ import {
   getSidekickSettings,
   getSidekickStats,
   providerDisplayName,
+  resolveEffectiveSidekickRules,
   setSidekickSettings,
+  updateEffectiveSidekickRules,
   type DualModelLoadoutProfile,
   type DualModelLoadoutSettings,
   type SidekickRoutingRules,
@@ -76,7 +78,15 @@ function normalizeSettings(raw: DualModelLoadoutSettings): DualModelLoadoutSetti
       ...DEFAULT_SIDEKICK_ROUTING_RULES,
       ...raw.rules,
     },
-    profiles: Array.isArray(raw.profiles) ? raw.profiles : [],
+    profiles: Array.isArray(raw.profiles)
+      ? raw.profiles.map((profile) => ({
+          ...profile,
+          rules: {
+            ...DEFAULT_SIDEKICK_ROUTING_RULES,
+            ...profile.rules,
+          },
+        }))
+      : [],
   };
 }
 
@@ -245,6 +255,7 @@ export function LeadSidekickLoadoutCard({
 
   const presetKey = useMemo(() => resolveSidekickPresetKey(settings), [settings]);
   const activeProfile = useMemo(() => resolveActiveSidekickProfile(settings), [settings]);
+  const effectiveRules = useMemo(() => resolveEffectiveSidekickRules(settings), [settings]);
   const isSingle = presetKey === "single";
   const isLocalOllama = presetKey === "local-ollama";
   const isOpenRouter = activeProfile.sidekick.routeProvider === "openrouter";
@@ -281,13 +292,10 @@ export function LeadSidekickLoadoutCard({
   const toggleRule = useCallback(
     (key: RuleChipDef["key"]) => {
       const previous = settings;
-      const next: DualModelLoadoutSettings = {
-        ...settings,
-        rules: {
-          ...settings.rules,
-          [key]: !settings.rules[key],
-        },
-      };
+      const next = updateEffectiveSidekickRules(settings, (rules) => ({
+        ...rules,
+        [key]: !rules[key],
+      }));
       void persist(next, previous);
     },
     [persist, settings],
@@ -295,13 +303,10 @@ export function LeadSidekickLoadoutCard({
 
   const toggleReadOnly = useCallback(() => {
     const previous = settings;
-    const next: DualModelLoadoutSettings = {
-      ...settings,
-      rules: {
-        ...settings.rules,
-        readOnlySidekick: !settings.rules.readOnlySidekick,
-      },
-    };
+    const next = updateEffectiveSidekickRules(settings, (rules) => ({
+      ...rules,
+      readOnlySidekick: !rules.readOnlySidekick,
+    }));
     void persist(next, previous);
   }, [persist, settings]);
 
@@ -314,7 +319,7 @@ export function LeadSidekickLoadoutCard({
 
   const totalTrackedTurns = stats.delegatedTurns + stats.leadTurns;
   const hasLiveSavings = stats.estimatedLeadTokensSaved > 0;
-  const estimatedPct = estimateRuleSavingsPercent(settings.rules);
+  const estimatedPct = estimateRuleSavingsPercent(effectiveRules);
   const byteReductionPct = calculateByteReductionPercent(stats);
 
   const savingsPillLabel = isSingle
@@ -540,23 +545,23 @@ export function LeadSidekickLoadoutCard({
             <button
               type="button"
               disabled={saving}
-              aria-pressed={settings.rules.readOnlySidekick}
+              aria-pressed={effectiveRules.readOnlySidekick}
               data-testid="sidekick-readonly-lock"
               onClick={toggleReadOnly}
               className={cn(
                 "inline-flex items-center gap-1 rounded-pill border px-2.5 py-0.5 text-3xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
-                settings.rules.readOnlySidekick
+                effectiveRules.readOnlySidekick
                   ? "border-pill-success-border bg-pill-success-bg text-pill-success-fg"
                   : "border-pill-waiting-border bg-pill-waiting-bg text-pill-waiting-fg",
               )}
             >
-              {settings.rules.readOnlySidekick ? (
+              {effectiveRules.readOnlySidekick ? (
                 <Lock aria-hidden className="size-3 shrink-0" />
               ) : (
                 <Unlock aria-hidden className="size-3 shrink-0" />
               )}
               <span>
-                {settings.rules.readOnlySidekick ? "Read-Only Sidekick" : "Sidekick Can Run Tests"}
+                {effectiveRules.readOnlySidekick ? "Read-Only Sidekick" : "Sidekick Can Run Tests"}
               </span>
             </button>
           </div>
@@ -567,7 +572,7 @@ export function LeadSidekickLoadoutCard({
             className="flex flex-wrap items-center gap-1.5"
           >
             {DELEGATION_RULE_CHIPS.map(({ key, testId, label, icon: Icon }) => {
-              const active = settings.rules[key];
+              const active = effectiveRules[key];
               return (
                 <button
                   key={key}
@@ -591,7 +596,7 @@ export function LeadSidekickLoadoutCard({
           </div>
 
           <p data-testid="sidekick-readonly-note" className="text-3xs text-faint">
-            {settings.rules.readOnlySidekick
+            {effectiveRules.readOnlySidekick
               ? "Safety lock on: Sidekick can inspect files, logs, and test output, but only Lead can write edits or run mutating commands."
               : "Sandboxed execution enabled: Sidekick may execute read-only test loops; file writes still require Lead."}
           </p>

@@ -8,6 +8,7 @@
  * agent provider so users can mix Claude, Codex, OpenCode, Cursor, Gemini, Ollama, etc.
  */
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { EFFORT_LABEL, prettyModelId } from "@/lib/models";
 
@@ -112,6 +113,45 @@ export interface SidekickSavingsSnapshot {
   compactSummaryBytesReturned: number;
   estimatedLeadTokensSaved: number;
   compressionRatio: number;
+}
+
+export interface CompactedSidekickOutput {
+  summary: string;
+  truncated: boolean;
+  rawBytes: number;
+  summaryBytes: number;
+  preservedCitations: number;
+  preservedErrorLines: number;
+  estimatedLeadTokensSaved: number;
+}
+
+export interface SidekickDelegationFinding {
+  location: string;
+  detail: string;
+}
+
+export interface SidekickDelegationCompletedEvent {
+  tabId: string;
+  profileId: string;
+  profileName: string;
+  taskKind: DelegationTaskKind;
+  sidekickHarness: string;
+  sidekickModel: string;
+  sidekickRouteProvider?: SidekickRouteProvider | null;
+  turnNumber: number;
+  readOnlyEnforced: boolean;
+  summaryHeadline: string;
+  compacted: CompactedSidekickOutput;
+  rawTokens: number;
+  summaryTokens: number;
+  durationMs: number;
+  findings: SidekickDelegationFinding[];
+  stats: SidekickSavingsSnapshot;
+}
+
+export interface SidekickExecutionOutcome {
+  plan: SidekickExecutionPlan;
+  delegation?: SidekickDelegationCompletedEvent | null;
 }
 
 export interface FavoriteModelEntry {
@@ -667,6 +707,134 @@ export function planSidekickDelegation(
 /** Fetch global Lead + Sidekick token/quota savings telemetry. */
 export function getSidekickStats(): Promise<SidekickSavingsSnapshot> {
   return invoke<SidekickSavingsSnapshot>("sidekick_stats");
+}
+
+/** Run an isolated Lead + Sidekick delegation turn through the Rust engine. */
+export function runSidekickDelegation(params: {
+  sessionId: string;
+  tabId: string;
+  taskKind: DelegationTaskKind;
+  prompt: string;
+  workspaceDir?: string | null;
+}): Promise<SidekickExecutionOutcome> {
+  return invoke<SidekickExecutionOutcome>("sidekick_run_delegation", {
+    sessionId: params.sessionId,
+    tabId: params.tabId,
+    taskKind: params.taskKind,
+    prompt: params.prompt,
+    workspaceDir: params.workspaceDir ?? null,
+  });
+}
+
+/**
+ * Resolve the effective Sidekick routing rules matching `DualModelLoadoutSettings::effective_rules`
+ * in Rust: when an active custom profile is selected, that custom profile's `rules` govern
+ * execution; otherwise top-level `settings.rules` apply.
+ */
+export function resolveEffectiveSidekickRules(
+  settings: DualModelLoadoutSettings,
+): SidekickRoutingRules {
+  const id = settings.activeProfileId?.trim();
+  if (id && Array.isArray(settings.profiles)) {
+    const custom = settings.profiles.find((profile) => profile.id === id);
+    if (custom) {
+      return {
+        ...DEFAULT_SIDEKICK_ROUTING_RULES,
+        ...custom.rules,
+      };
+    }
+  }
+  return {
+    ...DEFAULT_SIDEKICK_ROUTING_RULES,
+    ...settings.rules,
+  };
+}
+
+/**
+ * Update the effective Sidekick routing rules: when an active custom profile is selected,
+ * updates THAT custom profile's `rules` without mutating top-level `settings.rules`.
+ */
+export function updateEffectiveSidekickRules(
+  settings: DualModelLoadoutSettings,
+  updater: (current: SidekickRoutingRules) => SidekickRoutingRules,
+): DualModelLoadoutSettings {
+  const id = settings.activeProfileId?.trim();
+  const profiles = Array.isArray(settings.profiles) ? settings.profiles : [];
+  const customIdx = id ? profiles.findIndex((profile) => profile.id === id) : -1;
+  if (customIdx !== -1) {
+    const target = profiles[customIdx]!;
+    const currentRules: SidekickRoutingRules = {
+      ...DEFAULT_SIDEKICK_ROUTING_RULES,
+      ...target.rules,
+    };
+    return {
+      ...settings,
+      profiles: profiles.map((profile, idx) =>
+        idx === customIdx ? { ...profile, rules: updater(currentRules) } : profile,
+      ),
+    };
+  }
+  const currentRules: SidekickRoutingRules = {
+    ...DEFAULT_SIDEKICK_ROUTING_RULES,
+    ...settings.rules,
+  };
+  return {
+    ...settings,
+    rules: updater(currentRules),
+  };
+}
+
+/** Runtime type guard for `"sidekick_delegation_completed"` Tauri events. */
+export function isValidSidekickDelegationEvent(
+  raw: unknown,
+): raw is SidekickDelegationCompletedEvent {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const candidate = raw as Partial<SidekickDelegationCompletedEvent>;
+  return (
+    typeof candidate.tabId === "string" &&
+    typeof candidate.sidekickModel === "string" &&
+    typeof candidate.summaryHeadline === "string" &&
+    candidate.compacted !== null &&
+    typeof candidate.compacted === "object" &&
+    typeof candidate.compacted.summary === "string" &&
+    typeof candidate.compacted.estimatedLeadTokensSaved === "number"
+  );
+}
+
+/**
+ * Subscribe to `"sidekick_delegation_completed"` events emitted by the Rust runtime.
+ * Safely degrades to a no-op outside a Tauri WebView runtime.
+ */
+export function onSidekickDelegationCompleted(
+  handler: (event: SidekickDelegationCompletedEvent) => void,
+): () => void {
+  let cancelled = false;
+  let unlisten: (() => void) | null = null;
+  try {
+    void Promise.resolve(
+      listen<SidekickDelegationCompletedEvent>("sidekick_delegation_completed", (evt) => {
+        if (!cancelled && isValidSidekickDelegationEvent(evt?.payload)) {
+          handler(evt.payload);
+        }
+      }),
+    )
+      .then((fn) => {
+        if (cancelled) {
+          if (typeof fn === "function") fn();
+        } else if (typeof fn === "function") {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        /* ignore outside Tauri runtime */
+      });
+  } catch {
+    /* ignore outside Tauri runtime */
+  }
+  return () => {
+    cancelled = true;
+    unlisten?.();
+  };
 }
 
 /** Transparent token estimator matching the Rust engine (`ceil(chars / 4)`). */

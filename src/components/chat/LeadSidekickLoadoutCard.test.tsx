@@ -1,5 +1,5 @@
 import "@testing-library/dom";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TabEntry } from "@/types/session";
 import { mouseClick } from "@/test/press";
@@ -7,16 +7,22 @@ import {
   DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
   DEFAULT_SIDEKICK_ROUTING_RULES,
   type DualModelLoadoutSettings,
+  type SidekickDelegationCompletedEvent,
   type SidekickSavingsSnapshot,
 } from "@/lib/modelLoadouts";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  listen: vi.fn(),
+  eventHandlers: new Map<string, (event: { payload: unknown }) => void>(),
   dragDropListener: vi.fn(),
   openDialog: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: mocks.listen,
+}));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: mocks.dragDropListener }),
 }));
@@ -128,6 +134,16 @@ beforeEach(() => {
   storedSettings = makeSettings();
   storedStats = makeStats();
   mocks.invoke.mockReset();
+  mocks.listen.mockReset();
+  mocks.eventHandlers.clear();
+  mocks.listen.mockImplementation(async (eventName: string, handler: (event: { payload: unknown }) => void) => {
+    mocks.eventHandlers.set(eventName, handler);
+    return () => {
+      if (mocks.eventHandlers.get(eventName) === handler) {
+        mocks.eventHandlers.delete(eventName);
+      }
+    };
+  });
   mocks.dragDropListener.mockResolvedValue(vi.fn());
   mocks.openDialog.mockReset();
   mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
@@ -365,6 +381,85 @@ describe("LeadSidekickLoadoutCard", () => {
     expect(alert.textContent).toContain("Settings write rejected");
     expect(screen.getByTestId("loadout-preset-single").getAttribute("aria-checked")).toBe("true");
   });
+
+  it("reads and updates the active custom profile's routing and Read-Only safety rules instead of top-level settings.rules (P1 #20)", async () => {
+    storedSettings = makeSettings({
+      enabled: true,
+      activeProfileId: "custom-team-pair",
+      rules: {
+        ...DEFAULT_SIDEKICK_ROUTING_RULES,
+        readOnlySidekick: true,
+        delegateDiffSummaries: true,
+      },
+      profiles: [
+        {
+          id: "custom-team-pair",
+          name: "Custom Team Pair",
+          lead: { harness: "claude", model: "claude-opus-5-5", effort: "high", routeProvider: "native" },
+          sidekick: { harness: "claude", model: "claude-haiku-5-5", effort: "low", routeProvider: "native" },
+          rules: {
+            ...DEFAULT_SIDEKICK_ROUTING_RULES,
+            readOnlySidekick: false,
+            delegateDiffSummaries: false,
+          },
+        },
+      ],
+    });
+
+    render(<LeadSidekickLoadoutCard />);
+
+    // Must display the active custom profile's effective rules (NOT top-level settings.rules).
+    const lockBtn = await screen.findByTestId("sidekick-readonly-lock");
+    await waitFor(() => {
+      expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
+    });
+    expect(lockBtn.textContent).toContain("Sidekick Can Run Tests");
+    expect(screen.getByTestId("sidekick-rule-diff-summaries").getAttribute("aria-pressed")).toBe("false");
+
+    // Toggle Read-Only Sidekick -> must mutate custom profile's rules while keeping top-level rules intact.
+    fireEvent.click(lockBtn);
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("sidekick_set_settings", {
+        settings: expect.objectContaining({
+          activeProfileId: "custom-team-pair",
+          rules: expect.objectContaining({
+            readOnlySidekick: true,
+            delegateDiffSummaries: true,
+          }),
+          profiles: [
+            expect.objectContaining({
+              id: "custom-team-pair",
+              rules: expect.objectContaining({
+                readOnlySidekick: true,
+                delegateDiffSummaries: false,
+              }),
+            }),
+          ],
+        }),
+      });
+    });
+    expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(lockBtn.textContent).toContain("Read-Only Sidekick");
+
+    // Toggle Diff Summaries chip -> updates custom profile's delegateDiffSummaries.
+    fireEvent.click(screen.getByTestId("sidekick-rule-diff-summaries"));
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenLastCalledWith("sidekick_set_settings", {
+        settings: expect.objectContaining({
+          profiles: [
+            expect.objectContaining({
+              id: "custom-team-pair",
+              rules: expect.objectContaining({
+                readOnlySidekick: true,
+                delegateDiffSummaries: true,
+              }),
+            }),
+          ],
+        }),
+      });
+    });
+    expect(screen.getByTestId("sidekick-rule-diff-summaries").getAttribute("aria-pressed")).toBe("true");
+  });
 });
 
 describe("SidekickDelegationStrip", () => {
@@ -509,5 +604,117 @@ describe("Composer Lead + Sidekick opt-in wiring", () => {
     // Clicking the badge opens the LeadSidekickLoadoutCard popover.
     fireEvent.click(trigger);
     expect(await screen.findByTestId("lead-sidekick-loadout-card")).toBeTruthy();
+  });
+
+  it("renders SidekickDelegationStrip in Composer on live sidekick_delegation_completed events and reflects custom-profile lock state (P1 #19 & #20)", async () => {
+    storedSettings = makeSettings({
+      enabled: true,
+      activeProfileId: "custom-unlocked",
+      rules: { ...DEFAULT_SIDEKICK_ROUTING_RULES, readOnlySidekick: true },
+      profiles: [
+        {
+          id: "custom-unlocked",
+          name: "Custom Unlocked",
+          lead: { harness: "claude", model: "claude-opus-5-5", effort: "high", routeProvider: "native" },
+          sidekick: { harness: "claude", model: "claude-haiku-5-5", effort: "low", routeProvider: "native" },
+          rules: { ...DEFAULT_SIDEKICK_ROUTING_RULES, readOnlySidekick: false },
+        },
+      ],
+    });
+
+    render(
+      <Composer
+        tab={sampleTab}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={vi.fn()}
+      />,
+    );
+
+    const trigger = await screen.findByTestId("composer-sidekick-trigger");
+    expect(trigger.textContent).toContain("+ Haiku 5.5");
+    // Custom profile has readOnlySidekick: false, so lock icon MUST NOT show even though top-level rules.readOnlySidekick is true.
+    expect(screen.queryByTestId("composer-sidekick-lock-icon")).toBeNull();
+
+    await waitFor(() => {
+      expect(mocks.eventHandlers.has("sidekick_delegation_completed")).toBe(true);
+    });
+
+    // Event for another tab is ignored.
+    const otherTabEvent: SidekickDelegationCompletedEvent = {
+      tabId: "tab-other",
+      profileId: "custom-unlocked",
+      profileName: "Custom Unlocked",
+      taskKind: "repoSearch",
+      sidekickHarness: "claude",
+      sidekickModel: "claude-haiku-5-5",
+      sidekickRouteProvider: "native",
+      turnNumber: 1,
+      readOnlyEnforced: false,
+      summaryHeadline: "searched repo → 200 B summary",
+      compacted: {
+        summary: "src/other.ts:10: unrelated",
+        truncated: false,
+        rawBytes: 200,
+        summaryBytes: 200,
+        preservedCitations: 1,
+        preservedErrorLines: 0,
+        estimatedLeadTokensSaved: 0,
+      },
+      rawTokens: 50,
+      summaryTokens: 50,
+      durationMs: 300,
+      findings: [{ location: "src/other.ts:10", detail: "unrelated" }],
+      stats: makeStats(),
+    };
+    act(() => {
+      mocks.eventHandlers.get("sidekick_delegation_completed")?.({ payload: otherTabEvent });
+    });
+    expect(screen.queryByTestId("sidekick-delegation-strip")).toBeNull();
+
+    // Event for this tab renders SidekickDelegationStrip cleanly.
+    const matchingEvent: SidekickDelegationCompletedEvent = {
+      ...otherTabEvent,
+      tabId: sampleTab.id,
+      readOnlyEnforced: true,
+      summaryHeadline: "searched repo (1 citation) → 1.1 KB summary",
+      compacted: {
+        summary: "src/auth.rs:42: token check verified",
+        truncated: true,
+        rawBytes: 48_000,
+        summaryBytes: 1_126,
+        preservedCitations: 1,
+        preservedErrorLines: 0,
+        estimatedLeadTokensSaved: 11_718,
+      },
+      rawTokens: 12_000,
+      summaryTokens: 282,
+      durationMs: 1250,
+      findings: [{ location: "src/auth.rs:42", detail: "token check verified" }],
+    };
+    act(() => {
+      mocks.eventHandlers.get("sidekick_delegation_completed")?.({ payload: matchingEvent });
+    });
+
+    const strip = await screen.findByTestId("sidekick-delegation-strip");
+    expect(within(strip).getByTestId("sidekick-delegation-badge").textContent).toContain("Sidekick · Haiku 5.5");
+    expect(within(strip).getByTestId("sidekick-delegation-summary").textContent).toBe(
+      "searched repo (1 citation) → 1.1 KB summary",
+    );
+    expect(within(strip).getByTestId("sidekick-delegation-savings").textContent).toContain("~11.7k lead tokens saved");
+
+    // Expand to verify citations and distilled brief render.
+    fireEvent.click(within(strip).getByTestId("sidekick-delegation-toggle"));
+    expect(within(strip).getByTestId("sidekick-finding-0").textContent).toContain("src/auth.rs:42");
+    expect(within(strip).getByTestId("sidekick-delegation-text").textContent).toContain("token check verified");
+
+    // Dismiss removes the strip.
+    fireEvent.click(within(strip).getByTestId("sidekick-delegation-dismiss"));
+    expect(screen.queryByTestId("sidekick-delegation-strip")).toBeNull();
   });
 });
