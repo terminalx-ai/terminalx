@@ -15,6 +15,7 @@ import {
   Layers,
   List,
   Loader2,
+  MessageSquarePlus,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -27,20 +28,30 @@ import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { cn } from "@/lib/cn";
 import { dirName, fileName } from "@/lib/paths";
 import {
+  PR_COMMENT_DISABLED_TOOLTIP,
   computeRefactorPercentage,
   findingsForGroup,
+  formatFindingInlineCommentDraft,
+  isPrReviewContextReady,
   isPureRefactorGroup,
   mergeReviewFindings,
+  postSemanticReviewInlineComment,
+  resolveHunkCommentAnchor,
   sortGroupsByImpact,
   type AutofixPayload,
   type HunkChangeKind,
+  type InlineReviewCommentResult,
+  type InlineReviewCommentSide,
   type MoveBlockMatch,
+  type PostInlineReviewCommentParams,
   type ReviewFinding,
   type ReviewImpact,
   type SemanticDiffHunk,
   type SemanticReviewReport,
 } from "@/lib/semanticReview";
 import {
+  InlinePrCommentComposer,
+  PostedPrCommentBadge,
   formatFindingLineSpan,
   formatHarnessLabel,
   resolveAutofixPayload,
@@ -129,6 +140,18 @@ export interface SemanticReviewGuideProps {
   onToggleBugCatcher?: () => void;
   /** Whether the Bug Catcher drawer/rail is currently visible. */
   bugCatcherOpen?: boolean;
+  /** Active GitHub PR number for inline review comments. */
+  prNumber?: number | null;
+  /** Active GitHub PR head commit SHA for inline review comments. */
+  commitSha?: string | null;
+  /** Optional GitHub repository slug (`owner/repo`) for inline review comments. */
+  prRepo?: string | null;
+  /** Controlled map of posted inline PR comments keyed by finding/hunk anchor ID. */
+  postedPrComments?: Readonly<Record<string, InlineReviewCommentResult>>;
+  /** Callback invoked when an inline PR comment is posted so sibling views stay in sync. */
+  onPrCommentPosted?: (anchorKey: string, result: InlineReviewCommentResult) => void;
+  /** Optional override poster function (defaults to `postSemanticReviewInlineComment`). */
+  onPostPrComment?: (params: PostInlineReviewCommentParams) => Promise<InlineReviewCommentResult>;
   className?: string;
 }
 
@@ -189,6 +212,12 @@ export function SemanticReviewGuide({
   onResetAutofix,
   onToggleBugCatcher,
   bugCatcherOpen = false,
+  prNumber = null,
+  commitSha = null,
+  prRepo = null,
+  postedPrComments: controlledPostedPrComments,
+  onPrCommentPosted,
+  onPostPrComment,
   className,
 }: SemanticReviewGuideProps) {
   const [internalViewMode, setInternalViewMode] = useState<SemanticViewMode>("flat");
@@ -205,6 +234,19 @@ export function SemanticReviewGuide({
   const [reviewedGroupIds, setReviewedGroupIds] = useState<ReadonlySet<string>>(() => new Set());
   const [localDispatchedIds, setLocalDispatchedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dispatchingIds, setDispatchingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [openPrComposerKey, setOpenPrComposerKey] = useState<string | null>(null);
+  const [prDrafts, setPrDrafts] = useState<Record<string, string>>({});
+  const [postingPrKeys, setPostingPrKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [prErrors, setPrErrors] = useState<Record<string, string | null>>({});
+  const [localPostedPrComments, setLocalPostedPrComments] = useState<
+    Record<string, InlineReviewCommentResult>
+  >({});
+
+  const prContextReady = isPrReviewContextReady(prNumber, commitSha);
+  const effectivePostedPrComments = useMemo(
+    () => ({ ...localPostedPrComments, ...(controlledPostedPrComments ?? {}) }),
+    [localPostedPrComments, controlledPostedPrComments],
+  );
 
   const effectiveDispatchedIds = useMemo(() => {
     if (!controlledDispatchedIds) return localDispatchedIds;
@@ -334,6 +376,61 @@ export function SemanticReviewGuide({
       return next;
     });
     onResetAutofix?.(findingId);
+  };
+
+  const handleOpenPrComposer = (anchorKey: string, initialDraft: string) => {
+    if (!prContextReady) return;
+    setPrErrors((prev) => ({ ...prev, [anchorKey]: null }));
+    setPrDrafts((prev) => ({
+      ...prev,
+      [anchorKey]: prev[anchorKey] ?? initialDraft,
+    }));
+    setOpenPrComposerKey((prev) => (prev === anchorKey ? null : anchorKey));
+  };
+
+  const handleSubmitPrComment = async (
+    anchorKey: string,
+    filePath: string,
+    line: number,
+    side: InlineReviewCommentSide,
+  ) => {
+    if (!prContextReady || !prNumber || !commitSha) return;
+    const body = (prDrafts[anchorKey] ?? "").trim();
+    if (!body) return;
+
+    setPrErrors((prev) => ({ ...prev, [anchorKey]: null }));
+    setPostingPrKeys((prev) => {
+      const next = new Set(prev);
+      next.add(anchorKey);
+      return next;
+    });
+    try {
+      const poster = onPostPrComment ?? postSemanticReviewInlineComment;
+      const result = await poster({
+        workspacePath: workspaceDir?.trim() ?? "",
+        prNumber,
+        commitSha: commitSha.trim(),
+        filePath,
+        line: Math.max(1, line),
+        side,
+        body,
+        repo: prRepo ?? null,
+      });
+      setLocalPostedPrComments((prev) => ({ ...prev, [anchorKey]: result }));
+      onPrCommentPosted?.(anchorKey, result);
+      setOpenPrComposerKey((prev) => (prev === anchorKey ? null : anchorKey));
+    } catch (err) {
+      setPrErrors((prev) => ({
+        ...prev,
+        [anchorKey]: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setPostingPrKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(anchorKey);
+        return next;
+      });
+    }
   };
 
   const remainingFindingCount = useMemo(
@@ -828,6 +925,11 @@ export function SemanticReviewGuide({
                               const hunkFindings = groupFindings.filter(
                                 (f) => f.filePath === hunkRef.filePath,
                               );
+                              const hunkAnchorKey = `hunk:${hunkRef.hunkId}`;
+                              const hunkAnchor = resolveHunkCommentAnchor(hunkRef, fullHunk);
+                              const isHunkComposerOpen = openPrComposerKey === hunkAnchorKey;
+                              const isHunkPosting = postingPrKeys.has(hunkAnchorKey);
+                              const hunkPostedComment = effectivePostedPrComments[hunkAnchorKey];
 
                               return (
                                 <div key={hunkRef.hunkId}>
@@ -866,6 +968,21 @@ export function SemanticReviewGuide({
                                           <span className="text-destructive">−{hunkRef.deletions}</span>
                                         )}
                                       </span>
+                                      <Button
+                                        size="xs"
+                                        variant={isHunkComposerOpen ? "secondary" : "ghost"}
+                                        disabled={!prContextReady || isHunkPosting}
+                                        title={
+                                          !prContextReady
+                                            ? PR_COMMENT_DISABLED_TOOLTIP
+                                            : `Draft inline PR review comment on ${hunkRef.filePath}:L${hunkAnchor.line}`
+                                        }
+                                        data-testid={`hunk-comment-pr-${hunkRef.hunkId}`}
+                                        onClick={() => handleOpenPrComposer(hunkAnchorKey, "")}
+                                      >
+                                        <MessageSquarePlus aria-hidden className="size-3" />
+                                        <span>Comment on PR</span>
+                                      </Button>
                                       {onJumpToFile && (
                                         <button
                                           type="button"
@@ -880,6 +997,46 @@ export function SemanticReviewGuide({
                                       )}
                                     </div>
                                   </div>
+
+                                  {(hunkPostedComment || (isHunkComposerOpen && prContextReady && prNumber)) && (
+                                    <div className="space-y-2 border-b border-hairline bg-card px-4 py-2.5">
+                                      {hunkPostedComment && (
+                                        <PostedPrCommentBadge
+                                          result={hunkPostedComment}
+                                          prNumber={prNumber}
+                                          testId={`hunk-pr-posted-${hunkRef.hunkId}`}
+                                        />
+                                      )}
+                                      {isHunkComposerOpen && prContextReady && prNumber && (
+                                        <InlinePrCommentComposer
+                                          anchorKey={hunkRef.hunkId}
+                                          prNumber={prNumber}
+                                          filePath={hunkRef.filePath}
+                                          line={hunkAnchor.line}
+                                          side={hunkAnchor.side}
+                                          draft={prDrafts[hunkAnchorKey] ?? ""}
+                                          onDraftChange={(next) =>
+                                            setPrDrafts((prev) => ({
+                                              ...prev,
+                                              [hunkAnchorKey]: next,
+                                            }))
+                                          }
+                                          posting={isHunkPosting}
+                                          error={prErrors[hunkAnchorKey] ?? null}
+                                          onSubmit={() => {
+                                            void handleSubmitPrComment(
+                                              hunkAnchorKey,
+                                              hunkRef.filePath,
+                                              hunkAnchor.line,
+                                              hunkAnchor.side,
+                                            );
+                                          }}
+                                          onCancel={() => setOpenPrComposerKey(null)}
+                                          testIdPrefix="hunk-pr"
+                                        />
+                                      )}
+                                    </div>
+                                  )}
 
                                   {previewLines.length > 0 && (
                                     <div className="overflow-x-auto py-1 font-mono text-3xs">
@@ -953,6 +1110,9 @@ export function SemanticReviewGuide({
                                       {hunkFindings.map((finding) => {
                                         const isDispatched = effectiveDispatchedIds.has(finding.id);
                                         const isDispatching = dispatchingIds.has(finding.id);
+                                        const isPrComposerOpen = openPrComposerKey === finding.id;
+                                        const isPrPosting = postingPrKeys.has(finding.id);
+                                        const postedPrComment = effectivePostedPrComments[finding.id];
                                         const severityClass =
                                           finding.severity === "critical"
                                             ? "border-destructive/35"
@@ -1004,46 +1164,110 @@ export function SemanticReviewGuide({
                                                   {formatHarnessLabel(finding)}
                                                 </span>
                                               </div>
-                                              <Button
-                                                size="xs"
-                                                variant={
-                                                  isDispatched
-                                                    ? "secondary"
-                                                    : finding.severity === "critical"
-                                                      ? "default"
-                                                      : "secondary"
-                                                }
-                                                disabled={!canAutofix || isDispatching || isDispatched}
-                                                title={!canAutofix ? "Connect an active session to dispatch autofix" : undefined}
-                                                data-testid={`inline-autofix-${finding.id}`}
-                                                onClick={() => {
-                                                  void handleInlineAutofix(finding);
-                                                }}
-                                                className={cn(
-                                                  isDispatched && "border-add/35 bg-add/12 text-add opacity-100",
-                                                )}
-                                              >
-                                                {isDispatching ? (
-                                                  <>
-                                                    <Loader2 aria-hidden className="size-3 animate-spin" />
-                                                    <span>Dispatching…</span>
-                                                  </>
-                                                ) : isDispatched ? (
-                                                  <>
-                                                    <Check aria-hidden className="size-3" />
-                                                    <span>Dispatched in Session</span>
-                                                  </>
-                                                ) : (
-                                                  <>
-                                                    <WandSparkles aria-hidden className="size-3" />
-                                                    <span>Autofix in Session</span>
-                                                  </>
-                                                )}
-                                              </Button>
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <Button
+                                                  size="xs"
+                                                  variant={isPrComposerOpen ? "secondary" : "outline"}
+                                                  disabled={!prContextReady || isPrPosting}
+                                                  title={
+                                                    !prContextReady
+                                                      ? PR_COMMENT_DISABLED_TOOLTIP
+                                                      : `Draft inline PR review comment on ${finding.filePath}:L${Math.max(1, finding.startLine)}`
+                                                  }
+                                                  data-testid={`inline-comment-pr-${finding.id}`}
+                                                  onClick={() =>
+                                                    handleOpenPrComposer(
+                                                      finding.id,
+                                                      formatFindingInlineCommentDraft(finding),
+                                                    )
+                                                  }
+                                                >
+                                                  <MessageSquarePlus aria-hidden className="size-3" />
+                                                  <span>Comment on PR</span>
+                                                </Button>
+                                                <Button
+                                                  size="xs"
+                                                  variant={
+                                                    isDispatched
+                                                      ? "secondary"
+                                                      : finding.severity === "critical"
+                                                        ? "default"
+                                                        : "secondary"
+                                                  }
+                                                  disabled={!canAutofix || isDispatching || isDispatched}
+                                                  title={!canAutofix ? "Connect an active session to dispatch autofix" : undefined}
+                                                  data-testid={`inline-autofix-${finding.id}`}
+                                                  onClick={() => {
+                                                    void handleInlineAutofix(finding);
+                                                  }}
+                                                  className={cn(
+                                                    isDispatched && "border-add/35 bg-add/12 text-add opacity-100",
+                                                  )}
+                                                >
+                                                  {isDispatching ? (
+                                                    <>
+                                                      <Loader2 aria-hidden className="size-3 animate-spin" />
+                                                      <span>Dispatching…</span>
+                                                    </>
+                                                  ) : isDispatched ? (
+                                                    <>
+                                                      <Check aria-hidden className="size-3" />
+                                                      <span>Dispatched in Session</span>
+                                                    </>
+                                                  ) : (
+                                                    <>
+                                                      <WandSparkles aria-hidden className="size-3" />
+                                                      <span>Autofix in Session</span>
+                                                    </>
+                                                  )}
+                                                </Button>
+                                              </div>
                                             </div>
                                             <p className="mt-1.5 text-2xs leading-relaxed text-secondary-foreground">
                                               {finding.explanation}
                                             </p>
+                                            {postedPrComment && (
+                                              <div className="mt-2">
+                                                <PostedPrCommentBadge
+                                                  result={postedPrComment}
+                                                  prNumber={prNumber}
+                                                  testId={`inline-pr-posted-${finding.id}`}
+                                                />
+                                              </div>
+                                            )}
+                                            {isPrComposerOpen && prContextReady && prNumber && (
+                                              <div className="mt-2">
+                                                <InlinePrCommentComposer
+                                                  anchorKey={finding.id}
+                                                  prNumber={prNumber}
+                                                  filePath={finding.filePath}
+                                                  line={Math.max(1, finding.startLine)}
+                                                  side="RIGHT"
+                                                  draft={
+                                                    prDrafts[finding.id] ??
+                                                    formatFindingInlineCommentDraft(finding)
+                                                  }
+                                                  onDraftChange={(next) =>
+                                                    setPrDrafts((prev) => ({
+                                                      ...prev,
+                                                      [finding.id]: next,
+                                                    }))
+                                                  }
+                                                  posting={isPrPosting}
+                                                  error={prErrors[finding.id] ?? null}
+                                                  onSubmit={() => {
+                                                    void handleSubmitPrComment(
+                                                      finding.id,
+                                                      finding.filePath,
+                                                      Math.max(1, finding.startLine),
+                                                      "RIGHT",
+                                                    );
+                                                  }}
+                                                  onCancel={() => setOpenPrComposerKey(null)}
+                                                  testIdPrefix="inline-pr"
+                                                />
+                                              </div>
+                                            )}
                                             {isDispatched && (
                                               <div
                                                 role="status"

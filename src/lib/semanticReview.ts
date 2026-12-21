@@ -222,6 +222,28 @@ export interface AutofixPayload {
   readonly infoCount: number;
 }
 
+export type InlineReviewCommentSide = "RIGHT" | "LEFT";
+
+export interface PostInlineReviewCommentParams {
+  readonly workspacePath: string;
+  readonly prNumber: number;
+  readonly commitSha: string;
+  readonly filePath: string;
+  readonly line: number;
+  readonly side: InlineReviewCommentSide;
+  readonly body: string;
+  readonly repo?: string | null;
+}
+
+export interface InlineReviewCommentResult {
+  readonly commentId: number;
+  readonly url: string;
+  readonly path: string;
+  readonly line: number;
+  readonly side: InlineReviewCommentSide;
+  readonly redactedSecretsCount: number;
+}
+
 // ---------------------------------------------------------------------------
 // Desktop Tauri IPC Wrappers
 // ---------------------------------------------------------------------------
@@ -286,6 +308,92 @@ export function buildSemanticAutofixPrompt(params: BuildAutofixPromptParams): Pr
     findings: params.findings,
     workspaceDir: params.workspaceDir ?? null,
   });
+}
+
+/** Post a secret-redacted inline line-level GitHub PR review comment via `gh api --input -`. */
+export function postSemanticReviewInlineComment(
+  params: PostInlineReviewCommentParams,
+): Promise<InlineReviewCommentResult> {
+  return invoke<InlineReviewCommentResult>("semantic_review_post_inline_comment", {
+    workspacePath: params.workspacePath,
+    prNumber: params.prNumber,
+    commitSha: params.commitSha,
+    filePath: params.filePath,
+    line: params.line,
+    side: params.side,
+    body: params.body,
+    repo: params.repo ?? null,
+  });
+}
+
+/** Maximum byte budget for inline PR review comments (mirrors backend 16 KiB limit). */
+export const MAX_INLINE_PR_COMMENT_BYTES = 16 * 1024;
+
+/** Tooltip shown when Comment on PR is disabled because no active PR context is available. */
+export const PR_COMMENT_DISABLED_TOOLTIP = "Open an active PR to post inline review comments";
+
+/** Return true when active PR context (`prNumber` + hex `commitSha`) is ready for inline PR comments. */
+export function isPrReviewContextReady(
+  prNumber?: number | null,
+  commitSha?: string | null,
+): boolean {
+  if (typeof prNumber !== "number" || !Number.isInteger(prNumber) || prNumber <= 0) {
+    return false;
+  }
+  if (typeof commitSha !== "string") {
+    return false;
+  }
+  return /^[0-9a-fA-F]{7,40}$/.test(commitSha.trim());
+}
+
+/** Format a review finding into an editable Markdown draft for an inline GitHub PR comment. */
+export function formatFindingInlineCommentDraft(finding: ReviewFinding): string {
+  const severityLabel =
+    finding.severity === "critical"
+      ? "Critical"
+      : finding.severity === "warning"
+        ? "Warning"
+        : "Info";
+  const categoryLabel =
+    finding.category === "resourceLeak"
+      ? "Resource Leak"
+      : finding.category === "errorHandling"
+        ? "Error Handling"
+        : finding.category.charAt(0).toUpperCase() + finding.category.slice(1);
+
+  const lines: string[] = [
+    `**[${severityLabel} · ${categoryLabel}] ${finding.title.trim()}**`,
+    "",
+    finding.explanation.trim(),
+  ];
+
+  const fix = finding.suggestedFix?.trim();
+  if (fix) {
+    lines.push("", `**Suggested fix:** ${fix}`);
+  }
+  return lines.join("\n");
+}
+
+/** Resolve the best GitHub diff anchor `(line, side)` for a semantic hunk card. */
+export function resolveHunkCommentAnchor(
+  hunkRef: Pick<SemanticHunkRef, "oldStart" | "newStart" | "additions" | "deletions">,
+  fullHunk?: Pick<SemanticDiffHunk, "lines">,
+): { line: number; side: InlineReviewCommentSide } {
+  const firstAdded = fullHunk?.lines.find((l) => l.kind === "added" && typeof l.newLine === "number" && l.newLine > 0);
+  if (firstAdded?.newLine) {
+    return { line: firstAdded.newLine, side: "RIGHT" };
+  }
+  if (hunkRef.newStart > 0 && (hunkRef.additions > 0 || hunkRef.deletions === 0)) {
+    return { line: hunkRef.newStart, side: "RIGHT" };
+  }
+  const firstRemoved = fullHunk?.lines.find((l) => l.kind === "removed" && typeof l.oldLine === "number" && l.oldLine > 0);
+  if (firstRemoved?.oldLine) {
+    return { line: firstRemoved.oldLine, side: "LEFT" };
+  }
+  if (hunkRef.newStart > 0) {
+    return { line: hunkRef.newStart, side: "RIGHT" };
+  }
+  return { line: Math.max(1, hunkRef.oldStart), side: "LEFT" };
 }
 
 // ---------------------------------------------------------------------------

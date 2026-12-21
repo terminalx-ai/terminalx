@@ -4,9 +4,12 @@ import {
   Check,
   CheckCircle2,
   Cpu,
+  ExternalLink,
   Info,
   Loader2,
+  MessageSquarePlus,
   RotateCcw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -15,15 +18,23 @@ import {
 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { openExternalWebUrl, validateExternalWebUrl } from "@/lib/externalUrl";
 import {
+  PR_COMMENT_DISABLED_TOOLTIP,
   buildClientAutofixPrompt,
   buildSemanticAutofixPrompt,
   countFindingsBySeverity,
   filterFindingsBySeverity,
+  formatFindingInlineCommentDraft,
+  isPrReviewContextReady,
+  postSemanticReviewInlineComment,
   sortFindingsBySeverity,
   type AutofixPayload,
   type FindingCategory,
   type FindingSeverity,
+  type InlineReviewCommentResult,
+  type InlineReviewCommentSide,
+  type PostInlineReviewCommentParams,
   type ReviewFinding,
 } from "@/lib/semanticReview";
 
@@ -48,9 +59,202 @@ export interface BugCatcherPanelProps {
   onResetAutofix?: (findingId: string) => void;
   /** Jump to the finding's file and line in the diff viewer. */
   onInspectFinding?: (finding: ReviewFinding) => void;
+  /** Active GitHub PR number for posting inline review comments. */
+  prNumber?: number | null;
+  /** Active GitHub PR commit SHA for anchoring inline review comments. */
+  commitSha?: string | null;
+  /** Optional GitHub repository slug (`owner/repo`) for inline review comments. */
+  prRepo?: string | null;
+  /** Controlled map of posted inline PR comments keyed by finding ID. */
+  postedPrComments?: Readonly<Record<string, InlineReviewCommentResult>>;
+  /** Callback invoked when an inline PR comment is posted so sibling views stay in sync. */
+  onPrCommentPosted?: (findingId: string, result: InlineReviewCommentResult) => void;
+  /** Optional override poster function (defaults to `postSemanticReviewInlineComment`). */
+  onPostPrComment?: (params: PostInlineReviewCommentParams) => Promise<InlineReviewCommentResult>;
   /** Optional close button handler when shown as a side drawer/rail. */
   onClose?: () => void;
   className?: string;
+}
+
+export interface InlinePrCommentComposerProps {
+  anchorKey: string;
+  prNumber: number;
+  filePath: string;
+  line: number;
+  side: InlineReviewCommentSide;
+  draft: string;
+  onDraftChange: (next: string) => void;
+  posting: boolean;
+  error: string | null;
+  onSubmit: () => void;
+  onCancel: () => void;
+  testIdPrefix: string;
+  placeholder?: string;
+}
+
+/**
+ * Shared Onyx inline PR review comment draft composer used by BugCatcherPanel
+ * and SemanticReviewGuide. Requires an explicit Post PR Comment click and
+ * never auto-posts.
+ */
+export function InlinePrCommentComposer({
+  anchorKey,
+  prNumber,
+  filePath,
+  line,
+  side,
+  draft,
+  onDraftChange,
+  posting,
+  error,
+  onSubmit,
+  onCancel,
+  testIdPrefix,
+  placeholder,
+}: InlinePrCommentComposerProps) {
+  const canSubmit = !posting && draft.trim().length > 0;
+
+  return (
+    <div
+      data-testid={`${testIdPrefix}-composer-${anchorKey}`}
+      className="space-y-2 rounded-lg border border-info/30 bg-shell p-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-3xs">
+          <MessageSquarePlus aria-hidden className="size-3 shrink-0 text-info" />
+          <span className="shrink-0 font-medium text-foreground">PR #{prNumber}</span>
+          <span className="min-w-0 truncate font-mono text-muted-foreground" title={`${filePath}:L${line}`}>
+            {filePath}:L{line}
+          </span>
+          <span className="shrink-0 rounded border border-hairline bg-muted px-1 py-0.5 font-mono text-3xs text-muted-foreground">
+            {side}
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-label="Cancel PR comment"
+          onClick={onCancel}
+          disabled={posting}
+          className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        >
+          <X aria-hidden className="size-3" />
+        </button>
+      </div>
+
+      <textarea
+        data-testid={`${testIdPrefix}-textarea-${anchorKey}`}
+        aria-label={`Inline PR review comment for ${filePath} line ${line}`}
+        rows={4}
+        value={draft}
+        disabled={posting}
+        placeholder={placeholder ?? `Write an inline review comment for ${filePath}:L${line}…`}
+        onChange={(e) => onDraftChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            if (!posting) onCancel();
+          } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && canSubmit) {
+            e.preventDefault();
+            onSubmit();
+          }
+        }}
+        className="w-full resize-y rounded-md border border-hairline-strong bg-card px-2.5 py-1.5 text-2xs leading-relaxed text-foreground placeholder:text-placeholder outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      />
+
+      {error && (
+        <div
+          role="alert"
+          data-testid={`${testIdPrefix}-error-${anchorKey}`}
+          className="rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-3xs text-destructive"
+        >
+          {error}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-3xs text-faint">Secrets are redacted before posting.</span>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={posting}
+            data-testid={`${testIdPrefix}-cancel-${anchorKey}`}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="xs"
+            variant="default"
+            disabled={!canSubmit}
+            data-testid={`${testIdPrefix}-submit-${anchorKey}`}
+            onClick={onSubmit}
+          >
+            {posting ? (
+              <>
+                <Loader2 aria-hidden className="size-3 animate-spin" />
+                <span>Posting…</span>
+              </>
+            ) : (
+              <>
+                <Send aria-hidden className="size-3" />
+                <span>Post PR Comment</span>
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export interface PostedPrCommentBadgeProps {
+  result: InlineReviewCommentResult;
+  prNumber?: number | null;
+  testId: string;
+}
+
+/** Subtle confirmation badge with clickable link to the posted GitHub PR review comment. */
+export function PostedPrCommentBadge({
+  result,
+  prNumber,
+  testId,
+}: PostedPrCommentBadgeProps) {
+  const safeUrl = validateExternalWebUrl(result.url);
+
+  return (
+    <div
+      role="status"
+      data-testid={testId}
+      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-add/30 bg-add/10 px-2.5 py-1.5 text-3xs text-add"
+    >
+      <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+        <CheckCircle2 aria-hidden className="size-3 shrink-0" />
+        <span className="truncate">
+          {prNumber ? `Posted to PR #${prNumber}` : "Posted to PR"} · {result.path}:L{result.line}
+          {result.redactedSecretsCount > 0
+            ? ` · ${result.redactedSecretsCount} redacted`
+            : ""}
+        </span>
+      </span>
+      {safeUrl && (
+        <a
+          href={safeUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid={`${testId}-link`}
+          onClick={(e) => {
+            e.preventDefault();
+            void openExternalWebUrl(safeUrl).catch(() => {});
+          }}
+          className="inline-flex shrink-0 items-center gap-1 font-medium text-link outline-none hover:underline focus-visible:underline"
+        >
+          <span>View on GitHub</span>
+          <ExternalLink aria-hidden className="size-2.5 shrink-0" />
+        </a>
+      )}
+    </div>
+  );
 }
 
 const SEVERITY_LABEL: Record<FindingSeverity, string> = {
@@ -140,6 +344,12 @@ export function BugCatcherPanel({
   onAutofix,
   onResetAutofix,
   onInspectFinding,
+  prNumber = null,
+  commitSha = null,
+  prRepo = null,
+  postedPrComments: controlledPostedPrComments,
+  onPrCommentPosted,
+  onPostPrComment,
   onClose,
   className,
 }: BugCatcherPanelProps) {
@@ -147,6 +357,19 @@ export function BugCatcherPanel({
   const [localDispatchedIds, setLocalDispatchedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dispatchingIds, setDispatchingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [autofixError, setAutofixError] = useState<string | null>(null);
+  const [openComposerId, setOpenComposerId] = useState<string | null>(null);
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [postingCommentIds, setPostingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [commentErrors, setCommentErrors] = useState<Record<string, string | null>>({});
+  const [localPostedPrComments, setLocalPostedPrComments] = useState<
+    Record<string, InlineReviewCommentResult>
+  >({});
+
+  const prContextReady = isPrReviewContextReady(prNumber, commitSha);
+  const effectivePostedPrComments = useMemo(
+    () => ({ ...localPostedPrComments, ...(controlledPostedPrComments ?? {}) }),
+    [localPostedPrComments, controlledPostedPrComments],
+  );
 
   const orderedFindings = useMemo(() => sortFindingsBySeverity(findings), [findings]);
   const counts = useMemo(() => countFindingsBySeverity(orderedFindings), [orderedFindings]);
@@ -222,6 +445,56 @@ export function BugCatcherPanel({
       return next;
     });
     onResetAutofix?.(findingId);
+  };
+
+  const handleOpenCommentComposer = (finding: ReviewFinding) => {
+    if (!prContextReady) return;
+    setCommentErrors((prev) => ({ ...prev, [finding.id]: null }));
+    setCommentDrafts((prev) => ({
+      ...prev,
+      [finding.id]: prev[finding.id] ?? formatFindingInlineCommentDraft(finding),
+    }));
+    setOpenComposerId((prev) => (prev === finding.id ? null : finding.id));
+  };
+
+  const handleSubmitPrComment = async (finding: ReviewFinding) => {
+    if (!prContextReady || !prNumber || !commitSha) return;
+    const body = (commentDrafts[finding.id] ?? "").trim();
+    if (!body) return;
+
+    setCommentErrors((prev) => ({ ...prev, [finding.id]: null }));
+    setPostingCommentIds((prev) => {
+      const next = new Set(prev);
+      next.add(finding.id);
+      return next;
+    });
+    try {
+      const poster = onPostPrComment ?? postSemanticReviewInlineComment;
+      const result = await poster({
+        workspacePath: workspaceDir?.trim() ?? "",
+        prNumber,
+        commitSha: commitSha.trim(),
+        filePath: finding.filePath,
+        line: Math.max(1, finding.startLine),
+        side: "RIGHT",
+        body,
+        repo: prRepo ?? null,
+      });
+      setLocalPostedPrComments((prev) => ({ ...prev, [finding.id]: result }));
+      onPrCommentPosted?.(finding.id, result);
+      setOpenComposerId((prev) => (prev === finding.id ? null : prev));
+    } catch (err) {
+      setCommentErrors((prev) => ({
+        ...prev,
+        [finding.id]: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setPostingCommentIds((prev) => {
+        const next = new Set(prev);
+        next.delete(finding.id);
+        return next;
+      });
+    }
   };
 
   const filterButtons: readonly { value: BugCatcherSeverityFilter; label: string; count: number }[] = [
@@ -405,6 +678,9 @@ export function BugCatcherPanel({
           filteredFindings.map((finding) => {
             const isDispatched = effectiveDispatchedIds.has(finding.id);
             const isDispatching = dispatchingIds.has(finding.id);
+            const isComposerOpen = openComposerId === finding.id;
+            const isPostingComment = postingCommentIds.has(finding.id);
+            const postedComment = effectivePostedPrComments[finding.id];
             const lineSpan = formatFindingLineSpan(finding);
             const harnessLabel = formatHarnessLabel(finding);
 
@@ -506,44 +782,93 @@ export function BugCatcherPanel({
                   </div>
                 )}
 
-                {/* Action footer */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <Button
-                    size="xs"
-                    variant={
-                      isDispatched
-                        ? "secondary"
-                        : finding.severity === "critical"
-                          ? "default"
-                          : "secondary"
+                {/* Posted inline PR review comment badge */}
+                {postedComment && (
+                  <PostedPrCommentBadge
+                    result={postedComment}
+                    prNumber={prNumber}
+                    testId={`bug-catcher-pr-posted-${finding.id}`}
+                  />
+                )}
+
+                {/* Inline PR comment draft composer */}
+                {isComposerOpen && prContextReady && prNumber && (
+                  <InlinePrCommentComposer
+                    anchorKey={finding.id}
+                    prNumber={prNumber}
+                    filePath={finding.filePath}
+                    line={Math.max(1, finding.startLine)}
+                    side="RIGHT"
+                    draft={commentDrafts[finding.id] ?? formatFindingInlineCommentDraft(finding)}
+                    onDraftChange={(next) =>
+                      setCommentDrafts((prev) => ({ ...prev, [finding.id]: next }))
                     }
-                    disabled={!canAutofix || isDispatching || isDispatched}
-                    title={!canAutofix ? "Connect an active session to dispatch autofix" : undefined}
-                    data-testid={`bug-catcher-autofix-${finding.id}`}
-                    onClick={() => {
-                      void handleDispatch([finding]);
+                    posting={isPostingComment}
+                    error={commentErrors[finding.id] ?? null}
+                    onSubmit={() => {
+                      void handleSubmitPrComment(finding);
                     }}
-                    className={cn(
-                      isDispatched && "border-add/35 bg-add/12 text-add opacity-100",
-                    )}
-                  >
-                    {isDispatching ? (
-                      <>
-                        <Loader2 aria-hidden className="size-3 animate-spin" />
-                        <span>Dispatching…</span>
-                      </>
-                    ) : isDispatched ? (
-                      <>
-                        <Check aria-hidden className="size-3" />
-                        <span>Dispatched in Session</span>
-                      </>
-                    ) : (
-                      <>
-                        <WandSparkles aria-hidden className="size-3" />
-                        <span>Autofix in Session</span>
-                      </>
-                    )}
-                  </Button>
+                    onCancel={() => setOpenComposerId(null)}
+                    testIdPrefix="bug-catcher-pr"
+                  />
+                )}
+
+                {/* Action footer */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant={
+                        isDispatched
+                          ? "secondary"
+                          : finding.severity === "critical"
+                            ? "default"
+                            : "secondary"
+                      }
+                      disabled={!canAutofix || isDispatching || isDispatched}
+                      title={!canAutofix ? "Connect an active session to dispatch autofix" : undefined}
+                      data-testid={`bug-catcher-autofix-${finding.id}`}
+                      onClick={() => {
+                        void handleDispatch([finding]);
+                      }}
+                      className={cn(
+                        isDispatched && "border-add/35 bg-add/12 text-add opacity-100",
+                      )}
+                    >
+                      {isDispatching ? (
+                        <>
+                          <Loader2 aria-hidden className="size-3 animate-spin" />
+                          <span>Dispatching…</span>
+                        </>
+                      ) : isDispatched ? (
+                        <>
+                          <Check aria-hidden className="size-3" />
+                          <span>Dispatched in Session</span>
+                        </>
+                      ) : (
+                        <>
+                          <WandSparkles aria-hidden className="size-3" />
+                          <span>Autofix in Session</span>
+                        </>
+                      )}
+                    </Button>
+
+                    <Button
+                      size="xs"
+                      variant={isComposerOpen ? "secondary" : "outline"}
+                      disabled={!prContextReady || isPostingComment}
+                      title={
+                        !prContextReady
+                          ? PR_COMMENT_DISABLED_TOOLTIP
+                          : `Draft inline PR review comment on ${finding.filePath}:L${Math.max(1, finding.startLine)}`
+                      }
+                      data-testid={`bug-catcher-comment-pr-${finding.id}`}
+                      onClick={() => handleOpenCommentComposer(finding)}
+                    >
+                      <MessageSquarePlus aria-hidden className="size-3" />
+                      <span>Comment on PR</span>
+                    </Button>
+                  </div>
 
                   {onInspectFinding && (
                     <button

@@ -28,6 +28,8 @@ import { useReducedMotion } from "@/lib/reducedMotion";
 import {
   analyzeSemanticDiff,
   type AutofixPayload,
+  type InlineReviewCommentResult,
+  type PostInlineReviewCommentParams,
   type ReviewFinding,
   type SemanticReviewReport,
 } from "@/lib/semanticReview";
@@ -95,6 +97,14 @@ export interface CombinedDiffViewProps {
   workspaceDir?: string | null;
   /** Optional callback when 1-click Autofix in Session dispatches from Guide View or Bug Catcher. */
   onAutofixFinding?: (payload: AutofixPayload, findings: readonly ReviewFinding[]) => void | Promise<void>;
+  /** Active GitHub PR number for posting inline review comments from Semantic Review. */
+  prNumber?: number | null;
+  /** Active GitHub PR head commit SHA for anchoring inline review comments. */
+  commitSha?: string | null;
+  /** Optional GitHub repository slug (`owner/repo`) for inline review comments. */
+  prRepo?: string | null;
+  /** Optional override poster function for inline PR review comments (defaults to Tauri IPC). */
+  onPostInlinePrComment?: (params: PostInlineReviewCommentParams) => Promise<InlineReviewCommentResult>;
   className?: string;
 }
 
@@ -217,6 +227,10 @@ export function CombinedDiffView({
   semanticReport: externalSemanticReport,
   workspaceDir,
   onAutofixFinding,
+  prNumber = null,
+  commitSha = null,
+  prRepo = null,
+  onPostInlinePrComment,
   className,
 }: CombinedDiffViewProps) {
   const [localCommentStore] = useState<InlineDiffCommentStore>(() =>
@@ -233,6 +247,9 @@ export function CombinedDiffView({
   const [semanticError, setSemanticError] = useState<string | null>(null);
   const [semanticRetrySeq, setSemanticRetrySeq] = useState(0);
   const [dispatchedFindingIds, setDispatchedFindingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [postedPrComments, setPostedPrComments] = useState<
+    Record<string, InlineReviewCommentResult>
+  >({});
   const lastAnalyzedKeyRef = useRef<string | null>(null);
   const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
   const [showFileJump, setShowFileJump] = useState(false);
@@ -586,6 +603,14 @@ export function CombinedDiffView({
       return next;
     });
   }, []);
+
+  const handlePrCommentPosted = useCallback(
+    (anchorKey: string, result: InlineReviewCommentResult) => {
+      setPostedPrComments((prev) => ({ ...prev, [anchorKey]: result }));
+      setSendNotice(`Posted inline PR comment on ${result.path}:L${result.line}.`);
+    },
+    [],
+  );
 
   const semanticFindings = effectiveSemanticReport?.staticFindings ?? [];
   const remainingBugFindings = useMemo(
@@ -944,6 +969,12 @@ export function CombinedDiffView({
             onResetAutofix={handleResetAutofix}
             onToggleBugCatcher={() => setBugCatcherOpen((prev) => !prev)}
             bugCatcherOpen={bugCatcherOpen}
+            prNumber={prNumber}
+            commitSha={commitSha}
+            prRepo={prRepo}
+            postedPrComments={postedPrComments}
+            onPrCommentPosted={handlePrCommentPosted}
+            onPostPrComment={onPostInlinePrComment}
             className="min-h-0 min-w-0 flex-1"
           />
         ) : (
@@ -1049,6 +1080,12 @@ export function CombinedDiffView({
             onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
             onResetAutofix={handleResetAutofix}
             onInspectFinding={(finding) => handleJumpToFilePath(finding.filePath)}
+            prNumber={prNumber}
+            commitSha={commitSha}
+            prRepo={prRepo}
+            postedPrComments={postedPrComments}
+            onPrCommentPosted={handlePrCommentPosted}
+            onPostPrComment={onPostInlinePrComment}
             onClose={() => setBugCatcherOpen(false)}
             className="w-80 shrink-0"
           />

@@ -16,11 +16,15 @@ import {
   countFindingsBySeverity,
   filterFindingsBySeverity,
   findingsForGroup,
+  formatFindingInlineCommentDraft,
   groupFindingsByFile,
+  isPrReviewContextReady,
   isPureRefactorGroup,
   mergeReviewFindings,
   parseClientAiFindings,
   parseSemanticReviewAiFindings,
+  postSemanticReviewInlineComment,
+  resolveHunkCommentAnchor,
   sortGroupsByImpact,
   type ReviewFinding,
   type SemanticHunkGroup,
@@ -156,6 +160,65 @@ describe("semanticReview IPC wrappers", () => {
       findings,
       workspaceDir: "/repo",
     });
+
+    invokeMock.mockClear();
+    await postSemanticReviewInlineComment({
+      workspacePath: "/repo",
+      prNumber: 42,
+      commitSha: "0123456789abcdef0123456789abcdef01234567",
+      filePath: "src/worker.rs",
+      line: 20,
+      side: "RIGHT",
+      body: "Check error handling here.",
+      repo: "acme/app",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_post_inline_comment", {
+      workspacePath: "/repo",
+      prNumber: 42,
+      commitSha: "0123456789abcdef0123456789abcdef01234567",
+      filePath: "src/worker.rs",
+      line: 20,
+      side: "RIGHT",
+      body: "Check error handling here.",
+      repo: "acme/app",
+    });
+  });
+
+  it("validates PR context readiness, formats finding comment drafts, and resolves hunk anchors", () => {
+    const fullSha = "0123456789abcdef0123456789abcdef01234567";
+    expect(isPrReviewContextReady(42, fullSha)).toBe(true);
+    expect(isPrReviewContextReady(42, "0123456")).toBe(true);
+    expect(isPrReviewContextReady(null, fullSha)).toBe(false);
+    expect(isPrReviewContextReady(0, fullSha)).toBe(false);
+    expect(isPrReviewContextReady(42, "")).toBe(false);
+    expect(isPrReviewContextReady(42, "not-a-sha")).toBe(false);
+    expect(isPrReviewContextReady(42, "a".repeat(41))).toBe(false);
+
+    const draft = formatFindingInlineCommentDraft(makeFinding());
+    expect(draft).toContain("**[Warning · Error Handling] Unchecked unwrap call**");
+    expect(draft).toContain("May panic on malformed input.");
+    expect(draft).toContain("**Suggested fix:** Propagate error with `?`.");
+
+    expect(
+      resolveHunkCommentAnchor(
+        { oldStart: 10, newStart: 10, additions: 3, deletions: 1 },
+        {
+          lines: [
+            { kind: "context", content: "ctx", oldLine: 10, newLine: 10 },
+            { kind: "added", content: "new", newLine: 12 },
+          ],
+        },
+      ),
+    ).toEqual({ line: 12, side: "RIGHT" });
+
+    expect(
+      resolveHunkCommentAnchor(
+        { oldStart: 15, newStart: 0, additions: 0, deletions: 4 },
+        {
+          lines: [{ kind: "removed", content: "old", oldLine: 16 }],
+        },
+      ),
+    ).toEqual({ line: 16, side: "LEFT" });
   });
 });
 
