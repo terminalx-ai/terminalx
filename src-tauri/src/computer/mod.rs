@@ -327,10 +327,28 @@ pub trait ComputerProvider: Send {
 }
 
 /// Where the helper bundle may live, most specific first.
+///
+/// The `TERMINALX_COMPUTER_MACOS_HELPER_APP_PATH` environment override is only
+/// honored in debug builds; release builds strictly use the bundled helper.
 pub fn helper_app_candidates(resource_dir: Option<&Path>) -> Vec<PathBuf> {
+    let env_override = std::env::var_os(HELPER_APP_PATH_ENV);
+    helper_app_candidates_with_env(
+        resource_dir,
+        cfg!(debug_assertions),
+        env_override.as_deref(),
+    )
+}
+
+fn helper_app_candidates_with_env(
+    resource_dir: Option<&Path>,
+    allow_env_override: bool,
+    env_override: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os(HELPER_APP_PATH_ENV) {
-        candidates.push(PathBuf::from(path));
+    if allow_env_override {
+        if let Some(path) = env_override.filter(|p| !p.is_empty()) {
+            candidates.push(PathBuf::from(path));
+        }
     }
     if let Some(dir) = resource_dir {
         candidates.push(dir.join(HELPER_APP_NAME));
@@ -388,7 +406,7 @@ fn helper_copy_base() -> Option<PathBuf> {
 /// helper inside TerminalX.app runs from a copy outside it; see
 /// [`helper_install`] and [`code_identity`].
 #[cfg(target_os = "macos")]
-fn resolve_helper(bundled: PathBuf, app_identifier: Option<&str>) -> Result<ResolvedHelper, ComputerError> {
+pub(crate) fn resolve_helper(bundled: PathBuf, app_identifier: Option<&str>) -> Result<ResolvedHelper, ComputerError> {
     let expected = code_identity::expected_for(&bundled, app_identifier).map_err(|detail| {
         ComputerError::new("provider_incompatible", format!("{HELPER_APP_NAME} cannot be used: {detail}"))
     })?;
@@ -407,12 +425,12 @@ fn resolve_helper(bundled: PathBuf, app_identifier: Option<&str>) -> Result<Reso
 
 /// How long a resolution may be reused by status and permission requests.
 /// A helper start always resolves afresh.
-const RESOLVED_HELPER_REUSE: Duration = Duration::from_secs(10);
+pub(crate) const RESOLVED_HELPER_REUSE: Duration = Duration::from_secs(10);
 
-type ResolvedCache = Arc<Mutex<Option<(Instant, ResolvedHelper)>>>;
+pub(crate) type ResolvedCache = Arc<Mutex<Option<(Instant, ResolvedHelper)>>>;
 
 /// The helper for `bundled`, reusing a resolution younger than `reuse`.
-fn resolve_cached(
+pub(crate) fn resolve_cached(
     cache: &ResolvedCache,
     bundled: Option<PathBuf>,
     app_identifier: Option<&str>,
@@ -465,8 +483,8 @@ pub fn provider_unavailable_message() -> String {
 /// The app-wide entry point. Lazily starts a provider on first use and tears
 /// it down on shutdown so no helper outlives the app.
 pub struct ComputerService {
-    resource_dir: Mutex<Option<PathBuf>>,
-    app_identifier: Mutex<Option<String>>,
+    resource_dir: Arc<Mutex<Option<PathBuf>>>,
+    app_identifier: Arc<Mutex<Option<String>>>,
     provider: Mutex<Option<Box<dyn ComputerProvider>>>,
     resolved: ResolvedCache,
     lease_config: window_lease::LeaseConfig,
@@ -476,14 +494,22 @@ pub struct ComputerService {
 
 impl ComputerService {
     pub fn new(resource_dir: Option<PathBuf>) -> Self {
+        let resource_dir = Arc::new(Mutex::new(resource_dir));
+        let app_identifier = Arc::new(Mutex::new(None));
+        let resolved: ResolvedCache = Arc::new(Mutex::new(None));
+        let indicator = Arc::new(indicator::TargetWindowIndicator::opt_in_for_service(
+            resource_dir.clone(),
+            app_identifier.clone(),
+            resolved.clone(),
+        ));
         Self {
-            resource_dir: Mutex::new(resource_dir),
-            app_identifier: Mutex::new(None),
+            resource_dir,
+            app_identifier,
             provider: Mutex::new(None),
-            resolved: Arc::new(Mutex::new(None)),
+            resolved,
             lease_config: window_lease::LeaseConfig::default(),
             hid_gate: Arc::new(hid_gate::HidTypingGate::system_default()),
-            indicator: Arc::new(indicator::TargetWindowIndicator::opt_in_default()),
+            indicator,
         }
     }
 
@@ -505,8 +531,8 @@ impl ComputerService {
         indicator: Arc<indicator::TargetWindowIndicator>,
     ) -> Self {
         Self {
-            resource_dir: Mutex::new(None),
-            app_identifier: Mutex::new(None),
+            resource_dir: Arc::new(Mutex::new(None)),
+            app_identifier: Arc::new(Mutex::new(None)),
             provider: Mutex::new(Some(provider)),
             resolved: Arc::new(Mutex::new(None)),
             lease_config,
@@ -521,6 +547,7 @@ impl ComputerService {
     pub fn set_resource_dir(&self, dir: PathBuf, app_identifier: &str) {
         *self.resource_dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir);
         *self.app_identifier.lock().unwrap_or_else(|p| p.into_inner()) = Some(app_identifier.to_owned());
+        *self.resolved.lock().unwrap_or_else(|p| p.into_inner()) = None;
         // Older helpers must lose their permissions before the current one
         // is started or probed (PRO-90). Off the main thread: it runs tccutil.
         let helper = self.bundled_helper_app_path();
@@ -692,11 +719,35 @@ impl ComputerService {
                     // waiting on the mutex, window lease, or HID quiet gate is
                     // never crossed.
                     check_confirmation_gate()?;
-                    let _indicator_guard = self.indicator.activate(
-                        window_key,
-                        indicator::WindowBounds::from_params(&action_params),
-                    );
-                    provider.action(action, action_params).map(|mut result| {
+                    // Resolve fresh live window bounds AFTER acquiring the lease and
+                    // passing the HID quiet gate (including when `windowId` was passed
+                    // explicitly without `windowBounds`) so the rim never uses stale
+                    // pre-wait geometry or skips explicit windowId actions.
+                    let indicator_bounds = if self.indicator.is_enabled() {
+                        let live_bounds = action_params
+                            .get("app")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .and_then(|app_name| {
+                                let fresh_windows =
+                                    provider.list_windows(json!({ "app": app_name })).ok()?;
+                                bounds_from_windows_response(
+                                    Some(&fresh_windows),
+                                    resolved_window_id,
+                                )
+                            });
+                        live_bounds.or_else(|| indicator::WindowBounds::from_params(&action_params))
+                    } else {
+                        None
+                    };
+                    let _indicator_guard = self.indicator.activate(window_key, indicator_bounds);
+                    let action_result = provider.action(action, action_params);
+                    // Release the window lease before tearing down the overlay helper so
+                    // teardown can never stall another agent's lease acquisition.
+                    drop(_lease);
+                    drop(_indicator_guard);
+                    action_result.map(|mut result| {
                         password_guard::sanitize_snapshot(&mut result);
                         normalize_action_result(&mut result);
                         screenshot::export_to_file(&mut result, request_id);
@@ -802,6 +853,21 @@ pub async fn computer_reset_permissions(
         computer.shutdown();
         Ok(result)
     }).await
+}
+
+/// Extract screen bounds for `resolved_window_id` from a `listWindows` payload.
+fn bounds_from_windows_response(
+    response: Option<&Value>,
+    resolved_window_id: Option<u64>,
+) -> Option<indicator::WindowBounds> {
+    let target_id = resolved_window_id?;
+    let windows = response?.get("windows")?.as_array()?;
+    let entry = windows.iter().find(|w| {
+        window_lease::extract_window_id_from_entry(w)
+            .and_then(|(_, numeric_id)| numeric_id)
+            == Some(target_id)
+    })?;
+    indicator::WindowBounds::from_window_entry(entry)
 }
 
 /// Every action must say how it was verified. A helper that reports the
@@ -915,10 +981,22 @@ mod tests {
     }
 
     #[test]
-    fn helper_candidates_prefer_the_environment_override_then_resources() {
+    fn helper_candidates_prefer_the_environment_override_only_in_debug_builds() {
         let resources = Path::new("/tmp/Resources");
-        let candidates = helper_app_candidates(Some(resources));
-        assert!(candidates.contains(&resources.join(HELPER_APP_NAME)));
+        let override_path = std::ffi::OsStr::new("/tmp/Override.app");
+
+        let debug_candidates =
+            helper_app_candidates_with_env(Some(resources), true, Some(override_path));
+        assert_eq!(debug_candidates.first(), Some(&PathBuf::from(override_path)));
+        assert!(debug_candidates.contains(&resources.join(HELPER_APP_NAME)));
+
+        let release_candidates =
+            helper_app_candidates_with_env(Some(resources), false, Some(override_path));
+        assert!(
+            !release_candidates.contains(&PathBuf::from(override_path)),
+            "release builds must reject HELPER_APP_PATH_ENV override"
+        );
+        assert!(release_candidates.contains(&resources.join(HELPER_APP_NAME)));
         assert!(helper_executable_in(Path::new("/definitely/missing.app")).is_none());
     }
 
@@ -1371,5 +1449,201 @@ mod tests {
             .unwrap();
         assert_eq!(ok_other["action"]["path"], "accessibility");
         drop(held);
+    }
+
+    #[test]
+    fn bounds_from_windows_response_extracts_matching_window_bounds() {
+        let resp = json!({
+            "windows": [
+                { "id": 100, "x": 10, "y": 20, "width": 800, "height": 600 },
+                { "id": 200, "x": 30, "y": 40, "width": 0, "height": 500 }
+            ]
+        });
+        assert_eq!(
+            bounds_from_windows_response(Some(&resp), Some(100)),
+            Some(indicator::WindowBounds {
+                x: 10.0,
+                y: 20.0,
+                width: 800.0,
+                height: 600.0,
+            })
+        );
+        assert_eq!(bounds_from_windows_response(Some(&resp), Some(200)), None);
+        assert_eq!(bounds_from_windows_response(Some(&resp), Some(999)), None);
+        assert_eq!(bounds_from_windows_response(None, Some(100)), None);
+    }
+
+    #[test]
+    fn explicit_window_id_and_implicit_selection_resolve_fresh_bounds_after_lease_and_hid_gate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct BoundsRecordingBackend {
+            shown: Mutex<Vec<indicator::IndicatorState>>,
+        }
+        impl indicator::IndicatorBackend for BoundsRecordingBackend {
+            fn is_visual_overlay_available(&self) -> bool {
+                true
+            }
+            fn show(&self, state: &indicator::IndicatorState) {
+                self.shown.lock().unwrap().push(state.clone());
+            }
+            fn hide(&self, _window_key: &str) {}
+        }
+
+        struct MovingWindowProvider {
+            list_calls: Arc<AtomicUsize>,
+        }
+        impl ComputerProvider for MovingWindowProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                let call = self.list_calls.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    // Explicit windowId call: returns live bounds post-lease/HID gate.
+                    Ok(json!({
+                        "windows": [
+                            { "index": 0, "id": 555, "x": 120, "y": 140, "width": 900, "height": 700 }
+                        ]
+                    }))
+                } else if call == 1 {
+                    // Implicit selection pre-lease lookup: old geometry before window moved.
+                    Ok(json!({
+                        "windows": [
+                            { "index": 0, "id": 777, "x": 10, "y": 20, "width": 400, "height": 300 }
+                        ]
+                    }))
+                } else {
+                    // Implicit selection post-lease/HID lookup: fresh moved geometry!
+                    Ok(json!({
+                        "windows": [
+                            { "index": 0, "id": 777, "x": 500, "y": 250, "width": 1024, "height": 768 }
+                        ]
+                    }))
+                }
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "accessibility" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lease_cfg = window_lease::LeaseConfig {
+            lock_dir: dir.path().join("locks"),
+            wait_timeout: Duration::from_millis(30),
+            poll_interval: Duration::from_millis(5),
+        };
+        let backend = Arc::new(BoundsRecordingBackend::default());
+        let indicator = Arc::new(indicator::TargetWindowIndicator::new(true, backend.clone()));
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let service = ComputerService::with_test_harness(
+            Box::new(MovingWindowProvider {
+                list_calls: list_calls.clone(),
+            }),
+            lease_cfg,
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+                hid_gate::HidGateConfig::default(),
+            )),
+            indicator,
+        );
+
+        // 1. Explicit windowId without windowBounds still resolves live bounds and activates rim!
+        service
+            .call(
+                "click",
+                json!({ "app": "Safari", "windowId": 555, "elementIndex": 1 }),
+                "req-explicit",
+            )
+            .unwrap();
+        // 2. Implicit selection gets fresh post-lease/HID bounds rather than stale pre-lease bounds!
+        service
+            .call(
+                "click",
+                json!({ "app": "Safari", "elementIndex": 1 }),
+                "req-implicit",
+            )
+            .unwrap();
+
+        let shown = backend.shown.lock().unwrap().clone();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].window_key, "555");
+        assert_eq!(
+            shown[0].bounds,
+            Some(indicator::WindowBounds {
+                x: 120.0,
+                y: 140.0,
+                width: 900.0,
+                height: 700.0,
+            })
+        );
+        assert_eq!(shown[1].window_key, "777");
+        assert_eq!(
+            shown[1].bounds,
+            Some(indicator::WindowBounds {
+                x: 500.0,
+                y: 250.0,
+                width: 1024.0,
+                height: 768.0,
+            })
+        );
+        assert_eq!(list_calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn service_indicator_requires_verified_signed_helper_bundle() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let resources = tempfile::tempdir().unwrap();
+        let app_dir = resources.path().join(HELPER_APP_NAME);
+        let exec = app_dir
+            .join("Contents/MacOS")
+            .join(HELPER_EXECUTABLE_NAME);
+        std::fs::create_dir_all(exec.parent().unwrap()).unwrap();
+        std::fs::write(&exec, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Unsigned helper executable MUST NOT advertise visual overlay availability.
+        let unsigned_service = ComputerService::new(Some(resources.path().to_path_buf()));
+        assert!(!unsigned_service.indicator().target_window_indicator_available());
+
+        // Properly signed helper bundle passes verification and reports available on macOS 14+.
+        std::fs::write(
+            app_dir.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleIdentifier</key><string>com.terminalx.test.service.indicator</string>\n<key>CFBundleExecutable</key><string>{HELPER_EXECUTABLE_NAME}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n</dict></plist>\n"
+            ),
+        )
+        .unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &exec).unwrap();
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--identifier",
+                "com.terminalx.test.service.indicator",
+            ])
+            .arg(&app_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let signed_service = ComputerService::new(Some(resources.path().to_path_buf()));
+        assert_eq!(
+            signed_service.indicator().target_window_indicator_available(),
+            macos_native::is_macos_14_or_newer()
+        );
     }
 }

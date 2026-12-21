@@ -1931,6 +1931,7 @@ pub fn run() {
             semantic_review::semantic_review_build_ai_prompt,
             semantic_review::semantic_review_parse_ai_findings,
             semantic_review::semantic_review_build_autofix_prompt,
+            semantic_review::semantic_review_post_inline_comment,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -2190,6 +2191,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "semantic_review_build_ai_prompt"
             | "semantic_review_parse_ai_findings"
             | "semantic_review_build_autofix_prompt"
+            | "semantic_review_post_inline_comment"
     )
 }
 
@@ -2296,6 +2298,7 @@ mod navigation_guard_tests {
             "verify_pr_cancel",
             "verify_pr_render_report",
             "verify_pr_publish_comment",
+            "semantic_review_post_inline_comment",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }

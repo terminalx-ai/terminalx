@@ -106,6 +106,13 @@ export interface DevServerHint {
   url: string;
 }
 
+export interface VerifyRuntimeAvailability {
+  localVmId?: string | null;
+  localVmReason?: string | null;
+  cloudVmId?: string | null;
+  cloudVmReason?: string | null;
+}
+
 export interface SuggestedVerifyPlan {
   workspaceDir: string;
   targetRuntime: VerifyTargetRuntime;
@@ -113,6 +120,7 @@ export interface SuggestedVerifyPlan {
   devServerHint?: DevServerHint | null;
   checklist: VerifyStepSpec[];
   warnings: string[];
+  runtimeAvailability?: VerifyRuntimeAvailability | null;
 }
 
 export interface VerifyStateTransition {
@@ -228,6 +236,7 @@ export interface VerifyRunSummary {
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const HEX_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
+const VM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export function isTerminalVerifyState(state: VerifyPrRunState): boolean {
   return state === "passed" || state === "failed" || state === "cancelled";
@@ -242,6 +251,21 @@ export function formatVerifyRuntimeLabel(runtime: VerifyTargetRuntime): string {
     case "localHost":
       return "Local Host";
   }
+}
+
+export function formatVerifyIsolationBadge(runtime: VerifyTargetRuntime): string {
+  switch (runtime) {
+    case "cloudVm":
+      return "Cloud Workspace Guest";
+    case "localVm":
+      return "Local VM Guest";
+    case "localHost":
+      return "Local Detached Clone";
+  }
+}
+
+export function supportsWalkthroughRecording(runtime: VerifyTargetRuntime): boolean {
+  return runtime === "localHost";
 }
 
 function isLoopbackHostname(rawHost: string): boolean {
@@ -312,11 +336,15 @@ export function validateVerifyPrRequest(request: VerifyPrRequest): string | null
   if (!dir || dir.length > 4096 || CONTROL_CHARS_RE.test(dir)) {
     return "Workspace directory is required.";
   }
+  const trimmedVmId = request.vmId?.trim() ?? "";
   if (
     (request.targetRuntime === "cloudVm" || request.targetRuntime === "localVm") &&
-    !request.vmId?.trim()
+    !trimmedVmId
   ) {
     return `${formatVerifyRuntimeLabel(request.targetRuntime)} verification requires a bound guest VM runtime ID.`;
+  }
+  if (trimmedVmId && (!VM_ID_RE.test(trimmedVmId) || trimmedVmId.includes(".."))) {
+    return "VM runtime ID contains invalid characters.";
   }
 
   const checklist = request.checklist ?? [];
@@ -340,8 +368,14 @@ export function validateVerifyPrRequest(request: VerifyPrRequest): string | null
     switch (step.type) {
       case "shellCommand": {
         const cmd = step.command.trim();
-        if (!cmd || CONTROL_CHARS_RE.test(cmd) || /\s/.test(cmd)) {
-          return `Step '${id}' command must be a single executable without whitespace.`;
+        if (
+          !cmd ||
+          CONTROL_CHARS_RE.test(cmd) ||
+          /\s/.test(cmd) ||
+          cmd.startsWith("-") ||
+          cmd.includes("=")
+        ) {
+          return `Step '${id}' command must be a single executable without whitespace, '=', or leading '-'.`;
         }
         if (step.timeoutSecs !== undefined && (step.timeoutSecs < 1 || step.timeoutSecs > 1800)) {
           return `Step '${id}' timeout must be between 1 and 1800 seconds.`;
