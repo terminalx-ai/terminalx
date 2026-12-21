@@ -26,6 +26,7 @@ import { pipelineSettings } from "@/lib/issuePipeline";
 import { openWorkspaceDelete } from "@/lib/dialogs";
 import { canDeleteMergedWorkspace, offersWorkspaceDelete, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { Landed, WorkspaceDisposition, WorkStatus } from "@/types/session";
+import { parseCloudWorkspaceKey } from "@/types/target";
 import { Deployments, PrChecks, webUrl } from "./PrChecks";
 import { actionsRuns, checkCounts, isFailingCheck, runSignature, withPendingChecks, type PendingCheckRun } from "@/lib/checks";
 import type { PrCheck } from "@/lib/api";
@@ -125,8 +126,14 @@ export function PrPanel({
   onFixErrors,
   fixBusy = false,
   forge,
+  cloudVmId = null,
+  localVmId = null,
 }: {
   cwd?: string;
+  /** Bound Cloud VM workspace ID for isolated PR verification. */
+  cloudVmId?: string | null;
+  /** Bound Local VM container ID for isolated PR verification. */
+  localVmId?: string | null;
   /**
    * The project's forge. On GitLab the panel says merge request and leaves out
    * what only GitHub has: reviews, the conversation, stacks, check logs,
@@ -231,6 +238,15 @@ export function PrPanel({
   const linearIssueUrl = currentSession?.issue?.provider === "linear" ? currentSession.issue.url : null;
   const openPrExternally = (url: string) => openExternalWebUrl(prExternalUrl(url, prefs.openPrIn, linearIssueUrl));
   const shortcutMethod = project ? pipelineSettings(project).mergeMethod : null;
+  const boundCloudVmId = useMemo(() => {
+    if (cloudVmId?.trim()) return cloudVmId.trim();
+    const fromScope =
+      source.prScope?.kind === "cloud"
+        ? (parseCloudWorkspaceKey(source.prScope.workspace)?.workspaceId ?? null)
+        : null;
+    if (fromScope) return fromScope;
+    return sessionId ? (parseCloudWorkspaceKey(sessionId)?.workspaceId ?? null) : null;
+  }, [cloudVmId, source.prScope, sessionId]);
   const workspaceKey = machineWorkspace
     ? `${machineWorkspace.host.key}\0${machineWorkspace.path}\0${selection}`
     : workspace ? `${workspace.projectPath}\0${cwd}\0${branch ?? ""}` : null;
@@ -770,21 +786,28 @@ export function PrPanel({
             {pr.autoMergeEnabled ? "Automerge on" : "Automerge"}
           </Button>
         ) : null;
-        const verifyTarget = githubOnly && pr.state === "OPEN" && !source.cloud && cwd
+        const verifyWorkspaceDir = !source.cloud
+          ? (cwd ?? null)
+          : boundCloudVmId
+            ? (cwd && !cwd.startsWith("cloud:") ? cwd : "/workspace")
+            : null;
+        const verifyTarget = githubOnly && pr.state === "OPEN" && verifyWorkspaceDir
           ? parseGithubPrTarget(pr.url)
           : null;
         const verifyOpen = Boolean(verifyTarget && verifyOpenPrs[row.identity]);
         const toggleVerify = verifyTarget
           ? () => setVerifyOpenPrs((old) => ({ ...old, [row.identity]: !old[row.identity] }))
           : undefined;
-        const verifyCard = verifyTarget && verifyOpen && cwd ? (
+        const verifyCard = verifyTarget && verifyOpen && verifyWorkspaceDir ? (
           <VerifyPrCard
             repoSlug={verifyTarget.repoSlug}
             prNumber={pr.number}
             branch={pr.head}
             headSha={pr.headSha ?? ""}
-            workspaceDir={cwd}
+            workspaceDir={verifyWorkspaceDir}
             githubHost={verifyTarget.githubHost}
+            cloudVmId={boundCloudVmId}
+            localVmId={localVmId}
             onClose={() => setVerifyOpenPrs((old) => ({ ...old, [row.identity]: false }))}
             onPublished={() => setConversationRefresh((value) => value + 1)}
           />

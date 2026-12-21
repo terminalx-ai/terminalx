@@ -242,6 +242,21 @@ pub struct DevServerHint {
     pub url: String,
 }
 
+/// Read-only snapshot of bound guest VM runtimes currently available for
+/// isolated PR verification on this machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyRuntimeAvailability {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_vm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_vm_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_vm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_vm_reason: Option<String>,
+}
+
 /// Auto-inferred default verification checklist returned to callers before execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,6 +269,8 @@ pub struct SuggestedVerifyPlan {
     pub checklist: Vec<VerifyStepSpec>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_availability: Option<VerifyRuntimeAvailability>,
 }
 
 /// Normalized, fully validated verification plan ready for execution.
@@ -330,6 +347,25 @@ pub fn validate_head_sha(sha: &str) -> Result<String> {
         bail!("Invalid commit SHA. Expected 7 to 40 hexadecimal characters.");
     }
     Ok(trimmed.to_ascii_lowercase())
+}
+
+/// Strictly validate a guest VM or cloud workspace identifier to prevent shell
+/// metacharacters, path traversal, and CLI flag injection (`-` prefix).
+pub fn validate_vm_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || contains_control_chars(trimmed)
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('.')
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        bail!("Invalid VM identifier.");
+    }
+    Ok(trimmed.to_string())
 }
 
 pub fn validate_github_host(host: Option<&str>) -> Result<String> {
@@ -622,17 +658,7 @@ pub fn validate_and_resolve_plan(request: &VerifyPrRequest) -> Result<ValidatedV
     let workspace_path = PathBuf::from(workspace_dir_trimmed);
 
     let vm_id = match request.vm_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(id) => {
-            if id.len() > 128
-                || contains_control_chars(id)
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            {
-                bail!("Invalid VM identifier.");
-            }
-            Some(id.to_string())
-        }
+        Some(id) => Some(validate_vm_id(id)?),
         None => None,
     };
 
@@ -788,6 +814,7 @@ pub fn suggest_verification_plan(
             dev_server_hint,
             checklist,
             warnings,
+            runtime_availability: None,
         };
     }
 
@@ -946,5 +973,6 @@ pub fn suggest_verification_plan(
         dev_server_hint,
         checklist,
         warnings,
+        runtime_availability: None,
     }
 }

@@ -21,10 +21,13 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 use uuid::Uuid;
 
+use crate::computer_targets::{Runtime as ContainerRuntime, Target as ComputerTarget};
+
 use super::plan::{
-    is_loopback_ip, validate_and_resolve_plan, validate_http_url, BrowserFlowAction,
-    BrowserFlowSpec, HttpHealthCheckSpec, ShellCommandSpec, ValidatedVerifyPlan, VerifyPrRequest,
-    VerifyStepKind, VerifyTargetRuntime, VisualAssertSpec,
+    is_loopback_ip, validate_and_resolve_plan, validate_http_url, validate_vm_id,
+    BrowserFlowAction, BrowserFlowSpec, HttpHealthCheckSpec, ShellCommandSpec,
+    ValidatedVerifyPlan, VerifyPrRequest, VerifyRuntimeAvailability, VerifyStepKind,
+    VerifyTargetRuntime, VisualAssertSpec,
 };
 use super::recorder::{
     ensure_private_dir, prune_old_runs_preserving, FrameFormat, WalkthroughArtifact,
@@ -488,51 +491,1236 @@ fn validate_resolved_loopback_url(raw: &str) -> Result<Url> {
     Ok(parsed)
 }
 
-/// Production backend bridging TerminalX's isolated local-host detached worktree,
-/// headless browser capture, and GitHub CLI PR comment transport.
-/// Cloud VM and Local VM runtimes fail closed until an authenticated guest
-/// execution backend is wired.
+/// Result of executing a single command inside an authenticated guest VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestCommandOutput {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub cancelled: bool,
+}
+
+/// Verified handle for a running, authenticated guest VM session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestVmSession {
+    pub runtime: VerifyTargetRuntime,
+    /// Authenticated immutable target identifier (e.g. 64-hex container ID or cloud workspace ID).
+    pub vm_id: String,
+    /// Transport mechanism backing this session (e.g. `"docker"`, `"podman"`, `"cloud-ssh"`).
+    pub transport_kind: String,
+    /// Guest temp root used for isolated `/tmp/terminalx-verify-<run_id>` checkouts.
+    pub guest_root: String,
+}
+
+/// Structured command execution request dispatched into a guest VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestExecRequest {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub timeout: Duration,
+}
+
+/// Transport abstraction for authenticating to and executing commands inside an
+/// isolated TerminalX Local VM (Docker/Podman container) or Cloud VM
+/// (TerminalX-managed authenticated SSH workspace).
+pub trait GuestCommandTransport: Send + Sync {
+    /// Verify that `vm_id` for `runtime` exists, is owned/authenticated by
+    /// TerminalX, and is currently running and reachable. Must fail closed when
+    /// the VM is missing, stopped, or unauthenticated.
+    fn verify_and_connect(
+        &self,
+        runtime: VerifyTargetRuntime,
+        vm_id: &str,
+    ) -> Result<GuestVmSession>;
+
+    /// Stream a host-generated git bundle file into the guest at `guest_bundle_path`.
+    fn sync_repo_bundle(
+        &self,
+        session: &GuestVmSession,
+        local_bundle_path: &Path,
+        guest_bundle_path: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<()>;
+
+    /// Execute a command directly inside the authenticated guest VM with
+    /// scrubbed environment, bounded stdout/stderr tails, timeout, and
+    /// cooperative cancellation.
+    fn exec_in_guest(
+        &self,
+        session: &GuestVmSession,
+        req: &GuestExecRequest,
+        cancel: &AtomicBool,
+    ) -> Result<GuestCommandOutput>;
+
+    /// Read-only probe reporting currently available bound guest VM runtimes.
+    fn probe_available_runtimes(&self) -> VerifyRuntimeAvailability {
+        VerifyRuntimeAvailability::default()
+    }
+}
+
+/// Safely single-quote a string for POSIX shells (used exclusively when OpenSSH
+/// joins remote command arguments before passing them to the remote shell).
+pub fn posix_shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+const GUEST_VERIFY_TMP_PREFIX: &str = "/tmp/terminalx-verify-";
+const GUEST_SAFE_LOCAL_VM_PATH: &str =
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/cua/.local/bin";
+const GUEST_SAFE_CLOUD_VM_PATH: &str =
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const MAX_SSH_CONF_BYTES: u64 = 64 * 1024;
+
+fn guest_scrubbed_env() -> Vec<(String, String)> {
+    vec![
+        ("CI".to_string(), "1".to_string()),
+        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+        ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+        ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
+        ("GIT_ALLOW_PROTOCOL".to_string(), "none".to_string()),
+    ]
+}
+
+fn is_valid_cloud_workspace_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && !key.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn guest_verify_root(run_id: &str) -> Result<String> {
+    let trimmed = run_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        bail!("Invalid verification run identifier for guest isolation path.");
+    }
+    Ok(format!("{GUEST_VERIFY_TMP_PREFIX}{trimmed}"))
+}
+
+fn validate_guest_verify_path(path: &str) -> Result<()> {
+    if !path.starts_with(GUEST_VERIFY_TMP_PREFIX)
+        || path.len() > 256
+        || path.contains("..")
+        || path.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        bail!("Guest verification path escaped isolated /tmp/terminalx-verify-* root.");
+    }
+    Ok(())
+}
+
+fn resolve_guest_step_cwd(base_dir: &str, cwd_relative: Option<&str>) -> Result<String> {
+    validate_guest_verify_path(base_dir)?;
+    let Some(rel) = cwd_relative.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(base_dir.to_string());
+    };
+    if rel.starts_with('/')
+        || rel.contains('\\')
+        || rel.chars().any(|c| c.is_control())
+    {
+        bail!("Guest step working directory must be a safe relative POSIX path.");
+    }
+    let mut parts = Vec::new();
+    for segment in rel.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => bail!("Guest step working directory must not traverse outside the checkout."),
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Ok(base_dir.to_string());
+    }
+    Ok(format!(
+        "{}/{}",
+        base_dir.trim_end_matches('/'),
+        parts.join("/")
+    ))
+}
+
+fn validate_guest_source_dir(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/')
+        || trimmed.len() > 1024
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        bail!("Cloud workspace path must be an absolute POSIX path without traversal.");
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Read-only, symlink-safe discovery of TerminalX-managed Cloud Workspace SSH
+/// configs under `<ssh_dir>/terminalx/*.conf` (written by `workspace_ssh::install`).
+pub(crate) fn find_managed_cloud_ssh_configs(ssh_terminalx_dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(dir_meta) = std::fs::symlink_metadata(ssh_terminalx_dir) else {
+        return Vec::new();
+    };
+    if !dir_meta.is_dir() || dir_meta.file_type().is_symlink() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(ssh_terminalx_dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("conf") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_SSH_CONF_BYTES {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut lines = content.lines().map(str::trim).filter(|l| !l.is_empty());
+        if lines.next() != Some("# TerminalX workspace SSH") {
+            continue;
+        }
+        let workspace_id = lines.find_map(|line| {
+            let alias = line.strip_prefix("Host ")?.trim();
+            let id = alias.strip_suffix(".terminalx")?;
+            is_valid_cloud_workspace_id(id).then(|| id.to_string())
+        });
+        if let Some(id) = workspace_id {
+            let modified = meta
+                .modified()
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            found.push((modified, id, path));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    found
+        .into_iter()
+        .map(|(_, id, path)| (id, path))
+        .collect()
+}
+
+/// Read-only probe reporting whether a bound Local VM or Cloud VM runtime is
+/// currently available on this machine.
+pub fn verify_pr_runtime_availability() -> VerifyRuntimeAvailability {
+    TerminalXGuestTransport::new().probe_available_runtimes()
+}
+
+/// Production guest command transport bridging TerminalX's Local VM container
+/// runtime (`docker` / `podman`, `ai.terminalx.computer=1`) and authenticated
+/// Cloud Workspace SSH configs (`~/.ssh/terminalx/*.conf`).
 #[derive(Debug, Default)]
+pub struct TerminalXGuestTransport {
+    ssh_terminalx_dir: Option<PathBuf>,
+}
+
+impl TerminalXGuestTransport {
+    pub fn new() -> Self {
+        Self {
+            ssh_terminalx_dir: None,
+        }
+    }
+
+    pub fn with_ssh_dir(ssh_terminalx_dir: PathBuf) -> Self {
+        Self {
+            ssh_terminalx_dir: Some(ssh_terminalx_dir),
+        }
+    }
+
+    fn effective_ssh_terminalx_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.ssh_terminalx_dir {
+            return Some(dir.clone());
+        }
+        dirs::home_dir().map(|home| home.join(".ssh").join("terminalx"))
+    }
+
+    fn resolve_local_vm_container(vm_id: &str) -> Result<(ContainerRuntime, String, PathBuf)> {
+        if vm_id == crate::container_vm::CONTAINER {
+            let target = crate::container_vm::default_target().map_err(|err| {
+                anyhow!(
+                    "Local VM is not running or unavailable ({}); refusing to fall back to host execution.",
+                    redact_secrets(&format!("{err:#}"))
+                )
+            })?;
+            let path = crate::container_vm::selected_runtime(&target).map_err(|err| {
+                anyhow!(
+                    "Local VM container could not be authenticated ({}); refusing to fall back to host execution.",
+                    redact_secrets(&format!("{err:#}"))
+                )
+            })?;
+            let ComputerTarget::LinuxContainer { runtime, id } = target else {
+                bail!("Local VM did not resolve to an isolated Linux container; refusing to fall back to host execution.");
+            };
+            return Ok((runtime, id, path));
+        }
+
+        if vm_id.len() == 64 && vm_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let mut last_err = None;
+            for runtime in [ContainerRuntime::Docker, ContainerRuntime::Podman] {
+                let target = ComputerTarget::LinuxContainer {
+                    runtime,
+                    id: vm_id.to_string(),
+                };
+                match crate::container_vm::selected_runtime(&target) {
+                    Ok(path) => return Ok((runtime, vm_id.to_string(), path)),
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            let detail = last_err
+                .map(|e| redact_secrets(&format!("{e:#}")))
+                .unwrap_or_else(|| "container runtime unavailable".to_string());
+            bail!(
+                "Local VM container '{}' is not running or not owned by TerminalX ({detail}); refusing to fall back to host execution.",
+                &vm_id[..12]
+            );
+        }
+
+        bail!(
+            "Local VM '{}' is not a running, TerminalX-owned guest container; start the Local VM or bind a valid container ID. Refusing to fall back to host execution.",
+            redact_secrets(vm_id)
+        );
+    }
+
+    fn resolve_session_container(session: &GuestVmSession) -> Result<(PathBuf, String)> {
+        let runtime = match session.transport_kind.as_str() {
+            "docker" => ContainerRuntime::Docker,
+            "podman" => ContainerRuntime::Podman,
+            other => bail!("Unsupported Local VM container transport '{other}'."),
+        };
+        let target = ComputerTarget::LinuxContainer {
+            runtime,
+            id: session.vm_id.clone(),
+        };
+        let path = crate::container_vm::selected_runtime(&target).with_context(|| {
+            "Local VM container stopped or changed identity during verification; refusing to fall back to host execution"
+        })?;
+        Ok((path, session.vm_id.clone()))
+    }
+
+    fn resolve_cloud_ssh_config(&self, vm_id: &str) -> Result<(PathBuf, PathBuf)> {
+        if !is_valid_cloud_workspace_id(vm_id) {
+            bail!(
+                "Cloud VM '{}' is not a valid cloud workspace identifier; refusing to fall back to host execution.",
+                redact_secrets(vm_id)
+            );
+        }
+        let ssh_bin = crate::binpath::resolve("ssh").ok_or_else(|| {
+            anyhow!(
+                "OpenSSH client ('ssh') is not available on PATH for Cloud VM execution; refusing to fall back to host execution."
+            )
+        })?;
+        let Some(dir) = self.effective_ssh_terminalx_dir() else {
+            bail!(
+                "Could not locate TerminalX SSH config directory for Cloud VM '{}'; refusing to fall back to host execution.",
+                redact_secrets(vm_id)
+            );
+        };
+        let conf_path = find_managed_cloud_ssh_configs(&dir)
+            .into_iter()
+            .find(|(id, _)| id == vm_id)
+            .map(|(_, path)| path)
+            .ok_or_else(|| {
+                anyhow!(
+                    "Cloud VM '{}' is not authenticated for TerminalX SSH access (enable SSH for this cloud workspace first); refusing to fall back to host execution.",
+                    redact_secrets(vm_id)
+                )
+            })?;
+        Ok((ssh_bin, conf_path))
+    }
+
+    fn build_cloud_remote_command(req: &GuestExecRequest) -> Result<String> {
+        if req.program.is_empty()
+            || req.program.len() > 512
+            || req
+                .program
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            bail!("Invalid guest program name.");
+        }
+        let mut parts = vec![
+            "exec".to_string(),
+            "/usr/bin/env".to_string(),
+            "-i".to_string(),
+            posix_shell_quote(&format!("PATH={GUEST_SAFE_CLOUD_VM_PATH}")),
+        ];
+        for (key, val) in &req.env {
+            if !is_valid_env_key(key) || val.chars().any(|c| c.is_control()) {
+                bail!("Invalid guest environment entry.");
+            }
+            parts.push(posix_shell_quote(&format!("{key}={val}")));
+        }
+        parts.push("--".to_string());
+        parts.push(posix_shell_quote(&req.program));
+        for arg in &req.args {
+            parts.push(posix_shell_quote(arg));
+        }
+        let exec_cmd = parts.join(" ");
+        if let Some(cwd) = req.cwd.as_deref() {
+            if cwd.is_empty() || cwd.chars().any(|c| c.is_control()) {
+                bail!("Invalid guest working directory.");
+            }
+            Ok(format!("cd {} && {exec_cmd}", posix_shell_quote(cwd)))
+        } else {
+            Ok(exec_cmd)
+        }
+    }
+}
+
+impl GuestCommandTransport for TerminalXGuestTransport {
+    fn verify_and_connect(
+        &self,
+        runtime: VerifyTargetRuntime,
+        vm_id: &str,
+    ) -> Result<GuestVmSession> {
+        let clean_id = validate_vm_id(vm_id)?;
+        let never_cancel = AtomicBool::new(false);
+        match runtime {
+            VerifyTargetRuntime::LocalHost => {
+                bail!("Guest transport cannot be used for LocalHost runtime.");
+            }
+            VerifyTargetRuntime::LocalVm => {
+                let (container_runtime, exact_id, _bin_path) =
+                    Self::resolve_local_vm_container(&clean_id)?;
+                let session = GuestVmSession {
+                    runtime: VerifyTargetRuntime::LocalVm,
+                    vm_id: exact_id,
+                    transport_kind: container_runtime.name().to_string(),
+                    guest_root: "/tmp".to_string(),
+                };
+                let probe = self.exec_in_guest(
+                    &session,
+                    &GuestExecRequest {
+                        program: "/usr/bin/env".to_string(),
+                        args: vec!["true".to_string()],
+                        cwd: Some("/tmp".to_string()),
+                        env: guest_scrubbed_env(),
+                        timeout: Duration::from_secs(10),
+                    },
+                    &never_cancel,
+                )?;
+                if probe.timed_out || probe.exit_code != Some(0) {
+                    let detail = redact_secrets(probe.stderr.trim());
+                    bail!(
+                        "Local VM connectivity check failed ({}); refusing to fall back to host execution.",
+                        if detail.is_empty() {
+                            "guest did not respond".to_string()
+                        } else {
+                            detail
+                        }
+                    );
+                }
+                Ok(session)
+            }
+            VerifyTargetRuntime::CloudVm => {
+                let (ssh_bin, conf_path) = self.resolve_cloud_ssh_config(&clean_id)?;
+                let mut cmd = Command::new(ssh_bin);
+                cmd.arg("-F")
+                    .arg(&conf_path)
+                    .args([
+                        "-o",
+                        "BatchMode=yes",
+                        "-o",
+                        "ConnectTimeout=10",
+                        "-o",
+                        "StrictHostKeyChecking=yes",
+                        "-T",
+                        "--",
+                        &format!("{clean_id}.terminalx"),
+                        "/usr/bin/env true",
+                    ])
+                    .env("PATH", crate::binpath::login_path())
+                    .stdin(Stdio::null());
+                let probe = run_child_bounded(&mut cmd, Duration::from_secs(15), &never_cancel)?;
+                if probe.timed_out || probe.exit_code != Some(0) {
+                    let detail = redact_secrets(probe.stderr.trim());
+                    bail!(
+                        "Cloud VM '{}' is not running or unreachable over TerminalX SSH ({}); refusing to fall back to host execution.",
+                        redact_secrets(&clean_id),
+                        if detail.is_empty() {
+                            "connection failed".to_string()
+                        } else {
+                            detail
+                        }
+                    );
+                }
+                Ok(GuestVmSession {
+                    runtime: VerifyTargetRuntime::CloudVm,
+                    vm_id: clean_id,
+                    transport_kind: "cloud-ssh".to_string(),
+                    guest_root: "/tmp".to_string(),
+                })
+            }
+        }
+    }
+
+    fn sync_repo_bundle(
+        &self,
+        session: &GuestVmSession,
+        local_bundle_path: &Path,
+        guest_bundle_path: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        validate_guest_verify_path(guest_bundle_path)?;
+        let guest_parent = guest_bundle_path
+            .rsplit_once('/')
+            .map(|(p, _)| p)
+            .ok_or_else(|| anyhow!("Guest bundle path must have a parent directory."))?;
+        validate_guest_verify_path(guest_parent)?;
+
+        let file = std::fs::File::open(local_bundle_path)
+            .context("open staged verification git bundle on host")?;
+
+        let mut cmd = match session.runtime {
+            VerifyTargetRuntime::LocalVm => {
+                let (bin_path, container_id) = Self::resolve_session_container(session)?;
+                let mut c = Command::new(bin_path);
+                c.args([
+                    "exec",
+                    "-i",
+                    "-u",
+                    "cua",
+                    &container_id,
+                    "/bin/sh",
+                    "-c",
+                    r#"umask 077 && mkdir -p -- "$1" && cat > "$2""#,
+                    "_",
+                    guest_parent,
+                    guest_bundle_path,
+                ])
+                .env("PATH", crate::binpath::login_path())
+                .stdin(Stdio::from(file));
+                c
+            }
+            VerifyTargetRuntime::CloudVm => {
+                let (ssh_bin, conf_path) = self.resolve_cloud_ssh_config(&session.vm_id)?;
+                let remote_cmd = format!(
+                    "umask 077 && mkdir -p -- {} && cat > {}",
+                    posix_shell_quote(guest_parent),
+                    posix_shell_quote(guest_bundle_path)
+                );
+                let mut c = Command::new(ssh_bin);
+                c.arg("-F")
+                    .arg(&conf_path)
+                    .args([
+                        "-o",
+                        "BatchMode=yes",
+                        "-o",
+                        "ConnectTimeout=15",
+                        "-o",
+                        "StrictHostKeyChecking=yes",
+                        "-T",
+                        "--",
+                        &format!("{}.terminalx", session.vm_id),
+                        &remote_cmd,
+                    ])
+                    .env("PATH", crate::binpath::login_path())
+                    .stdin(Stdio::from(file));
+                c
+            }
+            VerifyTargetRuntime::LocalHost => {
+                bail!("sync_repo_bundle is only valid for guest VM runtimes.");
+            }
+        };
+
+        let out = run_child_bounded(&mut cmd, timeout, cancel)?;
+        if out.cancelled {
+            bail!("Verification run was cancelled while syncing repository bundle to guest.");
+        }
+        if out.timed_out {
+            bail!("Timed out syncing repository bundle into guest VM.");
+        }
+        if out.exit_code != Some(0) {
+            let detail = redact_secrets(out.stderr.trim());
+            bail!(
+                "Failed to sync repository bundle into guest VM: {}",
+                if detail.is_empty() {
+                    format!("exit {:?}", out.exit_code)
+                } else {
+                    detail
+                }
+            );
+        }
+        Ok(())
+    }
+
+    fn exec_in_guest(
+        &self,
+        session: &GuestVmSession,
+        req: &GuestExecRequest,
+        cancel: &AtomicBool,
+    ) -> Result<GuestCommandOutput> {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(GuestCommandOutput {
+                exit_code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                timed_out: false,
+                cancelled: true,
+            });
+        }
+        if req.program.is_empty()
+            || req.program.len() > 512
+            || req
+                .program
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            bail!("Invalid guest command executable.");
+        }
+        for (key, val) in &req.env {
+            if !is_valid_env_key(key) || val.chars().any(|c| c.is_control()) {
+                bail!("Invalid guest environment entry.");
+            }
+        }
+
+        let mut cmd = match session.runtime {
+            VerifyTargetRuntime::LocalVm => {
+                let (bin_path, container_id) = Self::resolve_session_container(session)?;
+                let mut c = Command::new(bin_path);
+                c.args(["exec", "-u", "cua"]);
+                if let Some(cwd) = req.cwd.as_deref() {
+                    if cwd.is_empty() || cwd.chars().any(|ch| ch.is_control()) {
+                        bail!("Invalid guest working directory.");
+                    }
+                    c.args(["-w", cwd]);
+                }
+                c.arg(&container_id);
+                c.args([
+                    "/usr/bin/env",
+                    "-i",
+                    &format!("PATH={GUEST_SAFE_LOCAL_VM_PATH}"),
+                    "HOME=/home/cua",
+                    "USER=cua",
+                ]);
+                for (key, val) in &req.env {
+                    c.arg(format!("{key}={val}"));
+                }
+                c.arg("--");
+                c.arg(&req.program);
+                c.args(&req.args);
+                c.env("PATH", crate::binpath::login_path())
+                    .stdin(Stdio::null());
+                c
+            }
+            VerifyTargetRuntime::CloudVm => {
+                let (ssh_bin, conf_path) = self.resolve_cloud_ssh_config(&session.vm_id)?;
+                let remote_cmd = Self::build_cloud_remote_command(req)?;
+                let mut c = Command::new(ssh_bin);
+                c.arg("-F")
+                    .arg(&conf_path)
+                    .args([
+                        "-o",
+                        "BatchMode=yes",
+                        "-o",
+                        "ConnectTimeout=15",
+                        "-o",
+                        "StrictHostKeyChecking=yes",
+                        "-T",
+                        "--",
+                        &format!("{}.terminalx", session.vm_id),
+                        &remote_cmd,
+                    ])
+                    .env("PATH", crate::binpath::login_path())
+                    .stdin(Stdio::null());
+                c
+            }
+            VerifyTargetRuntime::LocalHost => {
+                bail!("exec_in_guest is only valid for guest VM runtimes.");
+            }
+        };
+
+        run_child_bounded(&mut cmd, req.timeout, cancel)
+    }
+
+    fn probe_available_runtimes(&self) -> VerifyRuntimeAvailability {
+        let (local_vm_id, local_vm_reason) = match crate::container_vm::default_target() {
+            Ok(ComputerTarget::LinuxContainer { id, .. }) => (Some(id), None),
+            Ok(_) => (
+                None,
+                Some("Local VM is not an isolated Linux container".to_string()),
+            ),
+            Err(err) => (None, Some(redact_secrets(&format!("{err:#}")))),
+        };
+
+        let (cloud_vm_id, cloud_vm_reason) = if crate::binpath::resolve("ssh").is_none() {
+            (
+                None,
+                Some("OpenSSH client (ssh) is not installed on PATH".to_string()),
+            )
+        } else if let Some(dir) = self.effective_ssh_terminalx_dir() {
+            match find_managed_cloud_ssh_configs(&dir).into_iter().next() {
+                Some((id, _)) => (Some(id), None),
+                None => (
+                    None,
+                    Some("No authenticated Cloud VM SSH connection configured".to_string()),
+                ),
+            }
+        } else {
+            (
+                None,
+                Some("No authenticated Cloud VM SSH connection configured".to_string()),
+            )
+        };
+
+        VerifyRuntimeAvailability {
+            local_vm_id,
+            local_vm_reason,
+            cloud_vm_id,
+            cloud_vm_reason,
+        }
+    }
+}
+
+fn drain_pipe_tail(
+    pipe: Option<impl Read + Send + 'static>,
+    max_bytes: usize,
+) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let Some(mut reader) = pipe else {
+            let _ = tx.send(Vec::new());
+            return;
+        };
+        let mut tail: VecDeque<u8> = VecDeque::with_capacity(max_bytes.min(PIPE_READ_CAP_BYTES));
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let excess = (tail.len() + n).saturating_sub(max_bytes);
+                    if excess > 0 {
+                        let drop_count = excess.min(tail.len());
+                        tail.drain(..drop_count);
+                    }
+                    let start = n.saturating_sub(max_bytes);
+                    tail.extend(&buf[start..n]);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(tail.into());
+    });
+    rx
+}
+
+fn run_child_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<GuestCommandOutput> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let mut child = cmd.spawn().context("failed to spawn verification command")?;
+    let child_pgid = child.id();
+
+    let stdout_rx = drain_pipe_tail(child.stdout.take(), PIPE_READ_CAP_BYTES);
+    let stderr_rx = drain_pipe_tail(child.stderr.take(), PIPE_READ_CAP_BYTES);
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let mut cancelled = false;
+
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            kill_process_group_by_id(child_pgid);
+            break Some(status);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            cancelled = true;
+            kill_process_group_and_reap(&mut child);
+            break None;
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            kill_process_group_and_reap(&mut child);
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    let drain_deadline = if cancelled || timed_out {
+        PIPE_DRAIN_DEADLINE_ABORT
+    } else {
+        PIPE_DRAIN_DEADLINE_NORMAL
+    };
+    let stdout = String::from_utf8_lossy(
+        &stdout_rx.recv_timeout(drain_deadline).unwrap_or_default(),
+    )
+    .into_owned();
+    let stderr = String::from_utf8_lossy(
+        &stderr_rx.recv_timeout(drain_deadline).unwrap_or_default(),
+    )
+    .into_owned();
+
+    Ok(GuestCommandOutput {
+        exit_code: status.and_then(|s| s.code()),
+        stdout,
+        stderr,
+        timed_out,
+        cancelled,
+    })
+}
+
+/// Production backend bridging TerminalX's isolated local-host detached clone,
+/// authenticated Local VM / Cloud VM guest command transport, headless browser
+/// capture, and GitHub CLI PR comment transport.
 pub struct LocalAndVmVerifyBackend {
     worktrees: Mutex<HashMap<String, IsolatedWorktree>>,
+    guest_sessions: Mutex<HashMap<String, GuestVmSession>>,
+    guest_transport: Arc<dyn GuestCommandTransport>,
+}
+
+impl std::fmt::Debug for LocalAndVmVerifyBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalAndVmVerifyBackend").finish_non_exhaustive()
+    }
+}
+
+impl Default for LocalAndVmVerifyBackend {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LocalAndVmVerifyBackend {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_guest_transport(Arc::new(TerminalXGuestTransport::new()))
+    }
+
+    pub fn with_guest_transport(guest_transport: Arc<dyn GuestCommandTransport>) -> Self {
+        Self {
+            worktrees: Mutex::new(HashMap::new()),
+            guest_sessions: Mutex::new(HashMap::new()),
+            guest_transport,
+        }
+    }
+
+    fn get_guest_session(
+        &self,
+        run_id: &str,
+        expected_runtime: VerifyTargetRuntime,
+    ) -> Result<GuestVmSession> {
+        let session = self
+            .guest_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(run_id)
+            .cloned()
+            .ok_or_else(|| {
+                anyhow!(
+                    "No authenticated {} guest session is active for this run; refusing to fall back to host execution.",
+                    expected_runtime.display_label()
+                )
+            })?;
+        if session.runtime != expected_runtime {
+            bail!(
+                "Guest session runtime mismatch (expected {}); refusing to fall back to host execution.",
+                expected_runtime.display_label()
+            );
+        }
+        Ok(session)
+    }
+
+    fn resolve_host_repo_and_sha(source_dir: &Path, requested_sha: &str) -> Result<(PathBuf, String)> {
+        let mut toplevel_cmd = crate::git::git();
+        toplevel_cmd
+            .current_dir(source_dir)
+            .args(["rev-parse", "--show-toplevel"])
+            .stdin(Stdio::null());
+        let toplevel_out = toplevel_cmd
+            .output()
+            .context("failed to inspect git repository for workspace")?;
+        if !toplevel_out.status.success() {
+            bail!("Workspace directory is not a valid git repository.");
+        }
+        let toplevel_raw = String::from_utf8_lossy(&toplevel_out.stdout);
+        let repo_root_str = crate::git::path_line(&toplevel_raw);
+        if repo_root_str.is_empty() {
+            bail!("Could not determine git repository root for workspace.");
+        }
+        let repo_root = PathBuf::from(repo_root_str);
+
+        let expected_sha = requested_sha.to_ascii_lowercase();
+        if expected_sha.len() < 7 {
+            bail!("Requested PR head SHA must be at least 7 hexadecimal characters.");
+        }
+        let commit_spec = format!("{expected_sha}^{{commit}}");
+        let mut resolve_cmd = crate::git::git();
+        resolve_cmd
+            .current_dir(&repo_root)
+            .args(["rev-parse", "--verify", "--quiet", &commit_spec])
+            .stdin(Stdio::null());
+        let resolve_out = resolve_cmd
+            .output()
+            .context("failed to resolve requested PR commit in git repository")?;
+        if !resolve_out.status.success() {
+            bail!(
+                "Requested PR commit '{}' is not present in the local git repository; fetch the PR branch before verifying.",
+                requested_sha
+            );
+        }
+        let resolved_sha = String::from_utf8_lossy(&resolve_out.stdout)
+            .trim()
+            .to_ascii_lowercase();
+        if resolved_sha.len() != 40
+            || !resolved_sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || !resolved_sha.starts_with(&expected_sha)
+        {
+            bail!(
+                "Resolved commit '{}' does not match requested PR head SHA '{}'.",
+                resolved_sha,
+                requested_sha
+            );
+        }
+        Ok((repo_root, resolved_sha))
+    }
+
+    fn run_guest_checked(
+        &self,
+        session: &GuestVmSession,
+        program: &str,
+        args: Vec<String>,
+        cwd: Option<String>,
+        timeout: Duration,
+        context_label: &str,
+    ) -> Result<String> {
+        let never_cancel = AtomicBool::new(false);
+        let out = self.guest_transport.exec_in_guest(
+            session,
+            &GuestExecRequest {
+                program: program.to_string(),
+                args,
+                cwd,
+                env: guest_scrubbed_env(),
+                timeout,
+            },
+            &never_cancel,
+        )?;
+        if out.cancelled {
+            bail!("Verification run was cancelled during {context_label}.");
+        }
+        if out.timed_out {
+            bail!("Guest command timed out during {context_label}.");
+        }
+        if out.exit_code != Some(0) {
+            let detail = redact_secrets(out.stderr.trim());
+            bail!(
+                "Guest {context_label} failed: {}",
+                if detail.is_empty() {
+                    format!("exit {:?}", out.exit_code)
+                } else {
+                    detail
+                }
+            );
+        }
+        Ok(out.stdout)
+    }
+
+    fn checkout_branch_in_guest(
+        &self,
+        ctx: &VerifyBackendContext,
+        handle: &RuntimeProvisionHandle,
+    ) -> Result<CheckoutOutcome> {
+        let session = self.get_guest_session(&ctx.run_id, handle.runtime)?;
+        let guest_root = guest_verify_root(&ctx.run_id)?;
+        let guest_checkout = format!("{guest_root}/checkout");
+        let guest_bundle = format!("{guest_root}/pr.bundle");
+        let expected_sha = ctx.plan.request.head_sha.to_ascii_lowercase();
+
+        if ctx.plan.workspace_path.is_dir() {
+            // Host repo is available: build a sanitized single-commit bundle in a
+            // private 0o700 temp dir, stream it into the guest, and detach-checkout
+            // strictly at the verified commit inside `/tmp/terminalx-verify-<run_id>/checkout`.
+            let (repo_root, resolved_sha) =
+                Self::resolve_host_repo_and_sha(&ctx.plan.workspace_path, &ctx.plan.request.head_sha)?;
+
+            let staging_dir =
+                std::env::temp_dir().join(format!("terminalx-verify-bundle-{}", ctx.run_id));
+            ensure_private_dir(&staging_dir)?;
+            let _staging_guard = IsolatedWorktree {
+                parent_dir: staging_dir.clone(),
+            };
+            let stage_clone = staging_dir.join("stage");
+            let bundle_file = staging_dir.join("pr.bundle");
+
+            let clone_out = crate::git::git()
+                .args(["clone", "--no-hardlinks", "--no-checkout", "--"])
+                .arg(&repo_root)
+                .arg(&stage_clone)
+                .stdin(Stdio::null())
+                .output()
+                .context("failed to stage isolated git snapshot for guest transfer")?;
+            if !clone_out.status.success() {
+                let stderr = redact_secrets(String::from_utf8_lossy(&clone_out.stderr).trim());
+                bail!(
+                    "Failed to stage repository snapshot for guest VM: {}",
+                    if stderr.is_empty() {
+                        "git clone failed".to_string()
+                    } else {
+                        stderr
+                    }
+                );
+            }
+
+            let ref_out = crate::git::git()
+                .current_dir(&stage_clone)
+                .args(["update-ref", "refs/heads/verify-pr-head", &resolved_sha])
+                .stdin(Stdio::null())
+                .output()
+                .context("failed to pin PR commit ref for guest bundle")?;
+            if !ref_out.status.success() {
+                bail!("Failed to pin requested PR commit in staged git snapshot.");
+            }
+
+            let bundle_out = crate::git::git()
+                .current_dir(&stage_clone)
+                .args(["bundle", "create"])
+                .arg(&bundle_file)
+                .arg("refs/heads/verify-pr-head")
+                .stdin(Stdio::null())
+                .output()
+                .context("failed to create git bundle for guest transfer")?;
+            if !bundle_out.status.success() {
+                let stderr = redact_secrets(String::from_utf8_lossy(&bundle_out.stderr).trim());
+                bail!(
+                    "Failed to create git bundle for guest VM: {}",
+                    if stderr.is_empty() {
+                        "git bundle failed".to_string()
+                    } else {
+                        stderr
+                    }
+                );
+            }
+
+            let never_cancel = AtomicBool::new(false);
+            self.guest_transport.sync_repo_bundle(
+                &session,
+                &bundle_file,
+                &guest_bundle,
+                Duration::from_secs(120),
+                &never_cancel,
+            )?;
+
+            self.run_guest_checked(
+                &session,
+                "mkdir",
+                vec!["-p".into(), "--".into(), guest_checkout.clone()],
+                Some("/tmp".into()),
+                Duration::from_secs(30),
+                "prepare isolated checkout directory",
+            )?;
+            self.run_guest_checked(
+                &session,
+                "git",
+                vec!["init".into()],
+                Some(guest_checkout.clone()),
+                Duration::from_secs(30),
+                "git init",
+            )?;
+            self.run_guest_checked(
+                &session,
+                "git",
+                vec![
+                    "fetch".into(),
+                    "--no-tags".into(),
+                    "--".into(),
+                    guest_bundle.clone(),
+                    "refs/heads/verify-pr-head".into(),
+                ],
+                Some(guest_checkout.clone()),
+                Duration::from_secs(120),
+                "git fetch from bundle",
+            )?;
+            self.run_guest_checked(
+                &session,
+                "git",
+                vec!["checkout".into(), "--detach".into(), resolved_sha.clone()],
+                Some(guest_checkout.clone()),
+                Duration::from_secs(60),
+                "git checkout --detach",
+            )?;
+            let _ = self.run_guest_checked(
+                &session,
+                "rm",
+                vec!["-f".into(), "--".into(), guest_bundle],
+                Some(guest_root),
+                Duration::from_secs(15),
+                "remove staged bundle",
+            );
+            let actual_sha = self
+                .run_guest_checked(
+                    &session,
+                    "git",
+                    vec!["rev-parse".into(), "HEAD".into()],
+                    Some(guest_checkout.clone()),
+                    Duration::from_secs(15),
+                    "verify guest HEAD",
+                )?
+                .trim()
+                .to_ascii_lowercase();
+            if actual_sha != resolved_sha || !actual_sha.starts_with(&expected_sha) {
+                bail!(
+                    "Guest checkout HEAD '{}' does not match requested PR commit '{}'.",
+                    actual_sha,
+                    ctx.plan.request.head_sha
+                );
+            }
+            return Ok(CheckoutOutcome {
+                checked_out_sha: actual_sha,
+                working_dir: Some(guest_checkout),
+                boot_frame: None,
+            });
+        }
+
+        if handle.runtime == VerifyTargetRuntime::CloudVm {
+            // Pure Cloud VM checkout: clone directly from the workspace inside the
+            // cloud guest into an isolated `/tmp/terminalx-verify-<run_id>/checkout`.
+            let guest_source = validate_guest_source_dir(&ctx.plan.request.workspace_dir)?;
+            let repo_root = self
+                .run_guest_checked(
+                    &session,
+                    "git",
+                    vec!["rev-parse".into(), "--show-toplevel".into()],
+                    Some(guest_source),
+                    Duration::from_secs(30),
+                    "inspect cloud git repository",
+                )?
+                .trim()
+                .to_string();
+            let repo_root = validate_guest_source_dir(&repo_root)?;
+
+            let commit_spec = format!("{expected_sha}^{{commit}}");
+            let resolved_sha = self
+                .run_guest_checked(
+                    &session,
+                    "git",
+                    vec![
+                        "rev-parse".into(),
+                        "--verify".into(),
+                        "--quiet".into(),
+                        commit_spec,
+                    ],
+                    Some(repo_root.clone()),
+                    Duration::from_secs(30),
+                    "resolve PR commit in cloud VM",
+                )?
+                .trim()
+                .to_ascii_lowercase();
+            if resolved_sha.len() != 40
+                || !resolved_sha.bytes().all(|b| b.is_ascii_hexdigit())
+                || !resolved_sha.starts_with(&expected_sha)
+            {
+                bail!(
+                    "Resolved cloud VM commit '{}' does not match requested PR head SHA '{}'.",
+                    resolved_sha,
+                    ctx.plan.request.head_sha
+                );
+            }
+
+            self.run_guest_checked(
+                &session,
+                "mkdir",
+                vec!["-p".into(), "--".into(), guest_root],
+                Some("/tmp".into()),
+                Duration::from_secs(30),
+                "prepare isolated checkout root",
+            )?;
+            self.run_guest_checked(
+                &session,
+                "git",
+                vec![
+                    "clone".into(),
+                    "--no-hardlinks".into(),
+                    "--no-checkout".into(),
+                    "--".into(),
+                    repo_root,
+                    guest_checkout.clone(),
+                ],
+                Some("/tmp".into()),
+                Duration::from_secs(120),
+                "isolated git clone inside cloud VM",
+            )?;
+            let _ = self.run_guest_checked(
+                &session,
+                "git",
+                vec!["remote".into(), "remove".into(), "origin".into()],
+                Some(guest_checkout.clone()),
+                Duration::from_secs(15),
+                "sever origin remote",
+            );
+            self.run_guest_checked(
+                &session,
+                "git",
+                vec!["checkout".into(), "--detach".into(), resolved_sha.clone()],
+                Some(guest_checkout.clone()),
+                Duration::from_secs(60),
+                "git checkout --detach in cloud VM",
+            )?;
+            let actual_sha = self
+                .run_guest_checked(
+                    &session,
+                    "git",
+                    vec!["rev-parse".into(), "HEAD".into()],
+                    Some(guest_checkout.clone()),
+                    Duration::from_secs(15),
+                    "verify cloud VM HEAD",
+                )?
+                .trim()
+                .to_ascii_lowercase();
+            if actual_sha != resolved_sha || !actual_sha.starts_with(&expected_sha) {
+                bail!(
+                    "Cloud VM checkout HEAD '{}' does not match requested PR commit '{}'.",
+                    actual_sha,
+                    ctx.plan.request.head_sha
+                );
+            }
+            return Ok(CheckoutOutcome {
+                checked_out_sha: actual_sha,
+                working_dir: Some(guest_checkout),
+                boot_frame: None,
+            });
+        }
+
+        bail!(
+            "Local VM verification requires an existing local git checkout to transfer into the guest; workspace directory does not exist."
+        );
     }
 
     fn drain_pipe_tail(
         pipe: Option<impl Read + Send + 'static>,
         max_bytes: usize,
     ) -> mpsc::Receiver<Vec<u8>> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let Some(mut reader) = pipe else {
-                let _ = tx.send(Vec::new());
-                return;
-            };
-            let mut tail: VecDeque<u8> = VecDeque::with_capacity(max_bytes.min(PIPE_READ_CAP_BYTES));
-            let mut buf = [0u8; 4096];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let excess = (tail.len() + n).saturating_sub(max_bytes);
-                        if excess > 0 {
-                            let drop_count = excess.min(tail.len());
-                            tail.drain(..drop_count);
-                        }
-                        let start = n.saturating_sub(max_bytes);
-                        tail.extend(&buf[start..n]);
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-            let _ = tx.send(tail.into());
-        });
-        rx
+        drain_pipe_tail(pipe, max_bytes)
     }
 
     fn resolve_step_cwd(base_dir: &Path, cwd_relative: Option<&str>) -> Result<PathBuf> {
@@ -641,15 +1829,36 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
                     checked_out_sha: None,
                 })
             }
-            VerifyTargetRuntime::LocalVm => {
-                bail!(
-                    "Local VM verification requires an authenticated guest execution backend, which is not yet wired; refusing to execute untrusted PR commands on the host."
-                );
-            }
-            VerifyTargetRuntime::CloudVm => {
-                bail!(
-                    "Cloud VM verification requires an authenticated guest execution backend, which is not yet wired; refusing to execute untrusted PR commands on the host."
-                );
+            runtime @ (VerifyTargetRuntime::LocalVm | VerifyTargetRuntime::CloudVm) => {
+                let Some(raw_vm_id) = ctx
+                    .plan
+                    .request
+                    .vm_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    bail!(
+                        "{} verification requires a bound, authenticated guest VM ID; refusing to fall back to host execution.",
+                        runtime.display_label()
+                    );
+                };
+                let safe_vm_id = validate_vm_id(raw_vm_id)?;
+                let guest_root = guest_verify_root(&ctx.run_id)?;
+                let session = self
+                    .guest_transport
+                    .verify_and_connect(runtime, &safe_vm_id)?;
+                let runtime_id = session.vm_id.clone();
+                self.guest_sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(ctx.run_id.clone(), session);
+                Ok(RuntimeProvisionHandle {
+                    runtime,
+                    runtime_id,
+                    working_dir: format!("{guest_root}/checkout"),
+                    checked_out_sha: None,
+                })
             }
         }
     }
@@ -660,62 +1869,12 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
         handle: &RuntimeProvisionHandle,
     ) -> Result<CheckoutOutcome> {
         if handle.runtime != VerifyTargetRuntime::LocalHost {
-            bail!(
-                "Refusing to execute {} checkout on the host desktop without an isolated guest backend.",
-                handle.runtime.display_label()
-            );
+            return self.checkout_branch_in_guest(ctx, handle);
         }
         let source_dir = Path::new(&handle.working_dir);
-        let mut toplevel_cmd = crate::git::git();
-        toplevel_cmd
-            .current_dir(source_dir)
-            .args(["rev-parse", "--show-toplevel"])
-            .stdin(Stdio::null());
-        let toplevel_out = toplevel_cmd
-            .output()
-            .context("failed to inspect git repository for workspace")?;
-        if !toplevel_out.status.success() {
-            bail!("Workspace directory is not a valid git repository.");
-        }
-        let toplevel_raw = String::from_utf8_lossy(&toplevel_out.stdout);
-        let repo_root_str = crate::git::path_line(&toplevel_raw);
-        if repo_root_str.is_empty() {
-            bail!("Could not determine git repository root for workspace.");
-        }
-        let repo_root = PathBuf::from(repo_root_str);
-
+        let (repo_root, resolved_sha) =
+            Self::resolve_host_repo_and_sha(source_dir, &ctx.plan.request.head_sha)?;
         let expected_sha = ctx.plan.request.head_sha.to_ascii_lowercase();
-        if expected_sha.len() < 7 {
-            bail!("Requested PR head SHA must be at least 7 hexadecimal characters.");
-        }
-        let commit_spec = format!("{expected_sha}^{{commit}}");
-        let mut resolve_cmd = crate::git::git();
-        resolve_cmd
-            .current_dir(&repo_root)
-            .args(["rev-parse", "--verify", "--quiet", &commit_spec])
-            .stdin(Stdio::null());
-        let resolve_out = resolve_cmd
-            .output()
-            .context("failed to resolve requested PR commit in git repository")?;
-        if !resolve_out.status.success() {
-            bail!(
-                "Requested PR commit '{}' is not present in the local git repository; fetch the PR branch before verifying.",
-                ctx.plan.request.head_sha
-            );
-        }
-        let resolved_sha = String::from_utf8_lossy(&resolve_out.stdout)
-            .trim()
-            .to_ascii_lowercase();
-        if resolved_sha.len() != 40
-            || !resolved_sha.bytes().all(|b| b.is_ascii_hexdigit())
-            || !resolved_sha.starts_with(&expected_sha)
-        {
-            bail!(
-                "Resolved commit '{}' does not match requested PR head SHA '{}'.",
-                resolved_sha,
-                ctx.plan.request.head_sha
-            );
-        }
 
         let parent_dir = std::env::temp_dir().join(format!("terminalx-verify-wt-{}", ctx.run_id));
         ensure_private_dir(&parent_dir)?;
@@ -820,19 +1979,68 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
 
     fn run_shell_step(
         &self,
-        _ctx: &VerifyBackendContext,
+        ctx: &VerifyBackendContext,
         handle: &RuntimeProvisionHandle,
         step: &ShellCommandSpec,
         cancel: &AtomicBool,
     ) -> Result<StepExecutionOutcome> {
-        if handle.runtime != VerifyTargetRuntime::LocalHost {
-            bail!(
-                "Refusing to execute {} shell command on the host desktop without an isolated guest backend.",
-                handle.runtime.display_label()
-            );
-        }
         if cancel.load(Ordering::SeqCst) {
             bail!("Verification run was cancelled.");
+        }
+        if handle.runtime != VerifyTargetRuntime::LocalHost {
+            let session = self.get_guest_session(&ctx.run_id, handle.runtime)?;
+            let guest_cwd =
+                resolve_guest_step_cwd(&handle.working_dir, step.cwd_relative.as_deref())?;
+            let out = self.guest_transport.exec_in_guest(
+                &session,
+                &GuestExecRequest {
+                    program: step.command.clone(),
+                    args: step.args.clone(),
+                    cwd: Some(guest_cwd),
+                    env: guest_scrubbed_env(),
+                    timeout: Duration::from_secs(step.timeout_secs),
+                },
+                cancel,
+            )?;
+            if out.cancelled {
+                bail!("Verification run was cancelled.");
+            }
+            if out.timed_out {
+                return Ok(StepExecutionOutcome {
+                    passed: false,
+                    exit_code: None,
+                    http_status: None,
+                    stdout: out.stdout,
+                    stderr: out.stderr,
+                    frames: Vec::new(),
+                    error: Some(format!(
+                        "Command '{}' timed out in {} after {}s",
+                        step.command,
+                        handle.runtime.display_label(),
+                        step.timeout_secs
+                    )),
+                });
+            }
+            let passed = out.exit_code == Some(step.expected_exit_code);
+            return Ok(StepExecutionOutcome {
+                passed,
+                exit_code: out.exit_code,
+                http_status: None,
+                stdout: out.stdout,
+                stderr: out.stderr,
+                frames: Vec::new(),
+                error: if passed {
+                    None
+                } else {
+                    Some(format!(
+                        "Command '{}' exited with {:?} in {} (expected {})",
+                        step.command,
+                        out.exit_code,
+                        handle.runtime.display_label(),
+                        step.expected_exit_code
+                    ))
+                },
+            });
         }
         let cwd = Self::resolve_step_cwd(Path::new(&handle.working_dir), step.cwd_relative.as_deref())?;
         let program = if Path::new(&step.command).components().count() > 1 {
@@ -953,16 +2161,116 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
 
     fn run_http_health_check(
         &self,
-        _ctx: &VerifyBackendContext,
+        ctx: &VerifyBackendContext,
         handle: &RuntimeProvisionHandle,
         step: &HttpHealthCheckSpec,
         cancel: &AtomicBool,
     ) -> Result<StepExecutionOutcome> {
         if handle.runtime != VerifyTargetRuntime::LocalHost {
-            bail!(
-                "Refusing to execute {} HTTP check on the host desktop without an isolated guest backend.",
-                handle.runtime.display_label()
-            );
+            let session = self.get_guest_session(&ctx.run_id, handle.runtime)?;
+            let clean_url = validate_http_url(&step.url, "Verification URL")?;
+            let deadline = Instant::now() + Duration::from_secs(step.timeout_secs);
+            let poll_interval = Duration::from_millis(step.poll_interval_ms);
+            let mut last_status: Option<u16> = None;
+
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    bail!("Verification run was cancelled.");
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let req_timeout = remaining.min(Duration::from_secs(5)).max(Duration::from_secs(1));
+                let probe = self.guest_transport.exec_in_guest(
+                    &session,
+                    &GuestExecRequest {
+                        program: "curl".to_string(),
+                        args: vec![
+                            "-sS".into(),
+                            "-o".into(),
+                            "/dev/null".into(),
+                            "-w".into(),
+                            "%{http_code}".into(),
+                            "--max-time".into(),
+                            "5".into(),
+                            "--max-redirs".into(),
+                            "0".into(),
+                            "--".into(),
+                            clean_url.clone(),
+                        ],
+                        cwd: Some("/tmp".to_string()),
+                        env: guest_scrubbed_env(),
+                        timeout: req_timeout,
+                    },
+                    cancel,
+                );
+                let last_err = match probe {
+                    Ok(out) if out.cancelled => bail!("Verification run was cancelled."),
+                    Ok(out) if out.timed_out => "Guest health probe timed out".to_string(),
+                    Ok(out) => {
+                        let code_str = out.stdout.trim();
+                        if let Ok(code) = code_str.parse::<u16>() {
+                            if code >= 100 {
+                                last_status = Some(code);
+                                if (step.expected_status_min..=step.expected_status_max)
+                                    .contains(&code)
+                                {
+                                    return Ok(StepExecutionOutcome {
+                                        passed: true,
+                                        exit_code: None,
+                                        http_status: Some(code),
+                                        stdout: format!(
+                                            "HTTP {code} from {} (inside {})",
+                                            clean_url,
+                                            handle.runtime.display_label()
+                                        ),
+                                        stderr: String::new(),
+                                        frames: Vec::new(),
+                                        error: None,
+                                    });
+                                }
+                                format!(
+                                    "Received HTTP {code} (expected {}..={})",
+                                    step.expected_status_min, step.expected_status_max
+                                )
+                            } else {
+                                let err_text = out.stderr.trim();
+                                if err_text.is_empty() {
+                                    "Guest endpoint not yet reachable".to_string()
+                                } else {
+                                    err_text.to_string()
+                                }
+                            }
+                        } else {
+                            let err_text = out.stderr.trim();
+                            if err_text.is_empty() {
+                                "Guest health probe returned invalid status".to_string()
+                            } else {
+                                err_text.to_string()
+                            }
+                        }
+                    }
+                    Err(err) => format!("{err:#}"),
+                };
+
+                if Instant::now() >= deadline {
+                    return Ok(StepExecutionOutcome {
+                        passed: false,
+                        exit_code: None,
+                        http_status: last_status,
+                        stdout: String::new(),
+                        stderr: last_err.clone(),
+                        frames: Vec::new(),
+                        error: Some(format!(
+                            "Health check for {} inside {} failed after {}s: {last_err}",
+                            clean_url,
+                            handle.runtime.display_label(),
+                            step.timeout_secs
+                        )),
+                    });
+                }
+                std::thread::sleep(
+                    poll_interval.min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
         }
         let _ = validate_resolved_loopback_url(&step.url)?;
         let agent = crate::data_privacy::http_agent()
@@ -1407,7 +2715,29 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
         publish_idempotent_pr_comment(req)
     }
 
-    fn cleanup_runtime(&self, ctx: &VerifyBackendContext, _handle: &RuntimeProvisionHandle) {
+    fn cleanup_runtime(&self, ctx: &VerifyBackendContext, handle: &RuntimeProvisionHandle) {
+        if handle.runtime != VerifyTargetRuntime::LocalHost {
+            let session = self
+                .guest_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ctx.run_id);
+            if let (Some(session), Ok(guest_root)) = (session, guest_verify_root(&ctx.run_id)) {
+                let never_cancel = AtomicBool::new(false);
+                let _ = self.guest_transport.exec_in_guest(
+                    &session,
+                    &GuestExecRequest {
+                        program: "rm".to_string(),
+                        args: vec!["-rf".to_string(), "--".to_string(), guest_root],
+                        cwd: Some("/tmp".to_string()),
+                        env: guest_scrubbed_env(),
+                        timeout: Duration::from_secs(15),
+                    },
+                    &never_cancel,
+                );
+            }
+            return;
+        }
         let removed = self
             .worktrees
             .lock()

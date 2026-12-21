@@ -18,6 +18,7 @@ import {
   RefreshCw,
   RotateCw,
   Send,
+  ShieldCheck,
   Square,
   VideoCamera,
   X,
@@ -28,6 +29,7 @@ import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import {
+  formatVerifyIsolationBadge,
   formatVerifyRuntimeLabel,
   isTerminalVerifyState,
   summarizeVerifyRun,
@@ -166,6 +168,29 @@ function StepStatusIcon({ status }: { status: VerifyStepStatus }) {
   }
 }
 
+function isolationBadgeTone(runtime: VerifyTargetRuntime): string {
+  switch (runtime) {
+    case "localVm":
+    case "cloudVm":
+      return "border-info/30 bg-info/15 text-info";
+    case "localHost":
+      return "border-hairline bg-veil-raised text-muted-foreground";
+  }
+}
+
+function pickInitialRuntime(
+  explicit: VerifyTargetRuntime | undefined,
+  localId: string | null,
+  cloudId: string | null,
+): VerifyTargetRuntime {
+  if (explicit === "localHost") return "localHost";
+  if (explicit === "localVm" && localId) return "localVm";
+  if (explicit === "cloudVm" && cloudId) return "cloudVm";
+  if (localId) return "localVm";
+  if (cloudId) return "cloudVm";
+  return "localHost";
+}
+
 function statusPillTone(state: VerifyPrRunState): string {
   switch (state) {
     case "passed":
@@ -208,7 +233,7 @@ export function VerifyPrCard({
   headSha,
   workspaceDir,
   githubHost = null,
-  defaultRuntime = "localHost",
+  defaultRuntime,
   cloudVmId = null,
   localVmId = null,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -216,26 +241,23 @@ export function VerifyPrCard({
   onPublished,
   className,
 }: VerifyPrCardProps) {
+  const [plan, setPlan] = useState<SuggestedVerifyPlan | null>(null);
   const boundVmIds = useMemo(
     () => ({
-      cloudVm: cloudVmId?.trim() || null,
-      localVm: localVmId?.trim() || null,
+      cloudVm: cloudVmId?.trim() || plan?.runtimeAvailability?.cloudVmId?.trim() || null,
+      localVm: localVmId?.trim() || plan?.runtimeAvailability?.localVmId?.trim() || null,
       localHost: null,
     }),
-    [cloudVmId, localVmId],
+    [cloudVmId, localVmId, plan?.runtimeAvailability?.cloudVmId, plan?.runtimeAvailability?.localVmId],
   );
   const isRuntimeAvailable = useCallback(
     (target: VerifyTargetRuntime) => target === "localHost" || Boolean(boundVmIds[target]),
     [boundVmIds],
   );
   const [runtime, setRuntime] = useState<VerifyTargetRuntime>(() =>
-    defaultRuntime === "localHost" ||
-    (defaultRuntime === "cloudVm" && Boolean(cloudVmId?.trim())) ||
-    (defaultRuntime === "localVm" && Boolean(localVmId?.trim()))
-      ? defaultRuntime
-      : "localHost",
+    pickInitialRuntime(defaultRuntime, localVmId?.trim() || null, cloudVmId?.trim() || null),
   );
-  const [plan, setPlan] = useState<SuggestedVerifyPlan | null>(null);
+  const userSelectedRuntimeRef = useRef(false);
   const [planLoading, setPlanLoading] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [planAttempt, setPlanAttempt] = useState(0);
@@ -269,12 +291,22 @@ export function VerifyPrCard({
   const isRunning = Boolean(run && !isTerminalVerifyState(run.state));
   const activeRunId = run && !isTerminalVerifyState(run.state) ? run.runId : null;
 
-  // Fall back to localHost if the currently selected VM runtime loses its bound vmId while idle.
+  // Fall back to localHost if the currently selected VM runtime loses its bound vmId while idle,
+  // or auto-select a newly discovered bound guest VM when the user hasn't explicitly chosen a runtime.
   useEffect(() => {
-    if (!isRunning && !isRuntimeAvailable(runtime)) {
+    if (isRunning) return;
+    if (!isRuntimeAvailable(runtime)) {
       setRuntime("localHost");
+      return;
     }
-  }, [isRunning, isRuntimeAvailable, runtime]);
+    if (!userSelectedRuntimeRef.current && !defaultRuntime && runtime === "localHost") {
+      if (boundVmIds.localVm) {
+        setRuntime("localVm");
+      } else if (boundVmIds.cloudVm) {
+        setRuntime("cloudVm");
+      }
+    }
+  }, [isRunning, isRuntimeAvailable, runtime, defaultRuntime, boundVmIds.localVm, boundVmIds.cloudVm]);
 
   // Fetch suggested verification plan on mount and when runtime/workspace changes while idle.
   useEffect(() => {
@@ -516,6 +548,23 @@ export function VerifyPrCard({
                   {formatRunStateLabel(run.state)}
                 </span>
               )}
+              {run && (() => {
+                const runRuntime = run.runtimeHandle?.runtime ?? run.request.targetRuntime;
+                const BadgeIcon = runRuntime === "localHost" ? Monitor : ShieldCheck;
+                return (
+                  <span
+                    data-testid="verify-isolation-badge"
+                    title={runtimeDescription(runRuntime)}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-3xs font-medium",
+                      isolationBadgeTone(runRuntime),
+                    )}
+                  >
+                    <BadgeIcon className="size-3 shrink-0" aria-hidden />
+                    {formatVerifyIsolationBadge(runRuntime)}
+                  </span>
+                );
+              })()}
             </div>
             <p className="mt-0.5 truncate text-2xs text-muted-foreground" data-testid="verify-runtime-subtitle">
               {runtimeDescription(runtime)}
@@ -534,8 +583,15 @@ export function VerifyPrCard({
             {RUNTIMES.map(({ id, label, Icon }) => {
               const selected = runtime === id;
               const available = isRuntimeAvailable(id);
+              const probedReason =
+                id === "localVm"
+                  ? plan?.runtimeAvailability?.localVmReason
+                  : id === "cloudVm"
+                    ? plan?.runtimeAvailability?.cloudVmReason
+                    : null;
               const disabledReason = !available
-                ? `${label} unavailable: no guest VM runtime ID is bound for this workspace`
+                ? probedReason?.trim() ||
+                  `${label} unavailable: no guest VM runtime ID is bound for this workspace`
                 : runtimeDescription(id);
               return (
                 <button
@@ -546,7 +602,10 @@ export function VerifyPrCard({
                   disabled={isRunning || starting || !available}
                   title={disabledReason}
                   data-testid={`verify-runtime-${id}`}
-                  onClick={() => setRuntime(id)}
+                  onClick={() => {
+                    userSelectedRuntimeRef.current = true;
+                    setRuntime(id);
+                  }}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
                     selected

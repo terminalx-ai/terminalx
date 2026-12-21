@@ -7,6 +7,7 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import {
+  formatVerifyIsolationBadge,
   formatVerifyRuntimeLabel,
   isTerminalVerifyState,
   summarizeVerifyRun,
@@ -160,13 +161,18 @@ describe("verifyPr IPC and validation helpers", () => {
       }),
     ).toContain("Duplicate");
 
-    // Reject Cloud VM / Local VM without a bound vmId
+    // Reject Cloud VM / Local VM without a bound vmId or with unsafe vmId characters
     expect(
       validateVerifyPrRequest({ ...validRequest(), targetRuntime: "cloudVm", vmId: null }),
     ).toContain("bound guest VM runtime ID");
     expect(
       validateVerifyPrRequest({ ...validRequest(), targetRuntime: "localVm", vmId: "" }),
     ).toContain("bound guest VM runtime ID");
+    for (const badVmId of ["--flag", "-x", ".hidden", "../escape", "vm;rm -rf /", "vm id"]) {
+      expect(
+        validateVerifyPrRequest({ ...validRequest(), targetRuntime: "localVm", vmId: badVmId }),
+      ).toContain("invalid characters");
+    }
     expect(
       validateVerifyPrRequest({ ...validRequest(), targetRuntime: "cloudVm", vmId: "vm-cloud-01" }),
     ).toBeNull();
@@ -205,6 +211,9 @@ describe("verifyPr IPC and validation helpers", () => {
     expect(formatVerifyRuntimeLabel("cloudVm")).toBe("Cloud VM");
     expect(formatVerifyRuntimeLabel("localVm")).toBe("Local VM");
     expect(formatVerifyRuntimeLabel("localHost")).toBe("Local Host");
+    expect(formatVerifyIsolationBadge("cloudVm")).toBe("Isolated Cloud VM");
+    expect(formatVerifyIsolationBadge("localVm")).toBe("Isolated Local VM");
+    expect(formatVerifyIsolationBadge("localHost")).toBe("Local Detached Clone");
 
     const run: VerifyPrRunRecord = {
       runId: "vpr-abc",

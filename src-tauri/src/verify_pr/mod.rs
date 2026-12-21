@@ -17,10 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 pub use plan::{
-    is_loopback_ip, suggest_verification_plan, validate_and_resolve_plan, BrowserFlowAction,
-    BrowserFlowSpec, DevServerHint, HttpHealthCheckSpec, ShellCommandSpec, SuggestedVerifyPlan,
-    ValidatedVerifyPlan, VerifyPrRequest, VerifyStepKind, VerifyStepSpec, VerifyTargetRuntime,
-    VisualAssertSpec,
+    is_loopback_ip, suggest_verification_plan, validate_and_resolve_plan, validate_vm_id,
+    BrowserFlowAction, BrowserFlowSpec, DevServerHint, HttpHealthCheckSpec, ShellCommandSpec,
+    SuggestedVerifyPlan, ValidatedVerifyPlan, VerifyPrRequest, VerifyRuntimeAvailability,
+    VerifyStepKind, VerifyStepSpec, VerifyTargetRuntime, VisualAssertSpec,
 };
 pub use recorder::{
     ensure_private_dir, minimal_valid_png_bytes, prune_old_runs, prune_old_runs_preserving,
@@ -33,11 +33,12 @@ pub use report::{
     PR_COMMENT_MARKER,
 };
 pub use runner::{
-    bounded_redacted_tail, redact_secrets, CapturedFramePayload, CheckoutOutcome,
-    LocalAndVmVerifyBackend, RuntimeProvisionHandle, StepExecutionOutcome, VerifyBackendContext,
-    VerifyExecutionBackend, VerifyPrCoordinator, VerifyPrRunRecord, VerifyPrRunState,
-    VerifyPrRunSummary, VerifyStateTransition, VerifyStepResult, VerifyStepStatus,
-    DEFAULT_OUTPUT_TAIL_BYTES,
+    bounded_redacted_tail, posix_shell_quote, redact_secrets, verify_pr_runtime_availability,
+    CapturedFramePayload, CheckoutOutcome, GuestCommandOutput, GuestCommandTransport,
+    GuestExecRequest, GuestVmSession, LocalAndVmVerifyBackend, RuntimeProvisionHandle,
+    StepExecutionOutcome, TerminalXGuestTransport, VerifyBackendContext, VerifyExecutionBackend,
+    VerifyPrCoordinator, VerifyPrRunRecord, VerifyPrRunState, VerifyPrRunSummary,
+    VerifyStateTransition, VerifyStepResult, VerifyStepStatus, DEFAULT_OUTPUT_TAIL_BYTES,
 };
 
 /// Default private artifact root under `~/.raccoon/verify-pr/runs`.
@@ -68,9 +69,13 @@ pub async fn verify_pr_suggest_plan(
 ) -> Result<SuggestedVerifyPlan, String> {
     crate::commands::require_main_window(&window)?;
     let runtime = target_runtime.unwrap_or(VerifyTargetRuntime::LocalHost);
-    tokio::task::spawn_blocking(move || suggest_verification_plan(Path::new(&workspace_dir), runtime))
-        .await
-        .map_err(|e| format!("verify_pr_suggest_plan task failed: {e}"))
+    tokio::task::spawn_blocking(move || {
+        let mut plan = suggest_verification_plan(Path::new(&workspace_dir), runtime);
+        plan.runtime_availability = Some(verify_pr_runtime_availability());
+        plan
+    })
+    .await
+    .map_err(|e| format!("verify_pr_suggest_plan task failed: {e}"))
 }
 
 #[cfg(feature = "desktop")]

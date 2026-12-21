@@ -345,8 +345,9 @@ describe("VerifyPrCard", () => {
       }),
     );
 
-    // Live running state shows progress bar and step statuses
+    // Live running state shows progress bar, isolation badge, and step statuses
     expect(await screen.findByTestId("verify-progress-bar")).toBeTruthy();
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Local Detached Clone");
     expect(screen.getByTestId("verify-step-typecheck").getAttribute("data-step-status")).toBe("passed");
     expect(screen.getByTestId("verify-step-unit-tests").getAttribute("data-step-status")).toBe("running");
     expect(screen.getByTestId("verify-step-typecheck").textContent).toContain("4.2s");
@@ -516,5 +517,90 @@ describe("VerifyPrCard", () => {
     });
     expect(mocks.start).not.toHaveBeenCalled();
     expect(within(screen.getByTestId("verify-error-banner")).getByText(/SHA/)).toBeTruthy();
+  });
+
+  it("auto-selects a bound guest VM discovered via suggested plan runtimeAvailability and shows isolation badges", async () => {
+    const localContainerId = "a".repeat(64);
+    mocks.suggestPlan.mockImplementation(async (_dir, rt) => ({
+      ...samplePlan((rt as "cloudVm" | "localVm" | "localHost") ?? "localHost"),
+      runtimeAvailability: {
+        localVmId: localContainerId,
+        localVmReason: null,
+        cloudVmId: null,
+        cloudVmReason: "No authenticated Cloud VM SSH connection configured",
+      },
+    }));
+    mocks.start.mockResolvedValue({
+      ...passedRunRecord(),
+      request: {
+        ...passedRunRecord().request,
+        targetRuntime: "localVm",
+        vmId: localContainerId,
+      },
+      runtimeHandle: {
+        runtime: "localVm",
+        runtimeId: localContainerId,
+        workingDir: "/tmp/terminalx-verify-vpr-418/checkout",
+        checkedOutSha: DEFAULT_PROPS.headSha,
+      },
+    });
+
+    render(<VerifyPrCard {...DEFAULT_PROPS} />);
+
+    // Auto-selects bound Local VM discovered from suggestPlan runtimeAvailability
+    await waitFor(() =>
+      expect(screen.getByTestId("verify-runtime-localVm").getAttribute("aria-checked")).toBe("true"),
+    );
+    const cloudBtn = screen.getByTestId("verify-runtime-cloudVm") as HTMLButtonElement;
+    expect(cloudBtn.disabled).toBe(true);
+    expect(cloudBtn.title).toContain("No authenticated Cloud VM SSH connection configured");
+
+    fireEvent.click(screen.getByTestId("verify-start-button"));
+    await waitFor(() =>
+      expect(mocks.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetRuntime: "localVm",
+          vmId: localContainerId,
+        }),
+      ),
+    );
+    expect(await screen.findByTestId("verify-isolation-badge")).toBeTruthy();
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Isolated Local VM");
+  });
+
+  it("displays Isolated Cloud VM badge for cloud VM verification runs", async () => {
+    mocks.suggestPlan.mockResolvedValue(samplePlan("cloudVm"));
+    mocks.start.mockResolvedValue({
+      ...passedRunRecord(),
+      request: {
+        ...passedRunRecord().request,
+        targetRuntime: "cloudVm",
+        vmId: "ws-cloud-77",
+      },
+      runtimeHandle: {
+        runtime: "cloudVm",
+        runtimeId: "ws-cloud-77",
+        workingDir: "/tmp/terminalx-verify-vpr-418/checkout",
+        checkedOutSha: DEFAULT_PROPS.headSha,
+      },
+    });
+
+    render(<VerifyPrCard {...DEFAULT_PROPS} cloudVmId="ws-cloud-77" />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("verify-runtime-cloudVm").getAttribute("aria-checked")).toBe("true"),
+    );
+
+    fireEvent.click(screen.getByTestId("verify-start-button"));
+    await waitFor(() =>
+      expect(mocks.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetRuntime: "cloudVm",
+          vmId: "ws-cloud-77",
+        }),
+      ),
+    );
+    expect(await screen.findByTestId("verify-isolation-badge")).toBeTruthy();
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Isolated Cloud VM");
   });
 });
