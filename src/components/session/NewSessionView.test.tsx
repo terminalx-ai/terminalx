@@ -324,6 +324,55 @@ describe("folder projects", () => {
     await waitFor(() => expect(sessions.startSessionIn).toHaveBeenCalledWith("/tmp/empty-folder", null));
   });
 
+  it("orders projects alphabetically ascending by default and filters them with the project search bar", async () => {
+    const sessions = await import("@/lib/sessions");
+    store.projects = [
+      { path: "/tmp/wintermute", name: "wintermute", kind: "git" },
+      { path: "/tmp/degenx", name: "degenx-v2", kind: "git" },
+      { path: "/tmp/jepa", name: "JEPA", kind: "folder" },
+      { path: "/tmp/june", name: "june", kind: "folder" },
+      { path: "/tmp/totemv2", name: "totemv2", kind: "git" },
+    ];
+    store.selectedProject = "/tmp/june";
+    renderView();
+    fireEvent.click(screen.getByTestId("project-chip"));
+    const menu = await screen.findByRole("menu");
+    const optionNames = () =>
+      [...menu.querySelectorAll('[role="menuitem"][data-project-option]')].map((el) => el.textContent?.trim());
+    expect(optionNames()).toEqual(["degenx-v2", "JEPA", "june", "totemv2", "wintermute"]);
+
+    const search = within(menu).getByTestId("project-picker-search");
+    await waitFor(() => expect(document.activeElement).toBe(search));
+
+    // Pressing Enter on an empty search box does not switch projects.
+    vi.mocked(sessions.selectProject).mockClear();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(sessions.selectProject).not.toHaveBeenCalled();
+
+    fireEvent.change(search, { target: { value: "je" } });
+    expect(optionNames()).toEqual(["JEPA"]);
+
+    // Closing and reopening via the chip resets the query and re-focuses the search input.
+    fireEvent.click(screen.getByTestId("project-chip"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.click(screen.getByTestId("project-chip"));
+    const reopened = await screen.findByRole("menu");
+    const reopenedSearch = within(reopened).getByTestId("project-picker-search") as HTMLInputElement;
+    expect(reopenedSearch.value).toBe("");
+    await waitFor(() => expect(document.activeElement).toBe(reopenedSearch));
+
+    fireEvent.change(reopenedSearch, { target: { value: "does-not-exist" } });
+    expect([...reopened.querySelectorAll('[role="menuitem"][data-project-option]')]).toEqual([]);
+    expect(within(reopened).getByTestId("project-picker-empty")).toBeTruthy();
+
+    fireEvent.click(within(reopened).getByRole("button", { name: "Clear project search" }));
+    expect([...reopened.querySelectorAll('[role="menuitem"][data-project-option]')].map((el) => el.textContent?.trim())).toEqual(["degenx-v2", "JEPA", "june", "totemv2", "wintermute"]);
+
+    fireEvent.change(reopenedSearch, { target: { value: "totem" } });
+    fireEvent.keyDown(reopenedSearch, { key: "Enter" });
+    await waitFor(() => expect(sessions.selectProject).toHaveBeenCalledWith("/tmp/totemv2"));
+  });
+
   it("starts Git projects on a new branch, with the branch picker in the tray and worktree/issue/start-from tucked in +", async () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "preview_workspace_name") return "quiet-fox";

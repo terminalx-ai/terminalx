@@ -1581,7 +1581,7 @@ describe("custom order (PRO-169)", () => {
     mount();
     fireEvent.keyDown(screen.getByTestId("sidebar-filter"), { key: "ArrowDown" });
     fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Sort By/ }), { key: "ArrowRight" });
-    expect((await screen.findByRole("menuitemradio", { name: "Last Updated" })).getAttribute("aria-checked")).toBe("true");
+    expect((await screen.findByRole("menuitemradio", { name: "Last Response" })).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("menuitemradio", { name: "Manual Order" }).getAttribute("aria-checked")).toBe("false");
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Manual Order" }));
     // The handle names the displayed conversation, not its hidden generated branch.
@@ -1594,17 +1594,17 @@ describe("custom order (PRO-169)", () => {
     const choose = async (currentLabel: string, nextLabel: string, expectedPref: "updated" | "created" | "custom") => {
       fireEvent.keyDown(screen.getByTestId("sidebar-filter"), { key: "ArrowDown" });
       fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Sort By/ }), { key: "ArrowRight" });
-      const choices = await Promise.all(["Last Updated", "Last Prompt", "Manual Order"].map((name) => screen.findByRole("menuitemradio", { name })));
+      const choices = await Promise.all(["Last Response", "Created", "Manual Order"].map((name) => screen.findByRole("menuitemradio", { name })));
       expect(choices.filter((item) => item.getAttribute("aria-checked") === "true").map((item) => item.textContent?.trim())).toEqual([currentLabel]);
       fireEvent.click(screen.getByRole("menuitemradio", { name: nextLabel }));
       await waitFor(() => expect(prefs.getPrefs().sidebarSort).toBe(expectedPref));
     };
-    await choose("Manual Order", "Last Prompt", "created");
+    await choose("Manual Order", "Created", "created");
     expect(rowIds()).toEqual(["recent", "older"]);
     expect(screen.queryByRole("button", { name: /Reorder/ })).toBeNull();
-    await choose("Last Prompt", "Manual Order", "custom");
+    await choose("Created", "Manual Order", "custom");
     expect(rowIds()).toEqual(["older", "recent"]);
-    await choose("Manual Order", "Last Updated", "updated");
+    await choose("Manual Order", "Last Response", "updated");
     expect(rowIds()).toEqual(["recent", "older"]);
     expect(screen.queryByRole("button", { name: /Reorder/ })).toBeNull();
     expect(saved.sessions).toEqual(["older", "recent"]);
@@ -1960,13 +1960,13 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     fireEvent.click(screen.getByTestId("sidebar-filter"));
     const popover = await screen.findByTestId("sidebar-view-popover");
     const collapsedItems = [...popover.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent?.trim());
-    expect(collapsedItems).toEqual(["Group ByProject", "Sort ByLast Updated", "Archived Only", "Advanced"]);
+    expect(collapsedItems).toEqual(["Group ByProject", "Sort ByLast Response", "Archived Only", "Advanced"]);
 
     fireEvent.click(within(popover).getByTestId("view-advanced-toggle"));
     const expandedItems = [...popover.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent?.trim());
     expect(expandedItems).toEqual([
       "Group ByProject",
-      "Sort ByLast Updated",
+      "Sort ByLast Response",
       "Archived Only",
       "Advanced",
       "Filters",
@@ -2080,10 +2080,68 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
     expect(within(web).queryByTestId("quick-jump-badge")).toBeNull();
 
-    // Clicking Show 3 More reveals all 9 rows.
+    // Clicking Show 3 More reveals all 9 rows and assigns shortcuts 1..9 to all revealed rows.
     fireEvent.click(showMore);
     expect(web.querySelectorAll("[data-row-sessions]").length).toBe(9);
     expect(within(web).queryByTestId("project-show-more")).toBeNull();
+    act(() => { fireEvent.keyDown(window, { key: isMac ? "Meta" : "Control", metaKey: isMac, ctrlKey: !isMac }); });
+    expect(within(web).getAllByTestId("quick-jump-badge").map((el) => el.textContent)).toEqual(
+      [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${isMac ? "⌘" : "Ctrl+"}${n}`),
+    );
+    act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
+  });
+
+  it("re-sorts merged Repo groups by last response descending and reassigns shortcuts when grouping changes", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "list_projects") {
+        return {
+          projects: [
+            { path: "/repos/one/app", name: "app", kind: "git", color: "blue" },
+            { path: "/repos/two/app", name: "app", kind: "git", color: "green" },
+          ],
+          lastSelected: null,
+        };
+      }
+      return base(command, args);
+    });
+    const t = (hour: number) => `2026-11-10T${String(hour).padStart(2, "0")}:00:00Z`;
+    await boot([
+      session("a-old", "/repos/one/app", t(1), { lastMessageAt: t(2), branch: "b1" }),
+      session("a-new", "/repos/one/app", t(3), { lastMessageAt: t(8), branch: "b2" }),
+      session("b-mid", "/repos/two/app", t(2), { lastMessageAt: t(5), branch: "b3" }),
+    ]);
+    act(() => prefs.setPrefs({ sidebarLayout: "simple", sidebarGroupBy: "repo", sidebarSort: "updated" }));
+    mount();
+    const list = screen.getByTestId("conversation-list");
+    expect([...list.querySelectorAll("[data-row-sessions]")].map((el) => el.getAttribute("data-row-sessions"))).toEqual([
+      "a-new",
+      "b-mid",
+      "a-old",
+    ]);
+
+    const { isMac } = await import("@/lib/platform");
+    const mod = isMac ? "⌘" : "Ctrl+";
+    act(() => { fireEvent.keyDown(window, { key: isMac ? "Meta" : "Control", metaKey: isMac, ctrlKey: !isMac }); });
+    const badgePairs = () =>
+      [...screen.getByTestId("conversation-list").querySelectorAll("[data-row-sessions]")].map((el) => [
+        el.getAttribute("data-row-sessions"),
+        el.querySelector('[data-testid="quick-jump-badge"]')?.textContent ?? null,
+      ]);
+    expect(badgePairs()).toEqual([
+      ["a-new", `${mod}1`],
+      ["b-mid", `${mod}2`],
+      ["a-old", `${mod}3`],
+    ]);
+
+    // Switching back to Project grouping reassigns shortcuts to match Project order.
+    act(() => prefs.setPrefs({ sidebarLayout: "simple", sidebarGroupBy: "project" }));
+    expect(badgePairs()).toEqual([
+      ["a-new", `${mod}1`],
+      ["a-old", `${mod}2`],
+      ["b-mid", `${mod}3`],
+    ]);
+    act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
   });
 
   it("exposes Copy >, Fork >, Split >, Pin Entire Project, and Stop on active sessions in the context menu", async () => {

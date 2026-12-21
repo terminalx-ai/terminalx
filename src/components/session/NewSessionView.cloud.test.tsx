@@ -551,9 +551,11 @@ describe("the project picker with no local projects", () => {
       "Open GitHub project…",
       "Quick start…",
     ]);
-    // The first thing in the menu is the cloud group's heading, not a separator under an empty section.
+    // Right below the search input is the cloud group's heading, not a separator under an empty section.
+    const search = within(menu).getByTestId("project-picker-search");
     const group = within(menu).getByRole("group", { name: "Acme cloud projects" });
-    expect(menu.firstElementChild).toBe(group);
+    expect(menu.firstElementChild?.contains(search)).toBe(true);
+    expect(menu.children[1]).toBe(group);
     expect(group.firstElementChild?.textContent).toBe("Acme cloud");
     // One rule is left: the one above "Add a project…".
     expect(within(menu).getAllByRole("separator")).toHaveLength(1);

@@ -8,9 +8,10 @@ import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Network, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
+import { compareProjectNames, focusProjectSearchOnArrowUp, keepProjectSearchFocus as keepSearchFocus, ProjectPickerSearch } from "./ProjectPickerSearch";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentMark } from "@/components/AgentMark";
@@ -600,7 +601,69 @@ export function NewSessionView({
   const folderMenu = useRowMenu();
   const cloudChoices = useCloudProjectChoices();
   // Opens on a click (also one sent through the accessibility tree), not only on pointerdown or Enter.
-  const projectMenu = useRowMenu();
+  const [projectQuery, setProjectQuery] = useState("");
+  const projectSearchRef = useRef<HTMLInputElement>(null);
+  const projectMenuContentRef = useRef<HTMLDivElement>(null);
+  const projectFocusTimerRef = useRef<number | null>(null);
+  const projectMenu = useRowMenu({
+    onOpenChange: (open) => {
+      setProjectQuery("");
+      if (projectFocusTimerRef.current !== null) {
+        window.clearTimeout(projectFocusTimerRef.current);
+        projectFocusTimerRef.current = null;
+      }
+      if (open) {
+        projectFocusTimerRef.current = window.setTimeout(() => {
+          projectFocusTimerRef.current = null;
+          projectSearchRef.current?.focus();
+        }, 0);
+      }
+    },
+  });
+  useEffect(() => () => {
+    if (projectFocusTimerRef.current !== null) window.clearTimeout(projectFocusTimerRef.current);
+  }, []);
+  const sortedLocalProjects = useMemo(
+    () => [...store.projects].sort((a, b) => compareProjectNames(a.name, b.name, a.path, b.path)),
+    [store.projects],
+  );
+  const sortedCloudChoices = useMemo(
+    () =>
+      cloudChoices.map((section) => ({
+        ...section,
+        projects: [...section.projects].sort((a, b) => compareProjectNames(a.fullName, b.fullName, a.key, b.key)),
+      })),
+    [cloudChoices],
+  );
+  const trimmedProjectQuery = projectQuery.trim().toLocaleLowerCase();
+  const filteredLocalProjects = useMemo(
+    () =>
+      trimmedProjectQuery
+        ? sortedLocalProjects.filter((p) => `${p.name} ${p.path}`.toLocaleLowerCase().includes(trimmedProjectQuery))
+        : sortedLocalProjects,
+    [sortedLocalProjects, trimmedProjectQuery],
+  );
+  const filteredCloudChoices = useMemo(
+    () =>
+      trimmedProjectQuery
+        ? sortedCloudChoices
+            .map((section) => ({
+              ...section,
+              projects: section.projects.filter((choice) =>
+                `${choice.fullName} ${choice.identity} ${section.orgName}`.toLocaleLowerCase().includes(trimmedProjectQuery),
+              ),
+            }))
+            .filter((section) => section.projects.length > 0)
+        : sortedCloudChoices,
+    [sortedCloudChoices, trimmedProjectQuery],
+  );
+  const selectLocalProject = (path: string) => {
+    clearNewSessionPreset();
+    setPrefs({ lastProject: path });
+    selectProjectInSidebar(path);
+    void selectProject(path);
+  };
+  const keepProjectSearchFocus = (event: ReactPointerEvent) => keepSearchFocus(event, projectQuery, projectSearchRef);
   /**
    * A create whose outcome is not known (the server stopped answering): the
    * next Create resends this exact request, so its key cannot make a second
@@ -1999,26 +2062,53 @@ export function NewSessionView({
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                  <DropdownMenuContent
+                    ref={projectMenuContentRef}
+                    align="start"
+                    data-custom-digit-menu=""
+                    className="max-h-[var(--radix-dropdown-menu-content-available-height)] w-60 overflow-y-auto scrollbar-thin"
+                    onPointerMoveCapture={keepProjectSearchFocus}
+                    onKeyDown={(event) => focusProjectSearchOnArrowUp(event, projectMenuContentRef, projectSearchRef)}
+                  >
+                    <ProjectPickerSearch
+                      query={projectQuery}
+                      onQueryChange={setProjectQuery}
+                      inputRef={projectSearchRef}
+                      menuContentRef={projectMenuContentRef}
+                      testId="project-picker-search"
+                      onEnter={() => {
+                        const firstLocal = filteredLocalProjects[0];
+                        if (firstLocal) {
+                          selectLocalProject(firstLocal.path);
+                          projectMenu.setOpen(false);
+                          return;
+                        }
+                        const firstCloud = filteredCloudChoices
+                          .filter((section) => section.mayStart === true)
+                          .flatMap((section) => section.projects)
+                          .find((choice) => choice.selected);
+                        if (firstCloud) {
+                          startCloudSessionIn(firstCloud.key);
+                          projectMenu.setOpen(false);
+                        }
+                      }}
+                    />
                     {/* A heading only over something: no "Local" above nothing when there are no local projects. */}
-                    {store.projects.length > 0 && <DropdownMenuLabel>{cloudChoices.length ? "Local" : "Projects"}</DropdownMenuLabel>}
-                    {store.projects.map((p) => (
+                    {filteredLocalProjects.length > 0 && <DropdownMenuLabel>{filteredCloudChoices.length || cloudChoices.length ? "Local" : "Projects"}</DropdownMenuLabel>}
+                    {filteredLocalProjects.map((p) => (
                       <DropdownMenuItem
                         key={p.path}
-                        onSelect={() => {
-                          clearNewSessionPreset();
-                          setPrefs({ lastProject: p.path });
-                          selectProjectInSidebar(p.path);
-                          void selectProject(p.path);
-                        }}
+                        data-project-option=""
+                        onPointerLeave={keepProjectSearchFocus}
+                        onSelect={() => selectLocalProject(p.path)}
                       >
                         {p.kind === "folder" ? <FolderOpen /> : <FolderGit2 className={cn(p.path === project?.path && "text-foreground")} />}
                         <span className="truncate">{p.name}</span>
                       </DropdownMenuItem>
                     ))}
-                    {cloudChoices.map((section, index) => (
+                    {filteredCloudChoices.map((section, index) => (
                       <DropdownMenuGroup key={section.orgId} aria-label={`${section.orgName} cloud projects`}>
-                        {(index > 0 || store.projects.length > 0) && <DropdownMenuSeparator />}
+                        {(index > 0 || filteredLocalProjects.length > 0) && <DropdownMenuSeparator />}
                         <DropdownMenuLabel>{section.orgName} cloud</DropdownMenuLabel>
                         {/* A member's cloud projects are listed but not startable: the server keeps new cloud sessions for owners and admins. */}
                         {section.mayStart === false && (
@@ -2030,8 +2120,10 @@ export function NewSessionView({
                         {section.projects.map((choice) => (
                           <DropdownMenuItem
                             key={choice.key}
+                            data-project-option=""
                             disabled={!choice.selected || section.mayStart !== true}
                             title={section.mayStart === false ? NEW_SESSION_ADMIN_REASON : undefined}
+                            onPointerLeave={keepProjectSearchFocus}
                             onSelect={() => startCloudSessionIn(choice.key)}
                           >
                             <Cloud className={cn(choice.key === cloud?.project?.key && "text-foreground")} />
@@ -2042,16 +2134,19 @@ export function NewSessionView({
                         {section.projects.length === 0 && <DropdownMenuItem disabled>No cloud projects yet</DropdownMenuItem>}
                       </DropdownMenuGroup>
                     ))}
-                    {(store.projects.length > 0 || cloudChoices.length > 0) && <DropdownMenuSeparator />}
-                    <DropdownMenuItem onSelect={pickProject}>
+                    {trimmedProjectQuery && filteredLocalProjects.length === 0 && filteredCloudChoices.length === 0 && (
+                      <p className="px-2.5 py-2 text-xs text-muted-foreground" data-testid="project-picker-empty">No matching projects.</p>
+                    )}
+                    {(filteredLocalProjects.length > 0 || filteredCloudChoices.length > 0 || Boolean(trimmedProjectQuery)) && <DropdownMenuSeparator />}
+                    <DropdownMenuItem onPointerLeave={keepProjectSearchFocus} onSelect={pickProject}>
                       <FolderOpen />
                       <span>Add a project…</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => openProjectStart("github")}>
+                    <DropdownMenuItem onPointerLeave={keepProjectSearchFocus} onSelect={() => openProjectStart("github")}>
                       <FolderGit2 />
                       <span>Open GitHub project…</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => openProjectStart("quick")}>
+                    <DropdownMenuItem onPointerLeave={keepProjectSearchFocus} onSelect={() => openProjectStart("quick")}>
                       <Zap />
                       <span>Quick start…</span>
                     </DropdownMenuItem>

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ThisComputer } from "@/lib/platform";
 import { Check, ChevronDown, Cloud, Folder, Laptop, Plus, RefreshCw, Server } from "@/icons";
+import { compareProjectNames, focusProjectSearchOnArrowUp, keepProjectSearchFocus as keepSearchFocus, ProjectPickerSearch } from "./ProjectPickerSearch";
 import { WorkspaceRpcError, type MachineProject, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { RemoteGit } from "@terminalx/portable/workspaceGit";
 import { Button } from "@/components/ui/button";
@@ -358,7 +359,38 @@ export function WhereMenu({
 
 /** The machine's projects; choosing one keeps the machine. */
 export function MachineProjectMenu({ draft, disabled }: { draft: MachineDraft; disabled?: boolean }) {
-  const menu = useRowMenu();
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const focusTimerRef = useRef<number | null>(null);
+  const menu = useRowMenu({
+    onOpenChange: (open) => {
+      setQuery("");
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+      if (open) {
+        focusTimerRef.current = window.setTimeout(() => {
+          focusTimerRef.current = null;
+          searchRef.current?.focus();
+        }, 0);
+      }
+    },
+  });
+  useEffect(() => () => {
+    if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
+  }, []);
+  const sortedProjects = useMemo(
+    () => [...draft.projects].sort((a, b) => compareProjectNames(a.name, b.name, a.path, b.path)),
+    [draft.projects],
+  );
+  const trimmed = query.trim().toLocaleLowerCase();
+  const filteredProjects = useMemo(
+    () => (trimmed ? sortedProjects.filter((p) => `${p.name} ${p.path}`.toLocaleLowerCase().includes(trimmed)) : sortedProjects),
+    [sortedProjects, trimmed],
+  );
+  const keepProjectFocus = (event: ReactPointerEvent) => keepSearchFocus(event, query, searchRef);
   return (
     <DropdownMenu {...menu.root}>
       <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -368,11 +400,35 @@ export function MachineProjectMenu({ draft, disabled }: { draft: MachineDraft; d
           <ChevronDown className="size-3 shrink-0 text-faint" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-w-[20rem]">
+      <DropdownMenuContent
+        ref={contentRef}
+        align="start"
+        data-custom-digit-menu=""
+        className="w-60 max-w-[20rem]"
+        onPointerMoveCapture={keepProjectFocus}
+        onKeyDown={(event) => focusProjectSearchOnArrowUp(event, contentRef, searchRef)}
+      >
+        <ProjectPickerSearch
+          query={query}
+          onQueryChange={setQuery}
+          inputRef={searchRef}
+          menuContentRef={contentRef}
+          testId="machine-project-search"
+          onEnter={() => {
+            const first = filteredProjects[0];
+            if (first) {
+              startMachineSessionIn(draft.machineId, first.projectId);
+              menu.setOpen(false);
+            }
+          }}
+        />
         <DropdownMenuLabel>Projects on {draft.name}</DropdownMenuLabel>
         {draft.projects.length === 0 && <div className="px-2 pb-1.5 text-xs text-faint">{draft.name} has no projects yet. Add one there first.</div>}
-        {draft.projects.map((project) => (
-          <DropdownMenuItem key={project.projectId} onSelect={() => startMachineSessionIn(draft.machineId, project.projectId)} title={project.path}>
+        {draft.projects.length > 0 && filteredProjects.length === 0 && (
+          <div className="px-2 pb-1.5 text-xs text-muted-foreground">No matching projects.</div>
+        )}
+        {filteredProjects.map((project) => (
+          <DropdownMenuItem key={project.projectId} onPointerLeave={keepProjectFocus} onSelect={() => startMachineSessionIn(draft.machineId, project.projectId)} title={project.path}>
             <Folder className={cn(project.projectId === draft.project?.projectId && "text-foreground")} />
             <span className="truncate">{project.name}</span>
             {project.projectId === draft.project?.projectId && <Check className="ml-auto" />}

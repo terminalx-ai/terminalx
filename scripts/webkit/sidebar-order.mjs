@@ -27,7 +27,7 @@ const drag = async (page, from, to, over) => {
   // Let it detach before the next interaction so a fast CI click is not swallowed.
   await page.waitForTimeout(100);
 };
-// View → Sort By → Manual Order / Last Updated toggles custom order on and off.
+// View → Sort By → Manual Order / Last Response toggles custom order on and off.
 const setSort = async (page, label) => {
   await page.getByTestId("sidebar-filter").click();
   await page.getByRole("menuitem", { name: /^Sort By/ }).hover();
@@ -56,7 +56,7 @@ try {
   await drag(page, page.getByRole("button", { name: "Reorder local-1", exact: true }), page.getByRole("button", { name: "Reorder local-0", exact: true }), "Moved local-1. Position 1 of 2.");
   await page.waitForFunction(() => window.__PW_STUB__.answers.sidebar_order.projects[0] === "/repos/p1");
   assert.deepEqual(await projectNames(page), ["local-1", "local-0"]);
-  await setSort(page, "Last Updated");
+  await setSort(page, "Last Response");
   assert.deepEqual(await rows(page, "local-0"), ["many-s0", "many-s2", "many-s4"]);
   await setSort(page, "Manual Order");
   assert.deepEqual(await rows(page, "local-0"), sessionOrder);
