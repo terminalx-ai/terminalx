@@ -13,7 +13,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
 }));
 import { api, fs, git } from "@/lib/api";
-import { closeAllEditors, closeEditor, dropEditors, getEditors, openFile, openDiff, openPanelFile, setActiveEditor, setLastFocused, type FileEditorEntry } from "@/lib/editors";
+import { closeAllEditors, closeEditor, dropEditors, getEditors, openSplitFile, openDiff, openPanelFile, setActiveEditor, setLastFocused, type FileEditorEntry } from "@/lib/editors";
 import { confirmInApp as ask } from "@/lib/confirm";
 import { liveEditorsFor } from "@/lib/editorViews";
 import { selectSessionTab } from "@/lib/terminal";
@@ -57,30 +57,28 @@ beforeEach(() => {
 const CHECKOUT = "checkout:/workspace";
 afterEach(async () => { cleanup(); await closeAllEditors("split"); await closeAllEditors(CHECKOUT); dropEditors(() => true); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
-it("draws a local session's files as tabs of the session, one at a time, with no Open files strip of its own (PRO-402)", async () => {
-  const image = openFile("split", "/workspace", "photo.png");
+it("draws split-pane files in EditorSplit with its own tab strip and switches between them", async () => {
+  const image = openSplitFile("split", "/workspace", "photo.png");
   const { container } = render(<TooltipProvider><EditorSplit sessionId="split" active /></TooltipProvider>);
   await screen.findByRole("img", { name: "photo.png" });
-  expect(screen.getByRole("tabpanel", { name: "photo.png" })).toBeTruthy();
-  // The pane's own strip and its hide and close-all buttons belong to files that are not session tabs.
-  expect(container.querySelector('[role="tablist"]')).toBeNull();
-  expect(screen.queryByRole("button", { name: "Hide editor pane" })).toBeNull();
+  expect(container.querySelector('[role="tablist"]')).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Hide editor pane" })).toBeTruthy();
   let text = "";
-  act(() => { text = openFile("split", "/workspace", "docs/notes.txt"); });
+  act(() => { text = openSplitFile("split", "/workspace", "docs/notes.txt"); });
   await waitFor(() => expect(liveEditorsFor("/workspace/docs/notes.txt")).toHaveLength(1));
-  expect(screen.getByRole("tabpanel", { name: "notes.txt" })).toBeTruthy();
-  expect(screen.queryByRole("tabpanel", { name: "photo.png" })).toBeNull();
-  // The chat tab is selected again: neither file covers it, and both keep their place.
-  act(() => selectSessionTab("split", { kind: "agent", id: "agent" }));
-  expect(screen.queryByRole("tabpanel")).toBeNull();
+  expect(screen.getByRole("tab", { name: "notes.txt", selected: true })).toBeTruthy();
+  expect(image).not.toBe(text);
+  // Switching back to the image tab restores it cleanly.
+  act(() => setActiveEditor("split", image));
+  await screen.findByRole("img", { name: "photo.png" });
   expect(getEditors().editors.map((e) => e.id)).toEqual([image, text]);
   act(() => setActiveEditor("split", image));
-  expect(screen.getByRole("tabpanel", { name: "photo.png" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "photo.png" })).toBeTruthy();
   expect(liveEditorsFor("/workspace/docs/notes.txt")).toHaveLength(1);
 });
 
 it("dispatches media before text reading and keeps SVG save behavior while navigating existing tabs", async () => {
-  const image = openFile(CHECKOUT, "/workspace", "photo.png");
+  const image = openSplitFile(CHECKOUT, "/workspace", "photo.png");
   const { container } = render(<TooltipProvider><EditorSplit sessionId={CHECKOUT} active /></TooltipProvider>);
   expect(screen.getByRole("tablist", { name: "Open files" })).toBeTruthy();
   await screen.findByRole("img", { name: "photo.png" });
@@ -88,21 +86,21 @@ it("dispatches media before text reading and keeps SVG save behavior while navig
   await waitFor(() => expect(getEditors().lastFocused).toBe("editor"));
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   let svg = "";
-  act(() => { svg = openFile(CHECKOUT, "/workspace", "logo.svg"); });
+  act(() => { svg = openSplitFile(CHECKOUT, "/workspace", "logo.svg"); });
   await waitFor(() => expect(liveEditorsFor("/workspace/logo.svg")).toHaveLength(1));
   act(() => liveEditorsFor("/workspace/logo.svg")[0].view.dispatch({ changes: { from: 0, to: 6, insert: '<svg id="edited"/>' } }));
   expect(getEditors().editors.find((e) => e.id === svg)?.dirty).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(fs.writeText).toHaveBeenCalledWith("/workspace/logo.svg", '<svg id="edited"/>'));
-  act(() => { expect(openFile(CHECKOUT, "/workspace", "photo.png")).toBe(image); });
+  act(() => { expect(openSplitFile(CHECKOUT, "/workspace", "photo.png")).toBe(image); });
   expect(container.querySelectorAll('[role="tab"]')).toHaveLength(2);
   expect(fs.readText).toHaveBeenCalledTimes(1);
   expect(liveEditorsFor("/workspace/photo.png")).toEqual([]);
 });
 
 it("pauses a player when a different tab is selected and unloads it on tab close", async () => {
-  const video = openFile("split", "/workspace", "movie.mp4");
-  const image = openFile("split", "/workspace", "photo.png");
+  const video = openSplitFile("split", "/workspace", "movie.mp4");
+  const image = openSplitFile("split", "/workspace", "photo.png");
   setActiveEditor("split", video);
   const { container } = render(<TooltipProvider><EditorSplit sessionId="split" active /></TooltipProvider>);
   await waitFor(() => expect(container.querySelector("video")).not.toBeNull());
@@ -146,7 +144,7 @@ it("keeps the diff, entire file, and unsaved editor mounted across guarded mode 
   expect(scroller.scrollTop).toBe(125);
   expect(editor.state.doc.toString()).toBe("unsaved\n");
   let other = "";
-  act(() => { other = openFile("split", "/workspace", "other.ts"); });
+  act(() => { other = openSplitFile("split", "/workspace", "other.ts"); });
   await act(() => closeEditor(other));
   act(() => setActiveEditor("split", id));
   expect(liveEditorsFor("/workspace/app.ts")[0].view).toBe(editor);
@@ -333,7 +331,7 @@ it("routes Cmd+F to the focused chat, actual file editor, or terminal regardless
     });
     return <div ref={frame} className="terminal-host"><textarea aria-label="Terminal" /></div>;
   }
-  openFile("split", "/workspace", "code.ts");
+  openSplitFile("split", "/workspace", "code.ts");
   render(<TooltipProvider><SearchableChat label="First chat" /><EditorSplit sessionId="split" active /><SearchableChat label="Second chat" /><TerminalFind /></TooltipProvider>);
   await waitFor(() => expect(liveEditorsFor("/workspace/code.ts")).toHaveLength(1));
   const editor = liveEditorsFor("/workspace/code.ts")[0].view;
@@ -378,7 +376,7 @@ it("shows the actual byte size and opens the workspace file from a local Changes
 });
 
 it("exposes keyboard-accessible resize separator and un-nested close buttons on editor tabs (U-32, U-34)", () => {
-  act(() => { openFile(CHECKOUT, "/workspace", "alpha.ts"); });
+  act(() => { openSplitFile(CHECKOUT, "/workspace", "alpha.ts"); });
   const { container } = render(<TooltipProvider><EditorSplit sessionId={CHECKOUT} active /></TooltipProvider>);
   const sep = screen.getByRole("separator", { name: "Resize editor pane" });
   expect(sep.tabIndex).toBe(0);

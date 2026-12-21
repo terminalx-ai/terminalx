@@ -2168,9 +2168,24 @@ fn what_a_real_pane_draws_is_what_holds_the_warning_back() {
     let sent = Mutex::new(sent);
     sink.listen("pty_data", Box::new(move |_| { let _ = sent.lock().unwrap().send(()); }));
     assert_eq!(rig.manager.terminals.last_output(&rig.pane), None, "no pane yet");
-    let spec = pty::PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("sh -c 'echo working; read line'"), env: &[] };
+    #[cfg(windows)]
+    let command = Some("cmd /C \"echo working & ping -n 60 127.0.0.1 >nul\"");
+    #[cfg(not(windows))]
+    let command = Some("sh -c 'echo working; read line'");
+    let spec = pty::PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command, env: &[] };
     rig.manager.terminals.spawn(sink, &rig.pane, spec).unwrap();
-    drawn.recv_timeout(Duration::from_secs(300)).expect("the pane never drew");
+    // Wait until the real shell actually draws semantic text ("working"), not
+    // merely initial terminal setup escape sequences (Windows ConPTY emits
+    // control sequences before the child's stdout arrives).
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "the pane never drew semantic output");
+        drawn.recv_timeout(remaining).expect("the pane never drew");
+        if rig.manager.terminals.screen(&rig.pane, |s| s.contents().contains("working")).unwrap_or(false) {
+            break;
+        }
+    }
     // Stamped before the event was sent, and after the turn's last event:
     // the pane did not exist until then.
     let drew = rig.manager.terminals.last_output(&rig.pane).expect("a pane that has drawn says when");
@@ -4143,6 +4158,142 @@ fn prompt_told(rig: &Rig) -> Option<Option<tui::ScreenPrompt>> {
 }
 
 #[test]
+fn claude_folder_trust_dialog_is_surfaced_without_hitting_no_exit_and_records_approval() {
+    let Some(python) = crate::binpath::python3_path() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("trust.py");
+    let chosen = dir.path().join("chosen");
+    let delivered = dir.path().join("delivered");
+    std::fs::write(&script, r#"
+import os, sys
+if os.name == "nt":
+    import ctypes, msvcrt
+    console = ctypes.windll.kernel32
+    console.SetConsoleOutputCP(65001)
+    console.SetConsoleMode(console.GetStdHandle(-10), 0x0200)
+    console.SetConsoleMode(console.GetStdHandle(-11), 0x0005)
+    msvcrt.setmode(0, os.O_BINARY)
+    msvcrt.setmode(1, os.O_BINARY)
+else:
+    import tty
+    tty.setraw(0)
+options = ["No, exit", "Yes, I trust this folder"]
+chosen_path, delivered_path = sys.argv[1], sys.argv[2]
+at = 0
+def draw_trust():
+    out = "\x1b[2J\x1b[1;1H" + "─" * 80 + "\r\n Accessing workspace:\r\n\r\n"
+    out += " Quick safety check: Is this a project you created or one you trust?\r\n\r\n"
+    for i, label in enumerate(options):
+        out += "   " + ("❯ " if i == at else "  ") + label + "\r\n"
+    out += "\r\n   \x1b[2mEnter to confirm · Esc to cancel\x1b[22m"
+    os.write(1, out.encode())
+draw_trust()
+trusted = False
+buf = b""
+while True:
+    keys = os.read(0, 64)
+    if not keys:
+        break
+    if not trusted:
+        if b"\x1b[A" in keys or b"\x1bOA" in keys: at = max(0, at - 1); draw_trust()
+        elif b"\x1b[B" in keys or b"\x1bOB" in keys: at = min(len(options) - 1, at + 1); draw_trust()
+        elif b"\r" in keys or b"\n" in keys:
+            with open(chosen_path, "w", encoding="utf-8") as out:
+                out.write(options[at])
+                out.flush()
+            if at == 0:
+                os.write(1, b"\r\nRun claude again and choose Yes, or run it in another folder.\r\n")
+                sys.exit(1)
+            trusted = True
+            rule = "─" * 80
+            os.write(1, ("\x1b[2J\x1b[1;1H\x1b[20;1H" + rule + "\r\n❯ \r\n" + rule).encode())
+            rest = keys.split(b"\r", 1)[-1] if b"\r" in keys else keys.split(b"\n", 1)[-1]
+            if rest:
+                buf += rest
+    else:
+        buf += keys
+        if b"\r" in buf:
+            with open(delivered_path, "wb") as out:
+                out.write(buf)
+                out.flush()
+            os.write(1, b"\x1b[2J\x1b[1;1Hworking...\r\n")
+            break
+"#).unwrap();
+    let mut rig = Rig::new();
+    rig.pane = SessionManager::pane_id(TAB);
+    if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine {
+        p.pane_id = rig.pane.clone();
+    }
+    rig.run(&format!("'{}' '{}' '{}' '{}'", python.display(), script.display(), chosen.display(), delivered.display()));
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+        "title": "trust-test", "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": TAB, "harness": "claude", "created": index::now() }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+    let tab_cwd = entry.cwd.clone();
+    assert!(!crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)));
+
+    // Wait for the stand-in to paint Claude's folder trust dialog (with "No, exit" selected).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !rig.manager.terminals.screen(&rig.pane, |s| s.contents()).unwrap().contains("Yes, I trust this folder") {
+        assert!(Instant::now() < deadline, "the stand-in never drew its trust dialog");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Send a prompt before answering trust: TerminalX must NOT press Enter on "No, exit";
+    // instead it surfaces the trust dialog as a TerminalPromptCard and waits.
+    let prompt_text = PromptText {
+        display: "hello after trust".into(),
+        agent: "hello after trust".into(),
+        files: Vec::new(),
+        author: None,
+        shared_connection: None,
+        mobile: None,
+        collaboration: None,
+        bot: None,
+        request_id: None,
+        hold_if_busy: None,
+    };
+    rig.manager
+        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None)
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let prompt = loop {
+        if let Some(Some(p)) = prompt_told(&rig) {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "trust dialog was never surfaced as TerminalPrompt");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(prompt.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["No, exit", "Yes, I trust this folder"]);
+    assert!(!chosen.exists(), "must not press Enter on No, exit before the user answers");
+
+    // A watcher tick before SessionStart must NOT clear the surfaced trust prompt.
+    rig.tick();
+    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up");
+
+    // User clicks "Yes, I trust this folder": records hash-bound trust and lets the waiting prompt send.
+    rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !chosen.exists() {
+        assert!(Instant::now() < deadline, "stand-in never recorded the trust choice");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "Yes, I trust this folder");
+    assert!(crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)), "explicit Yes records hash-bound agent trust");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !delivered.exists() {
+        assert!(Instant::now() < deadline, "waiting prompt was never delivered after accepting trust");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let bytes = std::fs::read(&delivered).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("hello after trust"));
+}
+
+#[test]
 fn progress_clears_recovery_but_keeps_a_claude_terminal_question_waiting() {
     let Some((rig, _dir, _chosen)) = offer_rig() else { return };
     rig.start_turn();
@@ -5093,7 +5244,7 @@ fn a_structured_agent_refused_its_sign_in_is_ended_so_the_next_prompt_starts_sig
         let mut rt = rig.rt.lock().unwrap();
         rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
         rt.open_turn();
-        rt.turn_started_at = Some(std::time::Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
     }
     let streamed = Mutex::new(String::new());
     let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
@@ -5150,7 +5301,7 @@ fn a_structured_turn_ended_by_a_stop_signal_is_stopped_once_not_failed() {
     let open = |rig: &Rig, ago: Duration| {
         let mut rt = rig.rt.lock().unwrap();
         rt.open_turn();
-        rt.turn_started_at = Some(std::time::Instant::now().checked_sub(ago).unwrap());
+        rt.turn_started_at = Some(ActiveInstant::now().checked_sub(ago).unwrap());
     };
 
     // The runtime stopping the agent mid-turn (SIGTERM or SIGINT): one
@@ -5630,6 +5781,25 @@ fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
 
     entry.automation = None;
     assert!(project_override(&entry).is_none(), "ordinary chats keep their existing settings");
+}
+
+#[test]
+fn active_instant_excludes_sleep_and_advances_monotonically() {
+    let start = ActiveInstant::now();
+    std::thread::sleep(Duration::from_millis(15));
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_millis(10), "active clock should advance: {elapsed:?}");
+    let backdated = start.checked_sub(Duration::from_secs(5));
+    assert!(backdated.is_some());
+    assert!(start.saturating_duration_since(backdated.unwrap()) >= Duration::from_secs(5));
+    #[cfg(windows)]
+    {
+        // Unbiased interrupt ticks exclude OS sleep: a 3-second active span
+        // (30_000_000 x 100ns ticks) reports 3s regardless of wall-clock sleep.
+        let t0 = ActiveInstant::from_ticks_100ns(1_000_000_000);
+        let t1 = ActiveInstant::from_ticks_100ns(1_030_000_000);
+        assert_eq!(t1.saturating_duration_since(t0), Duration::from_secs(3));
+    }
 }
 
 #[test]
@@ -6825,4 +6995,49 @@ fn reconcile_lapsed_retires_superseded_asks_as_cancelled_without_raising_needs_a
     assert_eq!(recovery::from_history(&loaded), None);
     assert_eq!(rig.recovery(), None);
     assert_eq!(rig.status(), TabStatus::Idle);
+}
+
+#[test]
+fn a_stalled_turn_silent_past_max_turn_silence_ends_as_failed_instead_of_staying_open() {
+    let rig = Rig::new();
+    rig.start_turn();
+
+    // At 5 minutes (`PATIENCE.stall`), warn without closing yet so late progress can still recover.
+    rig.advance(PATIENCE.stall);
+    rig.tick();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    assert!(rig.turn_open(), "turn stays open at the initial 5m warning");
+
+    // Once complete silence reaches `MAX_TURN_SILENCE` (60m), close the turn as failed
+    // with a clear timeout message rather than leaving it open indefinitely (e.g. 20h+).
+    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE - PATIENCE.stall);
+    rig.tick();
+    assert!(!rig.turn_open(), "turn silent past MAX_TURN_SILENCE must close instead of staying open");
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    let failed_event = rig.events().into_iter().rev().find(|ev| {
+        matches!(
+            &ev.payload,
+            Payload::TurnCompleted {
+                status: TurnStatus::Error,
+                final_text: Some(text),
+                ..
+            } if text == RecoveryKind::Timeout.message()
+        )
+    });
+    assert!(failed_event.is_some(), "must record a failed TurnCompleted event with timeout message");
+}
+
+#[test]
+fn a_long_running_tool_call_past_max_turn_silence_is_not_prematurely_closed() {
+    let rig = Rig::running(if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" });
+    rig.start_turn();
+    rig.rt.lock().unwrap().open_tool_calls.insert("tool-long-build".into());
+
+    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE + MOMENT);
+    rig.tick();
+
+    assert!(rig.turn_open(), "active tool call on a live process must NOT be prematurely closed");
+    assert_eq!(rig.recovery(), None, "active tool call must NOT raise a timeout warning");
+
+    rig.manager.terminals.kill(&rig.pane);
 }

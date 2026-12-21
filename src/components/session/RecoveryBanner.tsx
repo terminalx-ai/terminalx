@@ -32,7 +32,7 @@ export function usageLimitText(limit: UsageLimit, now: number): string | null {
   return `${name} · resets ${when}${countdown === "now" ? " (now)" : countdown ? ` (in ${countdown})` : ""}`;
 }
 
-export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, inlineSignIn = null, onResend, onOpenTerminal, onPressed, accounts = null, orgLimit = null }: {
+export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, signInDisabledReason = null, inlineSignIn = null, onResend, onOpenTerminal, onPressed, accounts = null, orgLimit = null }: {
   /** Above the composer in the chat, or across the top of a terminal. */
   placement?: "top" | "composer";
   transcriptFailure?: string | null;
@@ -69,6 +69,8 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   onSignIn?: () => void;
   /** One login is open; successful authentication will retry the interrupted turn. */
   signInPending?: boolean;
+  /** Why local sign-in cannot start right now (e.g. removed worktree, gate, pending request). */
+  signInDisabledReason?: string | null;
   /** Live headless OAuth / device-code state rendered inline with copyable URL (PRO-610). */
   inlineSignIn?: InlineSignInState | null;
   /** Unsent: send the last prompt the agent never received again, as it was sent. */
@@ -160,7 +162,13 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
           {accounts.switching === account.id ? `Switching to ${account.label}…` : `Continue with ${account.label}`}
         </Button>
       ))}
-      {offer.signIn && onSignIn && <Button size="sm" disabled={busy || signInPending} onClick={pressed(onSignIn)}>Sign in</Button>}
+      {offer.signIn && onSignIn && (signInDisabledReason ? (
+        <span title={signInDisabledReason} data-testid="recovery-sign-in-unavailable">
+          <Button size="sm" disabled aria-label={`Sign in: ${signInDisabledReason}`}>Sign in</Button>
+        </span>
+      ) : (
+        <Button size="sm" disabled={busy || signInPending} onClick={pressed(onSignIn)}>Sign in</Button>
+      ))}
       {offer.resend && onResend && <Button size="sm" disabled={busy} onClick={pressed(onResend)}>Resend last prompt</Button>}
       {onOpenTerminal && !native && (kind === "delivery_unconfirmed" || kind === "permission_expired") && (
         <Button size="sm" variant="outline" disabled={busy} onClick={pressed(onOpenTerminal)}>Open terminal</Button>
@@ -197,6 +205,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
       <Button size="sm" variant="outline" disabled={busy} onClick={pressed(onStop)}>Stop session</Button>
       {offer.continueInNewSession && onContinue && <Button size="sm" variant="ghost" disabled={busy} onClick={pressed(onContinue)}>Continue in new session</Button>}
     </div>
+    {offer.signIn && onSignIn && signInDisabledReason && <p className="mt-1.5 text-xs text-muted-foreground" data-testid="recovery-sign-in-note">{signInDisabledReason}</p>}
     {orgHint && <p className="mt-1.5 text-muted-foreground">{orgHint}</p>}
   </section>
   );

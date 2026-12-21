@@ -708,7 +708,7 @@ impl SessionManager {
             self.publish(&mut rt, ended(TurnStatus::Ok), None);
         } else if busy {
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
             if let Engine::Cli(p) = &mut rt.engine {
                 p.turn_tail.opened();
             }
@@ -759,7 +759,7 @@ impl SessionManager {
             (was, Some(Activity::Busy)) if was != Some(Activity::Busy) => {
                 if !rt.turn_open {
                     rt.open_turn();
-                    rt.turn_started_at = Some(Instant::now());
+                    rt.turn_started_at = Some(ActiveInstant::now());
                     if let Engine::Cli(p) = &mut rt.engine {
                         p.turn_tail.opened();
                     }

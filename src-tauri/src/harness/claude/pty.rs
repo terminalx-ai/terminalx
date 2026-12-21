@@ -266,6 +266,17 @@ fn settings_file(settings: &str) -> anyhow::Result<std::path::PathBuf> {
     Ok(path)
 }
 
+const TRUST_FOLDER_MESSAGE: &str =
+    "Claude Code is asking whether to trust this folder. Open the terminal view to answer, then send again.";
+
+/// Phrases that uniquely identify Claude Code's workspace folder trust prompt
+/// across CLI versions, shared by `BLOCKING_SCREENS` and `is_trust_approval`.
+const TRUST_PROMPT_PHRASES: &[&str] = &[
+    "Is this a project you created or one you trust",
+    "Do you trust the files in this folder",
+    "Yes, I trust this folder",
+];
+
 /// The full-screen questions the CLI can open on before its composer, each
 /// with what the reader should be told. The CLI draws with cursor moves rather
 /// than spaces, so both sides are compared with all whitespace removed.
@@ -280,7 +291,15 @@ const BLOCKING_SCREENS: &[(&str, &str)] = &[
     ),
     (
         "Is this a project you created or one you trust",
-        "Claude Code is asking whether to trust this folder. Open the terminal view to answer, then send again.",
+        TRUST_FOLDER_MESSAGE,
+    ),
+    (
+        "Do you trust the files in this folder",
+        TRUST_FOLDER_MESSAGE,
+    ),
+    (
+        "Yes, I trust this folder",
+        TRUST_FOLDER_MESSAGE,
     ),
     (
         "you accept all responsibility for actions taken while running in Bypass Permissions mode",
@@ -301,6 +320,28 @@ pub fn blocking_screen(output: &[u8]) -> Option<&'static str> {
         let needle: String = needle.chars().filter(|c| !c.is_whitespace()).collect();
         text.contains(&needle).then_some(*message)
     })
+}
+
+/// Whether answering `prompt` with `choice` is an explicit user approval of
+/// Claude Code's workspace folder trust dialog (e.g. choosing "Yes, I trust
+/// this folder" or "Yes, proceed").
+pub fn is_trust_approval(prompt: &crate::harness::tui::ScreenPrompt, choice: Option<usize>) -> bool {
+    let Some(selected) = choice.and_then(|idx| prompt.options.get(idx)) else {
+        return false;
+    };
+    let label = selected.label.trim().to_ascii_lowercase();
+    if !(label == "yes" || label.starts_with("yes,") || label.starts_with("yes ")) {
+        return false;
+    }
+    let mentions_trust = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        TRUST_PROMPT_PHRASES
+            .iter()
+            .any(|phrase| lower.contains(&phrase.to_ascii_lowercase()))
+    };
+    mentions_trust(&selected.label)
+        || prompt.title.as_deref().is_some_and(mentions_trust)
+        || prompt.text.as_deref().is_some_and(mentions_trust)
 }
 
 /// The glyphs Claude Code starts its input box's first row with when the box
@@ -900,6 +941,13 @@ mod tests {
 
         let trust = b"Quick\x1b[1Csafety\x1b[1Ccheck:\x1b[1CIs\x1b[1Cthis\x1b[1Ca\x1b[1Cproject\x1b[1Cyou\x1b[1Ccreated\x1b[1Cor\x1b[1Cone\x1b[1Cyou\x1b[1Ctrust?";
         assert!(blocking_screen(trust).unwrap().contains("trust this folder"));
+        assert!(blocking_screen(b"Do you trust the files in this folder?\r\n1. Yes, proceed").unwrap().contains("trust this folder"));
+        assert!(blocking_screen(b"\xe2\x9d\xaf Yes, I trust this folder").unwrap().contains("trust this folder"));
+
+        let trust_prompt = terminal_prompt(drawn(include_bytes!("fixtures/dialog_trust.bin")).screen()).unwrap();
+        assert!(!is_trust_approval(&trust_prompt, Some(0)), "No, exit is not trust approval");
+        assert!(is_trust_approval(&trust_prompt, Some(1)), "Yes, I trust this folder is explicit trust approval");
+        assert!(!is_trust_approval(&trust_prompt, None), "dismissing is not trust approval");
 
         let bypass = b"By proceeding, you accept all responsibility for actions taken while running\r\nin Bypass Permissions mode.\r\n\xe2\x9d\xaf No, exit\r\n  Yes, I accept";
         assert!(blocking_screen(bypass).unwrap().contains("Bypass Permissions"));

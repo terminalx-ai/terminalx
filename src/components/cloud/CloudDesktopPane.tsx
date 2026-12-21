@@ -109,7 +109,7 @@ export function CloudDesktopPane({
   const [fitMode, setFitMode] = useState<VncFitMode>("fit");
   const [autoResizeOverride, setAutoResizeOverride] = useState<boolean | null>(null);
   const [sendingScreenshot, setSendingScreenshot] = useState(false);
-  const resizeSession = autoResizeOverride ?? expanded;
+  const resizeSession = autoResizeOverride ?? true;
   const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
   const [metrics, setMetrics] = useState<CloudDesktopMetrics | null>(null);
   const [desktopSize, setDesktopSize] = useState<VncDesktopSize | null>(null);
@@ -714,7 +714,7 @@ export function CloudDesktopPane({
           onDesktopSize={setDesktopSize}
           onClipboardFallback={handleClipboardFallback}
           actionsRef={vncActions}
-          className="min-h-0 flex-1"
+          className="absolute inset-0"
         />
       )}
       {ringActive && (
@@ -894,7 +894,7 @@ export function CloudDesktopPane({
                 aria-pressed={resizeSession}
                 data-testid="cloud-desktop-autoresize-toggle"
                 title={resizeSession ? "Auto-resize: On (click to disable)" : "Auto-resize: Off (click to match panel size)"}
-                onClick={() => setAutoResizeOverride((prev) => !(prev ?? expanded))}
+                onClick={() => setAutoResizeOverride((prev) => !(prev ?? true))}
               >
                 <span>Auto-resize</span>
               </Button>
@@ -1059,7 +1059,7 @@ export function CloudDesktopPane({
                   variant={resizeSession ? "default" : "outline"}
                   aria-pressed={resizeSession}
                   data-testid="cloud-desktop-autoresize-toggle"
-                  onClick={() => setAutoResizeOverride((prev) => !(prev ?? expanded))}
+                  onClick={() => setAutoResizeOverride((prev) => !(prev ?? true))}
                 >
                   {resizeSession ? "On" : "Off"}
                 </Button>

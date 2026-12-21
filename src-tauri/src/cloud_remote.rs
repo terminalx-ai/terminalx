@@ -522,7 +522,7 @@ struct ApiSource {
 
 impl AttachSource for ApiSource {
     fn open(&self, refresh_pairing: bool, activation: Activation) -> anyhow::Result<OpenOutcome> {
-        const READY_POLL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+        const READY_POLL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(15);
         let error = |code: String| anyhow::anyhow!(code);
         let organization = Some(self.identity.organization_id.as_str());
         let recently_ready = self

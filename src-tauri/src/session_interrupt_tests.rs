@@ -303,7 +303,7 @@ impl Headless {
             let actions = agent.start("first".into(), Vec::new());
             rig.manager.apply_actions(&mut rt, actions);
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
             rig.manager.set_status(&mut rt, TabStatus::InProgress);
             rt.child_pid.unwrap()
         };

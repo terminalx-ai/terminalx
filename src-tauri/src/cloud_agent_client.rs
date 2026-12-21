@@ -1486,9 +1486,15 @@ mod s14_path_traversal_tests {
         for bad in ["", ".", "..", "../other", "./ws", "a/b", "a\\b", "ws\0id", &"a".repeat(129)] {
             assert!(!valid_id(bad), "must reject {bad:?}");
         }
-        for good in ["ws_1", "org-1", "key.v1", "a:b", "user.name"] {
+        for good in ["ws_1", "org-1", "key.v1", "user.name"] {
             assert!(valid_id(good), "must accept {good:?}");
         }
+        // On Windows, "a:b" parses as a drive-letter prefix (Component::Prefix)
+        // and ':' is illegal in NTFS filenames, so valid_id rightly rejects it.
+        #[cfg(not(windows))]
+        assert!(valid_id("a:b"), "must accept \"a:b\" on non-Windows");
+        #[cfg(windows)]
+        assert!(!valid_id("a:b"), "must reject drive-prefix \"a:b\" on Windows");
     }
 
     #[test]

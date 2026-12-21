@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FileTreeView } from "@/components/files/FileTreeView";
 import { QuickOpen } from "./QuickOpen";
-import { closeAllEditors, getEditors, setPaneCollapsed } from "@/lib/editors";
+import { closeAllEditors, getEditors } from "@/lib/editors";
+import { takePanelFile } from "@/lib/panelTab";
 
 const mocks = vi.hoisted(() => ({ hotkeys: new Map<string, () => void>(), name: "" }));
 vi.mock("@/lib/api", async (importOriginal) => ({
@@ -32,15 +33,15 @@ it.each([["透明 image.png", "image"], ["sound.mp3", "audio"], ["clip.mp4", "vi
   render(<><FileTreeView sessionId="opening" root="/workspace" rootName="Workspace" active /><QuickOpen sessionId="opening" root="/workspace" /></>);
   fireEvent.click(await screen.findByText(name));
   const entry = getEditors().editors[0];
-  expect(entry).toMatchObject({ kind, rel: name, dirty: false });
-  act(() => setPaneCollapsed("opening", true));
+  expect(entry).toMatchObject({ kind, rel: name, dirty: false, placement: "panel" });
+  expect(takePanelFile()).toBe(entry.id);
   fireEvent.contextMenu(screen.getByText(name));
   fireEvent.click(await screen.findByRole("menuitem", { name: "View" }));
-  expect(getEditors().collapsed.opening).toBe(false);
+  expect(takePanelFile()).toBe(entry.id);
   act(() => mocks.hotkeys.get("files.quickOpen")!());
   // The row's name is the file's, then its folder and marks.
   await screen.findByRole("option", { name: (accessible) => accessible.startsWith(name) });
   fireEvent.keyDown(screen.getByPlaceholderText("Search files…"), { key: "Enter" });
   expect(getEditors().editors).toHaveLength(1);
-  expect(getEditors().active.opening).toBe(entry.id);
+  expect(takePanelFile()).toBe(entry.id);
 });

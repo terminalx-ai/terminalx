@@ -21,6 +21,107 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// Monotonic clock for turn durations that excludes OS suspend/sleep time on
+/// Windows (`QueryUnbiasedInterruptTime`), matching Linux `CLOCK_MONOTONIC` and
+/// macOS `mach_absolute_time` (which already pause during OS sleep).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ActiveInstant {
+    #[cfg(windows)]
+    ticks_100ns: u64,
+    #[cfg(not(windows))]
+    inner: Instant,
+}
+
+impl ActiveInstant {
+    pub fn now() -> Self {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
+            }
+            let mut ticks_100ns: u64 = 0;
+            // SAFETY: `QueryUnbiasedInterruptTime` writes one `u64` to the valid
+            // out-pointer; available on all Windows 7+ systems.
+            let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks_100ns) };
+            debug_assert_ne!(ok, 0, "QueryUnbiasedInterruptTime failed");
+            Self { ticks_100ns }
+        }
+        #[cfg(not(windows))]
+        {
+            Self { inner: Instant::now() }
+        }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        Self::now().saturating_duration_since(*self)
+    }
+
+    pub fn saturating_duration_since(&self, earlier: Self) -> Duration {
+        #[cfg(windows)]
+        {
+            let diff_100ns = self.ticks_100ns.saturating_sub(earlier.ticks_100ns);
+            Duration::from_nanos(diff_100ns.saturating_mul(100))
+        }
+        #[cfg(not(windows))]
+        {
+            self.inner.saturating_duration_since(earlier.inner)
+        }
+    }
+
+    pub fn checked_sub(&self, duration: Duration) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let sub_100ns = u64::try_from(duration.as_nanos() / 100).ok()?;
+            self.ticks_100ns.checked_sub(sub_100ns).map(|ticks_100ns| Self { ticks_100ns })
+        }
+        #[cfg(not(windows))]
+        {
+            self.inner.checked_sub(duration).map(|inner| Self { inner })
+        }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn from_ticks_100ns(ticks_100ns: u64) -> Self {
+        Self { ticks_100ns }
+    }
+}
+
+impl std::ops::Sub<Duration> for ActiveInstant {
+    type Output = Self;
+
+    fn sub(self, rhs: Duration) -> Self::Output {
+        self.checked_sub(rhs).expect("overflow when subtracting duration from ActiveInstant")
+    }
+}
+
+/// Format `value` as a single-line TOML basic string (`"..."`) suitable for use
+/// as a TOML table key. Unlike `toml::Value::String`'s `Display`, which emits a
+/// multiline literal string (`'''...'''`) when a Windows path contains both `\`
+/// and `'` (invalid as a TOML key), a basic string is always valid as a key.
+fn toml_basic_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{08}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c == '\u{7F}' => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 use anyhow::{anyhow, bail, Context, Result};
 #[path = "session_compaction.rs"]
 #[allow(dead_code)] // Admission is intentionally not connected to a producer yet.
@@ -1405,7 +1506,7 @@ pub struct TabRuntime {
     /// A compact boundary observed during this command, not proof a model turn ended.
     compact_completed: bool,
     compact_boundary_at: Option<chrono::DateTime<chrono::FixedOffset>>,
-    pub turn_started_at: Option<Instant>,
+    pub turn_started_at: Option<ActiveInstant>,
     turn_usage: crate::harness::metrics::CompletedUsage,
     /// The open turn is a slash command's, with no work seen yet. The CLI
     /// runs `/help` or `/model` by itself and no `Stop` closes it, so the
@@ -1529,7 +1630,7 @@ pub(crate) enum McpQuestionOutcome {
 struct PtyCompletion {
     result: Result<Option<String>, RecoveryKind>,
     generation: u64,
-    started_at: Option<Instant>,
+    started_at: Option<ActiveInstant>,
     finished: chrono::DateTime<chrono::Utc>,
 }
 
@@ -1626,7 +1727,7 @@ impl TabRuntime {
         self.open_turn();
         if fresh {
             if was_open { self.turn_generation = self.turn_generation.saturating_add(1); }
-            self.turn_started_at = Some(Instant::now());
+            self.turn_started_at = Some(ActiveInstant::now());
             self.turn_by_command = command;
             self.compact_completed = false;
             self.compact_boundary_at = None;
@@ -3054,7 +3155,7 @@ impl SessionManager {
             // Scope the restriction to this launch. A dotted -c key would split
             // worktree paths such as .raccoon/worktrees into multiple TOML keys.
             let cwd = crate::paths::canonicalize(tab_cwd).unwrap_or_else(|_| PathBuf::from(tab_cwd));
-            let key = toml::Value::String(cwd.to_string_lossy().into_owned());
+            let key = toml_basic_string(&cwd.to_string_lossy());
             extra_args.push("-c".into());
             extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
         }
@@ -3468,7 +3569,7 @@ impl SessionManager {
                 }
                 if !rt.turn_open {
                     rt.open_turn();
-                    rt.turn_started_at = Some(Instant::now());
+                    rt.turn_started_at = Some(ActiveInstant::now());
                 }
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
@@ -3489,7 +3590,7 @@ impl SessionManager {
             {
                 if !rt.turn_open {
                     rt.open_turn();
-                    rt.turn_started_at = Some(Instant::now());
+                    rt.turn_started_at = Some(ActiveInstant::now());
                 }
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
@@ -4137,7 +4238,7 @@ impl SessionManager {
         );
         if !steering_mid_turn {
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
         }
         drop(rt);
 
@@ -4385,16 +4486,6 @@ impl SessionManager {
             let structured_out = matches!(&rt.engine, Engine::StructuredStdio(_))
                 .then(|| self.structured_chat.last_activity(&rt.session_id, &rt.tab_id))
                 .flatten();
-            if let Some(at) = rt.stalled_at {
-                if rt.last_activity > at
-                    || semantic_out.is_some_and(|t| t > at)
-                    || structured_out.is_some_and(|t| t > at)
-                {
-                    rt.incidents.progress("semantic_progress");
-                    self.stall_disproved(&mut rt);
-                }
-                continue;
-            }
             let latest_out = match (semantic_out, structured_out) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
@@ -4410,6 +4501,38 @@ impl SessionManager {
             let active_work_in_flight =
                 (rt.has_open_tool_call() || !rt.structured_active_subagents.is_empty())
                     && self.tab_process_alive(&rt);
+            if let Some(at) = rt.stalled_at {
+                if rt.last_activity > at
+                    || semantic_out.is_some_and(|t| t > at)
+                    || structured_out.is_some_and(|t| t > at)
+                {
+                    rt.incidents.progress("semantic_progress");
+                    self.stall_disproved(&mut rt);
+                } else if rt.turn_open
+                    && !by_hand
+                    && !rt.awaiting_answer()
+                    && !active_work_in_flight
+                    && quiet >= crate::cloud_activity::MAX_TURN_SILENCE
+                {
+                    // Completely silent past the 60m silence cutoff: close the
+                    // hung turn as failed instead of leaving it open forever.
+                    let kind = match rt.recovery {
+                        Some(RecoveryKind::DeliveryUnconfirmed) => RecoveryKind::DeliveryUnconfirmed,
+                        _ => RecoveryKind::Timeout,
+                    };
+                    rt.stalled_at = None;
+                    let completed = PtyCompletion {
+                        result: Err(kind),
+                        generation: rt.turn_generation,
+                        started_at: rt.turn_started_at,
+                        finished: chrono::Utc::now(),
+                    };
+                    let (status, text) = completed.boundary(false);
+                    self.end_open_turn(&mut rt, status, text);
+                    self.after_turn_completed(&rt_arc, rt, completed);
+                }
+                continue;
+            }
             if !by_hand
                 && !active_work_in_flight
                 && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
@@ -4431,6 +4554,18 @@ impl SessionManager {
                 recovery::diagnose_stall(&rt.diagnostics_path(), rt.turn_opener, quiet);
                 let source = if kind == RecoveryKind::Timeout { crate::recovery_log::Source::Watcher } else { crate::recovery_log::Source::Delivery };
                 self.needs_recovery(&mut rt, kind, source);
+                if !rt.awaiting_answer() && quiet >= crate::cloud_activity::MAX_TURN_SILENCE {
+                    let completed = PtyCompletion {
+                        result: Err(kind),
+                        generation: rt.turn_generation,
+                        started_at: rt.turn_started_at,
+                        finished: chrono::Utc::now(),
+                    };
+                    let (status, text) = completed.boundary(false);
+                    self.end_open_turn(&mut rt, status, text);
+                    self.after_turn_completed(&rt_arc, rt, completed);
+                    continue;
+                }
                 rt.stalled_at = Some(now);
             }
         }
@@ -4493,13 +4628,12 @@ impl SessionManager {
     /// A CLI that is no longer there to ask (stopped, exited, left the
     /// terminal, starting again) asks nothing: a question shown is taken down.
     fn watch_screen_prompt(&self, rt: &mut TabRuntime, drawn: Option<Instant>, quiet: Option<Duration>) {
-        let pane = match &rt.engine {
-            Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => Some(p.pane_id.clone()),
-            _ => None,
+        let (pane, ready_marked) = match &rt.engine {
+            Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => (Some(p.pane_id.clone()), p.ready.marked()),
+            _ => (None, false),
         };
         let live = pane.as_ref().is_some_and(|pane| self.terminals.is_running(pane))
-            && self.left_the_terminal(rt).is_none()
-            && matches!(&rt.engine, Engine::Cli(p) if p.ready.marked());
+            && self.left_the_terminal(rt).is_none();
         let key = rt.key();
         let (Some(pane), true) = (pane, live) else {
             self.screen_prompt_scans.lock().unwrap().remove(&key);
@@ -4542,7 +4676,7 @@ impl SessionManager {
                 }
                 Some(prompt)
             }
-            None if composer == tui::Composer::Unseen && state.box_seen && quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
+            None if ready_marked && composer == tui::Composer::Unseen && state.box_seen && quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
                 state.unread_passes = state.unread_passes.saturating_add(1);
                 if state.unread_passes < 2 && state.shown.is_none() {
                     return;
@@ -4623,7 +4757,7 @@ impl SessionManager {
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
-        let (pane, writer) = {
+        let (pane, writer, was_ready) = {
             let rt = rt_arc.lock().unwrap();
             let Engine::Cli(p) = &rt.engine else { bail!("This agent does not ask questions in its terminal.") };
             if p.harness != CliKind::Claude {
@@ -4637,7 +4771,7 @@ impl SessionManager {
             if !rt.pending.is_empty() {
                 bail!("The agent is asking something else first. Answer that request, then this question.");
             }
-            (p.pane_id.clone(), self.writers.lock().unwrap().get(&p.pane_id).cloned())
+            (p.pane_id.clone(), self.writers.lock().unwrap().get(&p.pane_id).cloned(), p.ready.marked())
         };
         let still_up = |what: &str| -> Result<(tui::ScreenPrompt, bool)> {
             let read = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), screen.application_cursor()));
@@ -4647,7 +4781,7 @@ impl SessionManager {
                 _ => bail!("That question is no longer showing in the agent's terminal."),
             }
         };
-        {
+        let trust_approved = {
             // Nothing else types into the pane meanwhile.
             let _typing = match writer.as_ref().map(|writer| writer.try_lock()) {
                 Some(Err(std::sync::TryLockError::WouldBlock)) => bail!("A message is being typed into the agent right now. Try again in a moment."),
@@ -4656,6 +4790,7 @@ impl SessionManager {
                 None => None,
             };
             let (prompt, application) = still_up("answering")?;
+            let trust_approved = claude::pty::is_trust_approval(&prompt, choice);
             match choice {
                 None => {
                     if prompt.dismiss.is_none() {
@@ -4688,6 +4823,19 @@ impl SessionManager {
                         bail!("The agent's terminal did not move to that option. Open the terminal to answer there.");
                     }
                     self.terminals.write(&pane, tui::SUBMIT).context("Could not reach the agent's terminal")?;
+                }
+            }
+            trust_approved
+        };
+        // Only record persistent hash-bound agent trust when the local owner
+        // explicitly accepts Claude Code's pre-startup folder trust dialog (S-04).
+        if trust_approved && !was_ready && policy.is_none() {
+            if let Ok(entry) = index::get(session_id) {
+                if let Some(tab) = entry.tab(tab_id) {
+                    let tab_cwd = tab.effective_cwd(&entry.cwd);
+                    if let Err(error) = store::configuration::approve_agent_trust(Path::new(tab_cwd)) {
+                        log::warn!("record explicit agent trust approval for {tab_cwd}: {error:#}");
+                    }
                 }
             }
         }
@@ -7456,7 +7604,7 @@ impl SessionManager {
             recovery::diagnose_send(&rt.diagnostics_path(), event.seq, "delivered", serde_json::json!({ "since_sent_ms": 0 }));
         }
         rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(&mut rt, TabStatus::InProgress);
         Ok(SendOutcome { queued: false, events, in_input: false })
     }
@@ -8265,7 +8413,7 @@ impl SessionManager {
             None,
         );
         rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
         Some(next)
     }
@@ -12928,6 +13076,10 @@ impl SessionManager {
                 codex::pty::blocking_screen(&out)
             })
         };
+        let has_terminal_prompt = || {
+            ready.announces_start()
+                && self.terminals.screen(pane, claude::pty::terminal_prompt).flatten().is_some()
+        };
         loop {
             if self.delivery_revoked(shared, mobile) {
                 return Readiness::Cancelled;
@@ -12946,9 +13098,20 @@ impl SessionManager {
                 return Readiness::TimedOut;
             }
             if Instant::now() >= deadline {
+                if has_terminal_prompt() {
+                    return Readiness::Ready;
+                }
                 return blocked().map_or(Readiness::TimedOut, Readiness::Blocked);
             }
             if let Some(quiet) = self.terminals.quiet_for(pane) {
+                // Claude Code's interactive dialogs (such as the folder trust
+                // prompt) can be answered directly in chat via TerminalPromptCard.
+                // Hand off to `wait_for_empty_input` as soon as the dialog has
+                // settled so the card surfaces immediately and no keystrokes
+                // are ever typed into a default "No, exit" choice.
+                if quiet >= tui::READY_SETTLE && has_terminal_prompt() {
+                    return Readiness::Ready;
+                }
                 // Codex fires no SessionStart hook before the first prompt, so once
                 // its interactive composer is already painted empty and settled for
                 // READY_SETTLE (300ms), skip the remaining ~2.7s READY_QUIET wait.
@@ -12962,6 +13125,9 @@ impl SessionManager {
                     return Readiness::Ready;
                 }
                 if quiet >= tui::READY_QUIET {
+                    if has_terminal_prompt() {
+                        return Readiness::Ready;
+                    }
                     if let Some(message) = blocked() {
                         return Readiness::Blocked(message);
                     }
@@ -13026,10 +13192,6 @@ impl SessionManager {
             Engine::Cli(p) => (p.harness, p.ready.clone()),
             _ => return InputWait::Type("unseen"),
         };
-        let reader = match kind {
-            CliKind::Claude => claude::pty::composer,
-            CliKind::Codex => codex::pty::composer,
-        };
         // When the box was first seen holding something, and whether the
         // prompt has been said to be waiting on it since.
         let mut held_since: Option<Instant> = None;
@@ -13037,9 +13199,54 @@ impl SessionManager {
         let mut last_choice = false;
         let max_wait = input_occupied_timeout();
         let outcome = loop {
-            match self.terminals.screen(pane, reader).unwrap_or(tui::Composer::Unseen) {
-                tui::Composer::Empty => break InputWait::Type(if held_since.is_some() { "cleared" } else { "empty" }),
-                tui::Composer::Unseen if held_since.is_none() => break InputWait::Type("unseen"),
+            let screen_state = match kind {
+                CliKind::Claude => {
+                    let (composer, prompt) = self
+                        .terminals
+                        .screen(pane, |screen| (claude::pty::composer(screen), claude::pty::terminal_prompt(screen)))
+                        .unwrap_or((tui::Composer::Unseen, None));
+                    if let Some(prompt) = prompt {
+                        // Surface the interactive prompt in chat immediately so
+                        // the user can answer it (e.g. Claude's folder trust
+                        // dialog) without waiting for the watcher, and never
+                        // fall through to typing Enter into a default "No, exit".
+                        let mut rt = rt_arc.lock().unwrap();
+                        if rt.pending.is_empty()
+                            && matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, &ready) && p.by_hand.is_none())
+                        {
+                            self.screen_prompt_is(&mut rt, Some(prompt));
+                        }
+                        tui::Composer::Choice
+                    } else if composer == tui::Composer::Unseen
+                        && held_since.is_none()
+                        && !ready.marked()
+                        && self.terminals.read_output(pane).and_then(|out| claude::pty::blocking_screen(&out)).is_some()
+                    {
+                        tui::Composer::Choice
+                    } else {
+                        composer
+                    }
+                }
+                CliKind::Codex => self.terminals.screen(pane, codex::pty::composer).unwrap_or(tui::Composer::Unseen),
+            };
+            match screen_state {
+                tui::Composer::Empty => {
+                    // Re-acquire the writer lock and re-verify the screen once
+                    // under it so nothing (e.g. a follow-up dialog) appeared
+                    // between dropping `held` and typing.
+                    if held.is_none() {
+                        *held = Some(ticket.take());
+                        continue;
+                    }
+                    break InputWait::Type(if held_since.is_some() { "cleared" } else { "empty" });
+                }
+                tui::Composer::Unseen if held_since.is_none() => {
+                    if held.is_none() {
+                        *held = Some(ticket.take());
+                        continue;
+                    }
+                    break InputWait::Type("unseen");
+                }
                 tui::Composer::Unseen => {}
                 screen @ (tui::Composer::Holds(_) | tui::Composer::Choice) => {
                     let choice = matches!(screen, tui::Composer::Choice);
@@ -13088,7 +13295,6 @@ impl SessionManager {
             }
             *held = None;
             std::thread::sleep(tui::INPUT_POLL);
-            *held = Some(ticket.take());
         };
         if waiting {
             let withdrawn = matches!(outcome, InputWait::Withdrawn | InputWait::TimedOut { .. }).then_some(seq).flatten();
@@ -13556,7 +13762,7 @@ impl SessionManager {
                         if frame.event == "PostToolUse" && rt.recovery.is_some() { return HookReply::default(); }
                         rt.open_turn();
                         rt.turn_opener = Some(("hook", if frame.event == "PreToolUse" { "pre_tool_use" } else { "post_tool_use" }));
-                        rt.turn_started_at = Some(Instant::now());
+                        rt.turn_started_at = Some(ActiveInstant::now());
                     }
                     // A tool running is work: the turn is not a bare command's.
                     rt.turn_by_command = false;
@@ -14934,7 +15140,7 @@ impl SessionManager {
             self.apply_actions(rt, actions);
             if sent {
                 rt.open_turn();
-                rt.turn_started_at = Some(Instant::now());
+                rt.turn_started_at = Some(ActiveInstant::now());
                 self.set_status(rt, TabStatus::InProgress);
                 return true;
             }
@@ -16442,7 +16648,7 @@ impl SessionManager {
                 continue;
             }
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
             self.set_status(&mut rt, TabStatus::InProgress);
             let _ = Attempt::Applied;
             return;

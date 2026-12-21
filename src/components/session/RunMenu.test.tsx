@@ -27,6 +27,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 const { RunMenu, RunRestartOffer, offersRunMenu, runStateText, previewTarget, dismissRestartOffer } = await import("./RunMenu");
 const { getTerminalState } = await import("@/lib/terminal");
+const { takePanelTab } = await import("@/lib/panelTab");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 const { getErrorToasts } = await import("@/lib/errorToasts");
 const { resolveKeymap } = await import("@/lib/shortcuts");
@@ -210,7 +211,7 @@ describe("the Open button", () => {
     fireEvent.click(open);
     await waitFor(() => expect(openedUrls()).toEqual(["http://localhost:4010/"]));
     expect(mocks.invoke).toHaveBeenCalledWith("browser_open_tab", { workspace: "/repo/wt", url: "http://localhost:4010/", profile: null });
-    await waitFor(() => expect(getTerminalState().selected.s1).toEqual({ kind: "browser", id: "page-1" }));
+    await waitFor(() => expect(takePanelTab()).toBe("browser"));
   });
 
   it("lists the other preview URLs in its menu, $PORT_1 being the second port", async () => {
