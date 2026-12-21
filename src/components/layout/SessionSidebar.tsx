@@ -8,7 +8,7 @@ import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
-import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
 import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -84,7 +84,8 @@ import { confirmDeleteSession } from "@/lib/deleteSessionFlow";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import type { Project, TabEntry, Workspace } from "@/types/session";
 import type { SessionEntry } from "@/types/session";
-import { useFold } from "./useFold";
+import { isFoldOpen, useFold } from "./useFold";
+import { setActiveSidebarQuickJumpSlots } from "@/lib/sessionNavigation";
 import { LeadGlyph, LeadHoverCard, LeadTrailing, QueuedPieceRow, RunFamiliesContext, StarterMark, TryMark, WorkerMark, WorkerTier, leadsRun, useLeadFamily, useLeadSummary, useWorkerPiece, type RunFamilies } from "./RunRows";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { showRunView, useRunsByLead } from "@/lib/orchestration";
@@ -425,6 +426,15 @@ export function useMetaHeld(): boolean {
 export function useSidebarQuickJump(slots: ReadonlyMap<string, number>): void {
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
+  const ownerRef = useRef<symbol | null>(null);
+  if (ownerRef.current === null) ownerRef.current = Symbol("sidebar-quick-jump");
+  useEffect(() => {
+    setActiveSidebarQuickJumpSlots(ownerRef.current!, slots);
+  }, [slots]);
+  useEffect(() => {
+    const owner = ownerRef.current!;
+    return () => setActiveSidebarQuickJumpSlots(owner, null);
+  }, []);
   useEffect(() => {
     const disposers: Array<() => void> = [];
     for (let slot = 1; slot <= 9; slot++) {
@@ -489,11 +499,71 @@ export const PROJECT_VISIBLE_LIMIT = 6;
 /** Persisted scroll offset and expanded "Show N More" projects across sidebar collapse/expand toggles. */
 let savedConversationListScrollTop = 0;
 const expandedProjectRows = new Set<string>();
+let expandedProjectRowsVersion = 0;
+const expandedProjectRowsListeners = new Set<() => void>();
+
+function subscribeExpandedProjectRows(listener: () => void) {
+  expandedProjectRowsListeners.add(listener);
+  return () => { expandedProjectRowsListeners.delete(listener); };
+}
+
+function notifyExpandedProjectRows() {
+  expandedProjectRowsVersion += 1;
+  for (const listener of expandedProjectRowsListeners) listener();
+}
+
+function markProjectRowsExpanded(projectKey: string) {
+  if (expandedProjectRows.has(projectKey)) return;
+  expandedProjectRows.add(projectKey);
+  notifyExpandedProjectRows();
+}
+
+function useExpandedProjectRowsVersion(): number {
+  return useSyncExternalStore(
+    subscribeExpandedProjectRows,
+    () => expandedProjectRowsVersion,
+    () => expandedProjectRowsVersion,
+  );
+}
 
 /** Reset persisted scroll position and expanded overflow state (used by tests). */
 export function resetSavedSidebarScrollTop() {
   savedConversationListScrollTop = 0;
-  expandedProjectRows.clear();
+  if (expandedProjectRows.size > 0) {
+    expandedProjectRows.clear();
+    notifyExpandedProjectRows();
+  }
+}
+
+function detachedCheckoutIn(workspaces: readonly Workspace[], session: SessionEntry, branch: string) {
+  if (session.worktreeRemoved) return null;
+  const checkout = workspaces.find((workspace) => canon(workspace.path) === canon(session.cwd));
+  if (!checkout || checkout.branch || !checkout.head || (branch && branch !== checkoutLabel(checkout))) return null;
+  return { ...checkout, head: checkout.head };
+}
+
+/** Group a project's top-level sessions into visible branch/quick/detached rows, preserving their sorted order. */
+function projectBranchRows(
+  group: ConversationGroup,
+  topSessions: readonly SessionEntry[],
+  workspaces: readonly Workspace[],
+): { key: string; branch: string; sessions: SessionEntry[] }[] {
+  const byBranch = new Map<string, { key: string; branch: string; sessions: SessionEntry[] }>();
+  for (const session of topSessions) {
+    const branch = group.branches[session.id] ?? "";
+    const detached = branch ? detachedCheckoutIn(workspaces, session, branch) : null;
+    const key = isQuickChat(session)
+      ? `quick:${session.id}`
+      : session.worktreeRemoved
+        ? `removed:${session.removedWorkspace?.path ?? session.id}`
+        : detached
+          ? `detached:${canon(detached.path)}`
+          : `branch:${branch}`;
+    const entry = byBranch.get(key) ?? { key, branch, sessions: [] };
+    entry.sessions.push(session);
+    byBranch.set(key, entry);
+  }
+  return [...byBranch.values()];
 }
 
 /** Restore and persist the sidebar list's vertical scroll position across unmounts (e.g. collapse/expand). */
@@ -654,8 +724,23 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         Object.assign(existing.branches, group.branches);
       }
     }
-    return [...byRepo.values()];
-  }, [rawGroups, groupBy]);
+    const merged = [...byRepo.values()].map((group) => ({
+      ...group,
+      sessions: orderConversations(group.sessions, store.selectedSessionId, false, sidebarSort, order),
+      archived: archivedConversations(group.archived, sidebarSort, order),
+    }));
+    if (order.custom) return merged;
+    const latestOf = (group: ConversationGroup) => {
+      if (!group.sessions.length) return Date.parse(group.project?.lastOpened ?? "") || 0;
+      let maxTs = 0;
+      for (const s of group.sessions) {
+        const ts = Date.parse(sidebarSort === "created" ? s.created : conversationTime(s)) || 0;
+        if (ts > maxTs) maxTs = ts;
+      }
+      return maxTs;
+    };
+    return merged.sort((a, b) => Number(!!b.project?.pinned) - Number(!!a.project?.pinned) || latestOf(b) - latestOf(a) || a.path.localeCompare(b.path));
+  }, [rawGroups, groupBy, store.selectedSessionId, sidebarSort, order]);
 
   // Hide project (02.14): out of the sidebar, its sessions still running. A filter that a hidden project's session
   // passes still shows it, and the open session keeps its project there.
@@ -666,24 +751,104 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const isRemoteProjectFilter = Boolean(prefs.sidebarProject && !isLocalKey(prefs.sidebarProject));
   // Dedicated Archived Sub-View: when Show archived is active on local/all views (and no live filter or remote project filter overrides it), swap the list cleanly.
   const showArchived = showLocal && !isRemoteProjectFilter && store.showArchived && filter.filter === "all";
+  const expandedRowsVersion = useExpandedProjectRowsVersion();
+  const picking = usePickingSessions();
+  const runs = useRunsByLead(nestChildren);
+  const hasSections = localSections.length > 0;
+  const sectionedGroups = useMemo(
+    () => sectionedSessions.sections.map(({ section, items }) => ({
+      section,
+      items: orderConversations(items, store.selectedSessionId, false, sidebarSort, order),
+    })),
+    [sectionedSessions.sections, store.selectedSessionId, sidebarSort, order],
+  );
   const quickJumpSlots = useMemo(() => {
     const slots = new Map<string, number>();
-    if (!showLocal) return slots;
+    if (!showLocal || showArchived) return slots;
     const push = (id: string) => {
       if (slots.size >= 9 || slots.has(id)) return;
       slots.set(id, slots.size + 1);
     };
-    for (const s of orderConversations(pinned, store.selectedSessionId, showArchived, sidebarSort, order)) push(s.id);
-    for (const { items } of sectionedSessions.sections) {
-      for (const s of orderConversations(items, store.selectedSessionId, showArchived, sidebarSort, order)) push(s.id);
+    if (pinned.length > 0 && (!visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true))) {
+      for (const s of orderConversations(pinned, store.selectedSessionId, false, sidebarSort, order)) push(s.id);
     }
-    for (const group of groups) {
-      const live = group.sessions.filter((s) => !s.worktreeRemoved);
-      for (const s of live.slice(0, PROJECT_VISIBLE_LIMIT)) push(s.id);
+    for (const { section, items } of sectionedGroups) {
+      if (filter.active && items.length === 0) continue;
+      if (!filter.active && !isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true)) continue;
+      for (const s of items) push(s.id);
     }
-    for (const s of chats) push(s.id);
+    const projectsHeading = sectioned || hasSections || groupBy === "environment";
+    const projectsOpen = !projectsHeading || isFoldOpen(prefs.sidebarSections, "list:projects", true);
+    const projectFiltered = filter.active || hasViewFilter;
+    const tabbedBranch = branchSessionsAsTabs(prefs);
+    const asTabs = tabbedBranch && !picking;
+    if (projectsOpen) {
+      for (const group of groups) {
+        const projectKey = canon(group.path);
+        const groupOpen = projectFiltered || isFoldOpen(prefs.sidebarSections, `project:${projectKey}`, true);
+        if (!groupOpen) continue;
+        const workspaces = store.workspaces[group.path] ?? [];
+        const nested = nestChildren ? nestWorkers(group.sessions, runs) : { top: group.sessions, workersOf: {} };
+        const live = projectBranchRows(group, nested.top, workspaces).filter((entry) => !entry.key.startsWith("removed:"));
+        const selectedInOverflow = live
+          .slice(PROJECT_VISIBLE_LIMIT)
+          .some((entry) => entry.sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId)));
+        const collapsedOverflow = !projectFiltered && !expandedProjectRows.has(projectKey) && !selectedInOverflow && live.length > PROJECT_VISIBLE_LIMIT;
+        const shown = collapsedOverflow ? live.slice(0, PROJECT_VISIBLE_LIMIT) : live;
+        for (const { key, branch, sessions } of shown) {
+          if (key.startsWith("quick:")) {
+            push(sessions[0].id);
+          } else if (sessions.length === 1 || asTabs) {
+            const tabbed = sessions.filter((s) => s.tabs.length > 0);
+            const bare = sessions.filter((s) => !s.tabs.length);
+            if (!bare.length || sessions.length === 1) {
+              push((sessions.find((s) => s.id === store.selectedSessionId) ?? sessions[0]).id);
+            } else {
+              if (tabbed.length > 0) push((tabbed.find((s) => s.id === store.selectedSessionId) ?? tabbed[0]).id);
+              for (const s of bare) push(s.id);
+            }
+          } else {
+            const foldKey = key.startsWith("branch:") ? branch : key;
+            const holdsSelected = sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId));
+            const branchOpen =
+              isFoldOpen(prefs.sidebarSections, `branch:${projectKey}:${foldKey}`, false) ||
+              holdsSelected ||
+              projectFiltered ||
+              (tabbedBranch && picking);
+            if (branchOpen) {
+              for (const s of sessions) push(s.id);
+            }
+          }
+        }
+      }
+    }
+    if (chats.length > 0 && isFoldOpen(prefs.sidebarSections, "list:chats", true)) {
+      for (const s of chats) push(s.id);
+    }
     return slots;
-  }, [showLocal, pinned, sectionedSessions.sections, groups, chats, store.selectedSessionId, showArchived, sidebarSort, order]);
+  }, [
+    showLocal,
+    showArchived,
+    pinned,
+    visibility.showPinnedHeader,
+    prefs,
+    store.selectedSessionId,
+    store.workspaces,
+    sidebarSort,
+    order,
+    sectionedGroups,
+    filter.active,
+    hasViewFilter,
+    sectioned,
+    hasSections,
+    groupBy,
+    picking,
+    groups,
+    nestChildren,
+    runs,
+    chats,
+    expandedRowsVersion,
+  ]);
   const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: quickJumpSlots }), [metaHeld, quickJumpSlots]);
   useSidebarQuickJump(quickJumpSlots);
   const run = (action: () => Promise<unknown>) => () => {
@@ -720,14 +885,6 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     const link = conversationLink(session, store.projects, chatsPath, store.workspaces);
     return link ? <ConversationRow key={session.id} session={session} selected={store.selectedSessionId === session.id} branch={link.branch} locationLabel={locationOf(link)} linkTo={null} inPinned={inPinned} /> : chatRow(session);
   };
-  const hasSections = localSections.length > 0;
-  const sectionedGroups = useMemo(
-    () => sectionedSessions.sections.map(({ section, items }) => ({
-      section,
-      items: orderConversations(items, store.selectedSessionId, false, sidebarSort, order),
-    })),
-    [sectionedSessions.sections, store.selectedSessionId, sidebarSort, order],
-  );
   const addProjectMenu = <AddProjectMenu run={(action) => run(async () => action.run())()} onConnectSsh={() => setSshHostOpen(true)} />;
   const navRef = useRef<HTMLElement | null>(null);
   const scrollRestore = useSidebarScrollRestore(navRef);
@@ -1549,30 +1706,14 @@ function ProjectGroup({
   const nested = useMemo(() => (orchestrating ? nestWorkers(group.sessions, runs) : { top: group.sessions, workersOf: {} }), [orchestrating, group.sessions, runs]);
   const families = useMemo<RunFamilies>(() => ({ workersOf: nested.workersOf, runs }), [nested.workersOf, runs]);
   // One row per branch, newest work first; the conversations come in that order already.
-  const branches = useMemo(() => {
-    const byBranch = new Map<string, { key: string; branch: string; sessions: SessionEntry[] }>();
-    for (const session of nested.top) {
-      const branch = group.branches[session.id] ?? "";
-      // A retained history must not join a live checkout merely because its
-      // original branch name has been reused (or it now resumes on main).
-      // Checkouts detached at one commit share a label, not a row: each is its own, so its actions act on it (PRO-367).
-      const detached = branch ? detachedCheckout(session, branch) : null;
-      // A quick chat in the project's folder is no session of its branch: its tabs are not in the branch's tab bar
-      // (#721), so it keeps a row of its own, by its title, rather than being folded into the branch's (#1464).
-      const key = isQuickChat(session) ? `quick:${session.id}` : session.worktreeRemoved ? `removed:${session.removedWorkspace?.path ?? session.id}` : detached ? `detached:${canon(detached.path)}` : `branch:${branch}`;
-      const entry = byBranch.get(key) ?? { key, branch, sessions: [] };
-      entry.sessions.push(session);
-      byBranch.set(key, entry);
-    }
-    return [...byBranch.values()];
-  }, [group, nested.top, workspaces]);
+  const branches = useMemo(() => projectBranchRows(group, nested.top, workspaces), [group, nested.top, workspaces]);
   // Conversations whose workspace was removed stay out of the project's live list (#696)
   // and are hidden from the project sidebar.
   const live = branches.filter((entry) => !entry.key.startsWith("removed:"));
   const projectKey = canon(group.path);
   const [showAllRows, setShowAllRows] = useState(() => expandedProjectRows.has(projectKey));
   const expandAllRows = () => {
-    expandedProjectRows.add(projectKey);
+    markProjectRowsExpanded(projectKey);
     setShowAllRows(true);
   };
   const selectedInOverflow = useMemo(

@@ -17,10 +17,13 @@ import { SidebarBulkBar } from "./SidebarBulkBar";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
 import { CloudOrganizations } from "./CloudOrganizations";
-import { useSidebarOrder } from "@/lib/sidebarOrder";
+import { customSessionOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { SortableStatusGroups, SidebarDragScope, SidebarSortList, SidebarOrderError } from "./SidebarSort";
 import { actingBotOf, botSessionSource, listedUnderBot } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
+import { groupSessionsByStatus } from "@/lib/sidebarView";
+import { useSessionRowFacts } from "@/lib/sessionRowStatus";
+import { isFoldOpen } from "./useFold";
 
 const canon = (path: string) => path.replace(/\/+$/, "");
 
@@ -125,19 +128,70 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const hasSections = localSections.length > 0;
   const navRef = useRef<HTMLElement | null>(null);
   const scrollRestore = useSidebarScrollRestore(navRef);
+  const statusLocalSessions = useMemo(
+    () => (byStatus && showLocal && !showArchived ? conversations.filter((session) => isLocalKey(session.id)) : []),
+    [byStatus, showLocal, showArchived, conversations],
+  );
+  const liveRowFacts = useSessionRowFacts(statusLocalSessions);
   const quickJumpValue = useMemo(() => {
     const slots = new Map<string, number>();
-    if (showLocal) {
+    if (showLocal && !showArchived) {
       const push = (id: string) => {
         if (slots.size >= 9 || slots.has(id)) return;
         slots.set(id, slots.size + 1);
       };
-      for (const s of pinned) push(s.id);
-      for (const { items } of sectioned.sections) for (const s of items) if (!s.archived) push(s.id);
-      for (const s of byStatus ? ungroupedConversations : live) push(s.id);
+      const pushStatusGroups = (items: readonly SessionEntry[], scope: string) => {
+        for (const group of groupSessionsByStatus(items, liveRowFacts)) {
+          if (!isFoldOpen(prefs.sidebarSections, `status:${scope}:${group.status}`, true)) continue;
+          for (const s of group.sessions) push(s.id);
+        }
+      };
+      if (!byStatus && pinned.length > 0 && (!visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true))) {
+        for (const s of orderConversations(pinned, selectedRow, false, sidebarSort, order)) push(s.id);
+      }
+      for (const { section, items } of sectioned.sections) {
+        if (filter.active && items.length === 0) continue;
+        if (!filter.active && !isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true)) continue;
+        const sectionItems = (order.custom ? customSessionOrder(items, order) : items).filter((s) => !s.archived);
+        if (byStatus) {
+          pushStatusGroups(sectionItems, `local-section:${section.id}`);
+        } else {
+          for (const s of sectionItems) push(s.id);
+        }
+      }
+      if (byStatus) {
+        pushStatusGroups(ungroupedConversations, "local");
+      } else {
+        for (const s of live) push(s.id);
+        const removedOpen =
+          isFoldOpen(prefs.sidebarSections, "removed-workspaces:chats", false) ||
+          filter.active ||
+          removed.some((s) => s.id === store.selectedSessionId);
+        if (removed.length > 0 && removedOpen) {
+          for (const s of removed) push(s.id);
+        }
+      }
     }
     return { held: metaHeld, slots };
-  }, [showLocal, metaHeld, pinned, sectioned.sections, byStatus, ungroupedConversations, live]);
+  }, [
+    showLocal,
+    showArchived,
+    metaHeld,
+    byStatus,
+    pinned,
+    visibility.showPinnedHeader,
+    prefs.sidebarSections,
+    selectedRow,
+    sidebarSort,
+    order,
+    sectioned.sections,
+    filter.active,
+    liveRowFacts,
+    ungroupedConversations,
+    live,
+    removed,
+    store.selectedSessionId,
+  ]);
   useSidebarQuickJump(quickJumpValue.slots);
 
   const openArchivedSubView = () => {

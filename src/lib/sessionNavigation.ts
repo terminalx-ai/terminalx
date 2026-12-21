@@ -62,9 +62,34 @@ export function stepVisibleSession(direction: 1 | -1) {
   if (next) openSessionDestination(next);
 }
 
+let activeQuickJumpOwner: symbol | null = null;
+let activeSidebarQuickJumpSlots: ReadonlyMap<string, number> | null = null;
+
+/** Publish the active sidebar's 1–9 quick-jump mapping so nav.session1..9 follow the visible grouping. */
+export function setActiveSidebarQuickJumpSlots(owner: symbol, slots: ReadonlyMap<string, number> | null) {
+  if (slots === null) {
+    if (activeQuickJumpOwner === owner) {
+      activeQuickJumpOwner = null;
+      activeSidebarQuickJumpSlots = null;
+    }
+    return;
+  }
+  activeQuickJumpOwner = owner;
+  activeSidebarQuickJumpSlots = slots;
+}
+
 /** Jump directly to the 0-based Nth visible session in sidebar order (PRO-134). */
 export function selectVisibleSessionAt(index: number): string | null {
   if (index < 0) return null;
+  if (activeSidebarQuickJumpSlots) {
+    const slot = index + 1;
+    for (const [id, num] of activeSidebarQuickJumpSlots) {
+      if (num === slot) {
+        openSessionDestination(id);
+        return id;
+      }
+    }
+  }
   const { sessions } = allVisibleSessions();
   const visible = orderedVisibleSessions(sessions);
   const target = visible[index];

@@ -284,7 +284,7 @@ try {
         collapsedRows[2] === "Archived Only" &&
         collapsedRows[3] === "Advanced" &&
         JSON.stringify(groupChoices) === JSON.stringify(["Project", "Repo", "Environment", "Status", "None"]) &&
-        JSON.stringify(sortChoices) === JSON.stringify(["Last Updated", "Last Prompt", "Manual Order"]) &&
+        JSON.stringify(sortChoices) === JSON.stringify(["Last Response", "Created", "Manual Order"]) &&
         JSON.stringify(expandedRows.slice(4)) === JSON.stringify(["Filters", "Subtitle", "Decorations", "Auto Pin", "Mark All as Read"]),
       "the sidebar does not scroll sideways": !facts.sideways,
       "no browser errors": errors.length === 0,

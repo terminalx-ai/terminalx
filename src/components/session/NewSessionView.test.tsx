@@ -324,6 +324,39 @@ describe("folder projects", () => {
     await waitFor(() => expect(sessions.startSessionIn).toHaveBeenCalledWith("/tmp/empty-folder", null));
   });
 
+  it("orders projects alphabetically ascending by default and filters them with the project search bar", async () => {
+    const sessions = await import("@/lib/sessions");
+    store.projects = [
+      { path: "/tmp/wintermute", name: "wintermute", kind: "git" },
+      { path: "/tmp/degenx", name: "degenx-v2", kind: "git" },
+      { path: "/tmp/jepa", name: "JEPA", kind: "folder" },
+      { path: "/tmp/june", name: "june", kind: "folder" },
+      { path: "/tmp/totemv2", name: "totemv2", kind: "git" },
+    ];
+    store.selectedProject = "/tmp/june";
+    renderView();
+    fireEvent.click(screen.getByTestId("project-chip"));
+    const menu = await screen.findByRole("menu");
+    const optionNames = () =>
+      [...menu.querySelectorAll('[role="menuitem"][data-project-option]')].map((el) => el.textContent?.trim());
+    expect(optionNames()).toEqual(["degenx-v2", "JEPA", "june", "totemv2", "wintermute"]);
+
+    const search = within(menu).getByTestId("project-picker-search");
+    fireEvent.change(search, { target: { value: "je" } });
+    expect(optionNames()).toEqual(["JEPA"]);
+
+    fireEvent.change(search, { target: { value: "does-not-exist" } });
+    expect(optionNames()).toEqual([]);
+    expect(within(menu).getByTestId("project-picker-empty")).toBeTruthy();
+
+    fireEvent.click(within(menu).getByRole("button", { name: "Clear project search" }));
+    expect(optionNames()).toEqual(["degenx-v2", "JEPA", "june", "totemv2", "wintermute"]);
+
+    fireEvent.change(search, { target: { value: "totem" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(sessions.selectProject).toHaveBeenCalledWith("/tmp/totemv2"));
+  });
+
   it("starts Git projects on a new branch, with the branch picker in the tray and worktree/issue/start-from tucked in +", async () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "preview_workspace_name") return "quiet-fox";
