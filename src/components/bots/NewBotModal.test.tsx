@@ -232,9 +232,9 @@ describe("NewBotModal menus and functionality", () => {
     fireEvent.click(within(menu).getByRole("switch", { name: "Fast mode" }));
 
     fireEvent.click(within(menu).getByTestId("new-bot-permissions-trigger"));
-    expect(within(menu).getByTestId("new-bot-permissions-menu")).toBeTruthy();
-    fireEvent.click(within(menu).getByTestId("new-bot-permission-askOutward"));
-    expect(within(menu).queryByTestId("new-bot-permissions-menu")).toBeNull();
+    const permMenu = screen.getByTestId("new-bot-permissions-menu");
+    fireEvent.click(within(permMenu).getByTestId("new-bot-permission-askOutward"));
+    expect(screen.queryByTestId("new-bot-permissions-menu")).toBeNull();
 
     fireEvent.change(screen.getByTestId("bots-hire-name"), { target: { value: "Atlas" } });
     fireEvent.click(screen.getByTestId("bots-hire-submit"));
