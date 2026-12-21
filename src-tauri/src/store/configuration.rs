@@ -781,11 +781,11 @@ const AGENT_TRUST_FILES: &[&str] = &[
 fn agent_trust_identity_and_roots(cwd: &Path) -> (String, Vec<PathBuf>) {
     let canonical_cwd = cwd.canonical().unwrap_or_else(|_| cwd.to_path_buf());
     if let Ok(repo) = repository(cwd) {
-        let mut roots = vec![repo.root.clone()];
-        if canonical_cwd != repo.root {
-            roots.push(canonical_cwd);
-        }
-        (format!("agent:{}", repo.identity), roots)
+        // Always hash both slots (primary repo root + active checkout) so that
+        // primary and linked worktrees with identical agent config files share
+        // the exact same hash under `agent:<repo.identity>`, while any change
+        // in either primary or worktree immediately invalidates trust.
+        (format!("agent:{}", repo.identity), vec![repo.root, canonical_cwd])
     } else {
         (format!("agent:dir:{}", canonical_cwd.to_string_lossy()), vec![canonical_cwd])
     }

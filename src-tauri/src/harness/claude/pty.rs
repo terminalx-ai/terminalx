@@ -266,6 +266,17 @@ fn settings_file(settings: &str) -> anyhow::Result<std::path::PathBuf> {
     Ok(path)
 }
 
+const TRUST_FOLDER_MESSAGE: &str =
+    "Claude Code is asking whether to trust this folder. Open the terminal view to answer, then send again.";
+
+/// Phrases that uniquely identify Claude Code's workspace folder trust prompt
+/// across CLI versions, shared by `BLOCKING_SCREENS` and `is_trust_approval`.
+const TRUST_PROMPT_PHRASES: &[&str] = &[
+    "Is this a project you created or one you trust",
+    "Do you trust the files in this folder",
+    "Yes, I trust this folder",
+];
+
 /// The full-screen questions the CLI can open on before its composer, each
 /// with what the reader should be told. The CLI draws with cursor moves rather
 /// than spaces, so both sides are compared with all whitespace removed.
@@ -280,15 +291,15 @@ const BLOCKING_SCREENS: &[(&str, &str)] = &[
     ),
     (
         "Is this a project you created or one you trust",
-        "Claude Code is asking whether to trust this folder. Open the terminal view to answer, then send again.",
+        TRUST_FOLDER_MESSAGE,
     ),
     (
         "Do you trust the files in this folder",
-        "Claude Code is asking whether to trust this folder. Open the terminal view to answer, then send again.",
+        TRUST_FOLDER_MESSAGE,
     ),
     (
         "Yes, I trust this folder",
-        "Claude Code is asking whether to trust this folder. Open the terminal view to answer, then send again.",
+        TRUST_FOLDER_MESSAGE,
     ),
     (
         "you accept all responsibility for actions taken while running in Bypass Permissions mode",
@@ -324,10 +335,9 @@ pub fn is_trust_approval(prompt: &crate::harness::tui::ScreenPrompt, choice: Opt
     }
     let mentions_trust = |s: &str| {
         let lower = s.to_ascii_lowercase();
-        lower.contains("trust this folder")
-            || lower.contains("trust the files in this folder")
-            || lower.contains("project you created or one you trust")
-            || lower.contains("accessing workspace")
+        TRUST_PROMPT_PHRASES
+            .iter()
+            .any(|phrase| lower.contains(&phrase.to_ascii_lowercase()))
     };
     mentions_trust(&selected.label)
         || prompt.title.as_deref().is_some_and(mentions_trust)

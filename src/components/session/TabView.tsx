@@ -67,6 +67,7 @@ import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
+import { failureOf } from "@/components/chat/TurnBlock";
 import { TerminalPromptCard } from "@/components/chat/AskCards";
 import { terminalPromptError } from "@/lib/terminalPrompt";
 import { History, MessageSquare, Play, X } from "@/icons";
@@ -80,7 +81,7 @@ import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
 import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
-import { classifyRecovery, CONTINUE_PROMPT, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
+import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
@@ -556,21 +557,23 @@ export function TabView({
   const lastTurn = transcript.turns.at(-1);
   // A settled failed turn already renders a single inline FailureCard in chat
   // (with its error text, agent detail, Retry, and Retry in a new chat / Compact).
-  // Suppress the composer RecoveryBanner when it would only duplicate that card
-  // with a bare "Needs attention" heading and redundant retry buttons.
-  const settledFailureText = useMemo(() => {
-    if (!lastTurn || !lastTurn.completed || lastTurn.completed.status === "ok" || lastTurn.completed.status === "aborted") {
-      return null;
+  // Suppress the composer RecoveryBanner only when FailureCard actually renders
+  // actionable controls for this recovery, so we neither duplicate the card nor
+  // strand the user without actions.
+  const lastTurnFailure = useMemo(() => (lastTurn ? failureOf(lastTurn) : null), [lastTurn]);
+  const failureCardHandlesRecovery = useMemo(() => {
+    if (terminalMode || transcript.pendingAsks.length > 0 || !lastTurn || !lastTurnFailure) return false;
+    const canRetryInChat = !!backend.resendMessage && !gate?.blocked && !readOnly && lastTurn.prompt?.seq != null && !lastTurn.prompt.withdrawn;
+    const canRetryInNewChat = !!lastTurn.prompt && ((local && mayHandOff) || !!handoff);
+    if (recovery === "context_limit") {
+      const canCompact = !readOnly && backend.caps.write && !gate?.blocked;
+      return isContextLimitError(lastTurnFailure.text, lastTurnFailure.detail) && (canCompact || canRetryInNewChat);
     }
-    const text = lastTurn.finalText ?? lastTurn.work.filter((item) => item.kind === "error").at(-1)?.text;
-    return text?.trim() ? text : null;
-  }, [lastTurn]);
-  const failureCardHandlesRecovery =
-    !terminalMode &&
-    transcript.pendingAsks.length === 0 &&
-    (recovery === "failed" || recovery === "context_limit") &&
-    !!settledFailureText &&
-    !!lastTurn?.prompt;
+    if (recovery === "failed") {
+      return canRetryInChat || canRetryInNewChat;
+    }
+    return false;
+  }, [terminalMode, transcript.pendingAsks.length, lastTurn, lastTurnFailure, backend.resendMessage, backend.caps.write, gate?.blocked, readOnly, local, mayHandOff, handoff, recovery]);
   const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);

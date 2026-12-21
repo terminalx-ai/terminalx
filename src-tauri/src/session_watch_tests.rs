@@ -4255,6 +4255,10 @@ while True:
     assert_eq!(prompt.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["No, exit", "Yes, I trust this folder"]);
     assert!(!chosen.exists(), "must not press Enter on No, exit before the user answers");
 
+    // A watcher tick before SessionStart must NOT clear the surfaced trust prompt.
+    rig.tick();
+    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up");
+
     // User clicks "Yes, I trust this folder": records hash-bound trust and lets the waiting prompt send.
     rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);

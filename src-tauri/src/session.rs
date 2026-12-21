@@ -4480,13 +4480,12 @@ impl SessionManager {
     /// A CLI that is no longer there to ask (stopped, exited, left the
     /// terminal, starting again) asks nothing: a question shown is taken down.
     fn watch_screen_prompt(&self, rt: &mut TabRuntime, drawn: Option<Instant>, quiet: Option<Duration>) {
-        let pane = match &rt.engine {
-            Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => Some(p.pane_id.clone()),
-            _ => None,
+        let (pane, ready_marked) = match &rt.engine {
+            Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => (Some(p.pane_id.clone()), p.ready.marked()),
+            _ => (None, false),
         };
         let live = pane.as_ref().is_some_and(|pane| self.terminals.is_running(pane))
-            && self.left_the_terminal(rt).is_none()
-            && matches!(&rt.engine, Engine::Cli(p) if p.ready.marked());
+            && self.left_the_terminal(rt).is_none();
         let key = rt.key();
         let (Some(pane), true) = (pane, live) else {
             self.screen_prompt_scans.lock().unwrap().remove(&key);
@@ -4529,7 +4528,7 @@ impl SessionManager {
                 }
                 Some(prompt)
             }
-            None if composer == tui::Composer::Unseen && state.box_seen && quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
+            None if ready_marked && composer == tui::Composer::Unseen && state.box_seen && quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
                 state.unread_passes = state.unread_passes.saturating_add(1);
                 if state.unread_passes < 2 && state.shown.is_none() {
                     return;
@@ -4610,7 +4609,7 @@ impl SessionManager {
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
-        let (pane, writer) = {
+        let (pane, writer, was_ready) = {
             let rt = rt_arc.lock().unwrap();
             let Engine::Cli(p) = &rt.engine else { bail!("This agent does not ask questions in its terminal.") };
             if p.harness != CliKind::Claude {
@@ -4624,7 +4623,7 @@ impl SessionManager {
             if !rt.pending.is_empty() {
                 bail!("The agent is asking something else first. Answer that request, then this question.");
             }
-            (p.pane_id.clone(), self.writers.lock().unwrap().get(&p.pane_id).cloned())
+            (p.pane_id.clone(), self.writers.lock().unwrap().get(&p.pane_id).cloned(), p.ready.marked())
         };
         let still_up = |what: &str| -> Result<(tui::ScreenPrompt, bool)> {
             let read = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), screen.application_cursor()));
@@ -4680,7 +4679,9 @@ impl SessionManager {
             }
             trust_approved
         };
-        if trust_approved {
+        // Only record persistent hash-bound agent trust when the local owner
+        // explicitly accepts Claude Code's pre-startup folder trust dialog (S-04).
+        if trust_approved && !was_ready && policy.is_none() {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id) {
                     let tab_cwd = tab.effective_cwd(&entry.cwd);
@@ -13005,7 +13006,9 @@ impl SessionManager {
                         // dialog) without waiting for the watcher, and never
                         // fall through to typing Enter into a default "No, exit".
                         let mut rt = rt_arc.lock().unwrap();
-                        if matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, &ready)) {
+                        if rt.pending.is_empty()
+                            && matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, &ready) && p.by_hand.is_none())
+                        {
                             self.screen_prompt_is(&mut rt, Some(prompt));
                         }
                         tui::Composer::Choice
@@ -13022,8 +13025,23 @@ impl SessionManager {
                 CliKind::Codex => self.terminals.screen(pane, codex::pty::composer).unwrap_or(tui::Composer::Unseen),
             };
             match screen_state {
-                tui::Composer::Empty => break InputWait::Type(if held_since.is_some() { "cleared" } else { "empty" }),
-                tui::Composer::Unseen if held_since.is_none() => break InputWait::Type("unseen"),
+                tui::Composer::Empty => {
+                    // Re-acquire the writer lock and re-verify the screen once
+                    // under it so nothing (e.g. a follow-up dialog) appeared
+                    // between dropping `held` and typing.
+                    if held.is_none() {
+                        *held = Some(ticket.take());
+                        continue;
+                    }
+                    break InputWait::Type(if held_since.is_some() { "cleared" } else { "empty" });
+                }
+                tui::Composer::Unseen if held_since.is_none() => {
+                    if held.is_none() {
+                        *held = Some(ticket.take());
+                        continue;
+                    }
+                    break InputWait::Type("unseen");
+                }
                 tui::Composer::Unseen => {}
                 screen @ (tui::Composer::Holds(_) | tui::Composer::Choice) => {
                     let choice = matches!(screen, tui::Composer::Choice);
@@ -13073,9 +13091,6 @@ impl SessionManager {
             *held = None;
             std::thread::sleep(tui::INPUT_POLL);
         };
-        if matches!(outcome, InputWait::Type(_)) && held.is_none() {
-            *held = Some(ticket.take());
-        }
         if waiting {
             let withdrawn = matches!(outcome, InputWait::Withdrawn | InputWait::TimedOut { .. }).then_some(seq).flatten();
             self.input_free(&mut rt_arc.lock().unwrap(), withdrawn);
