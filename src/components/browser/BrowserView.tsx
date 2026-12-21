@@ -878,7 +878,7 @@ export function BrowserView({
       void copyBrowserSelection(targetPageId, cut)
         .then((selected) => {
           if (selected) {
-            void navigator.clipboard?.writeText(selected).catch(() => undefined);
+            void copyText(selected).catch(() => undefined);
           }
         })
         .catch(() => {

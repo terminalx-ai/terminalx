@@ -368,7 +368,7 @@ describe("starting a quick chat", () => {
     expect(selectSession).toHaveBeenCalledWith("quick-1");
     // Only local transcription preferences, agent readiness and the agent's
     // accounts (#980) were read; no project session was made, and no git was read.
-    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(["agent_accounts_list", "check_agent_readiness", "check_agent_readiness", "transcription_personalization_load"]);
+    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(["agent_accounts_list", "check_agent_readiness", "check_agent_readiness", "swarm_get_sticky", "transcription_personalization_load"]);
   });
 
   it("can be pointed at a folder first, which is passed as the working directory and not added as a project", async () => {

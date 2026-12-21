@@ -3,15 +3,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { revealInFileManager } from "@/lib/platform";
 import { fs, type LocalPathInfo } from "@/lib/api";
-import { openBrowserTab } from "@/lib/browser";
-import { openFile } from "@/lib/editors";
+import { openBrowserPage, openBrowserTab } from "@/lib/browser";
+import { openPanelFile } from "@/lib/editors";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Markdown } from "./Markdown";
 import { setPrefs } from "@/lib/prefs";
 
 vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "light" }) }));
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
-vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn().mockResolvedValue("page") }));
+vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn().mockResolvedValue("page"), openBrowserPage: vi.fn().mockResolvedValue("page") }));
 vi.mock("@/lib/editors", () => ({ fileKind: () => "text", hasFileTabs: () => false, openFile: vi.fn(), openPanelFile: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn(), revealItemInDir: vi.fn() }));
 
@@ -41,7 +41,7 @@ describe("untrusted PR markdown", () => {
     }
     expect(fs.inspectPath).not.toHaveBeenCalled();
     expect(fs.openPath).not.toHaveBeenCalled();
-    expect(openFile).not.toHaveBeenCalled();
+    expect(openPanelFile).not.toHaveBeenCalled();
     expect(openUrl).not.toHaveBeenCalled();
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(website);
@@ -103,7 +103,7 @@ describe("rendered chat links", () => {
   it("routes Markdown links and rendered autolinks through the same captured context", async () => {
     render(<Markdown text={'[source](src/index.ts:12:3)\n\n<http://localhost:4173/path?q=1#result>'} linkContext={context} />);
     fireEvent.click(await screen.findByRole("link", { name: "source" }));
-    await waitFor(() => expect(openFile).toHaveBeenCalledWith("render-origin", "/workspace", "src/index.ts", { line: 12, col: 3 }, "/workspace"));
+    await waitFor(() => expect(openPanelFile).toHaveBeenCalledWith("render-origin", "/workspace", "src/index.ts", { line: 12, col: 3 }, "/workspace"));
 
     fireEvent.click(screen.getByRole("link", { name: "http://localhost:4173/path?q=1#result" }));
     await waitFor(() => expect(openUrl).toHaveBeenCalledExactlyOnceWith("http://localhost:4173/path?q=1#result"));
@@ -114,19 +114,19 @@ describe("rendered chat links", () => {
     render(<Markdown text={'[jump](file:///tmp/note.md#L12C3) [literal](file:///tmp/report%23L12)'} linkContext={context} />);
     fireEvent.click(await screen.findByRole("link", { name: "jump" }));
     await waitFor(() => expect(fs.inspectPath).toHaveBeenCalledWith("/workspace", "/tmp/note.md"));
-    expect(openFile).toHaveBeenCalledWith("render-origin", "/tmp", "note.md", { line: 12, col: 3 }, "/workspace");
+    expect(openPanelFile).toHaveBeenCalledWith("render-origin", "/tmp", "note.md", { line: 12, col: 3 }, "/workspace");
 
     fireEvent.click(screen.getByRole("link", { name: "literal" }));
     await waitFor(() => expect(fs.inspectPath).toHaveBeenCalledWith("/workspace", "/tmp/report#L12"));
-    expect(openFile).toHaveBeenLastCalledWith("render-origin", "/tmp", "report#L12", undefined, "/workspace");
+    expect(openPanelFile).toHaveBeenLastCalledWith("render-origin", "/tmp", "report#L12", undefined, "/workspace");
   });
 
   it("routes reference-style file URLs and relative line targets without changing image definitions", async () => {
     render(<Markdown text={'[note][note-ref] [source][source-ref]\n\n![pixel][pixel-ref]\n\n[note-ref]: file:///tmp/note.md#L12\n[source-ref]: src/index.ts:7:2\n[pixel-ref]: data:image/gif;base64,R0lGODlhAQABAAAAACw='} linkContext={context} />);
     fireEvent.click(await screen.findByRole("link", { name: "note" }));
-    await waitFor(() => expect(openFile).toHaveBeenCalledWith("render-origin", "/tmp", "note.md", { line: 12, col: undefined }, "/workspace"));
+    await waitFor(() => expect(openPanelFile).toHaveBeenCalledWith("render-origin", "/tmp", "note.md", { line: 12, col: undefined }, "/workspace"));
     fireEvent.click(screen.getByRole("link", { name: "source" }));
-    await waitFor(() => expect(openFile).toHaveBeenCalledWith("render-origin", "/workspace", "src/index.ts", { line: 7, col: 2 }, "/workspace"));
+    await waitFor(() => expect(openPanelFile).toHaveBeenCalledWith("render-origin", "/workspace", "src/index.ts", { line: 7, col: 2 }, "/workspace"));
     // The definition was not converted into a routed link; Streamdown retains
     // ownership of image safety and may block this deliberately tiny payload.
     expect(document.body.textContent).toContain("[Image blocked: pixel]");
@@ -137,21 +137,21 @@ describe("rendered chat links", () => {
     fireEvent.click(await screen.findByRole("link", { name: "readme" }));
     fireEvent.click(screen.getByRole("link", { name: "main" }));
     fireEvent.click(screen.getByRole("link", { name: "first" }));
-    await waitFor(() => expect(openFile).toHaveBeenCalledTimes(3));
-    expect(openFile).toHaveBeenNthCalledWith(1, "render-origin", "/workspace", "README.md", { line: 12, col: undefined }, "/workspace");
-    expect(openFile).toHaveBeenNthCalledWith(2, "render-origin", "/workspace", "main.rs", { line: 12, col: 3 }, "/workspace");
-    expect(openFile).toHaveBeenNthCalledWith(3, "render-origin", "/workspace", "first.md", { line: 4, col: undefined }, "/workspace");
+    await waitFor(() => expect(openPanelFile).toHaveBeenCalledTimes(3));
+    expect(openPanelFile).toHaveBeenNthCalledWith(1, "render-origin", "/workspace", "README.md", { line: 12, col: undefined }, "/workspace");
+    expect(openPanelFile).toHaveBeenNthCalledWith(2, "render-origin", "/workspace", "main.rs", { line: 12, col: 3 }, "/workspace");
+    expect(openPanelFile).toHaveBeenNthCalledWith(3, "render-origin", "/workspace", "first.md", { line: 4, col: undefined }, "/workspace");
   });
 
   it("keeps the chat workspace when following a web link from an outside Markdown preview", async () => {
     const { rerender } = render(<Markdown text="[outside](/tmp/Outside.md)" linkContext={context} />);
     fireEvent.click(await screen.findByRole("link", { name: "outside" }));
-    await waitFor(() => expect(openFile).toHaveBeenCalledWith("render-origin", "/tmp", "Outside.md", undefined, "/workspace"));
+    await waitFor(() => expect(openPanelFile).toHaveBeenCalledWith("render-origin", "/tmp", "Outside.md", undefined, "/workspace"));
 
     const previewContext = { ...context, basePath: "/tmp" };
     rerender(<Markdown text="[web](https://example.test/from-preview) [nested](nested/Next.md)" linkContext={previewContext} />);
-    fireEvent.click(await screen.findByRole("link", { name: "web" }), { shiftKey: true, metaKey: true });
-    await waitFor(() => expect(openBrowserTab).toHaveBeenCalledWith("render-origin", "/workspace", "https://example.test/from-preview"));
+    fireEvent.click(await screen.findByRole("link", { name: "web" }), { shiftKey: true, metaKey: true, ctrlKey: true });
+    await waitFor(() => expect(openBrowserPage).toHaveBeenCalledWith("/workspace", "https://example.test/from-preview", { showInPanel: true }));
     fireEvent.click(screen.getByRole("link", { name: "nested" }));
     await waitFor(() => expect(fs.inspectPath).toHaveBeenLastCalledWith("/tmp", "nested/Next.md"));
   });
@@ -162,7 +162,7 @@ describe("rendered chat links", () => {
     rerender(<Markdown text="Visit [docs](README.md)" linkContext={context} />);
     fireEvent.click(await screen.findByRole("link", { name: "docs" }));
     await waitFor(() => expect(fs.inspectPath).toHaveBeenCalledTimes(1));
-    expect(openFile).toHaveBeenCalledTimes(1);
+    expect(openPanelFile).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a settled anchor, its focus, and its open context menu mounted while the stream tail changes", async () => {
@@ -239,7 +239,7 @@ describe("Codex file citations (#776)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     await waitFor(() => expect(fs.openPath).toHaveBeenCalledWith("/abs/path/report.xlsx"));
     expect(fs.inspectPath).toHaveBeenCalledWith("/workspace", "/abs/path/report.xlsx");
-    expect(openFile).not.toHaveBeenCalled();
+    expect(openPanelFile).not.toHaveBeenCalled();
 
     fireEvent.contextMenu(link);
     expect(await screen.findByRole("menuitem", { name: "Open with default application" })).toBeTruthy();

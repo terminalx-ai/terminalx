@@ -179,8 +179,8 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   api: mirrorApi,
   errorMessage: (await importOriginal<typeof import("@/lib/api")>()).errorMessage,
 }));
-const { bootCloudSessions } = vi.hoisted(() => ({ bootCloudSessions: vi.fn() }));
-vi.mock("@/lib/cloudSessions", () => ({ bootCloudSessions }));
+const { bootCloudSessions, archiveCloudSessionByKey } = vi.hoisted(() => ({ bootCloudSessions: vi.fn(), archiveCloudSessionByKey: vi.fn(async () => undefined) }));
+vi.mock("@/lib/cloudSessions", () => ({ bootCloudSessions, archiveCloudSessionByKey }));
 // The workspace connections other surfaces open; a test announces one as the connection layer would.
 const connectedListeners = vi.hoisted(() => new Set<(target: { orgId: string; workspaceId: string }, client: unknown) => (() => void) | void>());
 vi.mock("@/lib/cloudConnections", async (importOriginal) => ({
@@ -320,7 +320,7 @@ vi.mock("@/components/cleanup/CleanupIndicator", () => ({
 // navigation assertion (which otherwise includes its entire module import time).
 const { SettingsPage: RealSettingsPage } = await vi.importActual<typeof import("@/components/settings/SettingsPage")>("@/components/settings/SettingsPage");
 const { AppShell } = await import("./AppShell");
-const { closeAllEditors, openFile } = await import("@/lib/editors");
+const { closeAllEditors, openSplitFile } = await import("@/lib/editors");
 const { claimCloudMirrorOwner, cloudMirrorState, resetCloudMirrors } = await import("@/lib/cloudMirror");
 const { forgetSettingToasts, getSettingToasts } = await import("@/lib/settingsToasts");
 const { openSettingRow, openStatsSettings } = await import("@/lib/settingsLinks");
@@ -540,7 +540,7 @@ describe("new-session right panel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Toggle panel" }));
     await screen.findByTestId("right-panel");
-    act(() => openFile("checkout:/outside/feature", "/outside/feature", "README.md"));
+    act(() => openSplitFile("checkout:/outside/feature", "/outside/feature", "README.md"));
 
     const editor = await screen.findByTestId("editor-split");
     expect(editor.getAttribute("data-session-id")).toBe("checkout:/outside/feature");

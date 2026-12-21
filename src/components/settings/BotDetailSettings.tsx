@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { copyText } from "@/lib/clipboard";
 import {
   Activity,
   ArrowLeft,
@@ -472,7 +473,7 @@ export function BotDetailSettings({
   );
 
   const handleCopyShare = () => {
-    void navigator.clipboard?.writeText(`@${bot.slug}`).catch(() => {});
+    void copyText(`@${bot.slug}`).catch(() => {});
     setCopiedShare(true);
     window.setTimeout(() => setCopiedShare(false), 1600);
   };
@@ -1209,7 +1210,7 @@ export function BotDetailSettings({
               variant="outline"
               size="xs"
               onClick={() => {
-                void navigator.clipboard?.writeText(folderLabel).catch(() => {});
+                void copyText(folderLabel).catch(() => {});
                 setCopiedFolder(true);
                 window.setTimeout(() => setCopiedFolder(false), 1600);
               }}
