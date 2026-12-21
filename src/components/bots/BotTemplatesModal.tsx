@@ -126,7 +126,7 @@ export function BotTemplatesModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+      className="pointer-events-auto fixed inset-0 z-(--z-menu) flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

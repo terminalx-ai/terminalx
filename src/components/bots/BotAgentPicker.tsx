@@ -277,7 +277,7 @@ export function BotAgentPicker({
                 ? { left: permPos.left, bottom: permPos.bottom }
                 : { left: 0, bottom: 0, visibility: "hidden" }
             }
-            className="fixed z-[70] w-64 overflow-hidden rounded-xl border border-hairline-strong bg-popover p-1 shadow-elevated"
+            className="pointer-events-auto fixed z-(--z-tooltip) w-64 overflow-hidden rounded-xl border border-hairline-strong bg-popover p-1 shadow-elevated"
           >
             {/* Default choice row at top */}
             <button
@@ -363,7 +363,7 @@ export function BotAgentPicker({
                 ? { top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }
                 : { top: 0, left: 0, visibility: "hidden" }
             }
-            className="fixed z-[60] flex flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
+            className="pointer-events-auto fixed z-(--z-menu) flex flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
           >
             {/* Leading Chat default choice */}
             <button

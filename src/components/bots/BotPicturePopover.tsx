@@ -225,7 +225,7 @@ export function BotPicturePopover({
                 : { top: 0, left: 0, visibility: "hidden" }
             }
             className={cn(
-              "fixed z-[60] w-80 max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-xl border border-hairline-strong bg-popover p-3 shadow-elevated scrollbar-thin",
+              "pointer-events-auto fixed z-(--z-menu) w-80 max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-xl border border-hairline-strong bg-popover p-3 shadow-elevated scrollbar-thin",
               dropping && "ring-2 ring-accent/70 ring-inset",
             )}
           >

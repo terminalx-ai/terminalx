@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { LayoutGrid, Loader2, X } from "@/icons";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
@@ -340,11 +341,11 @@ export function NewBotModal({
     }
   };
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      className="pointer-events-auto fixed inset-0 z-(--z-dialog) flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (openMenu) {
@@ -658,6 +659,7 @@ export function NewBotModal({
         onBlankBot={resetToBlankBot}
         onClose={() => setTemplatesOpen(false)}
       />
-    </div>
+    </div>,
+    document.body,
   );
 }

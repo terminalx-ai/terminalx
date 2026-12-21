@@ -174,7 +174,7 @@ export function BotHostPicker({
                 ? { top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }
                 : { top: 0, left: 0, visibility: "hidden" }
             }
-            className="fixed z-[60] flex flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
+            className="pointer-events-auto fixed z-(--z-menu) flex flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
           >
             {showSearch && (
               <div className="border-b border-hairline p-2">

@@ -107,7 +107,7 @@ export function BotProjectPicker({
                 ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight }
                 : { top: 0, left: 0, visibility: "hidden" }
             }
-            className="fixed z-[60] flex w-72 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
+            className="pointer-events-auto fixed z-(--z-menu) flex w-72 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
           >
             {sortedProjects.length === 0 ? (
               <div className="space-y-1 p-3 text-xs">
