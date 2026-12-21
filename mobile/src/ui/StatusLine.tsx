@@ -30,6 +30,7 @@ const listLabel = (tab: StatusTab) => sessionStatus({ tabs: [tab] }).label;
 const RECOVERY_REASON: Record<RecoveryKind, string> = {
   capacity: "model over capacity",
   context_limit: "context limit reached",
+  invalid_request: "request rejected (400)",
   usage_limit: "usage limit reached",
   tool: "a tool failed",
   timeout: "timed out",

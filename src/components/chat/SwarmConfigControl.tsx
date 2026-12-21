@@ -1,11 +1,15 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Network } from "@/icons";
+import { ModelSelectionDialog } from "@/components/models/ModelSelectionDialog";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { useCloudCatalog } from "@/lib/cloudCatalog";
+import { useMachineConnections } from "@/lib/machineConnections";
 import {
+  buildSwarmTargetOptions,
   formatMachineTargetToken,
   resetSwarmStickyConfig,
   resolveEffectiveSwarmConfig,
@@ -83,16 +87,27 @@ export function SwarmConfigControl({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const global = useCachedOrchestratorSettings(open && !remote);
   const sticky = useSwarmStickyConfig(scopeKey);
+  const machineConnections = useMachineConnections();
+  const cloudCatalog = useCloudCatalog();
   const resolved = resolveEffectiveSwarmConfig({
     global,
     projectPath,
     session: sticky,
   });
 
-  const [coordDraft, setCoordDraft] = useState<string | null>(null);
-  const [workerDraft, setWorkerDraft] = useState<string | null>(null);
-  const [targetDraft, setTargetDraft] = useState<string | null>(null);
   const enableSwitchRef = useRef<HTMLButtonElement | null>(null);
+
+  const currentTargetToken = formatMachineTargetToken(resolved.machineTarget) || "local";
+  const targetOptions = useMemo(
+    () =>
+      buildSwarmTargetOptions({
+        machines: machineConnections.machines,
+        machineStates: machineConnections.states,
+        cloudOrgs: cloudCatalog.orgs,
+        currentToken: currentTargetToken,
+      }),
+    [machineConnections.machines, machineConnections.states, cloudCatalog.orgs, currentTargetToken],
+  );
 
   const hasSessionOverrides = Object.keys(sticky).length > 0;
   const compactWorkspace =
@@ -107,48 +122,39 @@ export function SwarmConfigControl({
       : `Swarm · ${resolved.workers ? `${resolved.workers}w` : "Auto"} · ${compactWorkspace}`
     : "Swarm";
 
-  const commitCoord = () => {
-    if (coordDraft === null) return;
-    const trimmed = coordDraft.trim();
-    setCoordDraft(null);
-    setSwarmStickyConfig(scopeKey, { coordinatorModel: trimmed || null }, remoteTarget);
-  };
-  const commitWorker = () => {
-    if (workerDraft === null) return;
-    const trimmed = workerDraft.trim();
-    setWorkerDraft(null);
-    setSwarmStickyConfig(scopeKey, { workerModel: trimmed || null }, remoteTarget);
-  };
-  const commitTarget = () => {
-    if (targetDraft === null) return;
-    const trimmed = targetDraft.trim();
-    setTargetDraft(null);
-    setSwarmStickyConfig(
-      scopeKey,
-      {
-        machineTarget: trimmed ? (parseMachineTargetToken(trimmed) ?? null) : null,
-      },
-      remoteTarget,
-    );
-  };
+  const coordSource =
+    resolved.sources.coordinatorModel !== "builtin"
+      ? resolved.sources.coordinatorModel
+      : resolved.sources.coordinatorAgent !== "builtin"
+        ? resolved.sources.coordinatorAgent
+        : resolved.sources.coordinatorEffort;
+  const workerSource =
+    resolved.sources.workerModel !== "builtin"
+      ? resolved.sources.workerModel
+      : resolved.sources.workerAgent !== "builtin"
+        ? resolved.sources.workerAgent
+        : resolved.sources.workerEffort;
 
   const saveDefault = async (targetProject?: string | null) => {
     setSaving(true);
     setSaveNotice(null);
-    const nextCoord = coordDraft !== null ? coordDraft.trim() || null : resolved.coordinatorModel;
-    const nextWorker = workerDraft !== null ? workerDraft.trim() || null : resolved.workerModel;
-    const nextTarget =
-      targetDraft !== null
-        ? targetDraft.trim()
-          ? parseMachineTargetToken(targetDraft.trim()) ?? null
-          : null
-        : resolved.machineTarget;
-    setCoordDraft(null);
-    setWorkerDraft(null);
-    setTargetDraft(null);
     const targetLayer: SwarmConfigSource = targetProject ? "project" : "global";
+    const includeCoord =
+      sticky.coordinatorAgent !== undefined ||
+      sticky.coordinatorModel !== undefined ||
+      sticky.coordinatorEffort !== undefined ||
+      resolved.sources.coordinatorAgent === targetLayer ||
+      resolved.sources.coordinatorModel === targetLayer ||
+      resolved.sources.coordinatorEffort === targetLayer;
+    const includeWorker =
+      sticky.workerAgent !== undefined ||
+      sticky.workerModel !== undefined ||
+      sticky.workerEffort !== undefined ||
+      resolved.sources.workerAgent === targetLayer ||
+      resolved.sources.workerModel === targetLayer ||
+      resolved.sources.workerEffort === targetLayer;
     try {
-      const targetStr = formatMachineTargetToken(nextTarget) || null;
+      const targetStr = formatMachineTargetToken(resolved.machineTarget) || null;
       await saveOrchestratorSwarmPatch({
         ...(targetProject ? { project: targetProject } : {}),
         swarmEnabledByDefault: resolved.enabled,
@@ -158,13 +164,21 @@ export function SwarmConfigControl({
         ...(sticky.workspaceMode !== undefined || resolved.sources.workspaceMode === targetLayer
           ? { swarmWorkspaceMode: resolved.workspaceMode }
           : {}),
-        ...(coordDraft !== null || sticky.coordinatorModel !== undefined || resolved.sources.coordinatorModel === targetLayer
-          ? { swarmCoordinatorModel: nextCoord }
+        ...(includeCoord
+          ? {
+              swarmCoordinatorAgent: resolved.coordinatorAgent,
+              swarmCoordinatorModel: resolved.coordinatorModel,
+              swarmCoordinatorEffort: resolved.coordinatorEffort,
+            }
           : {}),
-        ...(workerDraft !== null || sticky.workerModel !== undefined || resolved.sources.workerModel === targetLayer
-          ? { swarmWorkerModel: nextWorker }
+        ...(includeWorker
+          ? {
+              swarmWorkerAgent: resolved.workerAgent,
+              swarmWorkerModel: resolved.workerModel,
+              swarmWorkerEffort: resolved.workerEffort,
+            }
           : {}),
-        ...(targetDraft !== null || sticky.machineTarget !== undefined || resolved.sources.machineTarget === targetLayer
+        ...(sticky.machineTarget !== undefined || resolved.sources.machineTarget === targetLayer
           ? { swarmDefaultTarget: targetStr }
           : {}),
       });
@@ -179,8 +193,18 @@ export function SwarmConfigControl({
 
   const selectClass =
     "h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
-  const inputClass =
-    "h-7 w-full rounded-md border border-hairline bg-background px-2 font-mono text-xs text-foreground placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+
+  const keepOpenForDialog = (event: Event) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("[role='dialog'], [data-dialog-overlay]")) {
+      event.preventDefault();
+    }
+  };
+
+  const builtinTargets = targetOptions.filter((o) => o.group === "builtin");
+  const machineTargets = targetOptions.filter((o) => o.group === "machine");
+  const cloudTargets = targetOptions.filter((o) => o.group === "cloud");
+  const customTargets = targetOptions.filter((o) => o.group === "custom");
 
   return (
     <Popover
@@ -189,9 +213,6 @@ export function SwarmConfigControl({
         setOpen(next);
         if (!next) {
           setSaveNotice(null);
-          setCoordDraft(null);
-          setWorkerDraft(null);
-          setTargetDraft(null);
         }
       }}
     >
@@ -221,6 +242,9 @@ export function SwarmConfigControl({
       <PopoverContent
         label="Swarm settings"
         className="w-80 space-y-3 text-xs"
+        onInteractOutside={keepOpenForDialog}
+        onPointerDownOutside={keepOpenForDialog}
+        onFocusOutside={keepOpenForDialog}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           enableSwitchRef.current?.focus();
@@ -309,70 +333,116 @@ export function SwarmConfigControl({
           </label>
         </div>
 
-        <label className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1">
           <span className="flex items-center justify-between text-2xs text-muted-foreground">
             <span>Coordinator model</span>
-            <span>{sourceBadge(resolved.sources.coordinatorModel)}</span>
+            <span>{sourceBadge(coordSource)}</span>
           </span>
-          <input
-            type="text"
-            aria-label="Swarm coordinator model"
+          <ModelSelectionDialog
+            compact
+            label="Swarm coordinator model"
             placeholder="Inherit active tab"
-            className={inputClass}
-            value={coordDraft ?? resolved.coordinatorModel ?? ""}
-            onChange={(e) => setCoordDraft(e.target.value)}
-            onBlur={commitCoord}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }
+            inheritLabel="Inherit"
+            testId="swarm-config-coordinator-model"
+            value={{
+              agent: resolved.coordinatorAgent,
+              model: resolved.coordinatorModel,
+              effort: resolved.coordinatorEffort,
             }}
+            onChange={(next) =>
+              setSwarmStickyConfig(
+                scopeKey,
+                {
+                  coordinatorAgent: next.agent,
+                  coordinatorModel: next.model,
+                  coordinatorEffort: next.effort,
+                },
+                remoteTarget,
+              )
+            }
           />
-        </label>
+        </div>
 
-        <label className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1">
           <span className="flex items-center justify-between text-2xs text-muted-foreground">
             <span>Worker model</span>
-            <span>{sourceBadge(resolved.sources.workerModel)}</span>
+            <span>{sourceBadge(workerSource)}</span>
           </span>
-          <input
-            type="text"
-            aria-label="Swarm worker model"
+          <ModelSelectionDialog
+            compact
+            label="Swarm worker model"
             placeholder="Inherit coordinator"
-            className={inputClass}
-            value={workerDraft ?? resolved.workerModel ?? ""}
-            onChange={(e) => setWorkerDraft(e.target.value)}
-            onBlur={commitWorker}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }
+            inheritLabel="Inherit"
+            testId="swarm-config-worker-model"
+            value={{
+              agent: resolved.workerAgent,
+              model: resolved.workerModel,
+              effort: resolved.workerEffort,
             }}
+            onChange={(next) =>
+              setSwarmStickyConfig(
+                scopeKey,
+                {
+                  workerAgent: next.agent,
+                  workerModel: next.model,
+                  workerEffort: next.effort,
+                },
+                remoteTarget,
+              )
+            }
           />
-        </label>
+        </div>
 
         <label className="flex flex-col gap-1">
           <span className="flex items-center justify-between text-2xs text-muted-foreground">
-            <span>Machine target</span>
+            <span>Target device</span>
             <span>{sourceBadge(resolved.sources.machineTarget)}</span>
           </span>
-          <input
-            type="text"
-            aria-label="Swarm machine target"
-            placeholder="local (or ssh:host / cloud-vm:id)"
-            className={inputClass}
-            value={targetDraft ?? formatMachineTargetToken(resolved.machineTarget)}
-            onChange={(e) => setTargetDraft(e.target.value)}
-            onBlur={commitTarget}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }
+          <select
+            data-testid="swarm-config-target"
+            aria-label="Swarm target device"
+            className={cn(selectClass, "w-full")}
+            value={currentTargetToken}
+            onChange={(e) => {
+              const v = e.target.value;
+              setSwarmStickyConfig(
+                scopeKey,
+                {
+                  machineTarget: parseMachineTargetToken(v) ?? null,
+                },
+                remoteTarget,
+              );
             }}
-          />
+          >
+            {builtinTargets.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+            {machineTargets.length > 0 && (
+              <optgroup label="Paired machines">
+                {machineTargets.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {cloudTargets.length > 0 && (
+              <optgroup label="Cloud VMs">
+                {cloudTargets.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {customTargets.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </label>
 
         <p className="text-2xs leading-snug text-muted-foreground">

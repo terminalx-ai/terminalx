@@ -34,6 +34,7 @@ import {
   postSwarmMessage,
   readSwarmBoard,
   subscribeSwarmBoardEvents,
+  switchSwarmWorkerModel,
   updateSwarmMemberState,
   updateSwarmPlan,
   useLiveSwarmBoard,
@@ -180,6 +181,19 @@ describe("swarmClient IPC wrappers", () => {
     expect(mocks.invoke).toHaveBeenLastCalledWith("swarm_kill_worker", {
       swarmId: "swarm-abc",
       name: "backend",
+    });
+
+    mocks.invoke.mockResolvedValue({ name: "backend", agent: "codex", model: "gpt-5.4", effort: "high" });
+    await switchSwarmWorkerModel("swarm-abc", "backend", "gpt-5.4", {
+      agent: "codex",
+      effort: "high",
+    });
+    expect(mocks.invoke).toHaveBeenLastCalledWith("swarm_switch_model", {
+      swarmId: "swarm-abc",
+      name: "backend",
+      model: "gpt-5.4",
+      agent: "codex",
+      effort: "high",
     });
   });
 

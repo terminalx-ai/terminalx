@@ -71,7 +71,7 @@ export interface SwarmHostStats {
   errors: number | string[];
 }
 
-export type SwarmMachineKind = "local" | "ssh" | "cloud-vm";
+export type SwarmMachineKind = "local" | "auto" | "machine" | "ssh" | "cloud-vm";
 
 /** Cross-machine execution target aligned with TerminalX Phase 1 fleet host IDs. */
 export interface SwarmMachineTarget {
@@ -84,7 +84,11 @@ export interface SwarmWorker {
   id: string;
   /** Handle used in `@mentions` (e.g. `coordinator`, `p3-rpc`, `verifier`). */
   name: string;
+  /** Optional provider/harness ID (e.g. `claude`, `codex`, `antigravity`). */
+  agent?: string;
   model: string;
+  /** Optional reasoning effort level (e.g. `low`, `medium`, `high`, `xhigh`, `max`). */
+  effort?: string;
   state: SwarmWorkerState;
   ownedSlice: string;
   machineTarget: SwarmMachineTarget;
@@ -495,7 +499,9 @@ export function filterSwarmWorkers(
   return workers.filter((worker) => {
     const haystack = [
       worker.name,
+      worker.agent ?? "",
       worker.model,
+      worker.effort ?? "",
       worker.state,
       worker.ownedSlice,
       worker.role ?? "",
@@ -512,9 +518,28 @@ export function filterSwarmWorkers(
 /** Format a human-readable machine target badge label (consistent with Phase 1 fleet). */
 export function formatMachineTargetLabel(target: SwarmMachineTarget): string {
   if (target.label?.trim()) return target.label.trim();
+  if (target.kind === "auto") return "Auto";
   if (target.kind === "local") return target.hostId || "local";
+  if (target.kind === "machine") return `machine:${target.hostId}`;
   if (target.kind === "ssh") return `ssh:${target.hostId}`;
   return `vm:${target.hostId}`;
+}
+
+/** Concise category badge label for a target device kind. */
+export function formatMachineTargetKindBadge(kind: SwarmMachineKind): string {
+  switch (kind) {
+    case "auto":
+      return "Auto";
+    case "machine":
+      return "Machine";
+    case "ssh":
+      return "SSH";
+    case "cloud-vm":
+      return "Cloud VM";
+    case "local":
+    default:
+      return "Local";
+  }
 }
 
 /** Build a quick-reply mention prefix for the composer. */

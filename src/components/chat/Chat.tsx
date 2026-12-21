@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, type Transcript, type Turn } from "@/lib/transcript";
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
-import { SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
+import { countConsecutiveInvalidRequestFailures, SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 export type { EditMessageRequest };
 import { parseTurnAnchorHash, TurnLinkContext, type EditablePromptFile } from "./MessageActions";
@@ -182,6 +182,7 @@ export const Chat = memo(function Chat({
   turnSettings,
   onReset,
   onRetryInNewChat,
+  onContinueInNewChat,
   signIn,
   onRetry,
   onCompact,
@@ -276,6 +277,8 @@ export const Chat = memo(function Chat({
   onReset?: (endSeq: number, target: ResetTarget) => void;
   /** Take a failed turn's prompt to a new chat. */
   onRetryInNewChat?: (turn: Turn) => void;
+  /** Open the summarized continuation / handoff flow for context-limit or HTTP 400 recovery. */
+  onContinueInNewChat?: () => void;
   /** How to sign the agent in again, offered on the last turn's card when it failed signed out. */
   signIn?: FailureSignIn;
   /**
@@ -966,6 +969,7 @@ export const Chat = memo(function Chat({
               <TurnBlock
                 key={t.key}
                 turn={t}
+                consecutiveInvalidRequestCount={isLast ? countConsecutiveInvalidRequestFailures(turns) : undefined}
                 swarmBoardId={rawTurn === boardTurn ? streamingBoard ?? board?.id : null}
                 liveSteps={isLast && t.live ? liveSteps : undefined}
                 cwd={cwd}
@@ -1002,6 +1006,7 @@ export const Chat = memo(function Chat({
                 // A failed last turn can go again: its prompt, sent as a new message.
                 onRetry={isLast && !t.live && !sending ? onRetry : undefined}
                 onRetryInNewChat={isLast && !sending ? onRetryInNewChat : undefined}
+                onContinueInNewChat={isLast && !sending ? onContinueInNewChat : undefined}
                 onCompact={isLast && !sending ? onCompact : undefined}
                 forkUnavailable={unavailable?.fork}
                 resetUnavailable={!isLast && !live && !sending ? unavailable?.reset : undefined}

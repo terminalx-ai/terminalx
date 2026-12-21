@@ -253,6 +253,10 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         }
         "orchestration" => return manager.orchestration(string(&params, "operation")?, params["params"].clone()),
         "swarm" => return manager.swarm_host().dispatch_runtime_call(string(&params, "operation")?, params["params"].clone()),
+        "fleetControlReply" => {
+            crate::cloud_control::reply(string(&params, "id")?, params["result"].clone());
+            return Ok(Value::Null);
+        }
         // Bots (PRO-466): the runtime owns `bots.json` and the homes, and announces each change.
         // A change that narrows what a bot may do reaches its running sessions too (PRO-468).
         "bots" => return crate::bots::enforce::call(manager, string(&params, "operation")?, &params["params"]),
@@ -265,7 +269,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "automationPrecheckTry" => return Ok(serde_json::to_value(crate::automations::precheck::try_precheck(serde_json::from_value(params["input"].clone())?)?)?),
         "automationRun" => return Ok(serde_json::to_value(crate::automations::precheck::run_now(&manager.automation_host(), string(&params, "id")?)?)?),
         "paneAgents" => return Ok(serde_json::to_value(manager.pane_agents())?),
-        "addTab" => return Ok(serde_json::to_value(manager.add_tab_on(string(&params, "sessionId")?, &serde_json::from_value(params["tab"].clone())?, params["account"].as_str())?)?),
+        "addTab" => return Ok(serde_json::to_value(manager.add_tab_on_with_cwd(string(&params, "sessionId")?, &serde_json::from_value(params["tab"].clone())?, params["account"].as_str(), params["cwd"].as_str())?)?),
         "resourceOverview" => return Ok(serde_json::to_value(manager.resource_overview())?),
         "resourceSample" => return Ok(serde_json::to_value(manager.resource_sample()?)?),
         "resourceKill" => return Ok(serde_json::to_value(manager.resource_kill(string(&params, "paneId")?, params["confirmed"].as_bool().context("confirmed must be a boolean")?)?)?),
@@ -393,6 +397,40 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "setUnread" => { manager.set_tab_unread(session, tab, params["unread"].as_bool().context("unread must be a boolean")?)?; Value::Null }
         "markRead" => { manager.mark_read(session, tab)?; Value::Null }
         "handoff" => serde_json::to_value(manager.handoff(session, tab)?)?,
+        "handoffFence" => {
+            let op = string(&params, "op")?;
+            let handoff_id = string(&params, "handoffId")?;
+            match op {
+                "tryFence" => {
+                    let target_host_id = string(&params, "targetHostId")?;
+                    let now_ms = params["nowMs"]
+                        .as_u64()
+                        .unwrap_or_else(crate::cloud_agents::now_ms);
+                    // Serialize fence acquisition with per-tab send admission so no in-flight send can race past fencing.
+                    let _admission = crate::issue_pipeline::admission::lock_for(session, tab);
+                    manager.handoff_fences().try_fence(
+                        session,
+                        tab,
+                        handoff_id,
+                        target_host_id,
+                        now_ms,
+                    )?;
+                    Value::Null
+                }
+                "markHandedOff" => {
+                    manager.handoff_fences().mark_handed_off(session, tab, handoff_id)?;
+                    Value::Null
+                }
+                "markIndeterminate" => {
+                    manager.handoff_fences().mark_indeterminate(session, tab, handoff_id);
+                    Value::Null
+                }
+                "unfence" => {
+                    json!(manager.handoff_fences().unfence(session, tab, handoff_id))
+                }
+                _ => bail!("unsupported handoffFence operation"),
+            }
+        }
         "toTerminal" => {
             let ready = manager.codex_stdio_to_terminal_reported(session, tab, serde_json::from_value(params["transitionId"].clone())?)?;
             if params["deferUntilIdle"] == true { json!(ready) } else {

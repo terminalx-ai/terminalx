@@ -976,15 +976,15 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "swarm.coordinatorModel", section: "swarm", title: "Default coordinator model",
-    description: "Leave empty to inherit the active tab's model when starting a /swarm.",
-    searchTerms: ["orchestrator", "swarm", "coordinator", "model", "default", "inherit"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmCoordinatorModel" },
+    description: "Choose a provider, model, and reasoning effort, or leave unset to inherit the active tab when starting a /swarm.",
+    searchTerms: ["orchestrator", "swarm", "coordinator", "agent", "provider", "model", "effort", "default", "inherit"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmCoordinatorAgent, orchestrator.swarmCoordinatorModel, orchestrator.swarmCoordinatorEffort" },
   }),
   defineSetting({
     id: "swarm.workerModel", section: "swarm", title: "Default worker model",
-    description: "Leave empty so new swarm workers inherit the coordinator's model.",
-    searchTerms: ["orchestrator", "swarm", "worker", "model", "default", "inherit"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkerModel" },
+    description: "Choose a provider, model, and reasoning effort, or leave unset so new swarm workers inherit the coordinator.",
+    searchTerms: ["orchestrator", "swarm", "worker", "agent", "provider", "model", "effort", "default", "inherit"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkerAgent, orchestrator.swarmWorkerModel, orchestrator.swarmWorkerEffort" },
   }),
   defineSetting({
     id: "swarm.workspaceMode", section: "swarm", title: "Default worker workspace",
@@ -997,6 +997,12 @@ export const SETTINGS_ROWS = [
     description: "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
     searchTerms: ["orchestrator", "swarm", "members", "workers", "limit", "max"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmMaxMembers" },
+  }),
+  defineSetting({
+    id: "swarm.defaultTarget", section: "swarm", title: "Default execution target",
+    description: "Where new swarm sessions and workers execute by default: Local, Auto (best available device), a paired machine, or a Cloud VM.",
+    searchTerms: ["orchestrator", "swarm", "target", "device", "machine", "cloud", "vm", "local", "auto", "default"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmDefaultTarget" },
   }),
   // PRO-375: data privacy mode moved from General to Account; links to its old id still open it (MOVED_ROWS).
   defineSetting({
@@ -1792,10 +1798,15 @@ const MOVED_ROWS: Readonly<Record<string, SettingId>> = {
   "connections": "integrations.github",
   "orchestrator.swarmEnabledByDefault": "swarm.enabledByDefault",
   "orchestrator.swarmDefaultWorkers": "swarm.defaultWorkers",
+  "orchestrator.swarmCoordinatorAgent": "swarm.coordinatorModel",
   "orchestrator.swarmCoordinatorModel": "swarm.coordinatorModel",
+  "orchestrator.swarmCoordinatorEffort": "swarm.coordinatorModel",
+  "orchestrator.swarmWorkerAgent": "swarm.workerModel",
   "orchestrator.swarmWorkerModel": "swarm.workerModel",
+  "orchestrator.swarmWorkerEffort": "swarm.workerModel",
   "orchestrator.swarmWorkspaceMode": "swarm.workspaceMode",
   "orchestrator.swarmMaxMembers": "swarm.maxMembers",
+  "orchestrator.swarmDefaultTarget": "swarm.defaultTarget",
 };
 export function settingById(id: string): SettingRegistration | undefined { return byId.get(id) ?? (Object.hasOwn(MOVED_ROWS, id) ? byId.get(MOVED_ROWS[id]) : undefined); }
 export function settingsInSection(section: SettingsSection): readonly SettingRegistration[] { return SETTINGS_ROWS.filter((row) => row.section === section); }

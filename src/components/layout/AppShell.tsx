@@ -108,6 +108,7 @@ import { DeviceStatus } from "@/components/pairing/DeviceStatus";
 import { bootTerminalPerf } from "@/lib/terminalPerf";
 import { bootCloudControl } from "@/lib/cloudControl";
 import { bootMachineControl } from "@/lib/machineControl";
+import { bootFleetControl } from "@/lib/fleetControl";
 import { isPanelEditor, useEditors } from "@/lib/editors";
 import { onTemplateSettingsRequest, openLocalProject } from "@/lib/projectStart";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -279,6 +280,7 @@ export function AppShell() {
       void bootCloudControl();
       // `terminalx … --machine` (PRO-356): native code has checked the switch and the machine first.
       void bootMachineControl();
+      void bootFleetControl();
       void bootFloating();
       void bootMergedCleanup();
     });

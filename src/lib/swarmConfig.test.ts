@@ -24,8 +24,10 @@ vi.mock("@/lib/api", async (importOriginal) => {
 });
 
 import {
+  buildSwarmTargetOptions,
   clearAllSwarmStickyConfigs,
   commitSwarmTaskLaunchToStickyConfig,
+  formatMachineTargetToken,
   getSwarmStickyConfig,
   promoteSessionStickyToNewSession,
   resetSwarmStickyConfig,
@@ -251,6 +253,67 @@ describe("swarmConfig 4-layer inheritance & consecutive-task persistence", () =>
     expect(
       resolveSwarmTaskLaunch({ text: "/compact", swarmAllowed: true, effectiveConfig: enabledConfig }),
     ).toBeNull();
+  });
+
+  it("carries coordinator/worker agent & effort and all 5 target kinds through sticky config and target options", () => {
+    const global = baseGlobalSettings({
+      swarmCoordinatorAgent: "claude",
+      swarmCoordinatorModel: "claude-opus-4-6",
+      swarmCoordinatorEffort: "high",
+      swarmWorkerAgent: "codex",
+      swarmWorkerModel: "gpt-5.4",
+      swarmWorkerEffort: "medium",
+      swarmDefaultTarget: "auto",
+      projects: {
+        "/repo/app": {
+          swarmWorkerEffort: "xhigh",
+          swarmDefaultTarget: "cloud:org-1:ws-9",
+        },
+      },
+    });
+
+    setSwarmStickyConfig("sess-agent-effort", {
+      coordinatorAgent: "codex",
+      coordinatorEffort: "max",
+      machineTarget: { kind: "machine", hostId: "mac-studio" },
+    });
+
+    const effective = resolveEffectiveSwarmConfig({
+      global,
+      projectPath: "/repo/app",
+      session: getSwarmStickyConfig("sess-agent-effort"),
+    });
+    expect(effective.coordinatorAgent).toBe("codex");
+    expect(effective.coordinatorModel).toBe("claude-opus-4-6");
+    expect(effective.coordinatorEffort).toBe("max");
+    expect(effective.workerAgent).toBe("codex");
+    expect(effective.workerModel).toBe("gpt-5.4");
+    expect(effective.workerEffort).toBe("xhigh");
+    expect(effective.machineTarget).toEqual({ kind: "machine", hostId: "mac-studio" });
+    expect(formatMachineTargetToken({ kind: "auto", hostId: "auto" })).toBe("auto");
+    expect(formatMachineTargetToken({ kind: "machine", hostId: "mac-studio" })).toBe("machine:mac-studio");
+    expect(formatMachineTargetToken({ kind: "cloud-vm", hostId: "org-1:ws-9" })).toBe("cloud:org-1:ws-9");
+
+    const options = buildSwarmTargetOptions({
+      machines: [{ machineId: "mac-studio", name: "Mac Studio" }],
+      machineStates: { "mac-studio": { state: "direct" } },
+      cloudOrgs: {
+        "org-1": {
+          workspaces: [
+            { workspace: { id: "ws-9", orgId: "org-1", name: "EU Dev", state: "running" } },
+            { workspace: { id: "ws-old", orgId: "org-1", name: "Old", state: "archived" } },
+          ],
+        },
+      },
+      currentToken: "ssh:legacy-gpu",
+    });
+    expect(options.map((o) => o.value)).toEqual([
+      "local",
+      "auto",
+      "machine:mac-studio",
+      "cloud:org-1:ws-9",
+      "ssh:legacy-gpu",
+    ]);
   });
 });
 

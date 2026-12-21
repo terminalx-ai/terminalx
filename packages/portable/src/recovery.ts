@@ -4,6 +4,7 @@ export const RECOVERY_MESSAGES: Record<RecoveryKind, string> = {
   capacity: "The provider is at capacity. Retry or choose another available model.",
   usage_limit: "Your plan's usage limit is reached. Wait for it to reset, or continue on another model.",
   context_limit: "This chat reached the model's context limit. Compact the conversation to free up room here, or continue in a new session.",
+  invalid_request: "The provider rejected this request payload (HTTP 400). This is commonly caused by long conversation history or oversized parallel tool calls — retrying in the same thread may repeat the error. Compact the conversation or continue in a new chat.",
   tool: "A tool or command failed. Review its outcome before continuing.",
   timeout: "No progress was confirmed before the timeout. The process outcome is unknown.",
   delivery_unconfirmed: "Prompt delivery could not be confirmed. Check the terminal: if your message is still in the agent's input, press Enter there to send it. To resend instead, stop the session, then press Up in the composer to recall your message.",
@@ -62,19 +63,54 @@ export function requestRefusalNotice(error: unknown): string | null {
 /** Clear copy for a turn that failed because the conversation reached the model's context limit (PRO-232). */
 export const CONTEXT_LIMIT_MESSAGE = "This chat reached the model's context limit. Compact the conversation to free up room here, or continue in a new session.";
 
+/** Clear copy for a turn rejected with an HTTP 400 / invalid-request payload error. */
+export const INVALID_REQUEST_MESSAGE =
+  "The provider rejected this request payload (HTTP 400). This is commonly caused by long conversation history or oversized parallel tool calls — retrying in the same thread may repeat the error. Compact the conversation or continue in a new chat.";
+
+const SIGNED_OUT_PATTERN =
+  /run \/login|authentication_failed|oauth token has expired|run codex login|agent is signed out/i;
+
+const AUTH_DETAIL_PATTERN =
+  /api key not valid|invalid api key|please pass a valid api key|unauthenticated/i;
+
 const CONTEXT_LIMIT_PATTERN =
-  /prompt is too long|context[_\s-]?length[_\s-]?exceeded|maximum context length|context window.*(full|exceeded|limit)|conversation is too long|input is too long|exceeds.*context|context limit/i;
+  /prompt is too long|context[_\s-]?length[_\s-]?exceeded|maximum context length|context window (?:is )?(?:full|exceeded|limit)|conversation is too long|input is too long|exceeds (?:the |maximum )?context|context limit/i;
+
+const INVALID_REQUEST_DIRECT_PATTERN =
+  /\binvalid_argument\b|request contains an invalid argument|\binvalid_request_error\b|\b(?:code|error|http|status(?:\s+code)?)(?::\s*|\s+)400\b|\b400\s+bad\s+request\b/i;
+
+const INVALID_REQUEST_KEYWORD_PATTERN =
+  /\b(?:invalid|payload|request|argument|tool)\b/i;
+
+function matchesInvalidRequestText(text: string): boolean {
+  if (INVALID_REQUEST_DIRECT_PATTERN.test(text)) return true;
+  return text.includes("(400)") && INVALID_REQUEST_KEYWORD_PATTERN.test(text);
+}
 
 /** True when a failure message or agent detail reports hitting the model's context window limit. */
 export function isContextLimitError(message: string, detail?: string): boolean {
   return CONTEXT_LIMIT_PATTERN.test(message) || (!!detail && CONTEXT_LIMIT_PATTERN.test(detail));
 }
 
+/**
+ * True when a failure message or agent detail reports a provider HTTP 400 /
+ * `INVALID_ARGUMENT` / `invalid_request_error` payload or tool-call rejection,
+ * distinct from `signed_out` and `context_limit`.
+ */
+export function isInvalidRequestError(message: string, detail?: string): boolean {
+  const combined = detail ? `${message}\n${detail}` : message;
+  if (SIGNED_OUT_PATTERN.test(combined) || AUTH_DETAIL_PATTERN.test(combined) || CONTEXT_LIMIT_PATTERN.test(combined)) {
+    return false;
+  }
+  return matchesInvalidRequestText(message) || (!!detail && matchesInvalidRequestText(detail));
+}
+
 /** Never echo arbitrary IPC/provider errors in recovery controls. */
 export function classifyRecovery(message: string): RecoveryKind {
   // The agents' own sign-in wording only, as `recovery.rs` reads it: another service's 401 is that tool's failure.
-  if (/run \/login|authentication_failed|oauth token has expired|run codex login|agent is signed out/i.test(message)) return "signed_out";
+  if (SIGNED_OUT_PATTERN.test(message)) return "signed_out";
   if (CONTEXT_LIMIT_PATTERN.test(message)) return "context_limit";
+  if (isInvalidRequestError(message)) return "invalid_request";
   if (/usage.?limit|hit your|limit reached|quota/i.test(message)) return "usage_limit";
   if (/capacity|overloaded|rate.?limit|too many requests|429|529/i.test(message)) return "capacity";
   if (/timeout|timed out|no progress/i.test(message)) return "timeout";
@@ -126,6 +162,8 @@ export interface RecoveryOffer {
   signIn: boolean;
   /** Unsent: the last prompt goes again as it was sent; there is no turn to retry. */
   resend: boolean;
+  /** Compact the conversation in place to trim oversized history before continuing. */
+  compact: boolean;
   /** Signed out, a retry only fails again until the agent is signed in: it is offered second, for after. */
   retry: "Retry" | "Retry safely" | null;
   /** Send "continue" in this same conversation, with no stop first. */
@@ -148,13 +186,14 @@ export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = fa
 }): RecoveryOffer {
   const open = asks === 0;
   return {
-    title: asks ? "Waiting for input" : kind === "usage_limit" ? "Usage limit reached" : kind === "context_limit" ? "Context limit reached" : kind === "signed_out" ? "Signed out" : kind === "unsent" ? "Prompt not received" : kind ? "Needs attention" : "Waiting for input",
+    title: asks ? "Waiting for input" : kind === "usage_limit" ? "Usage limit reached" : kind === "context_limit" ? "Context limit reached" : kind === "invalid_request" ? "Request rejected (HTTP 400)" : kind === "signed_out" ? "Signed out" : kind === "unsent" ? "Prompt not received" : kind ? "Needs attention" : "Waiting for input",
     message: kind ? (native ? NATIVE_RECOVERY_MESSAGES[kind] : undefined) ?? RECOVERY_MESSAGES[kind]
       : asks ? "Review the pending request to continue." : native ? NATIVE_WAITING : "Check the terminal for a pending decision, or stop the session.",
     signIn: kind === "signed_out" && canSignIn && open,
     resend: kind === "unsent" && canResend && open,
+    compact: (kind === "context_limit" || kind === "invalid_request") && open,
     retry: kind && kind !== "usage_limit" && kind !== "context_limit" && kind !== "permission_expired" && kind !== "delivery_unconfirmed" && kind !== "unsent" && open
-      ? (kind === "signed_out" ? "Retry" : "Retry safely") : null,
+      ? (kind === "signed_out" || kind === "invalid_request" ? "Retry" : "Retry safely") : null,
     // "continue" only where the turn has ended or the agent's process has gone (a send starts it again): a usage
     // limit once its window has reset, and signed out as the step after signing in. Not on a turn still open (a
     // timeout, or an older log's failed tool), where it would queue behind it; not when delivery is unconfirmed,

@@ -3,7 +3,7 @@ import { onDraftInjected } from "@/lib/drafts";
 import { captureReviewSend, markReviewsSent, pendingReviewCount, restoreReviewSend } from "@/lib/reviewComments";
 import { SetupCheckCoach } from "@/components/cloudSetup/SetupCheckCoach";
 import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
-import { ContextPopover } from "./UsagePopovers";
+import { ContextPopover, LongContextWarningBar } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
@@ -238,6 +238,8 @@ export function Composer({
   contextMax,
   turns = NO_TURNS,
   compacting = false,
+  onCompact,
+  onContinueInNewChat,
   handoffs,
   disabledReason,
   disabled = false,
@@ -399,6 +401,10 @@ export function Composer({
   contextMax?: number;
   turns?: readonly Turn[];
   compacting?: boolean;
+  /** Compact the conversation in place (defaults to sending `/compact` via `onSend`). */
+  onCompact?: () => Promise<void> | void;
+  /** Continue this session in a new chat with a context summary (proactive long-context warning). */
+  onContinueInNewChat?: () => void;
   /** One-click next steps above the input: a prompt put in the composer for the reader to send, or (`run`) something the app does itself. */
   handoffs?: Handoff[];
   disabledReason?: string | null;
@@ -1311,7 +1317,9 @@ export function Composer({
       const launchScopeKey = sessionId ?? `tab:${tab.id}`;
       const launchSwarm = async (forceNewTask = false) => {
         try {
+          const coordinatorAgent = parsedSwarm.coordinatorAgent ?? (tab.harness?.trim() || undefined);
           const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
+          const coordinatorEffort = parsedSwarm.coordinatorEffort ?? (tab.effort?.trim() || undefined);
           const localRootDir = parsedSwarm.rootDir || cwd || ".";
           const explicitRemoteRootDir = parsedSwarm.rootDir?.trim() || undefined;
           const snapshot = await createSwarm(
@@ -1323,7 +1331,9 @@ export function Composer({
                   ? { rootDir: explicitRemoteRootDir }
                   : {}
                 : { rootDir: localRootDir }),
+              ...(coordinatorAgent ? { coordinatorAgent } : {}),
               ...(coordinatorModel ? { coordinatorModel } : {}),
+              ...(coordinatorEffort ? { coordinatorEffort } : {}),
               ...(sessionId ? { sessionId } : {}),
               ...(projectId ? { projectId } : {}),
               tabId: tab.id,
@@ -1345,7 +1355,9 @@ export function Composer({
           const effectiveRootDir = snapshot.rootDir || (remoteSwarmClient ? explicitRemoteRootDir : localRootDir);
           const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
             swarmId: snapshot.swarmId,
+            tabAgent: coordinatorAgent ?? null,
             tabModel: coordinatorModel ?? null,
+            tabEffort: coordinatorEffort ?? null,
             title: snapshot.title,
             rootDir: effectiveRootDir,
           });
@@ -1906,6 +1918,21 @@ export function Composer({
         requested={tab.requestedFastMode}
         onDismiss={onDismissFastModeNotice}
       />
+      {!disabled && !planOpen && (
+        <LongContextWarningBar
+          sessionKey={sendScope}
+          used={contextUsed}
+          max={contextMax}
+          harness={tab.harness}
+          model={tab.requestedModel || tab.model}
+          reportedModel={reportedModel}
+          compacting={compacting}
+          compactDisabled={disabled || !!heldReason || busy || sending}
+          continueDisabled={disabled}
+          onCompact={onCompact ?? (() => onSend("/compact", []))}
+          onContinueInNewChat={onContinueInNewChat}
+        />
+      )}
       {sidekickSettings.enabled && sidekickDelegations.length > 0 && (
         <div
           data-testid="composer-sidekick-delegations"

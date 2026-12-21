@@ -2244,6 +2244,7 @@ impl WorkspaceRpc {
                 | "session.create.repository"
                 | "session.addTab"
                 | "session.handoff"
+                | "session.handoffFence"
                 | "session.toTerminal"
                 | "pty.create"
                 | "pty.write"
@@ -2251,6 +2252,7 @@ impl WorkspaceRpc {
                 | "pty.resize"
                 | "swarm.create"
                 | "swarm.addWorker"
+                | "swarm.switchModel"
                 | "swarm.killWorker"
                 | "swarm.setSticky"
         );
@@ -2355,6 +2357,7 @@ impl WorkspaceRpc {
             "swarm.create" => self.swarm_create(peer, params),
             "swarm.postMessage" => self.swarm_post_message(peer, params),
             "swarm.addWorker" => self.swarm_add_worker(peer, params),
+            "swarm.switchModel" => self.swarm_switch_model(peer, params),
             "swarm.killWorker" => self.swarm_kill_worker(peer, params),
             "swarm.getSticky" => self.swarm_get_sticky(peer, params),
             "swarm.setSticky" => self.swarm_set_sticky(peer, params),
@@ -2371,6 +2374,9 @@ impl WorkspaceRpc {
                 }
                 if params.get("baseRef").is_some_and(|base| !base.is_null()) && !peer.granted("session-base/1") {
                     return Err(RpcError::new("capability_not_granted", "Choosing the branch a session starts from was not negotiated."));
+                }
+                if params.get("cwd").is_some_and(|dir| !dir.is_null()) && !peer.granted("session-cwd/1") {
+                    return Err(RpcError::new("capability_not_granted", "Launching a session in an explicit transferred checkout was not negotiated."));
                 }
                 // On a machine, refused here without `machine/1` or a project.
                 if self.is_machine() {
@@ -2400,6 +2406,7 @@ impl WorkspaceRpc {
             "session.fork" => self.session_fork(peer, params),
             "session.handoff" => self.session_handoff(peer, params),
             "session.handoffContext" => self.session_handoff_context(peer, params),
+            "session.handoffFence" => self.session_handoff_fence(peer, params),
             "session.subscribe" => self.session_subscribe(peer, params),
             "transfer.preview" | "transfer.open" | "transfer.read" | "transfer.close" => self.workspace_transfer(peer, method, &params),
             "transfer.pack"
@@ -4049,6 +4056,9 @@ impl WorkspaceRpc {
             /// from, as `git.branches` lists it; the default branch without it.
             #[serde(default)]
             base_ref: Option<String>,
+            /// Optional validated working directory inside the project or one of its git worktrees.
+            #[serde(default)]
+            cwd: Option<String>,
         }
         let mut p: Params = parse(params)?;
         let base_ref = p.base_ref.take().filter(|_| p.use_worktree).map(|base| check_base_ref(&base)).transpose()?;
@@ -4112,6 +4122,46 @@ impl WorkspaceRpc {
         if first_tab.transport == crate::store::index::AgentTransport::Pty {
             crate::session_ops::select_default_chat_transport(&mut first_tab, background);
         }
+        let validated_cwd = match p.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw_cwd) => {
+                let candidate = std::path::PathBuf::from(raw_cwd);
+                let canon_cwd = std::fs::canonicalize(&candidate)
+                    .map_err(|_| RpcError::invalid("requested cwd does not exist"))?;
+                if !canon_cwd.is_dir() {
+                    return Err(RpcError::invalid("requested cwd is not a directory"));
+                }
+                let canon_project = std::fs::canonicalize(&project).unwrap_or_else(|_| project.clone());
+                let inside_project = canon_cwd.starts_with(&canon_project);
+                let inside_workspace = workspace_root
+                    .as_ref()
+                    .and_then(|w| std::fs::canonicalize(w).ok())
+                    .is_some_and(|w| canon_cwd.starts_with(&w));
+                let same_git_common = if !inside_project && !inside_workspace {
+                    let common = |dir: &std::path::Path| -> Option<std::path::PathBuf> {
+                        let out = std::process::Command::new("git")
+                            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                            .current_dir(dir)
+                            .output()
+                            .ok()?;
+                        if !out.status.success() {
+                            return None;
+                        }
+                        let s = String::from_utf8(out.stdout).ok()?;
+                        std::fs::canonicalize(s.trim()).ok()
+                    };
+                    common(&canon_project)
+                        .zip(common(&canon_cwd))
+                        .is_some_and(|(a, b)| a == b)
+                } else {
+                    false
+                };
+                if !inside_project && !inside_workspace && !same_git_common {
+                    return Err(RpcError::forbidden("requested cwd is outside the project and its git worktrees"));
+                }
+                Some(canon_cwd.to_string_lossy().into_owned())
+            }
+            None => None,
+        };
         let entry = crate::session_ops::create_session_blocking(
             &*self.sink,
             crate::session_ops::NewSession {
@@ -4119,15 +4169,15 @@ impl WorkspaceRpc {
                 section_id: None,
                 project_path: root,
                 title: p.title,
-                use_worktree: p.use_worktree,
-                on_main: !p.use_worktree,
+                use_worktree: validated_cwd.is_none() && p.use_worktree,
+                on_main: validated_cwd.is_none() && !p.use_worktree,
                 base_ref,
                 checkout_branch: None,
                 checkout_pr: None,
-                worktree_name: p.worktree_name.filter(|_| p.use_worktree),
+                worktree_name: p.worktree_name.filter(|_| validated_cwd.is_none() && p.use_worktree),
                 issue: p.issue.clone(),
                 automation: None,
-                cwd: None,
+                cwd: validated_cwd,
                 tab: Some(first_tab),
                 orchestrate: false,
             },
@@ -4650,8 +4700,20 @@ impl WorkspaceRpc {
         };
 
         let root_dir = self.resolve_swarm_create_root(peer, &params, visible_session.as_ref())?;
+        let coordinator_agent = params
+            .get("coordinatorAgent")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let coordinator_model = params
             .get("coordinatorModel")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let coordinator_effort = params
+            .get("coordinatorEffort")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -4660,19 +4722,36 @@ impl WorkspaceRpc {
         let force = params.get("force").and_then(Value::as_bool).unwrap_or(false);
 
         let host = self.swarm_host()?;
-        let snap = match (session_id.as_deref(), tab_id.as_deref()) {
+        let mut snap = match (session_id.as_deref(), tab_id.as_deref()) {
             (Some(s), Some(t)) if new_task => host
-                .start_new_task_coordinator(s, t, root_dir, title, goal, coordinator_model, force)
+                .start_new_task_coordinator(s, t, root_dir, title, goal, coordinator_model.clone(), force)
                 .map_err(Self::swarm_error)?,
             (Some(s), Some(t)) => host
                 .manager()
-                .register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model)
+                .register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model.clone())
                 .map_err(Self::swarm_error)?,
             _ => host
                 .manager()
-                .create_swarm_with_options(title, goal, root_dir, coordinator_model, session_id, tab_id)
+                .create_swarm_with_options(title, goal, root_dir, coordinator_model.clone(), session_id, tab_id)
                 .map_err(Self::swarm_error)?,
         };
+        if (coordinator_agent.is_some() || coordinator_effort.is_some())
+            && visible_session.is_none()
+        {
+            host.manager()
+                .switch_model_with_options(
+                    &snap.swarm_id,
+                    "coordinator",
+                    coordinator_model,
+                    coordinator_agent,
+                    coordinator_effort,
+                )
+                .map_err(Self::swarm_error)?;
+            snap = host
+                .manager()
+                .get_swarm_snapshot(&snap.swarm_id)
+                .map_err(Self::swarm_error)?;
+        }
         Ok(json!({ "snapshot": snap }))
     }
 
@@ -4733,11 +4812,44 @@ impl WorkspaceRpc {
                 None | Some(Value::Null) => None,
                 Some(v) => Some(parse(v.clone())?),
             };
-        let machine_target: Option<crate::swarm_board::SwarmMachineTarget> =
-            match params.get("machineTarget") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(parse(v.clone())?),
-            };
+        let machine_target: Option<crate::swarm_board::SwarmMachineTarget> = match params
+            .get("machineTarget")
+            .or_else(|| params.get("machine_target"))
+            .or_else(|| params.get("machine"))
+        {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                crate::swarm_board::parse_machine_target_value(v)
+                    .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            ),
+        };
+        let agent = match params
+            .get("agent")
+            .or_else(|| params.get("harness"))
+            .and_then(Value::as_str)
+        {
+            Some(raw) => crate::swarm_board::normalize_swarm_agent(raw)
+                .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            None => None,
+        };
+        let effort = match params
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(
+                crate::swarm_board::normalize_swarm_effort(raw)
+                    .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            ),
+            None => None,
+        };
+        let project = params
+            .get("project")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let session_id = params
             .get("sessionId")
             .and_then(Value::as_str)
@@ -4817,10 +4929,13 @@ impl WorkspaceRpc {
         let input = crate::swarm_host::SpawnWorkerInput {
             name,
             role: params.get("role").and_then(Value::as_str).map(str::to_owned),
+            agent,
             model: params.get("model").and_then(Value::as_str).map(str::to_owned),
+            effort,
             workspace_mode,
             brief,
             machine_target,
+            project,
             owned_slice: params
                 .get("ownedSlice")
                 .and_then(Value::as_str)
@@ -4840,6 +4955,49 @@ impl WorkspaceRpc {
         };
 
         let member = host.spawn_worker(swarm_id, input).map_err(Self::swarm_error)?;
+        Ok(json!({ "member": member }))
+    }
+
+    fn swarm_switch_model(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let swarm_id = required_str(&params, "swarmId")?;
+        let name = required_str(&params, "name")?;
+        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let handle = crate::swarm_board::normalize_handle(name);
+        if let Some(member) = snap.workers.iter().find(|m| m.name == handle) {
+            if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
+                self.check_tab_lease_for_setting(peer, sid, tid)?;
+            }
+        }
+        let model = params
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let agent = match params
+            .get("agent")
+            .or_else(|| params.get("harness"))
+            .and_then(Value::as_str)
+        {
+            Some(raw) => crate::swarm_board::normalize_swarm_agent(raw)
+                .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            None => None,
+        };
+        let effort = match params
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(
+                crate::swarm_board::normalize_swarm_effort(raw)
+                    .map_err(|e| RpcError::invalid(format!("{e:#}")))?,
+            ),
+            None => None,
+        };
+        let member = host
+            .switch_model(swarm_id, name, model, agent, effort)
+            .map_err(Self::swarm_error)?;
         Ok(json!({ "member": member }))
     }
 
@@ -6591,6 +6749,7 @@ impl WorkspaceRpc {
 
     fn session_configure(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
         let settings = crate::cloud_agents::Settings::from_json(&params).map_err(|error| RpcError::invalid(error.to_string()))?;
         if let Some(model) = &settings.model {
             crate::harness::claude::models::validate(&tab.harness, model).map_err(|error| RpcError::invalid(error.to_string()))?;
@@ -6620,6 +6779,52 @@ impl WorkspaceRpc {
                 Err(RpcError::forbidden("changing agent settings needs a signed-in person"))
             }
             None => Ok(()),
+        }
+    }
+
+    /// `handoff/1`: authoritative source-tab handoff fencing on this remote runtime.
+    fn session_handoff_fence(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        let op = required_str(&params, "op")?;
+        let handoff_id = required_str(&params, "handoffId")?;
+        let manager = self.manager()?;
+        match op {
+            "tryFence" => {
+                let target_host_id = params
+                    .get("targetHostId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("remote");
+                let now_ms = crate::cloud_agents::now_ms();
+                let _admission = crate::issue_pipeline::admission::lock_for(&tab.session_id, &tab.tab_id);
+                manager
+                    .handoff_fences()
+                    .try_fence(&tab.session_id, &tab.tab_id, handoff_id, target_host_id, now_ms)
+                    .map_err(|e| RpcError::new("conflict", format!("{e:#}")))?;
+                Ok(json!({ "ok": true }))
+            }
+            "markHandedOff" => {
+                manager
+                    .handoff_fences()
+                    .mark_handed_off(&tab.session_id, &tab.tab_id, handoff_id)
+                    .map_err(|e| RpcError::invalid(format!("{e:#}")))?;
+                Ok(json!({ "ok": true }))
+            }
+            "markIndeterminate" => {
+                manager
+                    .handoff_fences()
+                    .mark_indeterminate(&tab.session_id, &tab.tab_id, handoff_id);
+                Ok(json!({ "ok": true }))
+            }
+            "unfence" => {
+                let removed = manager
+                    .handoff_fences()
+                    .unfence(&tab.session_id, &tab.tab_id, handoff_id);
+                Ok(json!({ "removed": removed }))
+            }
+            other => Err(RpcError::invalid(format!("unsupported handoffFence op '{other}'"))),
         }
     }
 

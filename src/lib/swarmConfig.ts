@@ -12,6 +12,7 @@ import { listen } from "@tauri-apps/api/event";
 import { orchestration, workspaceConnection, type WorkspaceTarget } from "@/lib/api";
 import type { SwarmMachineTarget } from "@/lib/swarmBoard";
 import type { SwarmRpcClient, SwarmTransportTarget, SwarmWorkspaceMode } from "@/lib/swarmClient";
+import type { RuntimeSwarmStickyConfig } from "@terminalx/portable/workspace";
 import type { OrchestratorPatch, OrchestratorSettings } from "@/types/orchestration";
 import { parseMachineTargetToken, parseSwarmCommand, type ParsedSwarmCommand } from "@/lib/swarmCommand";
 
@@ -26,8 +27,12 @@ export type SwarmConfigSource = "builtin" | "global" | "project" | "session" | "
 export interface SwarmStickyConfig {
   enabled?: boolean;
   workers?: number | null;
+  coordinatorAgent?: string | null;
   coordinatorModel?: string | null;
+  coordinatorEffort?: string | null;
+  workerAgent?: string | null;
   workerModel?: string | null;
+  workerEffort?: string | null;
   workspaceMode?: SwarmWorkspaceMode | null;
   machineTarget?: SwarmMachineTarget | null;
 }
@@ -35,16 +40,24 @@ export interface SwarmStickyConfig {
 export interface EffectiveSwarmConfig {
   enabled: boolean;
   workers: number | null;
+  coordinatorAgent: string | null;
   coordinatorModel: string | null;
+  coordinatorEffort: string | null;
+  workerAgent: string | null;
   workerModel: string | null;
+  workerEffort: string | null;
   workspaceMode: SwarmWorkspaceMode;
   machineTarget: SwarmMachineTarget | null;
   maxMembers: number;
   sources: {
     enabled: SwarmConfigSource;
     workers: SwarmConfigSource;
+    coordinatorAgent: SwarmConfigSource;
     coordinatorModel: SwarmConfigSource;
+    coordinatorEffort: SwarmConfigSource;
+    workerAgent: SwarmConfigSource;
     workerModel: SwarmConfigSource;
+    workerEffort: SwarmConfigSource;
     workspaceMode: SwarmConfigSource;
     machineTarget: SwarmConfigSource;
   };
@@ -86,7 +99,11 @@ function sanitizeTarget(raw: unknown): SwarmMachineTarget | null | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const candidate = raw as { kind?: unknown; hostId?: unknown; label?: unknown };
   if (
-    (candidate.kind === "local" || candidate.kind === "ssh" || candidate.kind === "cloud-vm") &&
+    (candidate.kind === "local" ||
+      candidate.kind === "auto" ||
+      candidate.kind === "machine" ||
+      candidate.kind === "ssh" ||
+      candidate.kind === "cloud-vm") &&
     typeof candidate.hostId === "string" &&
     candidate.hostId.trim()
   ) {
@@ -108,10 +125,18 @@ function sanitizeEntry(raw: unknown): SwarmStickyConfig {
   if (typeof obj.enabled === "boolean") next.enabled = obj.enabled;
   const workers = sanitizeWorkers(obj.workers);
   if (workers !== undefined) next.workers = workers;
+  const coordAgent = sanitizeModel(obj.coordinatorAgent);
+  if (coordAgent !== undefined) next.coordinatorAgent = coordAgent;
   const coord = sanitizeModel(obj.coordinatorModel);
   if (coord !== undefined) next.coordinatorModel = coord;
+  const coordEffort = sanitizeModel(obj.coordinatorEffort);
+  if (coordEffort !== undefined) next.coordinatorEffort = coordEffort;
+  const workerAgent = sanitizeModel(obj.workerAgent);
+  if (workerAgent !== undefined) next.workerAgent = workerAgent;
   const worker = sanitizeModel(obj.workerModel);
   if (worker !== undefined) next.workerModel = worker;
+  const workerEffort = sanitizeModel(obj.workerEffort);
+  if (workerEffort !== undefined) next.workerEffort = workerEffort;
   if (obj.workspaceMode === null) next.workspaceMode = null;
   else {
     const mode = sanitizeWorkspaceMode(obj.workspaceMode);
@@ -192,8 +217,12 @@ function stickyConfigsEqual(a: SwarmStickyConfig, b: SwarmStickyConfig): boolean
   return (
     a.enabled === b.enabled &&
     a.workers === b.workers &&
+    a.coordinatorAgent === b.coordinatorAgent &&
     a.coordinatorModel === b.coordinatorModel &&
+    a.coordinatorEffort === b.coordinatorEffort &&
+    a.workerAgent === b.workerAgent &&
     a.workerModel === b.workerModel &&
+    a.workerEffort === b.workerEffort &&
     a.workspaceMode === b.workspaceMode &&
     a.machineTarget?.kind === b.machineTarget?.kind &&
     a.machineTarget?.hostId === b.machineTarget?.hostId &&
@@ -305,7 +334,10 @@ async function persistStickyToBackend(
       const res =
         op.kind === "reset"
           ? await resolved.client.setSwarmSticky({ scopeKey: key, reset: true })
-          : await resolved.client.setSwarmSticky({ scopeKey: key, config: op.patch });
+          : await resolved.client.setSwarmSticky({
+              scopeKey: key,
+              config: op.patch as unknown as RuntimeSwarmStickyConfig,
+            });
       if ((mutationEpoch.get(key) ?? 0) === epoch && res && typeof res === "object" && "config" in res) {
         applyServerStickyConfig(res.scopeKey || key, res.config);
       }
@@ -390,15 +422,35 @@ export function setSwarmStickyConfig(
       if (w !== undefined) merged.workers = w;
     }
   }
+  if (patch.coordinatorAgent !== undefined) {
+    const ca = sanitizeModel(patch.coordinatorAgent);
+    if (ca === null) delete merged.coordinatorAgent;
+    else if (ca !== undefined) merged.coordinatorAgent = ca;
+  }
   if (patch.coordinatorModel !== undefined) {
     const c = sanitizeModel(patch.coordinatorModel);
     if (c === null) delete merged.coordinatorModel;
     else if (c !== undefined) merged.coordinatorModel = c;
   }
+  if (patch.coordinatorEffort !== undefined) {
+    const ce = sanitizeModel(patch.coordinatorEffort);
+    if (ce === null) delete merged.coordinatorEffort;
+    else if (ce !== undefined) merged.coordinatorEffort = ce;
+  }
+  if (patch.workerAgent !== undefined) {
+    const wa = sanitizeModel(patch.workerAgent);
+    if (wa === null) delete merged.workerAgent;
+    else if (wa !== undefined) merged.workerAgent = wa;
+  }
   if (patch.workerModel !== undefined) {
     const m = sanitizeModel(patch.workerModel);
     if (m === null) delete merged.workerModel;
     else if (m !== undefined) merged.workerModel = m;
+  }
+  if (patch.workerEffort !== undefined) {
+    const we = sanitizeModel(patch.workerEffort);
+    if (we === null) delete merged.workerEffort;
+    else if (we !== undefined) merged.workerEffort = we;
   }
   if (patch.workspaceMode !== undefined) {
     if (patch.workspaceMode === null) delete merged.workspaceMode;
@@ -695,9 +747,108 @@ export function newSessionSwarmScopeKey(opts: {
   return opts.quick ? "new-session:quick" : "new-session:chat";
 }
 
+export interface SwarmTargetOption {
+  value: string;
+  label: string;
+  group: "builtin" | "machine" | "cloud" | "custom";
+}
+
+export interface SwarmTargetCatalogInput {
+  machines?: ReadonlyArray<{ machineId: string; name: string }>;
+  machineStates?: Readonly<Record<string, { state?: string } | undefined>>;
+  cloudOrgs?: Readonly<
+    Record<
+      string,
+      {
+        workspaces?: ReadonlyArray<{
+          workspace: {
+            id: string;
+            orgId: string;
+            name: string;
+            state?: string;
+            archivedAt?: number | null;
+          };
+        }>;
+      }
+    >
+  >;
+  currentToken?: string | null;
+}
+
+/**
+ * Build structured execution target options (`Local`, `Auto — Best available device`,
+ * live Paired Machines `machine:<id>`, and live Cloud VMs `cloud:<org>:<ws>`),
+ * preserving any previously saved custom/legacy target token.
+ */
+export function buildSwarmTargetOptions(input: SwarmTargetCatalogInput = {}): SwarmTargetOption[] {
+  const options: SwarmTargetOption[] = [
+    { value: "local", label: "Local", group: "builtin" },
+    { value: "auto", label: "Auto — Best available device", group: "builtin" },
+  ];
+  const seen = new Set<string>(["local", "auto"]);
+
+  for (const machine of input.machines ?? []) {
+    const id = machine.machineId?.trim();
+    if (!id) continue;
+    const token = `machine:${id}`;
+    if (seen.has(token)) continue;
+    seen.add(token);
+    const connState = input.machineStates?.[id]?.state;
+    const online = connState === "direct" || connState === "relay";
+    const name = machine.name?.trim() || id;
+    options.push({
+      value: token,
+      label: online ? `${name} · Online` : `${name} · Paired`,
+      group: "machine",
+    });
+  }
+
+  for (const [orgKey, org] of Object.entries(input.cloudOrgs ?? {})) {
+    for (const item of org.workspaces ?? []) {
+      const ws = item.workspace;
+      if (!ws?.id) continue;
+      if (ws.state === "archived" || ws.archivedAt) continue;
+      const orgId = ws.orgId?.trim() || orgKey;
+      const token = `cloud:${orgId}:${ws.id}`;
+      if (seen.has(token)) continue;
+      seen.add(token);
+      const name = ws.name?.trim() || ws.id;
+      options.push({
+        value: token,
+        label: `${name} · Cloud VM`,
+        group: "cloud",
+      });
+    }
+  }
+
+  const current = input.currentToken?.trim();
+  if (current && !seen.has(current)) {
+    options.push({
+      value: current,
+      label: current,
+      group: "custom",
+    });
+  }
+
+  return options;
+}
+
+export function describeSwarmTargetToken(
+  token: string | null | undefined,
+  options: readonly SwarmTargetOption[],
+): string {
+  const trimmed = token?.trim();
+  if (!trimmed || trimmed === "local") return "Local";
+  if (trimmed === "auto") return "Auto — Best available device";
+  const matched = options.find((opt) => opt.value === trimmed);
+  return matched?.label ?? trimmed;
+}
+
 export function formatMachineTargetToken(target: SwarmMachineTarget | null | undefined): string {
   if (!target) return "";
+  if (target.kind === "auto") return "auto";
   if (target.kind === "local") return target.hostId && target.hostId !== "local" ? `local:${target.hostId}` : "local";
+  if (target.kind === "cloud-vm" && target.hostId.includes(":")) return `cloud:${target.hostId}`;
   return `${target.kind}:${target.hostId}`;
 }
 
@@ -705,7 +856,19 @@ export function commitSwarmTaskLaunchToStickyConfig(
   scopeKey: string | null | undefined,
   parsed: Pick<
     ParsedSwarmCommand,
-    "goal" | "title" | "rootDir" | "workerCount" | "model" | "coordinatorModel" | "workspaceMode" | "machineTarget" | "once"
+    | "goal"
+    | "title"
+    | "rootDir"
+    | "workerCount"
+    | "agent"
+    | "model"
+    | "effort"
+    | "coordinatorAgent"
+    | "coordinatorModel"
+    | "coordinatorEffort"
+    | "workspaceMode"
+    | "machineTarget"
+    | "once"
   >,
   remoteTarget?: SwarmTransportTarget,
 ): void {
@@ -714,8 +877,12 @@ export function commitSwarmTaskLaunchToStickyConfig(
   if (parsed.workerCount !== undefined && Number.isInteger(parsed.workerCount)) {
     patch.workers = parsed.workerCount;
   }
+  if (parsed.agent) patch.workerAgent = parsed.agent;
   if (parsed.model) patch.workerModel = parsed.model;
+  if (parsed.effort) patch.workerEffort = parsed.effort;
+  if (parsed.coordinatorAgent) patch.coordinatorAgent = parsed.coordinatorAgent;
   if (parsed.coordinatorModel) patch.coordinatorModel = parsed.coordinatorModel;
+  if (parsed.coordinatorEffort) patch.coordinatorEffort = parsed.coordinatorEffort;
   if (parsed.workspaceMode) patch.workspaceMode = parsed.workspaceMode;
   if (parsed.machineTarget) patch.machineTarget = parsed.machineTarget;
   setSwarmStickyConfig(scopeKey, patch, remoteTarget);
@@ -747,9 +914,21 @@ export function resolveSwarmTaskLaunch(opts: {
       workerCount:
         parsedCommand.workerCount ??
         (effectiveConfig.workers !== null ? effectiveConfig.workers : undefined),
+      ...(parsedCommand.agent ?? effectiveConfig.workerAgent
+        ? { agent: parsedCommand.agent ?? effectiveConfig.workerAgent ?? undefined }
+        : {}),
       model: parsedCommand.model ?? (effectiveConfig.workerModel || undefined),
+      ...(parsedCommand.effort ?? effectiveConfig.workerEffort
+        ? { effort: parsedCommand.effort ?? effectiveConfig.workerEffort ?? undefined }
+        : {}),
+      ...(parsedCommand.coordinatorAgent ?? effectiveConfig.coordinatorAgent
+        ? { coordinatorAgent: parsedCommand.coordinatorAgent ?? effectiveConfig.coordinatorAgent ?? undefined }
+        : {}),
       coordinatorModel:
         parsedCommand.coordinatorModel ?? (effectiveConfig.coordinatorModel || undefined),
+      ...(parsedCommand.coordinatorEffort ?? effectiveConfig.coordinatorEffort
+        ? { coordinatorEffort: parsedCommand.coordinatorEffort ?? effectiveConfig.coordinatorEffort ?? undefined }
+        : {}),
       workspaceMode: parsedCommand.workspaceMode ?? effectiveConfig.workspaceMode,
       machineTarget:
         parsedCommand.machineTarget ?? (effectiveConfig.machineTarget || undefined),
@@ -765,9 +944,17 @@ export function resolveSwarmTaskLaunch(opts: {
   const parsed: ParsedSwarmCommand = {
     goal: trimmed,
     ...(effectiveConfig.workers !== null ? { workerCount: effectiveConfig.workers } : {}),
+    ...(effectiveConfig.workerAgent ? { agent: effectiveConfig.workerAgent } : {}),
     ...(effectiveConfig.workerModel ? { model: effectiveConfig.workerModel } : {}),
+    ...(effectiveConfig.workerEffort ? { effort: effectiveConfig.workerEffort } : {}),
+    ...(effectiveConfig.coordinatorAgent
+      ? { coordinatorAgent: effectiveConfig.coordinatorAgent }
+      : {}),
     ...(effectiveConfig.coordinatorModel
       ? { coordinatorModel: effectiveConfig.coordinatorModel }
+      : {}),
+    ...(effectiveConfig.coordinatorEffort
+      ? { coordinatorEffort: effectiveConfig.coordinatorEffort }
       : {}),
     workspaceMode: effectiveConfig.workspaceMode,
     ...(effectiveConfig.machineTarget ? { machineTarget: effectiveConfig.machineTarget } : {}),
@@ -820,6 +1007,13 @@ export function resolveEffectiveSwarmConfig(opts: {
     global?.swarmDefaultWorkers,
     null,
   );
+  const coordAgentRes = pick<string | null>(
+    task?.coordinatorAgent,
+    session?.coordinatorAgent,
+    project?.swarmCoordinatorAgent,
+    global?.swarmCoordinatorAgent,
+    null,
+  );
   const coordRes = pick<string | null>(
     task?.coordinatorModel,
     session?.coordinatorModel,
@@ -827,11 +1021,32 @@ export function resolveEffectiveSwarmConfig(opts: {
     global?.swarmCoordinatorModel,
     null,
   );
+  const coordEffortRes = pick<string | null>(
+    task?.coordinatorEffort,
+    session?.coordinatorEffort,
+    project?.swarmCoordinatorEffort,
+    global?.swarmCoordinatorEffort,
+    null,
+  );
+  const workerAgentRes = pick<string | null>(
+    task?.workerAgent,
+    session?.workerAgent,
+    project?.swarmWorkerAgent,
+    global?.swarmWorkerAgent,
+    null,
+  );
   const workerModelRes = pick<string | null>(
     task?.workerModel,
     session?.workerModel,
     project?.swarmWorkerModel,
     global?.swarmWorkerModel,
+    null,
+  );
+  const workerEffortRes = pick<string | null>(
+    task?.workerEffort,
+    session?.workerEffort,
+    project?.swarmWorkerEffort,
+    global?.swarmWorkerEffort,
     null,
   );
   const workspaceRes = pick<SwarmWorkspaceMode>(
@@ -862,16 +1077,24 @@ export function resolveEffectiveSwarmConfig(opts: {
   return {
     enabled: enabledRes.value,
     workers: workersRes.value,
+    coordinatorAgent: coordAgentRes.value,
     coordinatorModel: coordRes.value,
+    coordinatorEffort: coordEffortRes.value,
+    workerAgent: workerAgentRes.value,
     workerModel: workerModelRes.value,
+    workerEffort: workerEffortRes.value,
     workspaceMode: workspaceRes.value,
     machineTarget: targetRes.value,
     maxMembers,
     sources: {
       enabled: enabledRes.source,
       workers: workersRes.source,
+      coordinatorAgent: coordAgentRes.source,
       coordinatorModel: coordRes.source,
+      coordinatorEffort: coordEffortRes.source,
+      workerAgent: workerAgentRes.source,
       workerModel: workerModelRes.source,
+      workerEffort: workerEffortRes.source,
       workspaceMode: workspaceRes.source,
       machineTarget: targetRes.source,
     },

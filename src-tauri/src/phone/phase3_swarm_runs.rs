@@ -244,9 +244,17 @@ struct SwarmAddWorkerParams {
     #[serde(default)]
     role: Option<String>,
     #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     workspace_mode: Option<SwarmWorkspaceMode>,
+    #[serde(default)]
+    machine_target: Option<Value>,
+    #[serde(default)]
+    project: Option<String>,
     #[serde(default)]
     owned_slice: Option<String>,
     #[serde(default)]
@@ -262,7 +270,11 @@ struct SwarmSwitchModelParams {
     session_id: Option<String>,
     name: String,
     #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -519,8 +531,12 @@ pub(super) fn swarm_add_worker(connection: &MobileConnection, params: Value) -> 
             "name": p.name,
             "brief": p.brief,
             "role": p.role,
+            "agent": p.agent,
             "model": p.model,
+            "effort": p.effort,
             "workspaceMode": p.workspace_mode,
+            "machineTarget": p.machine_target,
+            "project": p.project,
             "ownedSlice": p.owned_slice,
             "threadId": p.thread_id,
         }),
@@ -542,7 +558,9 @@ pub(super) fn swarm_switch_model(connection: &MobileConnection, params: Value) -
             "swarmId": p.swarm_id,
             "sessionId": p.session_id,
             "name": p.name,
+            "agent": p.agent,
             "model": p.model,
+            "effort": p.effort,
         }),
     )
 }
@@ -910,19 +928,29 @@ pub(crate) fn runtime_execute_swarm(
                 ),
                 _ => None,
             };
+            let machine_target = match payload.get("machineTarget") {
+                Some(v) if !v.is_null() => Some(
+                    crate::swarm_board::parse_machine_target_value(v)
+                        .map_err(|e| tag_err("invalid_params", format!("{e:#}")))?,
+                ),
+                _ => None,
+            };
             let input = SpawnWorkerInput {
                 name: payload["name"]
                     .as_str()
                     .ok_or_else(|| tag_err("invalid_params", "name is required"))?
                     .to_string(),
                 role: payload["role"].as_str().map(str::to_owned),
+                agent: payload["agent"].as_str().map(str::to_owned),
                 model: payload["model"].as_str().map(str::to_owned),
+                effort: payload["effort"].as_str().map(str::to_owned),
                 workspace_mode,
                 brief: payload["brief"]
                     .as_str()
                     .ok_or_else(|| tag_err("invalid_params", "brief is required"))?
                     .to_string(),
-                machine_target: None,
+                machine_target,
+                project: payload["project"].as_str().map(str::to_owned),
                 owned_slice: payload["ownedSlice"].as_str().map(str::to_owned),
                 thread_id: payload["threadId"].as_str().map(str::to_owned),
                 max_members: None,
@@ -945,9 +973,11 @@ pub(crate) fn runtime_execute_swarm(
                 .as_str()
                 .ok_or_else(|| tag_err("invalid_params", "name is required"))?;
             let model = payload["model"].as_str().map(str::to_owned);
-            let member = mgr
-                .switch_model(&swarm_id, name, model)
-                .map_err(|e| tag_err("not_found", e.to_string()))?;
+            let agent = payload["agent"].as_str().map(str::to_owned);
+            let effort = payload["effort"].as_str().map(str::to_owned);
+            let member = host
+                .switch_model(&swarm_id, name, model, agent, effort)
+                .map_err(|e| tag_err("invalid_params", e.to_string()))?;
             Ok(json!({
                 "swarmId": swarm_id,
                 "member": sanitize_swarm_member(&member)?,
@@ -1329,9 +1359,11 @@ mod tests {
             id: "m1".into(),
             name: "worker-1".into(),
             role: "Engineer".into(),
+            agent: None,
             model: "m".into(),
             desired_model: "m".into(),
             applied_model: "m".into(),
+            effort: None,
             state: SwarmMemberState::Working,
             wake_mode: Default::default(),
             wait_since: 0,

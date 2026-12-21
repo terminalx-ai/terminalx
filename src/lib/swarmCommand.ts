@@ -603,8 +603,12 @@ export const MAX_SWARM_WORKERS = 16;
 export interface ParsedSwarmCommand {
   goal: string;
   workerCount?: number;
+  agent?: string;
   model?: string;
+  effort?: string;
+  coordinatorAgent?: string;
   coordinatorModel?: string;
+  coordinatorEffort?: string;
   workspaceMode?: SwarmWorkspaceMode;
   machineTarget?: SwarmMachineTarget;
   title?: string;
@@ -651,14 +655,20 @@ function parseWorkspaceModeToken(raw: string): SwarmWorkspaceMode | undefined {
 
 /**
  * Parse a machine target token such as:
+ * - `auto` -> `{ kind: "auto", hostId: "auto" }`
  * - `local` -> `{ kind: "local", hostId: "local" }`
- * - `ssh:gpu-host-1` -> `{ kind: "ssh", hostId: "gpu-host-1" }`
- * - `vm:eu-box` / `cloud-vm:eu-box` -> `{ kind: "cloud-vm", hostId: "eu-box" }`
+ * - `machine:<id>` -> `{ kind: "machine", hostId: "<id>" }`
+ * - `ssh:<host>` -> `{ kind: "ssh", hostId: "<host>" }`
+ * - `cloud:<org>:<ws>` -> `{ kind: "cloud-vm", hostId: "<org>:<ws>" }`
+ * - `vm:<id>` / `cloud-vm:<id>` -> `{ kind: "cloud-vm", hostId: "<id>" }`
  */
 export function parseMachineTargetToken(raw: string): SwarmMachineTarget | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   const lower = trimmed.toLowerCase();
+  if (lower === "auto") {
+    return { kind: "auto", hostId: "auto" };
+  }
   if (lower === "local") {
     return { kind: "local", hostId: "local" };
   }
@@ -666,9 +676,23 @@ export function parseMachineTargetToken(raw: string): SwarmMachineTarget | undef
     const hostId = trimmed.slice("local:".length).trim() || "local";
     return { kind: "local", hostId };
   }
+  if (lower.startsWith("machine:")) {
+    const hostId = trimmed.slice("machine:".length).trim();
+    return hostId ? { kind: "machine", hostId } : undefined;
+  }
   if (lower.startsWith("ssh:")) {
     const hostId = trimmed.slice("ssh:".length).trim();
     return hostId ? { kind: "ssh", hostId } : undefined;
+  }
+  if (lower.startsWith("cloud:")) {
+    const rest = trimmed.slice("cloud:".length).trim();
+    if (!rest) return undefined;
+    if (rest.includes(":")) {
+      const [org, ws, ...extra] = rest.split(":");
+      if (!org?.trim() || !ws?.trim() || extra.length > 0) return undefined;
+      return { kind: "cloud-vm", hostId: `${org.trim()}:${ws.trim()}` };
+    }
+    return { kind: "cloud-vm", hostId: rest };
   }
   if (lower.startsWith("cloud-vm:")) {
     const hostId = trimmed.slice("cloud-vm:".length).trim();
@@ -881,7 +905,9 @@ export function deriveSwarmTitle(goal: string, explicitTitle?: string): string {
 
 export interface SwarmCoordinatorPromptContext {
   swarmId: string;
+  tabAgent?: string | null;
   tabModel?: string | null;
+  tabEffort?: string | null;
   title?: string;
   rootDir?: string;
 }
@@ -896,26 +922,44 @@ export function buildSwarmCoordinatorPrompt(
 ): string {
   const title = deriveSwarmTitle(parsed.goal, parsed.title ?? context.title);
   const swarmLink = `[Open Swarm](terminalx://swarm/${context.swarmId})`;
+  const coordinatorAgent = parsed.coordinatorAgent ?? context.tabAgent?.trim() ?? "";
   const coordinatorModel = parsed.coordinatorModel ?? context.tabModel?.trim() ?? "";
+  const coordinatorEffort = parsed.coordinatorEffort ?? context.tabEffort?.trim() ?? "";
 
   const hints: string[] = [];
   if (parsed.workerCount !== undefined) {
     hints.push(`- Target worker count: ${parsed.workerCount}`);
   }
+  if (parsed.agent) {
+    hints.push(`- Requested worker agent: \`${parsed.agent}\``);
+  }
   if (parsed.model) {
     hints.push(`- Requested worker model: \`${parsed.model}\``);
   }
+  if (parsed.effort) {
+    hints.push(`- Requested worker effort: \`${parsed.effort}\``);
+  }
+  if (coordinatorAgent) {
+    hints.push(`- Coordinator agent: \`${coordinatorAgent}\``);
+  }
   if (coordinatorModel) {
     hints.push(`- Coordinator model: \`${coordinatorModel}\``);
+  }
+  if (coordinatorEffort) {
+    hints.push(`- Coordinator effort: \`${coordinatorEffort}\``);
   }
   if (parsed.workspaceMode) {
     hints.push(`- Requested worker workspace mode: \`${parsed.workspaceMode}\``);
   }
   if (parsed.machineTarget) {
     const targetLabel =
-      parsed.machineTarget.kind === "local"
-        ? parsed.machineTarget.hostId || "local"
-        : `${parsed.machineTarget.kind}:${parsed.machineTarget.hostId}`;
+      parsed.machineTarget.kind === "auto"
+        ? "auto"
+        : parsed.machineTarget.kind === "local"
+          ? parsed.machineTarget.hostId || "local"
+          : parsed.machineTarget.kind === "cloud-vm" && parsed.machineTarget.hostId.includes(":")
+            ? `cloud:${parsed.machineTarget.hostId}`
+            : `${parsed.machineTarget.kind}:${parsed.machineTarget.hostId}`;
     hints.push(`- Requested machine target: \`${targetLabel}\``);
   }
   if (context.rootDir) {
@@ -943,8 +987,12 @@ export function buildSwarmCoordinatorPrompt(
 export interface BootstrapSwarmOptions {
   rootDir: string;
   title?: string;
+  defaultAgent?: string;
   defaultModel?: string;
+  defaultEffort?: string;
+  coordinatorAgent?: string;
   coordinatorModel?: string;
+  coordinatorEffort?: string;
   sessionId?: string;
   tabId?: string;
   workspaceMode?: SwarmWorkspaceMode;
@@ -973,12 +1021,16 @@ export async function bootstrapSwarmFromCommand(
   }
 
   const title = deriveSwarmTitle(parsed.goal, parsed.title ?? options.title);
+  const resolvedCoordinatorAgent = parsed.coordinatorAgent ?? options.coordinatorAgent;
   const resolvedCoordinatorModel = parsed.coordinatorModel ?? options.coordinatorModel;
+  const resolvedCoordinatorEffort = parsed.coordinatorEffort ?? options.coordinatorEffort;
   const created = await createSwarm({
     title,
     goal: parsed.goal,
     rootDir: parsed.rootDir || options.rootDir,
+    ...(resolvedCoordinatorAgent ? { coordinatorAgent: resolvedCoordinatorAgent } : {}),
     ...(resolvedCoordinatorModel ? { coordinatorModel: resolvedCoordinatorModel } : {}),
+    ...(resolvedCoordinatorEffort ? { coordinatorEffort: resolvedCoordinatorEffort } : {}),
     ...(options.sessionId ? { sessionId: options.sessionId } : {}),
     ...(options.tabId ? { tabId: options.tabId } : {}),
   });
@@ -989,7 +1041,9 @@ export async function bootstrapSwarmFromCommand(
     return created;
   }
 
+  const agent = parsed.agent ?? options.defaultAgent;
   const model = parsed.model ?? options.defaultModel;
+  const effort = parsed.effort ?? options.defaultEffort;
   const workspaceMode = parsed.workspaceMode ?? options.workspaceMode ?? "inherit";
 
   for (let i = 0; i < count; i += 1) {
@@ -1001,7 +1055,9 @@ export async function bootstrapSwarmFromCommand(
       swarmId: created.swarmId,
       name: workerName,
       role: "Worker",
+      ...(agent ? { agent } : {}),
       model,
+      ...(effort ? { effort } : {}),
       workspaceMode,
       brief,
       machineTarget: parsed.machineTarget,

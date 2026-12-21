@@ -614,7 +614,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "manage_swarm",
-            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), publish a validated structured overview (`publish_overview`, coordinator only), rename the swarm (`title`, coordinator only), or switch a member's model (`model`).",
+            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief and optional heterogeneous `agent`/`model`/`effort`/`machine`/`project` (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), publish a validated structured overview (`publish_overview`, coordinator only), rename the swarm (`title`, coordinator only), or switch a member's `model`, `agent`, or `effort` (`model`). Batching guidance: avoid batching `publish_overview` together with multiple large `action='add'` worker briefs in one parallel turn (prefer 1-2 worker spawns per turn) to prevent oversized streaming function-call payloads.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -649,9 +649,36 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional display role label for a newly added worker."
                     },
+                    "agent": {
+                        "type": "string",
+                        "description": "Optional agent/harness override for `add` or `model` (for example `claude`, `codex`, `antigravity`, `opencode`, `gemini`, or `acp:<id>`). Omit on `add` to inherit the configured default worker agent or coordinator harness."
+                    },
+                    "harness": {
+                        "type": "string",
+                        "description": "Alias for `agent`."
+                    },
                     "model": {
                         "type": "string",
                         "description": "Model override for `add` or new model for `model`. Omit on `add` to inherit the coordinator's active model or configured default worker model."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "xhigh", "max"],
+                        "description": "Optional reasoning effort override for `add` or `model` (`low`, `medium`, `high`, `xhigh`, or `max`)."
+                    },
+                    "machine": {
+                        "type": "string",
+                        "description": "Optional execution target for `add`: `local`, `auto`, `machine:<id>`, `ssh:<host>`, `cloud:<org>:<ws>`, or `cloud-vm:<id>`."
+                    },
+                    "machine_target": {
+                        "description": "Alias for `machine` (target token string or `{ kind, hostId, label? }` object)."
+                    },
+                    "machineTarget": {
+                        "description": "CamelCase alias for `machine_target`."
+                    },
+                    "project": {
+                        "type": "string",
+                        "description": "Optional target project path or identifier for remote/cross-project worker dispatch on `add`."
                     },
                     "workspace": {
                         "type": "string",
@@ -2309,5 +2336,38 @@ mod tests {
         assert_eq!(props["n"]["type"], "integer");
         assert_eq!(props["tasks"]["type"], "array");
         assert_eq!(props["tasks"]["items"]["type"], "string");
+    }
+
+    #[test]
+    fn manage_swarm_schema_documents_batching_guidance() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        let desc = manage["description"].as_str().expect("description string");
+        assert!(desc.contains("publish_overview"));
+        assert!(desc.contains("1-2 worker spawns per turn"));
+    }
+
+    #[test]
+    fn manage_swarm_schema_documents_heterogeneous_agent_effort_machine_and_project() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        let props = &manage["inputSchema"]["properties"];
+        assert_eq!(props["agent"]["type"], "string");
+        assert_eq!(props["harness"]["type"], "string");
+        assert_eq!(props["effort"]["type"], "string");
+        assert_eq!(
+            props["effort"]["enum"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+        assert_eq!(props["machine"]["type"], "string");
+        assert!(props.get("machine_target").is_some());
+        assert!(props.get("machineTarget").is_some());
+        assert_eq!(props["project"]["type"], "string");
     }
 }

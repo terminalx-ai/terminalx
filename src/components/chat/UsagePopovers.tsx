@@ -3,7 +3,7 @@ import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
-import { Shrink, TriangleAlert } from "@/icons";
+import { Shrink, TriangleAlert, X } from "@/icons";
 import { useStatus } from "@/lib/status";
 import { checkAgentReadiness, type AgentReadiness } from "@/lib/agentReadiness";
 import { agentAccounts } from "@/lib/agentAccounts";
@@ -23,6 +23,228 @@ import type { TabEntry } from "@/types/session";
 const panelBase = "z-(--z-menu) max-w-[calc(100vw-24px)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover text-popover-foreground shadow-surface hairline outline-none";
 /** At least or above this share of a window, its percentage and bar turn amber and the popover warns. */
 const HIGH_USAGE = 80;
+/** Proactive long-context warning triggers when context crosses 75% of window OR 200k tokens. */
+export const LONG_CONTEXT_PERCENT_THRESHOLD = 75;
+export const LONG_CONTEXT_TOKEN_THRESHOLD = 200_000;
+/** Higher escalation tier so dismissing at 75%/200k stays quiet until context grows much larger. */
+export const LONG_CONTEXT_HIGH_PERCENT_THRESHOLD = 90;
+export const LONG_CONTEXT_HIGH_TOKEN_THRESHOLD = 400_000;
+
+export type LongContextWarningTier = "warn" | "high";
+
+export interface LongContextEvaluation {
+  tier: LongContextWarningTier;
+  used: number;
+  max?: number;
+  percent: number | null;
+  tokenLabel: string;
+  message: string;
+}
+
+const LONG_CONTEXT_TIER_RANK: Record<LongContextWarningTier, number> = { warn: 1, high: 2 };
+const dismissedLongContextBySession = new Map<string, LongContextWarningTier>();
+
+/** Clear remembered long-context warning dismissals (for tests). */
+export function resetLongContextWarningDismissals(): void {
+  dismissedLongContextBySession.clear();
+}
+
+function formatApproxTokens(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    return `~${+(tokens / 1_000_000).toFixed(1)}M tokens`;
+  }
+  if (tokens >= 1_000) {
+    return `~${Math.round(tokens / 1_000)}k tokens`;
+  }
+  return `${tokens} tokens`;
+}
+
+/**
+ * Evaluate whether tracked context has crossed the proactive long-session
+ * warning threshold (>= 75% of context window OR >= 200k tokens, whichever hits first).
+ */
+export function evaluateLongContextWarning({
+  used,
+  max: reportedMax,
+  harness,
+  model,
+  reportedModel,
+}: {
+  used?: number;
+  max?: number;
+  harness?: string;
+  model?: string | null;
+  reportedModel?: string | null;
+}): LongContextEvaluation | null {
+  if (used == null || !Number.isFinite(used) || used <= 0) return null;
+  const effectiveModel = reportedModel || model || undefined;
+  const max =
+    reportedMax ??
+    (harness === "claude" && effectiveModel
+      ? estimatedClaudeContextWindow(effectiveModel, used, model || effectiveModel)
+      : undefined);
+  const percent =
+    max != null && max > 0 ? Math.min(100, Math.max(0, Math.round((used / max) * 100))) : null;
+  const hitsHigh =
+    (percent != null && percent >= LONG_CONTEXT_HIGH_PERCENT_THRESHOLD) ||
+    used >= LONG_CONTEXT_HIGH_TOKEN_THRESHOLD;
+  const hitsWarn =
+    hitsHigh ||
+    (percent != null && percent >= LONG_CONTEXT_PERCENT_THRESHOLD) ||
+    used >= LONG_CONTEXT_TOKEN_THRESHOLD;
+  if (!hitsWarn) return null;
+  const tier: LongContextWarningTier = hitsHigh ? "high" : "warn";
+  const tokenLabel = formatApproxTokens(used);
+  const detail =
+    percent != null && percent >= LONG_CONTEXT_PERCENT_THRESHOLD
+      ? `${tokenLabel}, ${percent}% of context`
+      : tokenLabel;
+  return {
+    tier,
+    used,
+    max,
+    percent,
+    tokenLabel,
+    message: `Long session (${detail}) — compact or continue in a new chat to avoid provider 400 errors`,
+  };
+}
+
+/**
+ * Compact proactive amber warning bar rendered above the composer when tracked
+ * context crosses 75% of the context window or 200k tokens (whichever hits first).
+ * Dismissible per session and escalation tier so it never spams.
+ */
+export function LongContextWarningBar({
+  sessionKey,
+  used,
+  max,
+  harness,
+  model,
+  reportedModel,
+  compacting = false,
+  compactDisabled = false,
+  continueDisabled = false,
+  onCompact,
+  onContinueInNewChat,
+  onDismiss,
+}: {
+  /** Session or tab scope key so dismissals stay per-session and reset cleanly. */
+  sessionKey: string;
+  used?: number;
+  max?: number;
+  harness?: string;
+  model?: string | null;
+  reportedModel?: string | null;
+  compacting?: boolean;
+  compactDisabled?: boolean;
+  continueDisabled?: boolean;
+  onCompact?: () => Promise<void> | void;
+  onContinueInNewChat?: () => void;
+  onDismiss?: (tier: LongContextWarningTier) => void;
+}) {
+  const evaluation = useMemo(
+    () => evaluateLongContextWarning({ used, max, harness, model, reportedModel }),
+    [used, max, harness, model, reportedModel],
+  );
+  const [dismissedTier, setDismissedTier] = useState<LongContextWarningTier | null>(
+    () => dismissedLongContextBySession.get(sessionKey) ?? null,
+  );
+  const [sendingCompact, setSendingCompact] = useState(false);
+  const compactPending = useRef(false);
+
+  useEffect(() => {
+    setDismissedTier(dismissedLongContextBySession.get(sessionKey) ?? null);
+  }, [sessionKey]);
+
+  useEffect(() => {
+    // Only reset dismissal when a real post-compaction token reading (with a known window)
+    // drops below warning threshold — never clear dismissal due to transiently missing usage/max data.
+    if (
+      !evaluation &&
+      typeof used === "number" &&
+      used > 0 &&
+      typeof max === "number" &&
+      max > 0 &&
+      dismissedLongContextBySession.has(sessionKey)
+    ) {
+      dismissedLongContextBySession.delete(sessionKey);
+      setDismissedTier(null);
+    }
+  }, [evaluation, used, max, sessionKey]);
+
+  if (!evaluation) return null;
+  if (
+    dismissedTier &&
+    LONG_CONTEXT_TIER_RANK[dismissedTier] >= LONG_CONTEXT_TIER_RANK[evaluation.tier]
+  ) {
+    return null;
+  }
+
+  const runCompact = async () => {
+    if (!onCompact || compactPending.current || compactDisabled || compacting) return;
+    compactPending.current = true;
+    setSendingCompact(true);
+    try {
+      await onCompact();
+    } catch {
+      // Errors surface via the composer/tab error channel.
+    } finally {
+      compactPending.current = false;
+      setSendingCompact(false);
+    }
+  };
+
+  const handleDismiss = () => {
+    dismissedLongContextBySession.set(sessionKey, evaluation.tier);
+    setDismissedTier(evaluation.tier);
+    onDismiss?.(evaluation.tier);
+  };
+
+  return (
+    <div
+      role="status"
+      data-testid="long-context-warning-bar"
+      data-warning-tier={evaluation.tier}
+      className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning"
+    >
+      <TriangleAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
+      <span className="min-w-0 flex-1 text-foreground/90">{evaluation.message}</span>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        {onCompact && (
+          <Button
+            size="xs"
+            variant="secondary"
+            disabled={compactDisabled || compacting || sendingCompact}
+            onClick={() => void runCompact()}
+          >
+            <Shrink />
+            {compacting ? "Compacting…" : sendingCompact ? "Sending…" : "Compact now"}
+          </Button>
+        )}
+        {onContinueInNewChat && (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={continueDisabled}
+            onClick={onContinueInNewChat}
+          >
+            Continue in new chat
+          </Button>
+        )}
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Dismiss long session warning"
+          data-testid="long-context-warning-dismiss"
+          onClick={handleDismiss}
+          className="text-muted-foreground hover:text-foreground"
+        >
+          <X className="size-3" />
+        </Button>
+      </div>
+    </div>
+  );
+}
 const count = (value?: number) => value == null ? "Unavailable" : value.toLocaleString();
 const money = (value: number) => value > 0 && value < 0.01 ? "< $0.01" : `$${value.toFixed(2)}`;
 /** 312000 → "312K", 1000000 → "1M". */

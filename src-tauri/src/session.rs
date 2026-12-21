@@ -1947,6 +1947,8 @@ pub struct SessionManager {
     /// Live Swarm host runtime (PRO-623), lazily opened on first Swarm access
     /// or eagerly initialized by the headless/local runtime on boot.
     swarm_host: Arc<std::sync::OnceLock<Arc<crate::swarm_host::SwarmHost>>>,
+    /// Active cross-device handoff fences blocking concurrent sends on fenced source tabs.
+    handoff_fences: Arc<crate::fleet::SessionFenceRegistry>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -4398,6 +4400,7 @@ impl SessionManager {
             test_screens: Arc::default(),
             resume_fallback_tried: Arc::default(),
             swarm_host: Arc::new(std::sync::OnceLock::new()),
+            handoff_fences: Arc::new(crate::fleet::SessionFenceRegistry::open_default()),
         };
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,
@@ -6177,6 +6180,11 @@ impl SessionManager {
         !self.pipeline_idle(session_id, tab_id)
     }
 
+    /// Access the live cross-device handoff fence registry for this runtime.
+    pub fn handoff_fences(&self) -> &Arc<crate::fleet::SessionFenceRegistry> {
+        &self.handoff_fences
+    }
+
     /// Access (or lazily open) this runtime's live [`SwarmHost`](crate::swarm_host::SwarmHost).
     pub fn swarm_host(&self) -> Arc<crate::swarm_host::SwarmHost> {
         self.swarm_host
@@ -7315,6 +7323,9 @@ impl SessionManager {
         session_id: &str, tab_id: &str, mut prompt: PromptText,
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin,
     ) -> Result<SendOutcome> {
+        // Authoritative cross-device handoff fence enforced under per-tab admission lock,
+        // covering ordinary, confirmed, mobile, member, and programmatic sends atomically.
+        self.handoff_fences.ensure_writable(session_id, tab_id)?;
         // Serialize note delivery with other sends; failed admission leaves the note pending.
         let revert_send = crate::checkpoints::send_lock(session_id, tab_id);
         let _revert_send = revert_send.lock().unwrap();
@@ -10088,6 +10099,29 @@ impl SessionManager {
         self.admit_new_tab(session_id, tab, || {
             crate::session_ops::add_swarm_worker_tab_entry_with_cwd(session_id, tab, worker_name, cwd)
         })
+    }
+
+    /// Add an agent tab with an optional working directory override (e.g. local handoff worktree preservation).
+    pub fn add_tab_on_with_cwd(
+        &self,
+        session_id: &str,
+        tab: &crate::session_ops::NewTab,
+        account: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<index::TabEntry> {
+        let mut added = self.add_tab_on(session_id, tab, account)?;
+        if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            let dir_owned = dir.to_string();
+            let tab_id = added.id.clone();
+            index::update_session(session_id, |entry| {
+                if let Some(t) = entry.tab_mut(&tab_id) {
+                    t.set_cwd_override(Some(dir_owned.clone()));
+                }
+                Ok(())
+            })?;
+            added.set_cwd_override(Some(dir_owned));
+        }
+        Ok(added)
     }
 
     /// The checks every new agent tab passes before `add` puts it in its session.

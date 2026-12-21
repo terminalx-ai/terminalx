@@ -148,7 +148,7 @@ export type Delta =
   | { delta: "input_delta"; block: BlockRef; partialJson: string }
   | { delta: "block_stop"; block: BlockRef };
 
-export type RecoveryKind = "capacity" | "usage_limit" | "context_limit" | "tool" | "timeout" | "delivery_unconfirmed" | "unsent" | "disconnected" | "permission_expired" | "signed_out" | "failed";
+export type RecoveryKind = "capacity" | "usage_limit" | "context_limit" | "invalid_request" | "tool" | "timeout" | "delivery_unconfirmed" | "unsent" | "disconnected" | "permission_expired" | "signed_out" | "failed";
 
 export type HeldDeliveryState = "queued" | "sending" | "uncertain" | "delivered";
 export interface HeldFollowUp {
