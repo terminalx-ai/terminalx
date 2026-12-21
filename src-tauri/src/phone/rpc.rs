@@ -337,6 +337,9 @@ struct NotificationBroadcast {
     live_device_ids: Vec<String>,
 }
 
+pub(crate) type OfflinePushTargetChecker =
+    Arc<dyn Fn(&[String], &super::cloud_push::CloudPushEvent) -> bool + Send + Sync>;
+
 pub(crate) struct MobileRuntime {
     sink: OnceLock<Arc<dyn EventSink>>,
     clients: Mutex<HashMap<String, MobileClient>>,
@@ -377,9 +380,7 @@ pub(crate) struct MobileRuntime {
     cloud_push: OnceLock<Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>>,
     /// Optional hook to check whether any paired device NOT currently connected
     /// wants a notification (e.g. an offline iPad when a live iPhone muted it).
-    offline_push_targets: OnceLock<
-        Arc<dyn Fn(&[String], &super::cloud_push::CloudPushEvent) -> bool + Send + Sync>,
-    >,
+    offline_push_targets: OnceLock<OfflinePushTargetChecker>,
     /// Host-side workspace transfer job manager (PRO-637): packs and streams
     /// host-to-host without ever sending raw bundles through the phone.
     transfers: Arc<super::phase2_fleet_transfer::TransferManager>,
@@ -472,12 +473,7 @@ impl MobileRuntime {
         let _ = self.cloud_push.set(sender);
     }
 
-    pub(crate) fn attach_offline_push_targets(
-        &self,
-        checker: Arc<
-            dyn Fn(&[String], &super::cloud_push::CloudPushEvent) -> bool + Send + Sync,
-        >,
-    ) {
+    pub(crate) fn attach_offline_push_targets(&self, checker: OfflinePushTargetChecker) {
         let _ = self.offline_push_targets.set(checker);
     }
 
@@ -601,6 +597,7 @@ impl MobileRuntime {
         self.register_client_with_wake(id, id, outbound, overflowed, Arc::new(tokio::sync::Notify::new()), filter, invalidations);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register_client_with_wake(&self, id: &str, device_id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, health_wake: Arc<tokio::sync::Notify>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
         self.clients.lock().unwrap().insert(id.into(), MobileClient { device_id: device_id.into(), sender: outbound, overflowed, health_wake, filter, invalidations });
     }

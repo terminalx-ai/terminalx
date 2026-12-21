@@ -146,11 +146,11 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 # Held below 2.4: that release needs Tauri 2.12, and the Rust crate must stay on
 # the same minor as @tauri-apps/api (2.11) or `tauri build` refuses the mismatch.
 tauri-plugin-global-shortcut = { version = "~2.3", optional = true }
+# Unpacks workspace SSH payloads and stages Verify PR commit snapshots across platforms.
+tar = "0.4.46"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# Unpacks the workspace SSH payload, which only a Unix build handles.
-tar = "0.4.46"
 
 # A second launch on Windows and Linux (a sign-in callback or any terminalx:// link
 # opens the app again there) hands its link to the running app and exits. macOS

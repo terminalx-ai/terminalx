@@ -1469,7 +1469,7 @@ mod tests {
         // Audit log recorded all three calls (newest first) without secrets.
         let recent = audit.recent(10);
         assert_eq!(recent.len(), 3);
-        assert_eq!(recent[0].allowed, false);
+        assert!(!recent[0].allowed);
         assert_eq!(recent[2].client, "ChatGPT");
         assert_eq!(recent[2].auth_kind, "oauth");
 
