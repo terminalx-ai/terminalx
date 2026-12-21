@@ -33,6 +33,7 @@ import {
   X,
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
+import { AutomationPendingReviewsPanel, useAutomationPendingReviews } from "./AutomationPendingReviewsPanel";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 import { ResidentPersonasSection } from "./ResidentPersonasSection";
 import { AutomationEditor } from "@/components/automations/AutomationEditor";
@@ -210,12 +211,17 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
-function needsAttention(automation: Automation, pollState?: { lastPollError?: string | null; notice?: string | null }): boolean {
+function needsAttention(
+  automation: Automation,
+  pollState?: { lastPollError?: string | null; notice?: string | null },
+  pendingReviewCount = 0,
+): boolean {
   return (
     automation.lastOutcome === "failed" ||
     automation.lastOutcome === "timedOut" ||
     Boolean(pollState?.lastPollError) ||
-    Boolean(pollState?.notice)
+    Boolean(pollState?.notice) ||
+    pendingReviewCount > 0
   );
 }
 
@@ -262,6 +268,28 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   const activeRun = runs.find((entry) => entry.status === "running" || entry.status === "pending") ?? null;
   const hasLiveRun = activeRun !== null;
 
+  const pendingReviews = useAutomationPendingReviews(automationStore.automations, {
+    onMutated: async (automationId) => {
+      await refreshAutomations().catch(() => {});
+      if (selectedId === automationId) {
+        await loadAutomationRuns(automationId).catch(() => {});
+      }
+    },
+  });
+
+  const pendingReviewCountByAutomation = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const entry of pendingReviews.items) {
+      counts[entry.automationId] = (counts[entry.automationId] ?? 0) + 1;
+    }
+    return counts;
+  }, [pendingReviews.items]);
+
+  const selectedPendingReviews = useMemo(
+    () => (selected ? pendingReviews.items.filter((entry) => entry.automationId === selected.id) : []),
+    [pendingReviews.items, selected],
+  );
+
   // Live-ticking relative/elapsed timers: 1s while viewing an active run, 30s otherwise.
   useEffect(() => {
     const intervalMs = selected && hasLiveRun ? 1_000 : 30_000;
@@ -287,8 +315,15 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   }, [runs, runFilter]);
 
   const attentionCount = useMemo(
-    () => automationStore.automations.filter((automation) => needsAttention(automation, automationStore.issueStates[automation.id])).length,
-    [automationStore.automations, automationStore.issueStates],
+    () =>
+      automationStore.automations.filter((automation) =>
+        needsAttention(
+          automation,
+          automationStore.issueStates[automation.id],
+          pendingReviewCountByAutomation[automation.id] ?? 0,
+        ),
+      ).length,
+    [automationStore.automations, automationStore.issueStates, pendingReviewCountByAutomation],
   );
 
   const filteredAutomations = useMemo(() => {
@@ -297,14 +332,21 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
       if (statusFilter === "active" && !automation.enabled) return false;
       if (statusFilter === "paused" && automation.enabled) return false;
       if (triggerFilter !== "all" && automationTriggerKind(automation) !== triggerFilter) return false;
-      if (attentionOnly && !needsAttention(automation, automationStore.issueStates[automation.id])) return false;
+      if (
+        attentionOnly &&
+        !needsAttention(
+          automation,
+          automationStore.issueStates[automation.id],
+          pendingReviewCountByAutomation[automation.id] ?? 0,
+        )
+      ) return false;
       if (!query) return true;
       const projectName = sessionStore.projects.find((project) => project.path === automation.projectPath)?.name ?? projectBasename(automation.projectPath);
       const triggerText = issueTriggerSentence(automation) ?? describeSchedule(automation.schedule);
       const haystack = `${automation.name} ${automation.prompt} ${triggerText} ${projectName}`.toLowerCase();
       return haystack.includes(query);
     });
-  }, [automationStore.automations, automationStore.issueStates, search, statusFilter, triggerFilter, attentionOnly, sessionStore.projects]);
+  }, [automationStore.automations, automationStore.issueStates, pendingReviewCountByAutomation, search, statusFilter, triggerFilter, attentionOnly, sessionStore.projects]);
 
   const groups = useMemo(() => {
     const map = new Map<string, Automation[]>();
@@ -371,7 +413,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     setListVersion((version) => version + 1);
     setError(null);
     try {
-      await refreshAutomations();
+      await Promise.all([refreshAutomations(), pendingReviews.refresh()]);
       if (selected) await loadAutomationRuns(selected.id);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -606,6 +648,19 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
 
           {error && <DismissibleError message={error} onDismiss={() => setError(null)} className="mt-3" />}
 
+          <AutomationPendingReviewsPanel
+            items={selectedPendingReviews}
+            refreshing={pendingReviews.refreshing}
+            error={pendingReviews.error}
+            busyByKey={pendingReviews.busyByKey}
+            scopedAutomationId={selected.id}
+            onApprove={(item) => void pendingReviews.approve(item)}
+            onReject={(item) => void pendingReviews.reject(item)}
+            onRefresh={() => void pendingReviews.refresh()}
+            onDismissError={pendingReviews.dismissError}
+            className="mt-4"
+          />
+
           <div className="automation-summary-grid mt-4 grid min-w-0 gap-3">
             <details
               open={promptOpen}
@@ -800,6 +855,21 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
           </header>
 
           {error && <DismissibleError message={error} onDismiss={() => setError(null)} className="mb-4" />}
+          <AutomationPendingReviewsPanel
+            items={pendingReviews.items}
+            refreshing={pendingReviews.refreshing}
+            error={pendingReviews.error}
+            busyByKey={pendingReviews.busyByKey}
+            onApprove={(item) => void pendingReviews.approve(item)}
+            onReject={(item) => void pendingReviews.reject(item)}
+            onRefresh={() => void pendingReviews.refresh()}
+            onDismissError={pendingReviews.dismissError}
+            onSelectAutomation={(automationId) => {
+              setSelectedId(automationId);
+              setExpandedRun(null);
+            }}
+            className="mb-4"
+          />
           {organizationId ? (
             <OrganizationAutomationsList
               organizationId={organizationId}
