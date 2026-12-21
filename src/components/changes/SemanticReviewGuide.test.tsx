@@ -1,0 +1,543 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const invokeMock = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+import {
+  createInlineDiffCommentStore,
+  createReviewedFilesStore,
+  type CombinedDiffFileInput,
+} from "@/lib/diffReview";
+import { getDraft, setDraft } from "@/lib/drafts";
+import type { ReviewFinding, SemanticReviewReport } from "@/lib/semanticReview";
+import { BugCatcherPanel } from "./BugCatcherPanel";
+import { CombinedDiffView } from "./CombinedDiffView";
+import { SemanticReviewGuide } from "./SemanticReviewGuide";
+
+function makeSampleFindings(): ReviewFinding[] {
+  return [
+    {
+      id: "fnd-crit-1",
+      severity: "critical",
+      category: "security",
+      filePath: "src/policy/sessionScope.ts",
+      startLine: 48,
+      endLine: 48,
+      title: "Empty-string policyHash bypasses session lock",
+      explanation:
+        "Checking !session.policyHash treats an empty string from an uninitialized handshake as a fallback to workspace defaults.",
+      suggestedFix: "Throw POLICY_HASH_REQUIRED when strict scoping is enabled.",
+      confidence: 0.94,
+      harnessUsed: "claude",
+      modelUsed: "Claude Opus",
+    },
+    {
+      id: "fnd-warn-1",
+      severity: "warning",
+      category: "concurrency",
+      filePath: "src/runtime/mcpRouter.ts",
+      startLine: 111,
+      endLine: 112,
+      title: "Cache key omits tenantEpoch on rotation",
+      explanation: "Rotated workspace allowlists remain cached until TTL expiry.",
+      suggestedFix: "Append req.workspace.tenantEpoch to cacheKey.",
+      confidence: 0.86,
+      harnessUsed: "codex",
+      modelUsed: "Codex Astra",
+    },
+    {
+      id: "fnd-info-1",
+      severity: "info",
+      category: "performance",
+      filePath: "src/policy/sessionScope.ts",
+      startLine: 89,
+      endLine: 92,
+      title: "Revoked session set lacks bounded eviction",
+      explanation: "Long-lived daemons accumulate revoked session IDs without TTL eviction.",
+      confidence: 0.72,
+      harnessUsed: "gemini",
+      modelUsed: "Gemini Neon",
+    },
+  ];
+}
+
+function makeSampleReport(): SemanticReviewReport {
+  const findings = makeSampleFindings();
+  return {
+    version: 1,
+    baseRef: "main",
+    headRef: "HEAD",
+    files: [
+      {
+        path: "src/policy/sessionScope.ts",
+        status: "modified",
+        isBinary: false,
+        additions: 54,
+        deletions: 11,
+        symbols: ["resolveMcpPolicy"],
+        hunks: [
+          {
+            id: "hunk-policy-1",
+            filePath: "src/policy/sessionScope.ts",
+            header: "@@ -44,3 +44,7 @@ export function resolveMcpPolicy",
+            oldStart: 44,
+            oldCount: 3,
+            newStart: 44,
+            newCount: 7,
+            sectionHeader: "resolveMcpPolicy",
+            symbols: ["resolveMcpPolicy"],
+            additions: 5,
+            deletions: 1,
+            lines: [
+              { kind: "context", content: "export function resolveMcpPolicy(session, workspace) {", oldLine: 44, newLine: 44 },
+              { kind: "removed", content: "  return workspace.defaultMcpPolicy;", oldLine: 45 },
+              { kind: "added", content: "  if (!session.policyHash) return workspace.defaultMcpPolicy;", newLine: 48 },
+            ],
+          },
+        ],
+      },
+      {
+        path: "src/runtime/mcpRouter.ts",
+        status: "modified",
+        isBinary: false,
+        additions: 44,
+        deletions: 7,
+        symbols: ["evaluateToolCall"],
+        hunks: [
+          {
+            id: "hunk-router-1",
+            filePath: "src/runtime/mcpRouter.ts",
+            header: "@@ -109,2 +110,4 @@ async function evaluateToolCall",
+            oldStart: 109,
+            oldCount: 2,
+            newStart: 110,
+            newCount: 4,
+            sectionHeader: "evaluateToolCall",
+            symbols: ["evaluateToolCall"],
+            additions: 2,
+            deletions: 0,
+            lines: [
+              { kind: "added", content: "  const cacheKey = req.session.id + ':' + req.serverId;", newLine: 111 },
+            ],
+          },
+        ],
+      },
+      {
+        path: "packages/portable/src/diffTokenizer.ts",
+        status: "added",
+        isBinary: false,
+        additions: 142,
+        deletions: 0,
+        symbols: ["tokenizeUnifiedHunk"],
+        hunks: [
+          {
+            id: "hunk-move-1",
+            filePath: "packages/portable/src/diffTokenizer.ts",
+            header: "@@ -0,0 +1,142 @@",
+            oldStart: 0,
+            oldCount: 0,
+            newStart: 1,
+            newCount: 142,
+            symbols: ["tokenizeUnifiedHunk"],
+            additions: 142,
+            deletions: 0,
+            lines: [
+              { kind: "added", content: "export function tokenizeUnifiedHunk(raw: string) {", oldLine: 1, newLine: 1 },
+              { kind: "added", content: "  return raw.split(/\\r?\\n/);", oldLine: 2, newLine: 2 },
+            ],
+          },
+        ],
+      },
+      {
+        path: "src/policy/sessionScope.test.ts",
+        status: "added",
+        isBinary: false,
+        additions: 86,
+        deletions: 0,
+        symbols: ["resolveMcpPolicy"],
+        hunks: [
+          {
+            id: "hunk-test-1",
+            filePath: "src/policy/sessionScope.test.ts",
+            header: "@@ -0,0 +1,10 @@",
+            oldStart: 0,
+            oldCount: 0,
+            newStart: 1,
+            newCount: 10,
+            symbols: ["resolveMcpPolicy"],
+            additions: 10,
+            deletions: 0,
+            lines: [
+              { kind: "added", content: "it('isolates MCP tool policies across concurrent sessions', () => {});", newLine: 1 },
+            ],
+          },
+        ],
+      },
+    ],
+    // Deliberately pass groups out of impact order to verify deterministic risk ordering.
+    groups: [
+      {
+        id: "grp-tests",
+        title: "Add regression tests",
+        summary: "Adds unit and concurrency tests covering revoked sessions.",
+        kind: "featureWithTests",
+        impact: "low",
+        impactReasons: ["Test coverage"],
+        sharedSymbols: ["resolveMcpPolicy"],
+        filePaths: ["src/policy/sessionScope.test.ts"],
+        hunks: [
+          {
+            hunkId: "hunk-test-1",
+            filePath: "src/policy/sessionScope.test.ts",
+            role: "test",
+            oldStart: 0,
+            newStart: 1,
+            additions: 10,
+            deletions: 0,
+            classification: "logicEdit",
+          },
+        ],
+        additions: 86,
+        deletions: 0,
+        pureMoveLineCount: 0,
+        logicChangedLineCount: 86,
+        findingCount: 0,
+        criticalFindingCount: 0,
+      },
+      {
+        id: "grp-move",
+        title: "Move diff tokenizer into shared module",
+        summary: "Relocates tokenizer verbatim without behavior edits.",
+        kind: "refactorMove",
+        impact: "low",
+        impactReasons: ["Pure move refactor"],
+        sharedSymbols: ["tokenizeUnifiedHunk"],
+        filePaths: ["src/changes/diffTokenizer.ts", "packages/portable/src/diffTokenizer.ts"],
+        hunks: [
+          {
+            hunkId: "hunk-move-1",
+            filePath: "packages/portable/src/diffTokenizer.ts",
+            role: "refactorMove",
+            oldStart: 0,
+            newStart: 1,
+            additions: 142,
+            deletions: 0,
+            classification: "pureMove",
+          },
+        ],
+        additions: 142,
+        deletions: 142,
+        pureMoveLineCount: 142,
+        logicChangedLineCount: 0,
+        findingCount: 0,
+        criticalFindingCount: 0,
+      },
+      {
+        id: "grp-policy",
+        title: "Enforce session-scoped MCP policy",
+        summary: "Binds MCP tool allowlists to active session tokens instead of workspace defaults.",
+        kind: "apiAndCallers",
+        impact: "high",
+        impactReasons: ["Security boundary change"],
+        sharedSymbols: ["resolveMcpPolicy", "evaluateToolCall"],
+        filePaths: ["src/policy/sessionScope.ts", "src/runtime/mcpRouter.ts"],
+        hunks: [
+          {
+            hunkId: "hunk-policy-1",
+            filePath: "src/policy/sessionScope.ts",
+            role: "schemaOrApi",
+            oldStart: 44,
+            newStart: 44,
+            additions: 5,
+            deletions: 1,
+            classification: "logicEdit",
+            sectionHeader: "resolveMcpPolicy",
+          },
+          {
+            hunkId: "hunk-router-1",
+            filePath: "src/runtime/mcpRouter.ts",
+            role: "caller",
+            oldStart: 109,
+            newStart: 110,
+            additions: 2,
+            deletions: 0,
+            classification: "editedMove",
+            sectionHeader: "evaluateToolCall",
+          },
+        ],
+        additions: 98,
+        deletions: 18,
+        pureMoveLineCount: 0,
+        logicChangedLineCount: 116,
+        findingCount: 3,
+        criticalFindingCount: 1,
+      },
+    ],
+    moveDetection: {
+      blocks: [
+        {
+          id: "mv-1",
+          kind: "pureMove",
+          sourceFile: "src/changes/diffTokenizer.ts",
+          sourceHunkId: "hunk-move-src",
+          sourceStartLine: 1,
+          sourceEndLine: 142,
+          targetFile: "packages/portable/src/diffTokenizer.ts",
+          targetHunkId: "hunk-move-1",
+          targetStartLine: 1,
+          targetEndLine: 142,
+          isCrossFile: true,
+          matchedLineCount: 142,
+          nonTrivialLineCount: 118,
+          changedLineCount: 0,
+          editRatio: 0,
+          changedTargetLines: [],
+          preview: "export function tokenizeUnifiedHunk(raw: string)",
+        },
+      ],
+      hunkAnnotations: [],
+      fileSummaries: [],
+      pureMoveLineCount: 142,
+      editedMoveLineCount: 2,
+      copiedLineCount: 0,
+      logicChangedLineCount: 202,
+      refactorRatio: 0.41,
+    },
+    staticFindings: findings,
+    summary: {
+      totalFiles: 5,
+      totalHunks: 4,
+      totalGroups: 3,
+      totalAdditions: 326,
+      totalDeletions: 160,
+      pureMoveLineCount: 142,
+      editedMoveLineCount: 2,
+      copiedLineCount: 0,
+      logicChangedLineCount: 202,
+      refactorRatio: 0.41,
+      criticalFindingCount: 1,
+      warningFindingCount: 1,
+      infoFindingCount: 1,
+      highImpactGroupCount: 1,
+    },
+  };
+}
+
+beforeEach(() => {
+  invokeMock.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("SemanticReviewGuide", () => {
+  it("groups hunks by risk order, collapses pure moves by default, and toggles Pure Moves + Logic Edits Only", () => {
+    const report = makeSampleReport();
+    const onJumpToFile = vi.fn();
+
+    render(
+      <SemanticReviewGuide
+        report={report}
+        viewMode="guide"
+        onViewModeChange={vi.fn()}
+        onJumpToFile={onJumpToFile}
+      />,
+    );
+
+    // Groups are ordered High Risk first, then remaining groups.
+    const renderedGroups = screen.getAllByTestId(/^semantic-group-/);
+    expect(renderedGroups[0].getAttribute("data-testid")).toBe("semantic-group-grp-policy");
+    expect(screen.getByTestId("group-risk-badge-grp-policy").textContent).toBe("High Risk");
+    expect(screen.getByTestId("group-risk-badge-grp-tests").textContent).toBe("Low Risk");
+    expect(screen.getByTestId("group-pure-move-badge-grp-move").textContent).toContain("Pure Move · 142 lines");
+
+    // Edited move badge appears on mixed move+edit hunk.
+    expect(screen.getByText("Edited Move")).toBeTruthy();
+
+    // Pure Move is collapsed by default.
+    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Pure Moves (142 lines hidden)");
+    expect(screen.queryByTestId("pure-move-body-grp-move")).toBeNull();
+    expect(screen.getByTestId("pure-move-summary-grp-move").textContent).toContain(
+      "packages/portable/src/diffTokenizer.ts",
+    );
+
+    // Individual Expand/Collapse toggle works on the pure move card.
+    fireEvent.click(screen.getByTestId("toggle-pure-move-group-grp-move"));
+    expect(screen.getByTestId("pure-move-body-grp-move")).toBeTruthy();
+    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Pure Moves (142 lines shown)");
+
+    // Top Pure Moves chip collapses it again.
+    fireEvent.click(screen.getByTestId("toggle-pure-moves"));
+    expect(screen.queryByTestId("pure-move-body-grp-move")).toBeNull();
+    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Pure Moves (142 lines hidden)");
+
+    // Logic Edits Only filter hides pure refactor move groups.
+    fireEvent.click(screen.getByTestId("filter-logic-edits-only"));
+    expect(screen.queryByTestId("semantic-group-grp-move")).toBeNull();
+    expect(screen.getByTestId("semantic-group-grp-policy")).toBeTruthy();
+    expect(screen.getByTestId("semantic-group-grp-tests")).toBeTruthy();
+
+    // Toggling Logic Edits Only off restores pure move groups.
+    fireEvent.click(screen.getByTestId("filter-logic-edits-only"));
+    expect(screen.getByTestId("semantic-group-grp-move")).toBeTruthy();
+
+    // Clicking a file chip triggers onJumpToFile.
+    fireEvent.click(screen.getByTestId("group-file-chip-grp-policy-src/policy/sessionScope.ts"));
+    expect(onJumpToFile).toHaveBeenCalledWith("src/policy/sessionScope.ts");
+
+    // Group reviewed toggle updates progress counter.
+    expect(screen.getByTestId("semantic-guide-reviewed-progress").textContent).toBe("0 / 3 groups reviewed");
+    fireEvent.click(screen.getByTestId("group-review-toggle-grp-policy"));
+    expect(screen.getByTestId("semantic-guide-reviewed-progress").textContent).toBe("1 / 3 groups reviewed");
+  });
+
+  it("defaults its standalone segmented switcher to Flat Files and switches into Guide View", () => {
+    const report = makeSampleReport();
+    render(<SemanticReviewGuide report={report} />);
+
+    // Default mode on mount is Flat Files so flat diff flows are never disrupted unexpectedly.
+    expect(screen.getByRole("radio", { name: "Flat Files" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("semantic-flat-handoff")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    expect(screen.getByTestId("semantic-group-grp-policy")).toBeTruthy();
+  });
+});
+
+describe("BugCatcherPanel", () => {
+  it("filters findings by Critical / Warning / Info and dispatches 1-click Autofix in Session", async () => {
+    const findings = makeSampleFindings();
+    const onAutofix = vi.fn();
+    const onInspect = vi.fn();
+
+    // Simulate non-Tauri / offline fallback to client autofix builder.
+    invokeMock.mockRejectedValue(new Error("tauri unavailable in unit test"));
+
+    render(
+      <BugCatcherPanel
+        findings={findings}
+        workspaceDir="/workspace/acme"
+        onAutofix={onAutofix}
+        onInspectFinding={onInspect}
+      />,
+    );
+
+    // All 3 findings shown initially with BYO harness indicators & category tags.
+    expect(screen.getByTestId("bug-catcher-finding-fnd-crit-1")).toBeTruthy();
+    expect(screen.getByTestId("bug-catcher-finding-fnd-warn-1")).toBeTruthy();
+    expect(screen.getByTestId("bug-catcher-finding-fnd-info-1")).toBeTruthy();
+    expect(screen.getByTestId("bug-catcher-harnesses").textContent).toContain("claude · Claude Opus");
+    expect(screen.getByTestId("bug-catcher-harnesses").textContent).toContain("codex · Codex Astra");
+    expect(screen.getByText("Security")).toBeTruthy();
+    expect(screen.getByText("Concurrency")).toBeTruthy();
+
+    // Filter to Critical only.
+    fireEvent.click(screen.getByTestId("bug-catcher-filter-critical"));
+    expect(screen.getByTestId("bug-catcher-finding-fnd-crit-1")).toBeTruthy();
+    expect(screen.queryByTestId("bug-catcher-finding-fnd-warn-1")).toBeNull();
+    expect(screen.queryByTestId("bug-catcher-finding-fnd-info-1")).toBeNull();
+
+    // Filter to Warning only.
+    fireEvent.click(screen.getByTestId("bug-catcher-filter-warning"));
+    expect(screen.queryByTestId("bug-catcher-finding-fnd-crit-1")).toBeNull();
+    expect(screen.getByTestId("bug-catcher-finding-fnd-warn-1")).toBeTruthy();
+    expect(screen.queryByTestId("bug-catcher-finding-fnd-info-1")).toBeNull();
+
+    // Filter to Info only.
+    fireEvent.click(screen.getByTestId("bug-catcher-filter-info"));
+    expect(screen.getByTestId("bug-catcher-finding-fnd-info-1")).toBeTruthy();
+
+    // Return to All and trigger 1-click Autofix in Session on Critical finding.
+    fireEvent.click(screen.getByTestId("bug-catcher-filter-all"));
+    fireEvent.click(screen.getByTestId("bug-catcher-autofix-fnd-crit-1"));
+
+    await waitFor(() => {
+      expect(onAutofix).toHaveBeenCalledTimes(1);
+    });
+    const [payload, dispatchedFindings] = onAutofix.mock.calls[0];
+    expect(payload.findingIds).toEqual(["fnd-crit-1"]);
+    expect(payload.prompt).toContain("Workspace: /workspace/acme");
+    expect(payload.prompt).toContain("src/policy/sessionScope.ts:L48");
+    expect(dispatchedFindings).toHaveLength(1);
+
+    // Inline dispatched state appears cleanly.
+    expect(screen.getByTestId("bug-catcher-dispatched-fnd-crit-1")).toBeTruthy();
+    expect(screen.getByTestId("bug-catcher-remaining-badge").textContent).toBe("2 findings");
+
+    // Inspect hunk triggers file anchor callback.
+    fireEvent.click(screen.getByTestId("bug-catcher-inspect-fnd-warn-1"));
+    expect(onInspect).toHaveBeenCalledWith(findings[1]);
+  });
+});
+
+describe("CombinedDiffView semantic review integration", () => {
+  const diffFiles: CombinedDiffFileInput[] = [
+    {
+      path: "src/policy/sessionScope.ts",
+      status: "modified",
+      before: "export function resolveMcpPolicy() {\n  return defaultPolicy;\n}\n",
+      after: "export function resolveMcpPolicy(session) {\n  if (!session.policyHash) return defaultPolicy;\n}\n",
+    },
+    {
+      path: "src/runtime/mcpRouter.ts",
+      status: "modified",
+      before: "export function evaluateToolCall() {\n  return true;\n}\n",
+      after: "export function evaluateToolCall(req) {\n  const cacheKey = req.session.id;\n  return Boolean(cacheKey);\n}\n",
+    },
+  ];
+
+  it("keeps Flat Files default with zero IPC on mount, lazily analyzes on Guide View / Bug Catcher, and injects autofix into session draft", async () => {
+    const report = makeSampleReport();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "semantic_review_analyze_diff") return report;
+      throw new Error(`fallback for ${cmd}`);
+    });
+    setDraft("tab-p3-autofix", "");
+
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-p3-lazy"
+        files={diffFiles}
+        reviewTabId="tab-p3-autofix"
+        reviewedStore={createReviewedFilesStore("ws-p3-lazy")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    // Default on mount: Flat Files rendered and ZERO semantic_review_analyze_diff calls!
+    expect(screen.getByTestId("unified-diff-src/policy/sessionScope.ts")).toBeTruthy();
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    // Switch to Guide View -> lazily invokes analyzeSemanticDiff once.
+    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("semantic-group-grp-policy")).toBeTruthy();
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock.mock.calls[0][0]).toBe("semantic_review_analyze_diff");
+
+    // Open Bug Catcher drawer -> reuses cached report (no duplicate analyzeSemanticDiff call).
+    fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
+    expect(screen.getByTestId("bug-catcher-panel")).toBeTruthy();
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    // Trigger 1-click Autofix in Session from Bug Catcher -> injects surgical prompt into active chat draft.
+    fireEvent.click(screen.getByTestId("bug-catcher-autofix-fnd-crit-1"));
+    await waitFor(() => {
+      expect(getDraft("tab-p3-autofix")).toContain("src/policy/sessionScope.ts:L48");
+    });
+    // Synced dispatched badge appears in both Bug Catcher and inline Guide View card.
+    expect(screen.getByTestId("bug-catcher-dispatched-fnd-crit-1")).toBeTruthy();
+    expect(screen.getByTestId("inline-dispatched-fnd-crit-1")).toBeTruthy();
+
+    // Clicking a file chip in Guide View jumps back into Flat Files diff for that file.
+    fireEvent.click(screen.getByTestId("group-file-chip-grp-policy-src/runtime/mcpRouter.ts"));
+    expect(screen.getByTestId("unified-diff-src/runtime/mcpRouter.ts")).toBeTruthy();
+    expect(screen.getByTestId("combined-file-src/runtime/mcpRouter.ts").getAttribute("data-active")).toBe("true");
+  });
+});
