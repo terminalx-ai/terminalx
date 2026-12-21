@@ -1124,7 +1124,7 @@ impl WorkspaceGit {
     fn run_git(&self, repo: &Repo, args: &[&str], timeout: Duration, env: &[(&str, &str)]) -> Result<Ran, RpcError> {
         let mut command = Self::repo_command(repo, args.first().is_some_and(|first| HOOKLESS.contains(first)));
         if args.first().copied().is_some_and(crate::git::is_lfs_smudge_subcommand) {
-            command.args(crate::git::NO_LFS_SMUDGE_ARGS);
+            crate::git::apply_no_lfs_smudge_env(&mut command, false);
         }
         command.args(args);
         self.barrier("git");

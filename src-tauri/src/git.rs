@@ -3547,20 +3547,16 @@ pub fn add_remote(cwd: &Path, url: &str) -> Result<()> {
 
 pub fn pull(cwd: &Path) -> Result<String> {
     let _request = crate::github_process::scope();
-    let skip_hooks = is_only_git_lfs_hook(cwd, "post-merge");
-    let mut args: Vec<&str> = if skip_hooks { vec!["-c", "core.hooksPath=/dev/null"] } else { Vec::new() };
     // The Branch tab also offers incoming commits for --no-track worktrees.
     // Pull the published branch explicitly without changing its configuration.
     if run(cwd, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).is_err()
         && comparison_ref(cwd).is_some() {
         if let Some(branch) = current_branch(cwd).filter(|b| reject_dash_arg("branch", b).is_ok()) {
             let remote = preferred_remote(cwd);
-            args.extend(["pull", "--ff-only", "--", &remote, &branch]);
-            return run(cwd, &args);
+            return run(cwd, &["pull", "--ff-only", "--", &remote, &branch]);
         }
     }
-    args.extend(["pull", "--ff-only"]);
-    run(cwd, &args)
+    run(cwd, &["pull", "--ff-only"])
 }
 
 /// Whether `branch.<current>.rebase` or `pull.rebase` asks Git to rebase
@@ -3582,8 +3578,9 @@ pub fn pull_rebase_configured(cwd: &Path) -> bool {
 fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
     let mut command = git();
     crate::github_pat::apply_git_https_helper(&mut command, cwd);
-    if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
-        command.args(NO_LFS_SMUDGE_ARGS);
+    if let Some(sub) = subcommand(args).filter(|sub| is_lfs_smudge_subcommand(sub)) {
+        let skip_hooks = sub == "pull" && is_only_git_lfs_hook(cwd, "post-merge");
+        apply_no_lfs_smudge_env(&mut command, skip_hooks);
     }
     command.current_dir(cwd).args(args);
     let out = crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket())?;
@@ -5270,7 +5267,7 @@ git lfs post-checkout "$@"
         std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
         std::fs::write(
             &hook_path,
-            "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || exit 42\ngit lfs post-checkout \"$@\"\n",
+            "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || exit 2\ngit lfs post-checkout \"$@\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).unwrap();
