@@ -529,9 +529,9 @@ pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind
                 unconfirmed = true;
                 if !open && recovery.is_none() { recovery = Some(RecoveryKind::DeliveryUnconfirmed); }
             }
-            Payload::TurnCompleted { status, .. } => {
+            Payload::TurnCompleted { status, auth_failed, .. } => {
                 open = false;
-                if *status == TurnStatus::Ok && recovery == Some(RecoveryKind::Timeout) {
+                if *status == TurnStatus::Ok && !*auth_failed {
                     recovery = None;
                 }
             }
@@ -1277,11 +1277,52 @@ mod lifecycle_tests {
         let signed_out = event(Payload::Recovery { kind: Some(RecoveryKind::SignedOut) });
         assert_eq!(
             from_history(&[
-                signed_out,
+                signed_out.clone(),
                 event(Payload::ToolCallCompleted { call_id: "c1".into(), result: ToolResult::default() }),
             ]),
             Some(RecoveryKind::SignedOut)
         );
+
+        // A clean TurnCompleted (Ok, !auth_failed) clears transient mid-turn recovery
+        // such as PermissionExpired or Capacity so a finished session never stays stuck
+        // in Needs attention on reload; errored / auth-failed / aborted turns keep it.
+        let lapsed = event(Payload::PermissionDecided {
+            request_id: "r1".into(),
+            tool_use_id: None,
+            allowed: false,
+            label: "Lapsed".into(),
+            automatic: true,
+        });
+        let done_ok = event(Payload::TurnCompleted {
+            status: TurnStatus::Ok,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: false,
+            detail: None,
+        });
+        let done_auth_failed = event(Payload::TurnCompleted {
+            status: TurnStatus::Ok,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: true,
+            detail: None,
+        });
+        let done_aborted = event(Payload::TurnCompleted {
+            status: TurnStatus::Aborted,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: false,
+            detail: None,
+        });
+        assert_eq!(from_history(&[lapsed.clone(), done_ok]), None);
+        assert_eq!(from_history(&[lapsed, done_aborted]), Some(RecoveryKind::PermissionExpired));
+        assert_eq!(from_history(&[signed_out, done_auth_failed]), Some(RecoveryKind::SignedOut));
     }
 
     #[test]

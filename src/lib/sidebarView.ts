@@ -138,9 +138,10 @@ export function sidebarStatusOf(
   const hasWaitingTab = tabs.some((tab) => tab.status === "waiting");
   const hasInProgressTab = tabs.some((tab) => tab.status === "in_progress");
   for (const tab of statusTabs) {
-    // When liveRowStatus comes from the 10s poll and session.tabs has already moved on from
-    // waiting / in_progress (via immediate session_updated), ignore stale polled tab entries.
-    if (liveRowStatus && tabs.length > 0) {
+    // When effectiveRowStatus comes from a 10s poll or cached session.rowStatus and session.tabs has
+    // already moved on from waiting / in_progress (via immediate tab_status / session_updated),
+    // ignore stale tab entries whose coarse status no longer exists in session.tabs.
+    if (tabs.length > 0) {
       if (tab.status === "waiting" && !hasWaitingTab) continue;
       if (tab.status === "in_progress" && !hasInProgressTab) continue;
     }

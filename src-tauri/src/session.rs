@@ -3071,6 +3071,7 @@ impl SessionManager {
     }
 
     /// `StructuredStdio` tab without holding `Mutex<TabRuntime>`.
+    #[cfg(test)]
     fn prepare_structured_stdio_launch(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -3571,7 +3572,7 @@ impl SessionManager {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
                 }
-                if matches!(rt.status, TabStatus::Completed | TabStatus::Idle) && rt.pending.is_empty() {
+                if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
                 }
             }
@@ -3592,7 +3593,7 @@ impl SessionManager {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
                 }
-                if matches!(rt.status, TabStatus::Completed | TabStatus::Idle) && rt.pending.is_empty() {
+                if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
                 }
             }
@@ -3733,9 +3734,15 @@ impl SessionManager {
                 rt.pending.remove(request_id);
                 if rt.pending.is_empty()
                     && rt.status == TabStatus::Waiting
+                    && rt.recovery.is_none()
                     && reason.as_deref() != Some("Lapsed")
                 {
-                    self.set_status(&mut rt, TabStatus::InProgress);
+                    let next_status = if rt.turn_open {
+                        TabStatus::InProgress
+                    } else {
+                        TabStatus::Idle
+                    };
+                    self.set_status(&mut rt, next_status);
                 }
             }
             if is_live_activity
@@ -4139,20 +4146,27 @@ impl SessionManager {
 
         // If the driver restarted while a synthetic `tool-ask:` card was open
         // and the user replies directly in chat, clear the stale card now.
-        if needs_start && Self::only_synthetic_tool_ask_pending(&rt) {
-            let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
-            for request_id in stale_ids {
-                self.publish(
-                    &mut rt,
-                    Payload::PermissionDecided {
-                        request_id,
-                        tool_use_id: None,
-                        allowed: true,
-                        label: "Answered in chat".into(),
-                        automatic: true,
-                    },
-                    None,
-                );
+        // When steering an already-live driver, drop the synthetic entry from
+        // `rt.pending` immediately so row status moves from Needs attention to
+        // Running at once while the driver emits `RuntimeRequestResolved`.
+        if Self::only_synthetic_tool_ask_pending(&rt) {
+            if needs_start {
+                let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+                for request_id in stale_ids {
+                    self.publish(
+                        &mut rt,
+                        Payload::PermissionDecided {
+                            request_id,
+                            tool_use_id: None,
+                            allowed: true,
+                            label: "Answered in chat".into(),
+                            automatic: true,
+                        },
+                        None,
+                    );
+                }
+            } else if steering_mid_turn {
+                rt.pending.clear();
             }
         }
 
@@ -5688,14 +5702,46 @@ impl SessionManager {
         }
         let resumed = match rt.recovery {
             // An in-flight tool can finish even while the provider refuses new work.
-            Some(RecoveryKind::UsageLimit | RecoveryKind::SignedOut) => provider_reply,
-            Some(RecoveryKind::Failed | RecoveryKind::Timeout | RecoveryKind::Disconnected | RecoveryKind::Capacity | RecoveryKind::Tool) => true,
-            _ => false,
+            Some(
+                RecoveryKind::UsageLimit
+                | RecoveryKind::SignedOut
+                | RecoveryKind::ContextLimit
+                | RecoveryKind::DeliveryUnconfirmed
+                | RecoveryKind::Unsent,
+            ) => provider_reply,
+            Some(
+                RecoveryKind::Failed
+                | RecoveryKind::Timeout
+                | RecoveryKind::Disconnected
+                | RecoveryKind::Capacity
+                | RecoveryKind::PermissionExpired
+                | RecoveryKind::Tool,
+            ) => true,
+            None => false,
         };
         // A late result after a failed ending cannot reopen the turn, but real
         // progress always disproves a prior silence/timeout warning.
         if !rt.stopping && ((rt.turn_open && resumed) || rt.recovery == Some(RecoveryKind::Timeout)) {
             self.clear_recovery_on_progress(rt, "progress");
+        } else if !rt.stopping
+            && rt.turn_open
+            && rt.status == TabStatus::Waiting
+            && rt.recovery.is_none()
+            && !rt.awaiting_answer()
+            && (provider_reply
+                || (main
+                    && matches!(
+                        payload,
+                        Payload::ModelRequestStarted
+                            | Payload::Reasoning { .. }
+                            | Payload::Delta(Delta::ThinkingDelta { .. })
+                            | Payload::ToolCallCompleted { .. }
+                    )))
+        {
+            // Waiting with no open ask or recovery (e.g. CLI TUI `permission_prompt`
+            // notification or a lapsed ask whose agent resumed): real agent progress
+            // proves the wait is resolved, so transition back to Running.
+            self.set_status(rt, TabStatus::InProgress);
         }
     }
 
@@ -5738,8 +5784,8 @@ impl SessionManager {
 
     fn set_status(&self, rt: &mut TabRuntime, status: TabStatus) {
         // A failed launch also completes a turn and settles to idle. Keep its
-        // reason until work actually starts again.
-        if status == TabStatus::InProgress { rt.setup_failed = false; }
+        // reason until work actually starts again or completes cleanly.
+        if matches!(status, TabStatus::InProgress | TabStatus::Completed) { rt.setup_failed = false; }
         if matches!(status, TabStatus::Idle | TabStatus::Completed) && rt.last_background_tasks.is_empty() {
             self.row_prs.clear_background(&rt.key());
         }
@@ -5871,20 +5917,31 @@ impl SessionManager {
     }
 
     fn reconcile_lapsed_under_rt(&self, rt: &mut TabRuntime, events: &mut Vec<AgentEvent>) {
-        let mut open: Vec<(String, Option<String>)> = Vec::new();
+        let mut open: Vec<(String, Option<String>, bool)> = Vec::new();
         for ev in events.iter() {
             match &ev.payload {
                 Payload::PermissionRequested { request_id, tool_use_id, .. } | Payload::QuestionsAsked { request_id, tool_use_id, .. } => {
-                    open.push((request_id.clone(), Some(tool_use_id.clone())));
+                    open.push((request_id.clone(), Some(tool_use_id.clone()), false));
                 }
-                Payload::PermissionDecided { request_id, .. } => open.retain(|(r, _)| r != request_id),
+                Payload::PermissionDecided { request_id, .. } => open.retain(|(r, _, _)| r != request_id),
+                Payload::TurnCompleted { .. }
+                | Payload::UserMessage { queued: false, .. }
+                | Payload::TurnStarted { .. }
+                | Payload::Conversation { .. }
+                    if ev.subagent.is_none() =>
+                {
+                    for (_, _, superseded) in &mut open {
+                        *superseded = true;
+                    }
+                }
                 _ => {}
             }
         }
         if !open.is_empty() {
-            let lapsed: Vec<_> = open.into_iter().filter(|(r, _)| !rt.pending.contains_key(r)).collect();
-            for (request_id, tool_use_id) in lapsed {
-                let ev = self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id, allowed: false, label: "Lapsed".into(), automatic: true }, None);
+            let stale: Vec<_> = open.into_iter().filter(|(r, _, _)| !rt.pending.contains_key(r)).collect();
+            for (request_id, tool_use_id, superseded) in stale {
+                let label = if superseded { "Cancelled" } else { "Lapsed" };
+                let ev = self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id, allowed: false, label: label.into(), automatic: true }, None);
                 events.push(ev);
             }
         }
@@ -8193,16 +8250,30 @@ impl SessionManager {
     }
 
     /// Clear every open ask without answering the agent's own requests (its
-    /// turn or process is gone), but tell each built-in MCP question asker at
-    /// once that its question was cancelled: dropping the sender wakes it
-    /// instead of leaving it to wait out its timeout, and its card closes.
+    /// turn or process is gone), waking any parked MCP question or CLI hook
+    /// and closing every open card so a completed turn never leaves orphaned
+    /// asks in `rt.pending` or the transcript (which would otherwise resurrect
+    /// `Needs attention` or `PermissionExpired` on reload).
     fn clear_asks_cancelling_mcp_questions(&self, rt: &mut TabRuntime) {
-        let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
-        for request_id in asks {
+        let asks: Vec<(String, PendingAsk)> = rt.pending.drain().collect();
+        for (request_id, ask) in asks {
             self.secret_handles.revoke_for_request(&request_id);
-            if rt.mcp_questions.remove(&request_id).is_some() {
-                self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
+            rt.mcp_questions.remove(&request_id);
+            if let Engine::Cli(p) = &mut rt.engine {
+                drop(p.decisions.remove(&request_id));
             }
+            let tool_use_id = (!ask.tool_use_id.is_empty()).then_some(ask.tool_use_id);
+            self.publish(
+                rt,
+                Payload::PermissionDecided {
+                    request_id,
+                    tool_use_id,
+                    allowed: false,
+                    label: "Cancelled".into(),
+                    automatic: true,
+                },
+                None,
+            );
         }
         rt.mcp_questions.clear();
     }
@@ -14964,16 +15035,28 @@ impl SessionManager {
                     prompt.sent_at = now;
                 }
             }
-            // A stopped turn is not waiting for answers: an Escape pressed in
-            // the agent's own terminal ends it with a card still open here.
+            // A turn that ended is no longer waiting for answers: an aborted
+            // turn denies parked requests, and a completed/errored turn clears
+            // any orphaned pending asks so it cannot stay stuck in Needs attention.
             if aborted {
                 self.cancel_asks(rt);
+            } else if main && !rt.pending.is_empty() {
+                self.clear_asks_cancelling_mcp_questions(rt);
             }
             // An interrupted turn hands over to the next queued message like
             // one that finished (#427): Escape stops a turn, not the queue. A
             // hard stop has emptied the queue before it closes the turn.
             if self.drain_provider_queue(rt) { return; }
-            self.set_status(rt, if rt.recovery.is_some() { TabStatus::Waiting } else if aborted { TabStatus::Idle } else { TabStatus::Completed });
+            let next_status = if worked {
+                TabStatus::Completed
+            } else if rt.recovery.is_some() {
+                TabStatus::Waiting
+            } else if aborted {
+                TabStatus::Idle
+            } else {
+                TabStatus::Completed
+            };
+            self.set_status(rt, next_status);
             if main && (worked || (aborted && rt.held_queue.next.is_some())) { self.schedule_held(rt); }
             if main && !matches!(rt.engine, Engine::Cli(_)) {
                 if let Some(outcome) = swarm_turn_outcome {
