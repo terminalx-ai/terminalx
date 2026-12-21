@@ -151,7 +151,7 @@ pub struct IndicatorState {
 
 enum OverlayChild {
     Std(Child),
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     Checked(super::macos_native::HelperProcess),
 }
 
@@ -160,7 +160,7 @@ impl OverlayChild {
     fn is_alive(&mut self) -> bool {
         match self {
             Self::Std(child) => matches!(child.try_wait(), Ok(None)),
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
             Self::Checked(helper) => matches!(helper.try_wait(), Ok(None)),
         }
     }
@@ -168,7 +168,7 @@ impl OverlayChild {
     fn has_exited(&mut self) -> bool {
         match self {
             Self::Std(child) => matches!(child.try_wait(), Ok(Some(_))),
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
             Self::Checked(helper) => matches!(helper.try_wait(), Ok(Some(_))),
         }
     }
@@ -182,6 +182,7 @@ impl OverlayChild {
                     unsafe { libc::kill(pid, libc::SIGTERM) };
                 }
             }
+            #[cfg(target_os = "macos")]
             Self::Checked(helper) => helper.kill(),
         }
     }
@@ -192,7 +193,7 @@ impl OverlayChild {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
             Self::Checked(helper) => {
                 helper.force_kill();
                 helper.wait();
@@ -205,7 +206,7 @@ impl OverlayChild {
 #[allow(dead_code)]
 enum OverlayStdin {
     Std(ChildStdin),
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     Pipe(std::fs::File),
 }
 
@@ -274,7 +275,7 @@ impl OverlayProcessHandle {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     pub(crate) fn from_checked(
         child: super::macos_native::HelperProcess,
         stdin: std::fs::File,
@@ -974,7 +975,7 @@ impl IndicatorGuard {
         self.overlay.as_ref().is_some_and(|handle| handle.is_alive())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn overlay_pid(&self) -> Option<u32> {
         self.overlay.as_ref().map(|handle| handle.pid())
     }
