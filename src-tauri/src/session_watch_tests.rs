@@ -5413,7 +5413,7 @@ fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
 
 #[cfg(unix)]
 #[test]
-fn confirmed_codex_turn_can_think_quietly_between_tools_but_still_times_out() {
+fn confirmed_codex_turn_does_not_timeout_on_silence_while_unconfirmed_warm_server_does() {
     use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
 
     let rig = Rig::of(CliKind::Codex, "");
@@ -5453,7 +5453,7 @@ fn confirmed_codex_turn_can_think_quietly_between_tools_but_still_times_out() {
     rig.now.set(Instant::now());
     rig.advance(PATIENCE.stall);
     rig.tick();
-    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout), "a warm server alone gets no extra time");
+    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout), "a warm server with no confirmed turn still times out");
 
     engine.send_prompt(SESSION, TAB, "check").unwrap();
     let streamed = Mutex::new(String::new());
@@ -5464,16 +5464,144 @@ fn confirmed_codex_turn_can_think_quietly_between_tools_but_still_times_out() {
     }
     assert!(!rig.rt.lock().unwrap().has_open_tool_call());
     assert_eq!(rig.banner(), None, "new work clears the prior warning");
-    // The reported turn was silent for 343 seconds after a tool result.
+    // Once confirmed live, Codex owns its turn lifecycle: long silent reasoning
+    // or compaction past 5m, 10m, or 60m must never trigger a false timeout banner.
     let last_output = rig.rt.lock().unwrap().last_activity;
-    rig.now.set(last_output + Duration::from_secs(343));
+    for quiet in [
+        Duration::from_secs(343),
+        PATIENCE.stall * 2,
+        crate::cloud_activity::MAX_TURN_SILENCE + MOMENT,
+    ] {
+        rig.now.set(last_output + quiet);
+        rig.tick();
+        assert_eq!(rig.banner(), None, "confirmed live Codex turn must not warn after {quiet:?}");
+        assert_eq!(rig.status(), TabStatus::InProgress);
+        assert!(rig.turn_open());
+    }
+    // Cloud VM compute budget still stops counting the silent turn after 60m.
+    assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget still expires at MAX_TURN_SILENCE");
+    engine.shutdown_all();
+}
+
+#[cfg(unix)]
+#[test]
+fn live_claude_structured_stdio_turn_does_not_timeout_on_silence() {
+    use crate::structured_chat::{provider::ProviderKind, TabStructuredState};
+
+    let rig = Rig::of(CliKind::Claude, "");
+    let engine = &rig.manager.structured_chat;
+    // Stay alive after init without emitting further events, simulating long silent thinking.
+    let script = r#"
+        echo '{"type":"system","subtype":"init","session_id":"claude-sess"}'
+        while IFS= read -r _line; do :; done
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION, "tabId": TAB, "provider": "claude", "cwd": rig._dir.path(),
+        "binary": "/bin/sh", "extraArgs": ["-c", script]
+    })).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let info = engine.start_session(config, Some(Arc::new(move |ev| {
+        let _ = tx.send(ev.event.clone());
+    }))).unwrap();
+    let _ = rx.recv_timeout(Duration::from_secs(5)).expect("session init");
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key,
+            provider: ProviderKind::Claude,
+            provider_session_id: Some("claude-sess".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let last_output = rig.rt.lock().unwrap().last_activity;
+    for quiet in [
+        PATIENCE.stall,
+        PATIENCE.stall * 2,
+        crate::cloud_activity::MAX_TURN_SILENCE + MOMENT,
+    ] {
+        rig.now.set(last_output + quiet);
+        rig.tick();
+        assert_eq!(rig.recovery(), None, "live Claude structured turn must not timeout after {quiet:?}");
+        assert_eq!(rig.banner(), None);
+        assert_eq!(rig.status(), TabStatus::InProgress);
+        assert!(rig.turn_open());
+    }
+    assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget still expires at MAX_TURN_SILENCE");
+    engine.shutdown_all();
+}
+
+#[cfg(unix)]
+#[test]
+fn live_antigravity_structured_stdio_turn_uses_opt_in_inactivity_timeout() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+
+    let rig = Rig::of(CliKind::Claude, "");
+    let engine = &rig.manager.structured_chat;
+    let script = r#"
+        while IFS= read -r line; do
+            case "$line" in
+                *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+                *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-sess"}}' ;;
+            esac
+        done
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION, "tabId": TAB, "provider": "antigravity", "cwd": rig._dir.path(),
+        "binary": "/bin/sh", "extraArgs": ["-c", script]
+    })).unwrap();
+    let info = engine.start_session(config, None).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key,
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("agy-sess".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let limit = ProviderKind::Antigravity
+        .turn_inactivity_timeout()
+        .expect("Antigravity opts in to inactivity timeout");
+    let last_output = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
+
+    // 5m and 10m do not warn; Antigravity uses its 15m opt-in inactivity timeout.
+    rig.now.set(last_output + limit - MOMENT);
     rig.tick();
-    assert_eq!(rig.banner(), None);
+    assert_eq!(rig.recovery(), None);
     assert_eq!(rig.status(), TabStatus::InProgress);
-    rig.now.set(last_output + PATIENCE.stall * 2);
+
+    // An open tool call pauses Antigravity's inactivity timeout too.
+    rig.rt.lock().unwrap().open_tool_calls.insert("agy-tool-1".into());
+    rig.now.set(last_output + limit + MOMENT);
     rig.tick();
+    assert_eq!(rig.recovery(), None, "open tool call pauses Antigravity inactivity timeout");
+    rig.rt.lock().unwrap().open_tool_calls.remove("agy-tool-1");
+
+    // Once quiet past 15m with no active work, warn without force-closing the turn.
+    rig.tick();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
     assert_eq!(rig.banner(), Some(RecoveryKind::Timeout));
     assert_eq!(rig.status(), TabStatus::Waiting);
+    assert!(rig.turn_open());
+
+    // Even past 60m, watch_tabs does not force-close the open turn.
+    rig.now.set(last_output + crate::cloud_activity::MAX_TURN_SILENCE + MOMENT);
+    rig.tick();
+    assert!(rig.turn_open());
+
+    // Subsequent progress clears the warning and restores InProgress.
+    let streamed = Mutex::new(String::new());
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TokenDelta { text: "resumed".into(), block_id: Some("b1".into()) },
+        &streamed,
+    );
+    assert_eq!(rig.recovery(), None);
+    assert_eq!(rig.status(), TabStatus::InProgress);
     engine.shutdown_all();
 }
 
@@ -6997,34 +7125,31 @@ fn reconcile_lapsed_retires_superseded_asks_as_cancelled_without_raising_needs_a
     assert_eq!(rig.status(), TabStatus::Idle);
 }
 
+#[cfg_attr(windows, ignore = "runs a POSIX command in a live pane")]
 #[test]
-fn a_stalled_turn_silent_past_max_turn_silence_ends_as_failed_instead_of_staying_open() {
-    let rig = Rig::new();
+fn max_turn_silence_releases_cloud_compute_without_force_closing_open_turn() {
+    let rig = Rig::with_live_pane();
     rig.start_turn();
 
-    // At 5 minutes (`PATIENCE.stall`), warn without closing yet so late progress can still recover.
+    // At 5 minutes (`PATIENCE.stall`), legacy PTY tabs warn without closing so late progress can recover.
     rig.advance(PATIENCE.stall);
     rig.tick();
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
     assert!(rig.turn_open(), "turn stays open at the initial 5m warning");
+    assert_eq!(rig.counts(), (1, 0), "silence warning still holds compute until MAX_TURN_SILENCE");
 
-    // Once complete silence reaches `MAX_TURN_SILENCE` (60m), close the turn as failed
-    // with a clear timeout message rather than leaving it open indefinitely (e.g. 20h+).
+    // Once silence reaches `MAX_TURN_SILENCE` (60m), cloud compute accounting stops holding
+    // the VM awake, while watch_tabs does not force-fail the open turn in chat.
     rig.advance(crate::cloud_activity::MAX_TURN_SILENCE - PATIENCE.stall);
     rig.tick();
-    assert!(!rig.turn_open(), "turn silent past MAX_TURN_SILENCE must close instead of staying open");
+    assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget releases compute at MAX_TURN_SILENCE");
+    assert!(rig.turn_open(), "silence alone must not force-close an open turn as failed");
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
-    let failed_event = rig.events().into_iter().rev().find(|ev| {
-        matches!(
-            &ev.payload,
-            Payload::TurnCompleted {
-                status: TurnStatus::Error,
-                final_text: Some(text),
-                ..
-            } if text == RecoveryKind::Timeout.message()
-        )
+    let failed_event = rig.events().into_iter().find(|ev| {
+        matches!(&ev.payload, Payload::TurnCompleted { status: TurnStatus::Error, .. })
     });
-    assert!(failed_event.is_some(), "must record a failed TurnCompleted event with timeout message");
+    assert!(failed_event.is_none(), "watch_tabs must not synthesize a failed TurnCompleted on silence");
+    rig.manager.terminals.kill(&rig.pane);
 }
 
 #[test]
