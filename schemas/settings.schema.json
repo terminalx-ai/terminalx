@@ -478,6 +478,42 @@
       },
       "type": "object"
     },
+    "externalMcp": {
+      "additionalProperties": false,
+      "description": "Opt-in loopback Streamable HTTP + OAuth 2.1 MCP server so external agents (ChatGPT, Grok, Groq, Muse, Cursor, Claude Desktop) can securely connect to TerminalX. Off by default.",
+      "properties": {
+        "allowCloud": {
+          "description": "Allow authorized external MCP clients to access Cloud workspaces. Off by default; also requires the mcp:cloud OAuth scope.",
+          "type": "boolean"
+        },
+        "allowPairedMachines": {
+          "description": "Allow authorized external MCP clients to operate paired remote machines. Off by default; also requires the mcp:machines OAuth scope.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Run the local loopback Streamable HTTP + OAuth 2.1 MCP server automatically while TerminalX is open. Off by default.",
+          "type": "boolean"
+        },
+        "port": {
+          "description": "Loopback TCP port (127.0.0.1:<port>, 1024 to 65535, default 7742) for the External MCP server.",
+          "maximum": 65535,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "publicUrl": {
+          "description": "Optional custom https:// public base URL (such as a Cloudflare Tunnel or Tailscale Funnel) advertised in OAuth 2.1 metadata for remote agents.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readOnly": {
+          "description": "Restrict external MCP clients to read-only tools and resources. On by default.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "extraBinDirs": {
       "items": {
         "type": "string"

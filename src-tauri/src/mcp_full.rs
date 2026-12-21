@@ -18,6 +18,9 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
+use crate::mcp_policy::{
+    check_resource_uri_policy, check_tool_boundary_policy, ExternalMcpPolicy,
+};
 use crate::mcp_server::{ToolError, ToolExecutor};
 
 /// Purely read-only MCP tools in full mode (always allowed in `--read-only`).
@@ -65,8 +68,40 @@ fn read_only_actions_for(tool: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Every tool offered in full TerminalX MCP parity mode.
+/// Every tool offered in full TerminalX MCP parity mode under `policy`.
+pub fn full_tool_definitions_for_policy(policy: ExternalMcpPolicy) -> Vec<Value> {
+    let mut tools = full_tool_definitions_raw();
+    if !policy.allow_paired_machines {
+        tools.retain(|t| t["name"].as_str() != Some("machines_manage"));
+    }
+    if !policy.allow_cloud {
+        tools.retain(|t| t["name"].as_str() != Some("cloud_manage"));
+    }
+    if policy.read_only {
+        tools.retain_mut(|tool| {
+            let Some(name) = tool["name"].as_str().map(str::to_string) else {
+                return false;
+            };
+            if is_read_only_tool(&name) {
+                return true;
+            }
+            if let Some(allowed_actions) = read_only_actions_for(&name) {
+                tool["inputSchema"]["properties"]["action"]["enum"] = json!(allowed_actions);
+                tool["annotations"] = json!({ "readOnlyHint": true });
+                return true;
+            }
+            false
+        });
+    }
+    tools
+}
+
+/// Every tool offered in full TerminalX MCP parity mode (all domains enabled when `read_only` is false).
 pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
+    full_tool_definitions_for_policy(ExternalMcpPolicy::cli_full(read_only, true, true))
+}
+
+fn full_tool_definitions_raw() -> Vec<Value> {
     let mut tools = vec![
         // --- Core & Config ---
         json!({
@@ -790,22 +825,6 @@ pub fn full_tool_definitions(read_only: bool) -> Vec<Value> {
         tools.push(builtin);
     }
 
-    if read_only {
-        tools.retain_mut(|tool| {
-            let Some(name) = tool["name"].as_str().map(str::to_string) else {
-                return false;
-            };
-            if is_read_only_tool(&name) {
-                return true;
-            }
-            if let Some(allowed_actions) = read_only_actions_for(&name) {
-                tool["inputSchema"]["properties"]["action"]["enum"] = json!(allowed_actions);
-                tool["annotations"] = json!({ "readOnlyHint": true });
-                return true;
-            }
-            false
-        });
-    }
     tools
 }
 
@@ -819,7 +838,7 @@ pub fn is_read_only_tool(name: &str) -> bool {
 fn known_full_tool_names() -> &'static HashSet<String> {
     static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
     NAMES.get_or_init(|| {
-        full_tool_definitions(false)
+        full_tool_definitions_raw()
             .into_iter()
             .filter_map(|t| t["name"].as_str().map(String::from))
             .collect()
@@ -829,6 +848,20 @@ fn known_full_tool_names() -> &'static HashSet<String> {
 /// Fast membership check for whether `name` exists in full mode.
 pub fn is_known_full_tool(name: &str) -> bool {
     known_full_tool_names().contains(name)
+}
+
+/// Validate a full-mode tool call against the full [`ExternalMcpPolicy`]
+/// (read-only mode + cross-machine boundary + cloud boundary).
+pub fn validate_full_tool_call_with_policy(
+    name: &str,
+    arguments: &Value,
+    policy: ExternalMcpPolicy,
+) -> Result<(), String> {
+    if !is_known_full_tool(name) {
+        return Err(format!("Unknown tool: {name}"));
+    }
+    check_tool_boundary_policy(name, arguments, policy)?;
+    validate_full_tool_call(name, arguments, policy.read_only)
 }
 
 /// Validate a full-mode tool call against `--read-only` policy.
@@ -1660,6 +1693,19 @@ pub fn full_resource_templates() -> Vec<Value> {
     ]
 }
 
+/// Resolve an MCP `resources/read` URI in full mode through `executor`,
+/// enforcing cross-machine and cloud boundaries.
+pub fn read_full_resource_with_policy(
+    executor: &dyn ToolExecutor,
+    uri: &str,
+    policy: ExternalMcpPolicy,
+) -> Result<Value, ToolError> {
+    if let Err(msg) = check_resource_uri_policy(uri, policy) {
+        return Err(ToolError::new("forbidden", msg));
+    }
+    read_full_resource(executor, uri)
+}
+
 /// Resolve an MCP `resources/read` URI in full mode through `executor`.
 pub fn read_full_resource(executor: &dyn ToolExecutor, uri: &str) -> Result<Value, ToolError> {
     let trimmed = uri.trim();
@@ -1813,35 +1859,49 @@ mod tests {
             .to_string()
         };
 
+        let ro_policy = ExternalMcpPolicy::cli_full(true, false, false);
+        let rw_local = ExternalMcpPolicy::cli_full(false, false, false);
+
         // Mutating standalone tool blocked in read-only mode.
         let create_call = make_call("sessions_create", json!({ "project": "api", "agent": "claude", "prompt": "hi" }));
-        let refused = handle_message_with_mode(&exec, &create_call, McpExposureMode::Full { read_only: true }).unwrap();
+        let refused = handle_message_with_mode(&exec, &create_call, McpExposureMode::Full(ro_policy)).unwrap();
         assert_eq!(refused["error"]["code"], -32602);
         assert!(refused["error"]["message"].as_str().unwrap().contains("--read-only"));
 
         // Mutating action on *_manage blocked; read-only action on *_manage allowed.
         let merge_pipeline = make_call("pipelines_manage", json!({ "action": "merge", "pipeline": "p1" }));
-        let refused = handle_message_with_mode(&exec, &merge_pipeline, McpExposureMode::Full { read_only: true }).unwrap();
+        let refused = handle_message_with_mode(&exec, &merge_pipeline, McpExposureMode::Full(ro_policy)).unwrap();
         assert_eq!(refused["error"]["code"], -32602);
 
         let list_pipelines = make_call("pipelines_manage", json!({ "action": "list" }));
-        let allowed = handle_message_with_mode(&exec, &list_pipelines, McpExposureMode::Full { read_only: true }).unwrap();
+        let allowed = handle_message_with_mode(&exec, &list_pipelines, McpExposureMode::Full(ro_policy)).unwrap();
         assert_eq!(allowed["result"]["isError"], false);
+
+        // Cross-machine and Cloud calls are blocked when allow_paired_machines / allow_cloud are false!
+        let cross_machine = make_call("sessions_list", json!({ "machine": "mac-studio" }));
+        let refused = handle_message_with_mode(&exec, &cross_machine, McpExposureMode::Full(rw_local)).unwrap();
+        assert_eq!(refused["error"]["code"], -32602);
+        assert!(refused["error"]["message"].as_str().unwrap().contains("paired machine"));
+
+        let cloud_call = make_call("projects_list", json!({ "cloud": true }));
+        let refused = handle_message_with_mode(&exec, &cloud_call, McpExposureMode::Full(rw_local)).unwrap();
+        assert_eq!(refused["error"]["code"], -32602);
+        assert!(refused["error"]["message"].as_str().unwrap().contains("TerminalX Cloud"));
 
         // Mutating flags on browser_inspect / browser_screenshot blocked in read-only mode.
         let clear_console = make_call("browser_inspect", json!({ "kind": "console", "clear": true }));
         assert_eq!(
-            handle_message_with_mode(&exec, &clear_console, McpExposureMode::Full { read_only: true }).unwrap()["error"]["code"],
+            handle_message_with_mode(&exec, &clear_console, McpExposureMode::Full(ro_policy)).unwrap()["error"]["code"],
             -32602
         );
         let save_shot = make_call("browser_screenshot", json!({ "path": "/tmp/out.png" }));
         assert_eq!(
-            handle_message_with_mode(&exec, &save_shot, McpExposureMode::Full { read_only: true }).unwrap()["error"]["code"],
+            handle_message_with_mode(&exec, &save_shot, McpExposureMode::Full(ro_policy)).unwrap()["error"]["code"],
             -32602
         );
 
-        // Full read-write mode allows mutating tool.
-        let allowed = handle_message_with_mode(&exec, &create_call, McpExposureMode::Full { read_only: false }).unwrap();
+        // Full read-write mode allows mutating local tool.
+        let allowed = handle_message_with_mode(&exec, &create_call, McpExposureMode::Full(rw_local)).unwrap();
         assert_eq!(allowed["result"]["isError"], false);
         assert_eq!(exec.calls.lock().unwrap().len(), 2);
     }
@@ -2027,15 +2087,20 @@ mod tests {
         let tab_err = handle_message_with_mode(&exec, list_req, McpExposureMode::TabScoped { session_tools: false }).unwrap();
         assert_eq!(tab_err["error"]["code"], -32601);
 
-        // Full mode serves resources, templates, and dynamic reads.
-        let list_resp = handle_message_with_mode(&exec, list_req, McpExposureMode::Full { read_only: true }).unwrap();
+        // Full mode serves resources, templates, and dynamic reads (blocking remote machines by default).
+        let ro_policy = ExternalMcpPolicy::safe_default();
+        let list_resp = handle_message_with_mode(&exec, list_req, McpExposureMode::Full(ro_policy)).unwrap();
         assert_eq!(list_resp["result"]["resources"].as_array().unwrap().len(), 4);
 
-        let tmpl_resp = handle_message_with_mode(&exec, tmpl_req, McpExposureMode::Full { read_only: true }).unwrap();
+        let tmpl_resp = handle_message_with_mode(&exec, tmpl_req, McpExposureMode::Full(ro_policy)).unwrap();
         assert_eq!(tmpl_resp["result"]["resourceTemplates"].as_array().unwrap().len(), 2);
 
-        let read_resp = handle_message_with_mode(&exec, read_req, McpExposureMode::Full { read_only: true }).unwrap();
+        let read_resp = handle_message_with_mode(&exec, read_req, McpExposureMode::Full(ro_policy)).unwrap();
         assert_eq!(read_resp["result"]["contents"][0]["uri"], "terminalx://sessions/abc123/transcript");
+
+        let remote_read = r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"terminalx://sessions/machine:mac1:s1"}}"#;
+        let remote_err = handle_message_with_mode(&exec, remote_read, McpExposureMode::Full(ro_policy)).unwrap();
+        assert_eq!(remote_err["error"]["code"], -32602);
         let calls = exec.calls.lock().unwrap();
         assert_eq!(calls[0].0, "read_transcript");
         assert_eq!(calls[0].1["target"], "abc123");
@@ -2050,15 +2115,26 @@ mod tests {
         assert_eq!(extract_mcp_cli_args(&s(&["terminalx", "sessions", "list"])), None);
 
         assert_eq!(parse_mcp_cli_args(&s(&[])).unwrap(), McpCliCommand::TabScopedStdio);
-        assert_eq!(parse_mcp_cli_args(&s(&["--full"])).unwrap(), McpCliCommand::FullStdio { read_only: false });
-        assert_eq!(parse_mcp_cli_args(&s(&["--full", "--read-only"])).unwrap(), McpCliCommand::FullStdio { read_only: true });
         assert_eq!(
-            parse_mcp_cli_args(&s(&["http", "--port", "8899", "--read-only"])).unwrap(),
+            parse_mcp_cli_args(&s(&["--full"])).unwrap(),
+            McpCliCommand::FullStdio {
+                policy: ExternalMcpPolicy::cli_full(false, false, false),
+            }
+        );
+        assert_eq!(
+            parse_mcp_cli_args(&s(&["--full", "--read-only", "--allow-machines"])).unwrap(),
+            McpCliCommand::FullStdio {
+                policy: ExternalMcpPolicy::cli_full(true, true, false),
+            }
+        );
+        assert_eq!(
+            parse_mcp_cli_args(&s(&["http", "--port", "8899", "--read-only", "--public-url", "https://mcp.example.com"])).unwrap(),
             McpCliCommand::Http {
                 host: "127.0.0.1".parse().unwrap(),
                 port: 8899,
-                read_only: true,
+                policy: ExternalMcpPolicy::cli_full(true, false, false),
                 allow_remote: false,
+                public_url: Some("https://mcp.example.com".into()),
                 token_env: None,
             }
         );

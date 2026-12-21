@@ -218,6 +218,14 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     Constraint { key: "mcpGateway.accountProfiles.*.enabled", rule: Rule::BoolOrNull, why: "expected true or false" },
     Constraint { key: "mcpGateway.accountProfiles.*.profile", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "mcpGateway.accountProfiles.*.endpointUrl", rule: Rule::StringOrNull, why: "expected a string or null" },
+    // Opt-in External MCP HTTP + OAuth 2.1 server settings (default: off, read-only, local only).
+    whole(
+        "externalMcp.port",
+        super::MIN_EXTERNAL_MCP_PORT as u32,
+        super::MAX_EXTERNAL_MCP_PORT as u32,
+        "expected a port from 1024 to 65535",
+    ),
+    Constraint { key: "externalMcp.publicUrl", rule: Rule::StringOrNull, why: "expected a string or null" },
     // Local OS-level sandboxing and declarative security profiles (default: unrestricted / off).
     one_of_or_null("securityProfiles.enforcementOverride", &crate::os_sandbox::ENFORCEMENT_MODES),
     Constraint {

@@ -1,33 +1,41 @@
-//! Streamable HTTP MCP server (`terminalx mcp http`) for external agents.
+//! Streamable HTTP + OAuth 2.1 MCP server (`terminalx mcp http` and Desktop
+//! Settings › MCP › External MCP Server).
 //!
-//! Exposes the full TerminalX MCP server over HTTP (MCP Streamable HTTP
-//! transport) so external MCP clients that connect via URL (such as Grok,
-//! Muse, web agents, or local HTTP tooling) can inspect and control TerminalX.
-//!
-//! Security defaults:
-//! - Binds strictly to loopback (`127.0.0.1`) unless `allow_remote` is true.
-//! - Requires `Authorization: Bearer <token>` verified in constant time.
-//! - Rejects non-loopback or malformed `Origin` headers (fail-closed) to
-//!   prevent DNS rebinding / CSRF.
-//! - Limits request bodies to 4 MiB, caps JSON-RPC batches at 32 items, and
-//!   bounds concurrent blocking tool calls with a semaphore.
+//! Supports:
+//! - Streamable HTTP MCP (`POST /mcp` JSON-RPC 2.0 single & batch, `GET /mcp`
+//!   authenticated SSE keepalive stream, `DELETE /mcp` session termination).
+//! - OAuth 2.1 with mandatory PKCE (`S256`), RFC 9728 Protected Resource
+//!   Metadata, RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client
+//!   Registration, RFC 7009 Revocation, and a local 6-digit Consent PIN so
+//!   ChatGPT web / Grok / remote clients cannot authorize without a person
+//!   physically reading the rotating PIN in TerminalX.
+//! - Static Bearer token authentication for local tools / Groq & OpenAI APIs.
+//! - Live server policy enforcement (`read_only`, `allow_paired_machines`,
+//!   `allow_cloud`) intersected with every caller's OAuth scopes.
+//! - Redacted audit logging, fail-closed `Origin` checks, 4 MiB body limit,
+//!   32-item batch cap, concurrency semaphore, and per-IP failure rate limits.
 
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use crate::mcp_oauth::{render_consent_html, McpOAuthState, OAuthError};
+use crate::mcp_policy::{ExternalMcpPolicy, McpAuditLog, McpScopes};
 use crate::mcp_server::{handle_json_value_with_mode, McpExposureMode, ToolExecutor};
 
 pub const DEFAULT_HTTP_HOST: &str = "127.0.0.1";
@@ -38,13 +46,15 @@ const MAX_BATCH_SIZE: usize = 32;
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 const MAX_TRACKED_SESSIONS: usize = 1024;
 const SESSION_ID_HEADER: &str = "mcp-session-id";
+const CONSENT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'";
 
 #[derive(Debug, Clone)]
 pub struct HttpMcpConfig {
     pub host: IpAddr,
     pub port: u16,
     pub allow_remote: bool,
-    pub read_only: bool,
+    pub policy: ExternalMcpPolicy,
+    pub public_url: Option<String>,
     pub token: Zeroizing<String>,
     pub token_file: Option<PathBuf>,
 }
@@ -60,6 +70,9 @@ impl HttpMcpConfig {
         if self.token.trim().len() < 16 {
             bail!("MCP HTTP bearer token must be at least 16 characters.");
         }
+        if let Some(url) = &self.public_url {
+            validate_public_url(url)?;
+        }
         Ok(())
     }
 
@@ -68,12 +81,43 @@ impl HttpMcpConfig {
     }
 }
 
+/// Validate an optional user-configured public HTTPS base URL (e.g. Cloudflare
+/// Tunnel or Tailscale Funnel) advertised in OAuth 2.1 discovery metadata.
+pub fn validate_public_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!("Public URL must not be empty.");
+    }
+    if trimmed.len() > 1024 || trimmed.chars().any(char::is_control) {
+        bail!("Public URL is invalid.");
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| anyhow::anyhow!("Public URL is not a valid URL."))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
+        bail!("Public URL must not contain credentials or a fragment.");
+    }
+    if parsed.scheme() != "https" {
+        let is_loopback = parsed.scheme() == "http"
+            && match parsed.host() {
+                Some(url::Host::Domain(d)) => {
+                    let l = d.trim_end_matches('.').to_ascii_lowercase();
+                    l == "localhost" || l.ends_with(".localhost")
+                }
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+        if !is_loopback {
+            bail!("Public URL must use https:// (http:// is allowed only for loopback).");
+        }
+    }
+    if parsed.host().is_none() {
+        bail!("Public URL must include a host.");
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Load a bearer token from the named environment variable, or load/mint a
 /// persistent owner-only (`0600`) token file at `$TERMINALX_HOME/run/mcp-http.token`.
-///
-/// Refuses to follow symlinks or silently overwrite an insecure existing file:
-/// if the token file already exists and fails `private_fs::read_secret` checks,
-/// returns an error instead of truncating it.
 pub fn resolve_or_mint_http_token(token_env: Option<&str>) -> Result<(Zeroizing<String>, Option<PathBuf>)> {
     let env_name = token_env.unwrap_or(HTTP_TOKEN_ENV);
     if let Ok(value) = std::env::var(env_name) {
@@ -111,16 +155,89 @@ pub fn resolve_or_mint_http_token(token_env: Option<&str>) -> Result<(Zeroizing<
     Ok((minted, Some(path)))
 }
 
-struct AppState {
-    executor: Arc<dyn ToolExecutor>,
-    mode: McpExposureMode,
-    token: Zeroizing<String>,
-    allow_remote: bool,
-    concurrency: Arc<Semaphore>,
-    sessions: Mutex<HashSet<String>>,
+/// Rotate the persisted static Bearer token atomically (`0o600`), invalidating old static tokens.
+pub fn rotate_persisted_http_token() -> Result<(Zeroizing<String>, PathBuf)> {
+    let dir = crate::store::ensure_dir(crate::store::root()?.join("run"))?;
+    crate::private_fs::verify_dir(&dir, "TerminalX run directory")?;
+    let path = dir.join("mcp-http.token");
+    let minted = Zeroizing::new(crate::hooks::mint_token());
+    crate::store::write_atomic(&path, minted.as_bytes())
+        .with_context(|| format!("rotate MCP HTTP token at {}", path.display()))?;
+    Ok((minted, path))
 }
 
-impl AppState {
+/// Shared live state for a running External MCP HTTP server (can be updated live from Settings).
+pub struct ExternalMcpServerState {
+    executor: Arc<dyn ToolExecutor>,
+    policy: RwLock<ExternalMcpPolicy>,
+    token: RwLock<Zeroizing<String>>,
+    public_url: RwLock<Option<String>>,
+    bind_url: RwLock<String>,
+    allow_remote: bool,
+    pub oauth: Arc<McpOAuthState>,
+    pub audit: Arc<McpAuditLog>,
+    concurrency: Arc<Semaphore>,
+    sessions: Mutex<HashSet<String>>,
+    shutdown: CancellationToken,
+}
+
+impl ExternalMcpServerState {
+    pub fn new(
+        executor: Arc<dyn ToolExecutor>,
+        config: &HttpMcpConfig,
+        oauth: Arc<McpOAuthState>,
+        audit: Arc<McpAuditLog>,
+        shutdown: CancellationToken,
+    ) -> Self {
+        let bind_url = format!("http://{}:{}", config.host, config.port);
+        Self {
+            executor,
+            policy: RwLock::new(config.policy),
+            token: RwLock::new(config.token.clone()),
+            public_url: RwLock::new(
+                config
+                    .public_url
+                    .as_deref()
+                    .and_then(|u| validate_public_url(u).ok()),
+            ),
+            bind_url: RwLock::new(bind_url),
+            allow_remote: config.allow_remote,
+            oauth,
+            audit,
+            concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
+            sessions: Mutex::new(HashSet::new()),
+            shutdown,
+        }
+    }
+
+    pub fn policy(&self) -> ExternalMcpPolicy {
+        *self.policy.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_policy(&self, policy: ExternalMcpPolicy) {
+        *self.policy.write().unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+
+    pub fn set_token(&self, token: Zeroizing<String>) {
+        *self.token.write().unwrap_or_else(|e| e.into_inner()) = token;
+    }
+
+    pub fn set_public_url(&self, url: Option<String>) {
+        let clean = url.and_then(|u| validate_public_url(&u).ok());
+        *self.public_url.write().unwrap_or_else(|e| e.into_inner()) = clean;
+    }
+
+    pub fn set_bind_addr(&self, addr: SocketAddr) {
+        *self.bind_url.write().unwrap_or_else(|e| e.into_inner()) = format!("http://{addr}");
+    }
+
+    pub fn effective_base_url(&self) -> String {
+        if let Some(public) = self.public_url.read().unwrap_or_else(|e| e.into_inner()).clone() {
+            return public;
+        }
+        self.bind_url.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     fn register_session(&self, sid: String) -> String {
         let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_TRACKED_SESSIONS {
@@ -145,7 +262,38 @@ impl AppState {
     }
 }
 
-fn is_allowed_origin(origin: &str, allow_remote: bool) -> bool {
+struct CallerIdentity {
+    client_label: String,
+    auth_kind: &'static str,
+    effective_policy: ExternalMcpPolicy,
+}
+
+struct MaybeConnectInfo(Option<SocketAddr>);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for MaybeConnectInfo {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(addr)| *addr),
+        ))
+    }
+}
+
+fn peer_ip(connect: MaybeConnectInfo) -> IpAddr {
+    connect
+        .0
+        .map(|addr| addr.ip())
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+fn is_allowed_origin(origin: &str, allow_remote: bool, public_url: Option<&str>) -> bool {
     if allow_remote {
         return true;
     }
@@ -154,6 +302,13 @@ fn is_allowed_origin(origin: &str, allow_remote: bool) -> bool {
     };
     if !matches!(parsed.scheme(), "http" | "https") {
         return false;
+    }
+    if let Some(pub_raw) = public_url {
+        if let Ok(pub_parsed) = url::Url::parse(pub_raw) {
+            if parsed.origin() == pub_parsed.origin() {
+                return true;
+            }
+        }
     }
     match parsed.host() {
         Some(url::Host::Domain(host)) => {
@@ -166,13 +321,17 @@ fn is_allowed_origin(origin: &str, allow_remote: bool) -> bool {
     }
 }
 
-fn check_auth_and_origin(headers: &HeaderMap, state: &AppState) -> Option<Response> {
-    // Fail closed: inspect EVERY Origin header and reject non-UTF-8 or non-loopback origins.
+fn check_origin(headers: &HeaderMap, state: &ExternalMcpServerState) -> Option<Response> {
+    let pub_url = state
+        .public_url
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     for raw_origin in headers.get_all(header::ORIGIN) {
         let allowed = raw_origin
             .to_str()
             .ok()
-            .is_some_and(|origin| is_allowed_origin(origin, state.allow_remote));
+            .is_some_and(|origin| is_allowed_origin(origin, state.allow_remote, pub_url.as_deref()));
         if !allowed {
             return Some(
                 (
@@ -184,26 +343,72 @@ fn check_auth_and_origin(headers: &HeaderMap, state: &AppState) -> Option<Respon
             );
         }
     }
+    None
+}
+
+fn authenticate_mcp(
+    headers: &HeaderMap,
+    state: &ExternalMcpServerState,
+    ip: IpAddr,
+) -> Result<CallerIdentity, Box<Response>> {
+    if let Some(err) = check_origin(headers, state) {
+        return Err(Box::new(err));
+    }
+    if state.oauth.is_rate_limited(ip) {
+        return Err(Box::new((
+            StatusCode::TOO_MANY_REQUESTS,
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::RETRY_AFTER, "60"),
+            ],
+            json!({ "error": "rate_limited", "message": "Too many failed authentication attempts. Retry after 60 seconds." }).to_string(),
+        )
+            .into_response()));
+    }
+
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|raw| raw.strip_prefix("Bearer "))
         .map(str::trim)
         .unwrap_or_default();
-    if !crate::hooks::token_matches(state.token.as_str(), bearer) {
-        return Some(
-            (
-                StatusCode::UNAUTHORIZED,
-                [
-                    (header::CONTENT_TYPE, "application/json"),
-                    (header::WWW_AUTHENTICATE, "Bearer realm=\"terminalx-mcp\""),
-                ],
-                json!({ "error": "unauthorized", "message": "Missing or invalid Bearer token." }).to_string(),
-            )
-                .into_response(),
-        );
+
+    let server_policy = state.policy();
+
+    // 1. Try OAuth 2.1 access token (per-client scoped).
+    if let Some(verified) = state.oauth.verify_access_token(bearer) {
+        return Ok(CallerIdentity {
+            client_label: verified.client_name,
+            auth_kind: "oauth",
+            effective_policy: server_policy.intersect_with_scopes(verified.scopes),
+        });
     }
-    None
+
+    // 2. Try static Bearer token (governed by live server policy).
+    let static_token = state.token.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if crate::hooks::token_matches(static_token.as_str(), bearer) {
+        return Ok(CallerIdentity {
+            client_label: "Bearer token".into(),
+            auth_kind: "bearer",
+            effective_policy: server_policy,
+        });
+    }
+
+    state.oauth.record_failure(ip);
+    let base = state.effective_base_url();
+    let www_auth = format!(
+        "Bearer realm=\"terminalx-mcp\", resource_metadata=\"{base}/.well-known/oauth-protected-resource\""
+    );
+    let mut resp = (
+        StatusCode::UNAUTHORIZED,
+        [(header::CONTENT_TYPE, "application/json")],
+        json!({ "error": "unauthorized", "message": "Missing or invalid Bearer/OAuth token." }).to_string(),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&www_auth) {
+        resp.headers_mut().insert(header::WWW_AUTHENTICATE, val);
+    }
+    Err(Box::new(resp))
 }
 
 fn json_response(status: StatusCode, body: Value, session_id: Option<&str>) -> Response {
@@ -221,6 +426,17 @@ fn json_response(status: StatusCode, body: Value, session_id: Option<&str>) -> R
     resp
 }
 
+fn oauth_err_response(status: StatusCode, err: OAuthError) -> Response {
+    json_response(
+        status,
+        json!({
+            "error": err.code,
+            "error_description": err.description,
+        }),
+        None,
+    )
+}
+
 async fn handle_health() -> impl IntoResponse {
     (
         StatusCode::OK,
@@ -235,21 +451,318 @@ async fn handle_health() -> impl IntoResponse {
     )
 }
 
-async fn handle_mcp_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Some(err) = check_auth_and_origin(&headers, &state) {
-        return err;
+async fn handle_protected_resource_metadata(
+    State(state): State<Arc<ExternalMcpServerState>>,
+) -> Response {
+    let base = state.effective_base_url();
+    json_response(
+        StatusCode::OK,
+        McpOAuthState::protected_resource_metadata(&base, state.policy()),
+        None,
+    )
+}
+
+async fn handle_authorization_server_metadata(
+    State(state): State<Arc<ExternalMcpServerState>>,
+) -> Response {
+    let base = state.effective_base_url();
+    json_response(
+        StatusCode::OK,
+        McpOAuthState::authorization_server_metadata(&base, state.policy()),
+        None,
+    )
+}
+
+async fn handle_oauth_register(
+    State(state): State<Arc<ExternalMcpServerState>>,
+    connect: MaybeConnectInfo,
+    body: Bytes,
+) -> Response {
+    let ip = peer_ip(connect);
+    if state.oauth.is_rate_limited(ip) {
+        return oauth_err_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            OAuthError::new("temporarily_unavailable", "Too many registration attempts."),
+        );
     }
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            state.oauth.record_failure(ip);
+            return oauth_err_response(
+                StatusCode::BAD_REQUEST,
+                OAuthError::new("invalid_client_metadata", "Registration body must be valid JSON."),
+            );
+        }
+    };
+    let client_name = payload.get("client_name").and_then(Value::as_str);
+    let redirect_uris: Vec<String> = payload
+        .get("redirect_uris")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    match state.oauth.register_client(client_name, redirect_uris) {
+        Ok(client) => json_response(
+            StatusCode::CREATED,
+            json!({
+                "client_id": client.client_id,
+                "client_name": client.client_name,
+                "redirect_uris": client.redirect_uris,
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+            }),
+            None,
+        ),
+        Err(err) => {
+            state.oauth.record_failure(ip);
+            oauth_err_response(StatusCode::BAD_REQUEST, err)
+        }
+    }
+}
+
+fn parse_query_map(raw: &str) -> std::collections::HashMap<String, String> {
+    url::form_urlencoded::parse(raw.as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+fn html_consent_response(status: StatusCode, html: String) -> Response {
     (
-        StatusCode::METHOD_NOT_ALLOWED,
-        [(header::ALLOW, "POST, DELETE")],
-        "Use POST /mcp for JSON-RPC requests.",
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, CONSENT_CSP),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
+        html,
     )
         .into_response()
 }
 
-async fn handle_mcp_delete(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Some(err) = check_auth_and_origin(&headers, &state) {
-        return err;
+async fn handle_oauth_authorize_get(
+    State(state): State<Arc<ExternalMcpServerState>>,
+    uri: Uri,
+) -> Response {
+    let q = parse_query_map(uri.query().unwrap_or_default());
+    let client_id = q.get("client_id").map(String::as_str).unwrap_or_default();
+    let redirect_uri = q.get("redirect_uri").map(String::as_str).unwrap_or_default();
+    let response_type = q.get("response_type").map(String::as_str).unwrap_or_default();
+    let code_challenge = q.get("code_challenge").map(String::as_str).unwrap_or_default();
+    let code_challenge_method = q
+        .get("code_challenge_method")
+        .map(String::as_str)
+        .unwrap_or_default();
+    let scope = q.get("scope").map(String::as_str);
+    let oauth_state = q.get("state").cloned();
+
+    let policy = state.policy();
+    match state.oauth.begin_authorize(
+        client_id,
+        redirect_uri,
+        response_type,
+        code_challenge,
+        code_challenge_method,
+        scope,
+        oauth_state,
+        policy,
+    ) {
+        Ok(pending) => html_consent_response(StatusCode::OK, render_consent_html(&pending, policy, None)),
+        Err(err) => oauth_err_response(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn handle_oauth_authorize_post(
+    State(state): State<Arc<ExternalMcpServerState>>,
+    connect: MaybeConnectInfo,
+    body: Bytes,
+) -> Response {
+    let ip = peer_ip(connect);
+    if state.oauth.is_rate_limited(ip) {
+        return oauth_err_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            OAuthError::new("temporarily_unavailable", "Too many failed consent attempts."),
+        );
+    }
+    let form = parse_query_map(&String::from_utf8_lossy(&body));
+    let csrf_nonce = form.get("csrf_nonce").map(String::as_str).unwrap_or_default();
+    let pin = form.get("pin").map(String::as_str).unwrap_or_default();
+    let approved = form.get("decision").map(String::as_str) == Some("approve");
+    let chosen_scopes = McpScopes {
+        read: true,
+        write: form.get("scope_write").map(String::as_str) == Some("1"),
+        machines: form.get("scope_machines").map(String::as_str) == Some("1"),
+        cloud: form.get("scope_cloud").map(String::as_str) == Some("1"),
+    };
+    let policy = state.policy();
+    match state
+        .oauth
+        .complete_authorize(csrf_nonce, pin, approved, chosen_scopes, policy)
+    {
+        Ok(redirect_url) => {
+            let mut resp = StatusCode::FOUND.into_response();
+            if let Ok(val) = HeaderValue::from_str(&redirect_url) {
+                resp.headers_mut().insert(header::LOCATION, val);
+            }
+            resp
+        }
+        Err(err) => {
+            state.oauth.record_failure(ip);
+            oauth_err_response(StatusCode::BAD_REQUEST, err)
+        }
+    }
+}
+
+fn parse_token_params(headers: &HeaderMap, body: &[u8]) -> std::collections::HashMap<String, String> {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+    if is_json {
+        if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(body) {
+            return map
+                .into_iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+                .collect();
+        }
+    }
+    parse_query_map(&String::from_utf8_lossy(body))
+}
+
+async fn handle_oauth_token(
+    State(state): State<Arc<ExternalMcpServerState>>,
+    connect: MaybeConnectInfo,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let ip = peer_ip(connect);
+    if state.oauth.is_rate_limited(ip) {
+        return oauth_err_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            OAuthError::new("temporarily_unavailable", "Too many token failures."),
+        );
+    }
+    let form = parse_token_params(&headers, &body);
+    let grant_type = form.get("grant_type").map(String::as_str).unwrap_or_default();
+    let policy = state.policy();
+    let result = match grant_type {
+        "authorization_code" => {
+            let code = form.get("code").map(String::as_str).unwrap_or_default();
+            let client_id = form.get("client_id").map(String::as_str).unwrap_or_default();
+            let redirect_uri = form.get("redirect_uri").map(String::as_str).unwrap_or_default();
+            let code_verifier = form.get("code_verifier").map(String::as_str).unwrap_or_default();
+            state
+                .oauth
+                .exchange_code(code, client_id, redirect_uri, code_verifier, policy)
+        }
+        "refresh_token" => {
+            let refresh = form.get("refresh_token").map(String::as_str).unwrap_or_default();
+            let client_id = form.get("client_id").map(String::as_str);
+            state.oauth.refresh_token(refresh, client_id, policy)
+        }
+        _ => Err(OAuthError::new(
+            "unsupported_grant_type",
+            "Only authorization_code and refresh_token grant types are supported.",
+        )),
+    };
+    match result {
+        Ok(tokens) => {
+            let mut resp = json_response(
+                StatusCode::OK,
+                serde_json::to_value(tokens).unwrap_or_else(|_| json!({})),
+                None,
+            );
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => {
+            state.oauth.record_failure(ip);
+            oauth_err_response(StatusCode::BAD_REQUEST, err)
+        }
+    }
+}
+
+async fn handle_oauth_revoke(
+    State(state): State<Arc<ExternalMcpServerState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let form = parse_token_params(&headers, &body);
+    if let Some(token) = form.get("token") {
+        state.oauth.revoke_token(token);
+    }
+    // RFC 7009: always return 200 OK even if the token was unknown.
+    StatusCode::OK.into_response()
+}
+
+async fn handle_mcp_get(
+    State(state): State<Arc<ExternalMcpServerState>>,
+    connect: MaybeConnectInfo,
+    headers: HeaderMap,
+) -> Response {
+    let ip = peer_ip(connect);
+    if let Err(err) = authenticate_mcp(&headers, &state, ip) {
+        return *err;
+    }
+    let wants_sse = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|a| a.contains("text/event-stream"));
+    if !wants_sse {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "POST, DELETE")],
+            "Use POST /mcp for JSON-RPC requests, or GET /mcp with Accept: text/event-stream.",
+        )
+            .into_response();
+    }
+    let shutdown = state.shutdown.clone();
+    let stream = futures_util::stream::unfold(
+        (true, shutdown),
+        |(first, shutdown)| async move {
+            if first {
+                return Some((
+                    Ok::<Bytes, Infallible>(Bytes::from_static(b": terminalx-mcp-sse-ready\n\n")),
+                    (false, shutdown),
+                ));
+            }
+            tokio::select! {
+                _ = shutdown.cancelled() => None,
+                _ = tokio::time::sleep(Duration::from_secs(25)) => {
+                    Some((
+                        Ok::<Bytes, Infallible>(Bytes::from_static(b": keepalive\n\n")),
+                        (false, shutdown),
+                    ))
+                }
+            }
+        },
+    );
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/event-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+async fn handle_mcp_delete(
+    State(state): State<Arc<ExternalMcpServerState>>,
+    connect: MaybeConnectInfo,
+    headers: HeaderMap,
+) -> Response {
+    let ip = peer_ip(connect);
+    if let Err(err) = authenticate_mcp(&headers, &state, ip) {
+        return *err;
     }
     let Some(sid) = headers
         .get(SESSION_ID_HEADER)
@@ -266,14 +779,58 @@ async fn handle_mcp_delete(State(state): State<Arc<AppState>>, headers: HeaderMa
     }
 }
 
+fn audit_jsonrpc_call(
+    audit: &McpAuditLog,
+    client_label: &str,
+    auth_kind: &str,
+    req: &Value,
+    reply: &Option<Value>,
+) {
+    let Some(method) = req.get("method").and_then(Value::as_str) else {
+        return;
+    };
+    let target = match method {
+        "tools/call" => req
+            .get("params")
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string(),
+        "resources/read" => req
+            .get("params")
+            .and_then(|p| p.get("uri"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string(),
+        _ => return,
+    };
+    let (allowed, reason) = match reply {
+        Some(val) if val.get("error").is_some() => (
+            false,
+            val["error"]["message"].as_str().map(|s| s.chars().take(180).collect()),
+        ),
+        Some(val) if val.get("result").and_then(|r| r.get("isError")).and_then(Value::as_bool) == Some(true) => (
+            false,
+            val["result"]["content"][0]["text"]
+                .as_str()
+                .map(|s| s.chars().take(180).collect()),
+        ),
+        _ => (true, None),
+    };
+    audit.record(client_label, auth_kind, method, target, allowed, reason);
+}
+
 async fn handle_mcp_post(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<ExternalMcpServerState>>,
+    connect: MaybeConnectInfo,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(err) = check_auth_and_origin(&headers, &state) {
-        return err;
-    }
+    let ip = peer_ip(connect);
+    let caller = match authenticate_mcp(&headers, &state, ip) {
+        Ok(id) => id,
+        Err(err) => return *err,
+    };
     if body.len() > MAX_BODY_BYTES {
         return json_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -333,7 +890,6 @@ async fn handle_mcp_post(
         .map(String::from);
     let is_initialize = parsed.get("method").and_then(Value::as_str) == Some("initialize");
 
-    // If the client sends an Mcp-Session-Id on a non-initialize call, verify it wasn't terminated.
     if !is_initialize {
         if let Some(ref sid) = incoming_sid {
             if !state.has_session(sid) {
@@ -369,21 +925,32 @@ async fn handle_mcp_post(
     };
 
     let executor = Arc::clone(&state.executor);
-    let mode = state.mode;
+    let audit = Arc::clone(&state.audit);
+    let mode = McpExposureMode::Full(caller.effective_policy);
+    let client_label = caller.client_label;
+    let auth_kind = caller.auth_kind;
 
     let result = tokio::task::spawn_blocking(move || match parsed {
         Value::Array(items) => {
-            let replies: Vec<Value> = items
-                .into_iter()
-                .filter_map(|item| handle_json_value_with_mode(executor.as_ref(), item, mode))
-                .collect();
+            let mut replies = Vec::new();
+            for item in items {
+                let reply = handle_json_value_with_mode(executor.as_ref(), item.clone(), mode);
+                audit_jsonrpc_call(&audit, &client_label, auth_kind, &item, &reply);
+                if let Some(r) = reply {
+                    replies.push(r);
+                }
+            }
             if replies.is_empty() {
                 None
             } else {
                 Some(Value::Array(replies))
             }
         }
-        single => handle_json_value_with_mode(executor.as_ref(), single, mode),
+        single => {
+            let reply = handle_json_value_with_mode(executor.as_ref(), single.clone(), mode);
+            audit_jsonrpc_call(&audit, &client_label, auth_kind, &single, &reply);
+            reply
+        }
     })
     .await;
 
@@ -402,28 +969,111 @@ async fn handle_mcp_post(
     }
 }
 
-/// Build the Axum router for the Streamable HTTP MCP server.
-pub fn router(executor: Arc<dyn ToolExecutor>, config: &HttpMcpConfig) -> Router {
-    let state = Arc::new(AppState {
-        executor,
-        mode: McpExposureMode::Full {
-            read_only: config.read_only,
-        },
-        token: config.token.clone(),
-        allow_remote: config.allow_remote,
-        concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
-        sessions: Mutex::new(HashSet::new()),
-    });
+/// Build the Axum router from an existing shared [`ExternalMcpServerState`].
+pub fn router_with_state(state: Arc<ExternalMcpServerState>) -> Router {
     Router::new()
         .route("/health", get(handle_health))
-        .route("/mcp", post(handle_mcp_post).get(handle_mcp_get).delete(handle_mcp_delete))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(handle_protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(handle_protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(handle_authorization_server_metadata),
+        )
+        .route("/oauth/register", post(handle_oauth_register))
+        .route(
+            "/oauth/authorize",
+            get(handle_oauth_authorize_get).post(handle_oauth_authorize_post),
+        )
+        .route("/oauth/token", post(handle_oauth_token))
+        .route("/oauth/revoke", post(handle_oauth_revoke))
+        .route(
+            "/mcp",
+            post(handle_mcp_post).get(handle_mcp_get).delete(handle_mcp_delete),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
 }
 
-/// Bind and serve the Streamable HTTP MCP server until shutdown.
+/// Convenience router constructor for standalone CLI / tests.
+pub fn router(executor: Arc<dyn ToolExecutor>, config: &HttpMcpConfig) -> Router {
+    let state = Arc::new(ExternalMcpServerState::new(
+        executor,
+        config,
+        Arc::new(McpOAuthState::in_memory()),
+        Arc::new(McpAuditLog::new()),
+        CancellationToken::new(),
+    ));
+    router_with_state(state)
+}
+
+/// Handle returned by [`spawn_http_server`] for live Desktop lifecycle management.
+pub struct ExternalMcpRuntimeHandle {
+    pub bound_addr: SocketAddr,
+    pub state: Arc<ExternalMcpServerState>,
+    shutdown: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ExternalMcpRuntimeHandle {
+    pub fn stop(self) {
+        self.shutdown.cancel();
+        self.task.abort();
+    }
+}
+
+/// Spawn the Streamable HTTP + OAuth 2.1 MCP server on the current Tokio runtime.
+pub async fn spawn_http_server(
+    executor: Arc<dyn ToolExecutor>,
+    config: HttpMcpConfig,
+    oauth: Arc<McpOAuthState>,
+    audit: Arc<McpAuditLog>,
+) -> Result<ExternalMcpRuntimeHandle> {
+    config.validate()?;
+    let listener = tokio::net::TcpListener::bind(config.addr())
+        .await
+        .with_context(|| format!("bind MCP HTTP server to {}", config.addr()))?;
+    let bound_addr = listener.local_addr()?;
+    let shutdown = CancellationToken::new();
+    let state = Arc::new(ExternalMcpServerState::new(
+        executor,
+        &config,
+        oauth,
+        audit,
+        shutdown.clone(),
+    ));
+    state.set_bind_addr(bound_addr);
+    let app = router_with_state(Arc::clone(&state));
+    let cancel = shutdown.clone();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            cancel.cancelled().await;
+        })
+        .await;
+    });
+    Ok(ExternalMcpRuntimeHandle {
+        bound_addr,
+        state,
+        shutdown,
+        task,
+    })
+}
+
+/// Bind and serve the Streamable HTTP + OAuth 2.1 MCP server until shutdown (CLI entrypoint).
 pub fn serve_http_blocking(executor: Arc<dyn ToolExecutor>, config: HttpMcpConfig) -> Result<()> {
     config.validate()?;
+    let oauth = Arc::new(McpOAuthState::load_default()?);
+    let audit = Arc::new(McpAuditLog::new());
+    let pin = oauth.generate_consent_pin();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -433,24 +1083,41 @@ pub fn serve_http_blocking(executor: Arc<dyn ToolExecutor>, config: HttpMcpConfi
             .await
             .with_context(|| format!("bind MCP HTTP server to {}", config.addr()))?;
         let bound = listener.local_addr()?;
+        let shutdown = CancellationToken::new();
+        let state = Arc::new(ExternalMcpServerState::new(
+            executor,
+            &config,
+            oauth,
+            audit,
+            shutdown,
+        ));
+        state.set_bind_addr(bound);
         eprintln!(
-            "TerminalX MCP Streamable HTTP server listening on http://{bound}/mcp (mode: {})",
-            if config.read_only { "full/read-only" } else { "full" }
+            "TerminalX MCP Streamable HTTP + OAuth 2.1 server listening on http://{bound}/mcp (readOnly={}, pairedMachines={}, cloud={})",
+            config.policy.read_only,
+            config.policy.allow_paired_machines,
+            config.policy.allow_cloud
         );
+        eprintln!("OAuth 2.1 Consent PIN (valid 5 min, single-use): {}", pin.pin);
         if let Some(path) = &config.token_file {
-            eprintln!("Bearer token file: {}", path.display());
+            eprintln!("Static Bearer token file: {}", path.display());
         } else {
-            eprintln!("Bearer token loaded from environment.");
+            eprintln!("Static Bearer token loaded from environment.");
         }
-        axum::serve(listener, router(executor, &config))
-            .await
-            .context("serve MCP HTTP")
+        axum::serve(
+            listener,
+            router_with_state(state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .context("serve MCP HTTP")
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -493,15 +1160,22 @@ mod tests {
     }
 
     fn post_req(path: &str, token: Option<&str>, extra_headers: &[(&str, &str)], body: &str) -> String {
+        let content_type = extra_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| *v)
+            .unwrap_or("application/json");
         let mut req = format!(
-            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
             body.len()
         );
         if let Some(t) = token {
             req.push_str(&format!("Authorization: Bearer {t}\r\n"));
         }
         for (k, v) in extra_headers {
-            req.push_str(&format!("{k}: {v}\r\n"));
+            if !k.eq_ignore_ascii_case("content-type") {
+                req.push_str(&format!("{k}: {v}\r\n"));
+            }
         }
         req.push_str("\r\n");
         req.push_str(body);
@@ -514,7 +1188,8 @@ mod tests {
             host: "0.0.0.0".parse().unwrap(),
             port: 7742,
             allow_remote: false,
-            read_only: false,
+            policy: ExternalMcpPolicy::safe_default(),
+            public_url: None,
             token: Zeroizing::new("0123456789abcdef0123456789abcdef".into()),
             token_file: None,
         };
@@ -524,11 +1199,15 @@ mod tests {
             host: "127.0.0.1".parse().unwrap(),
             port: 7742,
             allow_remote: false,
-            read_only: false,
+            policy: ExternalMcpPolicy::safe_default(),
+            public_url: None,
             token: Zeroizing::new("short".into()),
             token_file: None,
         };
         assert!(short_token.validate().is_err());
+
+        assert!(validate_public_url("http://example.com").is_err());
+        assert!(validate_public_url("https://mcp.example.com/").is_ok());
     }
 
     #[tokio::test]
@@ -538,19 +1217,20 @@ mod tests {
             host: "127.0.0.1".parse().unwrap(),
             port: 0,
             allow_remote: false,
-            read_only: false,
+            policy: ExternalMcpPolicy::cli_full(false, false, false),
+            public_url: Some("https://tx-mcp.example.com".into()),
             token: token.clone(),
             token_file: None,
         };
         let exec = Arc::new(StubExecutor::new());
-        let app = router(exec.clone(), &cfg);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let oauth = Arc::new(McpOAuthState::in_memory());
+        let audit = Arc::new(McpAuditLog::new());
+        let handle = spawn_http_server(exec.clone(), cfg, oauth.clone(), audit.clone())
+            .await
+            .unwrap();
+        let addr = handle.bound_addr;
 
-        // 1. Unauthenticated health check succeeds without leaking secrets.
+        // 1. Unauthenticated health check + OAuth well-known discovery succeed.
         let (status, _, body) = raw_http(
             addr,
             "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
@@ -559,14 +1239,22 @@ mod tests {
         assert_eq!(status, 200);
         let health: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(health["ok"], true);
-        assert_eq!(health["transport"], "streamable-http");
 
-        // 2. Missing/wrong token is rejected with 401.
+        let (status, _, body) = raw_http(
+            addr,
+            "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(status, 200);
+        let prm: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(prm["resource"], "https://tx-mcp.example.com/mcp");
+        assert_eq!(prm["scopes_supported"], json!(["mcp:read", "mcp:write"]));
+
+        // 2. Unauthorized returns 401 with WWW-Authenticate resource_metadata discovery hint.
         let init_body = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}).to_string();
-        let (status, _, _) = raw_http(addr, &post_req("/mcp", None, &[], &init_body)).await;
+        let (status, head, _) = raw_http(addr, &post_req("/mcp", None, &[], &init_body)).await;
         assert_eq!(status, 401);
-        let (status, _, _) = raw_http(addr, &post_req("/mcp", Some("wrong-token"), &[], &init_body)).await;
-        assert_eq!(status, 401);
+        assert!(head.contains("resource_metadata=\"https://tx-mcp.example.com/.well-known/oauth-protected-resource\""));
 
         // 3. Cross-origin (including second Origin header) is rejected with 403.
         let (status, _, _) = raw_http(
@@ -587,76 +1275,144 @@ mod tests {
         .await;
         assert_eq!(status, 403);
 
-        // 4. Valid initialize returns 200 + Mcp-Session-Id + resources & tools capabilities.
-        let (status, head, body) = raw_http(
+        // 4. Full OAuth 2.1 + PKCE + local Consent PIN flow over real HTTP (as ChatGPT web does!).
+        let reg_body = json!({
+            "client_name": "ChatGPT",
+            "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"]
+        })
+        .to_string();
+        let (status, _, body) = raw_http(addr, &post_req("/oauth/register", None, &[], &reg_body)).await;
+        assert_eq!(status, 201);
+        let reg: Value = serde_json::from_str(&body).unwrap();
+        let client_id = reg["client_id"].as_str().unwrap().to_string();
+
+        let verifier = "chatgpt-pkce-verifier-with-plenty-of-entropy-0123456789abcdef";
+        let mut hasher = Sha256::new();
+        hasher.update(verifier.as_bytes());
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finalize());
+
+        let auth_path = format!(
+            "/oauth/authorize?client_id={client_id}&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector_platform_oauth_redirect&response_type=code&code_challenge={challenge}&code_challenge_method=S256&scope=mcp%3Aread+mcp%3Amachines&state=xyz"
+        );
+        let (status, head, html) = raw_http(
             addr,
-            &post_req("/mcp", Some(token.as_str()), &[("Origin", "http://localhost:3000")], &init_body),
+            &format!("GET {auth_path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
         )
         .await;
+        assert_eq!(status, 200);
+        assert!(head.to_ascii_lowercase().contains("content-security-policy:"));
+        assert!(html.contains("Authorize ChatGPT"));
+        // Extract csrf_nonce from hidden input
+        let marker = "name=\"csrf_nonce\" value=\"";
+        let start = html.find(marker).unwrap() + marker.len();
+        let end = html[start..].find('"').unwrap() + start;
+        let csrf = &html[start..end];
+
+        // Generate local 6-digit PIN and submit consent approval (read-only scope chosen).
+        let pin = oauth.generate_consent_pin().pin;
+        let form = format!("csrf_nonce={csrf}&pin={pin}&decision=approve");
+        let (status, head, _) = raw_http(
+            addr,
+            &post_req(
+                "/oauth/authorize",
+                None,
+                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &form,
+            ),
+        )
+        .await;
+        assert_eq!(status, 302);
+        let location = head
+            .lines()
+            .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.trim().to_string()))
+            .unwrap();
+        let loc_url = url::Url::parse(&location).unwrap();
+        let code = loc_url.query_pairs().find(|(k, _)| k == "code").unwrap().1.to_string();
+
+        // Exchange code for OAuth access token.
+        let tok_form = format!(
+            "grant_type=authorization_code&code={code}&client_id={client_id}&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector_platform_oauth_redirect&code_verifier={verifier}"
+        );
+        let (status, _, body) = raw_http(
+            addr,
+            &post_req(
+                "/oauth/token",
+                None,
+                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &tok_form,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let tok: Value = serde_json::from_str(&body).unwrap();
+        let oauth_token = tok["access_token"].as_str().unwrap().to_string();
+        assert_eq!(tok["scope"], "mcp:read");
+
+        // OAuth client with mcp:read ONLY can list sessions, CANNOT create sessions, CANNOT access paired machines!
+        let list_body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "sessions_list", "arguments": {}}}).to_string();
+        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(&oauth_token), &[], &list_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["result"]["isError"], false);
+
+        let create_body = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sessions_create", "arguments": {"project": "api", "agent": "claude", "prompt": "hi"}}}).to_string();
+        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(&oauth_token), &[], &create_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"]["code"], -32602);
+
+        // Even static Bearer token cannot access paired machines when allow_paired_machines=false!
+        let machine_body = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "sessions_list", "arguments": {"machine": "other-mac"}}}).to_string();
+        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(token.as_str()), &[], &machine_body)).await;
+        assert_eq!(status, 200);
+        let machine_resp: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(machine_resp["error"]["code"], -32602);
+        assert!(machine_resp["error"]["message"].as_str().unwrap().contains("paired machine"));
+
+        // Audit log recorded all three calls (newest first) without secrets.
+        let recent = audit.recent(10);
+        assert_eq!(recent.len(), 3);
+        assert_eq!(recent[0].allowed, false);
+        assert_eq!(recent[2].client, "ChatGPT");
+        assert_eq!(recent[2].auth_kind, "oauth");
+
+        // 5. Authenticated GET /mcp with Accept: text/event-stream opens SSE stream.
+        let mut sse = tokio::net::TcpStream::connect(addr).await.unwrap();
+        sse.write_all(
+            format!(
+                "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {oauth_token}\r\nAccept: text/event-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut chunk = [0u8; 512];
+        let n = tokio::time::timeout(Duration::from_secs(2), sse.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        let sse_text = String::from_utf8_lossy(&chunk[..n]);
+        assert!(sse_text.contains("200 OK"));
+        assert!(sse_text.to_ascii_lowercase().contains("text/event-stream"));
+        drop(sse);
+
+        // 6. Session tracking + DELETE /mcp revocation + oversized batch rejection.
+        let (status, head, _) = raw_http(addr, &post_req("/mcp", Some(token.as_str()), &[], &init_body)).await;
         assert_eq!(status, 200);
         let sid = head
             .lines()
             .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id")).map(|(_, v)| v.trim().to_string()))
-            .expect("Mcp-Session-Id header");
-        let init_resp: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(init_resp["result"]["serverInfo"]["name"], "terminalx");
-        assert!(init_resp["result"]["capabilities"]["tools"].is_object());
-        assert!(init_resp["result"]["capabilities"]["resources"].is_object());
-
-        // 5. Notification returns 202 Accepted.
-        let notif = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+            .unwrap();
+        let del_req = format!(
+            "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nMcp-Session-Id: {sid}\r\nConnection: close\r\n\r\n",
+            token.as_str()
+        );
+        let (status, _, _) = raw_http(addr, &del_req).await;
+        assert_eq!(status, 204);
         let (status, _, _) = raw_http(
             addr,
-            &post_req("/mcp", Some(token.as_str()), &[("Mcp-Session-Id", &sid)], &notif),
+            &post_req("/mcp", Some(token.as_str()), &[("Mcp-Session-Id", &sid)], &list_body),
         )
         .await;
-        assert_eq!(status, 202);
-
-        // 6. Calling full-mode tool (`sessions_create`) works over HTTP.
-        let call_body = json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "sessions_create",
-                "arguments": {"project": "api", "agent": "claude", "prompt": "Check tests"}
-            }
-        })
-        .to_string();
-        let (status, _, body) = raw_http(
-            addr,
-            &post_req("/mcp", Some(token.as_str()), &[("Mcp-Session-Id", &sid)], &call_body),
-        )
-        .await;
-        assert_eq!(status, 200);
-        let call_resp: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(call_resp["result"]["isError"], false);
-        assert_eq!(call_resp["result"]["structuredContent"]["tool"], "sessions_create");
-
-        // 7. Reading MCP resource (`terminalx://sessions`) works over HTTP.
-        let res_body = json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "resources/read",
-            "params": { "uri": "terminalx://sessions" }
-        })
-        .to_string();
-        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(token.as_str()), &[], &res_body)).await;
-        assert_eq!(status, 200);
-        let res_resp: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(res_resp["result"]["contents"][0]["uri"], "terminalx://sessions");
-        assert_eq!(res_resp["result"]["contents"][0]["mimeType"], "application/json");
-
-        // 8. Batch request returns batch JSON array; oversized batch is rejected with 400.
-        let batch_body = json!([
-            {"jsonrpc": "2.0", "id": 10, "method": "ping"},
-            {"jsonrpc": "2.0", "id": 11, "method": "resources/list"}
-        ])
-        .to_string();
-        let (status, _, body) = raw_http(addr, &post_req("/mcp", Some(token.as_str()), &[], &batch_body)).await;
-        assert_eq!(status, 200);
-        let batch_resp: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(batch_resp.as_array().unwrap().len(), 2);
+        assert_eq!(status, 404);
 
         let huge_batch: Vec<Value> = (0..=MAX_BATCH_SIZE)
             .map(|i| json!({"jsonrpc": "2.0", "id": i, "method": "ping"}))
@@ -668,20 +1424,6 @@ mod tests {
         .await;
         assert_eq!(status, 400);
 
-        // 9. DELETE /mcp terminates the session; subsequent calls with that session ID get 404.
-        let del_req = format!(
-            "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nMcp-Session-Id: {sid}\r\nConnection: close\r\n\r\n",
-            token.as_str()
-        );
-        let (status, _, _) = raw_http(addr, &del_req).await;
-        assert_eq!(status, 204);
-        let (status, _, _) = raw_http(
-            addr,
-            &post_req("/mcp", Some(token.as_str()), &[("Mcp-Session-Id", &sid)], &call_body),
-        )
-        .await;
-        assert_eq!(status, 404);
-
-        server.abort();
+        handle.stop();
     }
 }

@@ -90,6 +90,9 @@ pub struct Settings {
     /// Opt-in Executor (`executor.sh`) MCP Gateway settings. Off by default;
     /// auth tokens live strictly in the OS Keychain, never in settings.json.
     pub mcp_gateway: McpGatewaySettings,
+    /// Opt-in External MCP HTTP + OAuth 2.1 server settings. Off by default;
+    /// bearer tokens and OAuth state live strictly outside settings.json.
+    pub external_mcp: ExternalMcpSettings,
     /// Opt-in local OS-level sandboxing (macOS Seatbelt, Linux bwrap + seccomp)
     /// and declarative security profiles. Defaults to `unrestricted` (`off`).
     pub security_profiles: crate::os_sandbox::SecurityProfilesSettings,
@@ -169,6 +172,64 @@ impl Default for McpGatewaySettings {
             default_profile: None,
             project_profiles: std::collections::BTreeMap::new(),
             account_profiles: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+pub const DEFAULT_EXTERNAL_MCP_PORT: u16 = 7742;
+pub const MIN_EXTERNAL_MCP_PORT: u16 = 1024;
+pub const MAX_EXTERNAL_MCP_PORT: u16 = 65535;
+
+/// Opt-in External MCP Streamable HTTP + OAuth 2.1 server settings (off by default).
+/// Never stores bearer tokens or OAuth credentials.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExternalMcpSettings {
+    /// Automatically run the loopback Streamable HTTP + OAuth 2.1 MCP server (default `false`).
+    pub enabled: bool,
+    /// Loopback TCP port (`127.0.0.1:<port>`, 1024–65535, default `7742`).
+    #[serde(deserialize_with = "external_mcp_port")]
+    pub port: u16,
+    /// Restrict external clients to read-only tools and resources (default `true`).
+    pub read_only: bool,
+    /// Allow external clients to operate paired remote machines (default `false`).
+    pub allow_paired_machines: bool,
+    /// Allow external clients to access Cloud workspaces (default `false`).
+    pub allow_cloud: bool,
+    /// Optional custom HTTPS public URL (e.g. Cloudflare Tunnel or Tailscale Funnel)
+    /// advertised in OAuth 2.1 discovery metadata for remote agents like ChatGPT or Grok.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_trimmed_string")]
+    pub public_url: Option<String>,
+}
+
+fn external_mcp_port<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u16, D::Error> {
+    let port = serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|v| u16::try_from(v).ok());
+    Ok(port
+        .filter(|p| *p >= MIN_EXTERNAL_MCP_PORT)
+        .unwrap_or(DEFAULT_EXTERNAL_MCP_PORT))
+}
+
+impl Default for ExternalMcpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_EXTERNAL_MCP_PORT,
+            read_only: true,
+            allow_paired_machines: false,
+            allow_cloud: false,
+            public_url: None,
+        }
+    }
+}
+
+impl ExternalMcpSettings {
+    pub fn policy(&self) -> crate::mcp_policy::ExternalMcpPolicy {
+        crate::mcp_policy::ExternalMcpPolicy {
+            read_only: self.read_only,
+            allow_paired_machines: self.allow_paired_machines,
+            allow_cloud: self.allow_cloud,
         }
     }
 }
@@ -1469,6 +1530,7 @@ impl Default for Settings {
             port_forwarding: PortForwardingSettings::default(),
             terminal: TerminalSettings::default(),
             mcp_gateway: McpGatewaySettings::default(),
+            external_mcp: ExternalMcpSettings::default(),
             security_profiles: crate::os_sandbox::SecurityProfilesSettings::default(),
             dual_model_loadouts: crate::structured_chat::sidekick::DualModelLoadoutSettings::default(),
         }
@@ -1516,6 +1578,7 @@ impl std::fmt::Debug for Settings {
             .field("port_forwarding", &self.port_forwarding)
             .field("terminal", &self.terminal)
             .field("mcp_gateway", &self.mcp_gateway)
+            .field("external_mcp", &self.external_mcp)
             .field("security_profiles", &self.security_profiles)
             .field("dual_model_loadouts", &self.dual_model_loadouts)
             .finish()
