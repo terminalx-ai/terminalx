@@ -243,7 +243,7 @@ export function BotAgentPicker({
                 ? { top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }
                 : { top: 0, left: 0, visibility: "hidden" }
             }
-            className="fixed z-[60] flex flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
+            className="fixed z-[60] flex flex-col rounded-xl border border-hairline-strong bg-popover shadow-elevated"
           >
             {/* Leading Chat default choice */}
             <button
@@ -254,7 +254,7 @@ export function BotAgentPicker({
               }}
               data-testid="new-bot-agent-chat-default"
               className={cn(
-                "flex w-full shrink-0 items-center gap-2.5 border-b border-hairline px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-surface-hover",
+                "flex w-full shrink-0 items-center gap-2.5 rounded-t-xl border-b border-hairline px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-surface-hover",
                 useDefaultAgent ? "font-medium text-foreground" : "text-muted-foreground",
               )}
             >
@@ -281,7 +281,7 @@ export function BotAgentPicker({
             </div>
 
             {/* 3-pane Agent rail + scrollable Models + Effort/Fast */}
-            <div className="flex min-h-0 flex-1 gap-2 px-2.5 pb-2.5">
+            <div className="flex min-h-[196px] flex-1 gap-2 overflow-hidden px-2.5 pb-2.5">
               {/* Left agent icon rail */}
               <div
                 role="tablist"
@@ -404,8 +404,8 @@ export function BotAgentPicker({
               </div>
             </div>
 
-            {/* Permissions footer with proper dropdown menu */}
-            <div className="relative shrink-0 border-t border-hairline bg-card/40 px-3.5 py-2.5">
+            {/* Permissions footer with proper floating dropdown menu */}
+            <div className="relative shrink-0 rounded-b-xl border-t border-hairline bg-card/40 px-3.5 py-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">Permissions</span>
                 <button
@@ -437,7 +437,7 @@ export function BotAgentPicker({
                   role="listbox"
                   aria-label="Bot permissions"
                   data-testid="new-bot-permissions-menu"
-                  className="mt-2 flex flex-col gap-0.5 rounded-xl border border-hairline-strong bg-popover p-1 shadow-sm"
+                  className="absolute right-3 bottom-[calc(100%+6px)] z-20 flex w-72 flex-col gap-0.5 rounded-xl border border-hairline-strong bg-popover p-1.5 shadow-elevated"
                 >
                   {BOT_PERMISSION_OPTIONS.map((option) => {
                     const selected = option.value === access;
