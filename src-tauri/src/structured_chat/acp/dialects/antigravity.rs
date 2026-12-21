@@ -141,6 +141,34 @@ fn is_relayed_subagent_tool_call_id(call_id: &str) -> bool {
             .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
 }
 
+/// Structured classification for Antigravity ACP provider failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntigravityErrorKind {
+    /// Poisoned thought signature (HTTP 400) — session state must be rebuilt.
+    CorruptedThoughtSignature,
+    /// Provider rejected the request payload (HTTP 400 / `INVALID_ARGUMENT` /
+    /// `invalid_request_error`), commonly from long history or oversized
+    /// parallel tool calls.
+    InvalidRequest,
+    /// Authentication or API key failure.
+    Auth,
+    /// Model context window exceeded.
+    ContextLimit,
+    /// Model or entity not found (HTTP 404 / placeholder model).
+    NotFound,
+    /// Any other API or executor error.
+    Other,
+}
+
+/// Structured provider failure extracted from an Antigravity ACP error or warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredProviderError {
+    pub kind: AntigravityErrorKind,
+    pub status_code: Option<u16>,
+    pub provider_status: Option<String>,
+    pub message: String,
+}
+
 fn is_corrupted_thought_signature(text: &str) -> bool {
     text.contains("Corrupted thought signature")
         && (text.contains("INVALID_ARGUMENT")
@@ -156,6 +184,269 @@ fn is_entity_not_found_error(text: &str) -> bool {
     text.contains("Requested entity was not found")
         || (text.contains("NOT_FOUND")
             && (text.contains("code 404") || text.contains("Error 404")))
+}
+
+fn contains_word_token(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let token_len = token.len();
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(token) {
+        let idx = start + offset;
+        let before_ok = idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+        let after = idx + token_len;
+        let after_ok = after == bytes.len() || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn contains_http_status_400(lower: &str) -> bool {
+    for prefix in [
+        "code 400",
+        "code: 400",
+        "code:400",
+        "error 400",
+        "error: 400",
+        "error:400",
+        "http 400",
+        "http: 400",
+        "http:400",
+        "status 400",
+        "status: 400",
+        "status:400",
+        "status code 400",
+        "status_code 400",
+        "status_code: 400",
+        "status_code:400",
+        "400 bad request",
+    ] {
+        let mut start = 0;
+        while let Some(offset) = lower[start..].find(prefix) {
+            let idx = start + offset;
+            let before_ok = idx == 0 || !lower.as_bytes()[idx - 1].is_ascii_alphanumeric();
+            let after = idx + prefix.len();
+            let after_ok = after == lower.len() || !lower.as_bytes()[after].is_ascii_digit();
+            if before_ok && after_ok {
+                return true;
+            }
+            start = idx + 1;
+        }
+    }
+    false
+}
+
+fn is_auth_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "api key not valid",
+        "invalid api key",
+        "please pass a valid api key",
+        "unauthenticated",
+        "authentication_failed",
+        "oauth token has expired",
+        "run /login",
+        "agent is signed out",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn is_context_limit_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if [
+        "prompt is too long",
+        "context_length_exceeded",
+        "context length exceeded",
+        "context-length-exceeded",
+        "maximum context length",
+        "conversation is too long",
+        "input is too long",
+        "context limit",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return true;
+    }
+    if lower.contains("context window")
+        && ["full", "exceeded", "limit"]
+            .iter()
+            .any(|word| lower.contains(word))
+    {
+        return true;
+    }
+    lower.contains("exceeds") && lower.contains("context")
+}
+
+/// True when provider text represents an HTTP 400 / `INVALID_ARGUMENT` /
+/// `invalid_request_error` payload rejection, distinct from auth failures,
+/// context-window overflow, and poisoned thought-signature rebuild errors.
+pub fn is_invalid_request_error(text: &str) -> bool {
+    if is_corrupted_thought_signature(text)
+        || is_auth_failure(text)
+        || is_context_limit_failure(text)
+    {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    contains_word_token(&lower, "invalid_argument")
+        || lower.contains("request contains an invalid argument")
+        || contains_word_token(&lower, "invalid_request_error")
+        || contains_http_status_400(&lower)
+}
+
+fn normalize_single_line(raw: &str, max_chars: usize) -> String {
+    let stripped = raw.trim().strip_prefix('⚠').unwrap_or(raw).trim();
+    let collapsed = stripped
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.chars().count() <= max_chars {
+        collapsed
+    } else {
+        collapsed
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .chain(std::iter::once('…'))
+            .collect()
+    }
+}
+
+/// Preserve structured HTTP 400 / `INVALID_ARGUMENT` details in a consistent,
+/// bounded single-line notice so downstream recovery classification and UI
+/// cards always recognize it cleanly.
+pub fn format_invalid_request_notice(raw: &str) -> String {
+    let clean = normalize_single_line(raw, 512);
+    if clean.is_empty() {
+        return "INVALID_ARGUMENT (code 400): Request contains an invalid argument.".to_string();
+    }
+    let lower = clean.to_ascii_lowercase();
+    let has_invalid_arg = contains_word_token(&lower, "invalid_argument");
+    let has_invalid_req = contains_word_token(&lower, "invalid_request_error");
+    let has_code_400 = contains_http_status_400(&lower);
+
+    if (has_invalid_arg || has_invalid_req) && has_code_400 {
+        return clean;
+    }
+    if has_invalid_arg {
+        let detail = clean
+            .split_once(':')
+            .map(|(_, rest)| rest.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&clean);
+        return normalize_single_line(&format!("INVALID_ARGUMENT (code 400): {detail}"), 512);
+    }
+    if has_invalid_req {
+        let detail = clean
+            .split_once(':')
+            .map(|(_, rest)| rest.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&clean);
+        return normalize_single_line(&format!("invalid_request_error (code 400): {detail}"), 512);
+    }
+    normalize_single_line(&format!("INVALID_ARGUMENT (code 400): {clean}"), 512)
+}
+
+fn extract_http_status_code(text: &str) -> Option<u16> {
+    if let Some((_, rest)) = text.split_once(" (code ") {
+        if let Some((code_str, _)) = rest.split_once("):") {
+            if let Ok(code) = code_str.parse::<u16>() {
+                if (400..=599).contains(&code) {
+                    return Some(code);
+                }
+            }
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    if contains_http_status_400(&lower) {
+        return Some(400);
+    }
+    None
+}
+
+fn extract_provider_status(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    if contains_word_token(&lower, "invalid_request_error") {
+        return Some("invalid_request_error".to_string());
+    }
+    for code in API_ERROR_STATUS_CODES {
+        if contains_word_token(&lower, &code.to_ascii_lowercase()) {
+            return Some((*code).to_string());
+        }
+    }
+    None
+}
+
+/// Classify a provider error or warning line into a structured failure record.
+pub fn classify_provider_error(text: &str) -> StructuredProviderError {
+    if is_corrupted_thought_signature(text) {
+        return StructuredProviderError {
+            kind: AntigravityErrorKind::CorruptedThoughtSignature,
+            status_code: Some(400),
+            provider_status: Some("INVALID_ARGUMENT".to_string()),
+            message: normalize_single_line(text, 512),
+        };
+    }
+    if is_auth_failure(text) {
+        return StructuredProviderError {
+            kind: AntigravityErrorKind::Auth,
+            status_code: extract_http_status_code(text),
+            provider_status: extract_provider_status(text),
+            message: normalize_single_line(text, 512),
+        };
+    }
+    if is_context_limit_failure(text) {
+        return StructuredProviderError {
+            kind: AntigravityErrorKind::ContextLimit,
+            status_code: extract_http_status_code(text),
+            provider_status: extract_provider_status(text),
+            message: normalize_single_line(text, 512),
+        };
+    }
+    if is_invalid_request_error(text) {
+        let lower = text.to_ascii_lowercase();
+        let status = if contains_word_token(&lower, "invalid_request_error") {
+            "invalid_request_error"
+        } else {
+            "INVALID_ARGUMENT"
+        };
+        return StructuredProviderError {
+            kind: AntigravityErrorKind::InvalidRequest,
+            status_code: Some(400),
+            provider_status: Some(status.to_string()),
+            message: format_invalid_request_notice(text),
+        };
+    }
+    if is_placeholder_model_error(text) || is_entity_not_found_error(text) {
+        return StructuredProviderError {
+            kind: AntigravityErrorKind::NotFound,
+            status_code: Some(404),
+            provider_status: Some("NOT_FOUND".to_string()),
+            message: normalize_single_line(text, 512),
+        };
+    }
+    StructuredProviderError {
+        kind: AntigravityErrorKind::Other,
+        status_code: extract_http_status_code(text),
+        provider_status: extract_provider_status(text),
+        message: normalize_single_line(text, 512),
+    }
+}
+
+fn is_bare_invalid_request_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !is_invalid_request_error(trimmed) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("invalid_argument")
+        || lower.starts_with("invalid_request_error")
+        || lower.starts_with("error 400")
+        || lower.starts_with("http 400")
+        || lower.starts_with("request contains an invalid argument")
 }
 
 const API_ERROR_STATUS_CODES: &[&str] = &[
@@ -176,6 +467,7 @@ const API_ERROR_STATUS_CODES: &[&str] = &[
 /// `INVALID_ARGUMENT (code 400): ...`, `INTERNAL (code 500): ...`).
 fn is_api_error_warning_line(warning: &str) -> bool {
     if is_corrupted_thought_signature(warning)
+        || is_invalid_request_error(warning)
         || is_placeholder_model_error(warning)
         || is_entity_not_found_error(warning)
     {
@@ -762,8 +1054,13 @@ impl AcpDialect for AntigravityDialect {
         if let Some(last_line) = trimmed.lines().rev().find(|l| !l.trim().is_empty()) {
             if let Some(warning) = last_line.trim().strip_prefix('⚠').map(str::trim) {
                 if is_api_error_warning_line(warning) {
+                    if is_invalid_request_error(warning) {
+                        return Some(format_invalid_request_notice(warning));
+                    }
                     return Some(warning.to_string());
                 }
+            } else if is_bare_invalid_request_line(last_line) {
+                return Some(format_invalid_request_notice(last_line));
             }
         }
         None
@@ -793,5 +1090,133 @@ impl AcpDialect for AntigravityDialect {
         } else {
             SessionLossDisposition::None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_http_400_invalid_argument_errors_separately_from_auth_and_context_limit() {
+        for msg in [
+            "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+            "INVALID_ARGUMENT: Request contains an invalid argument.",
+            "Error 400: Request contains an invalid argument.",
+            "HTTP 400 Bad Request: oversized tool call batch",
+            "invalid_request_error: tool_use block payload rejected",
+            "status code 400: malformed function declaration",
+        ] {
+            assert!(is_invalid_request_error(msg));
+            let classified = classify_provider_error(msg);
+            assert_eq!(classified.kind, AntigravityErrorKind::InvalidRequest);
+            assert_eq!(classified.status_code, Some(400));
+            assert!(classified.provider_status.is_some());
+            assert!(classified.message.contains("400"));
+        }
+
+        // Non-400 or unrelated numbers must not misclassify as invalid_request.
+        for non_400 in [
+            "Listening on port 4000",
+            "INTERNAL (code 500): transient backend issue",
+            "RESOURCE_EXHAUSTED (code 429): rate limited",
+            "code 4001: custom diagnostic",
+        ] {
+            assert!(!is_invalid_request_error(non_400));
+        }
+
+        // Auth failures stay Auth, never InvalidRequest.
+        let auth = classify_provider_error("INVALID_ARGUMENT (code 400): API key not valid. Please pass a valid API key.");
+        assert_eq!(auth.kind, AntigravityErrorKind::Auth);
+        assert!(!is_invalid_request_error("UNAUTHENTICATED (code 401): run /login"));
+
+        // Context overflow stays ContextLimit, never InvalidRequest.
+        let ctx = classify_provider_error("invalid_request_error (code 400): prompt is too long: 210000 tokens");
+        assert_eq!(ctx.kind, AntigravityErrorKind::ContextLimit);
+        assert!(!is_invalid_request_error("Error 400: context_length_exceeded"));
+
+        // Poisoned thought signature stays CorruptedThoughtSignature for session rebuild.
+        let sig = classify_provider_error("INVALID_ARGUMENT (code 400): Corrupted thought signature");
+        assert_eq!(sig.kind, AntigravityErrorKind::CorruptedThoughtSignature);
+    }
+
+    #[test]
+    fn preserves_structured_invalid_request_details_in_dialect_hooks() {
+        let dialect = AntigravityDialect;
+
+        // Standalone warning chunks are buffered cleanly rather than streamed as chat prose.
+        assert!(dialect.is_standalone_failure_warning(
+            "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+        ));
+        assert!(dialect.is_standalone_failure_warning(
+            "⚠ INVALID_ARGUMENT: Request contains an invalid argument."
+        ));
+        assert!(dialect.is_standalone_failure_warning(
+            "⚠ invalid_request_error: parallel tool calls exceeded limit"
+        ));
+        assert!(!dialect.is_standalone_failure_warning(
+            "Explaining how HTTP 400 errors work in REST APIs."
+        ));
+
+        // End-turn detection preserves structured INVALID_ARGUMENT (code 400) details.
+        let exact = dialect
+            .detect_turn_failure_notice(
+                "Partial reply\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+                "end_turn",
+            )
+            .expect("should detect warning notice");
+        assert_eq!(
+            exact,
+            "INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+        );
+
+        let normalized = dialect
+            .detect_turn_failure_notice(
+                "⚠ Error 400: Request contains an invalid argument.",
+                "end_turn",
+            )
+            .expect("should detect Error 400 warning");
+        assert!(normalized.starts_with("INVALID_ARGUMENT (code 400):"));
+        assert!(normalized.contains("Request contains an invalid argument."));
+
+        let bare = dialect
+            .detect_turn_failure_notice(
+                "invalid_request_error: tool payload exceeded schema",
+                "end_turn",
+            )
+            .expect("should detect bare invalid_request_error line");
+        assert_eq!(
+            bare,
+            "invalid_request_error (code 400): tool payload exceeded schema"
+        );
+
+        // Normal prose discussing 400 errors must not trigger a false turn failure.
+        assert!(dialect
+            .detect_turn_failure_notice(
+                "I fixed the HTTP 400 INVALID_ARGUMENT handler and added unit tests.",
+                "end_turn",
+            )
+            .is_none());
+    }
+
+    #[test]
+    fn session_loss_rebuilds_only_poisoned_signature_not_general_invalid_request() {
+        let dialect = AntigravityDialect;
+        assert_eq!(
+            dialect.classify_session_loss(
+                -32603,
+                "INVALID_ARGUMENT (code 400): Corrupted thought signature",
+                None,
+            ),
+            SessionLossDisposition::RebuildSession
+        );
+        assert_eq!(
+            dialect.classify_session_loss(
+                -32603,
+                "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+                None,
+            ),
+            SessionLossDisposition::None
+        );
     }
 }

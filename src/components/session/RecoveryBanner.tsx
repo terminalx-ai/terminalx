@@ -8,6 +8,7 @@ import { SecretRequestApproval } from "./SecretRequestApproval";
 import type { PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { Button } from "@/components/ui/button";
+import { Shrink } from "@/icons";
 import { OnyxSelect } from "@/components/ui/select";
 import type { ModelInfo } from "@/lib/api";
 import { modelOptionText } from "@/lib/models";
@@ -32,7 +33,7 @@ export function usageLimitText(limit: UsageLimit, now: number): string | null {
   return `${name} · resets ${when}${countdown === "now" ? " (now)" : countdown ? ` (in ${countdown})` : ""}`;
 }
 
-export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onContinue, onSendContinue, onSignIn, signInPending = false, signInDisabledReason = null, inlineSignIn = null, onResend, onOpenTerminal, onPressed, accounts = null, orgLimit = null }: {
+export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onCompact, onContinue, onSendContinue, onSignIn, signInPending = false, signInDisabledReason = null, inlineSignIn = null, onResend, onOpenTerminal, onPressed, accounts = null, orgLimit = null }: {
   /** Above the composer in the chat, or across the top of a terminal. */
   placement?: "top" | "composer";
   transcriptFailure?: string | null;
@@ -60,6 +61,8 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   onQuestions: (id: string, answers: Record<string, string>) => void | Promise<void>;
   onRetry: (model?: string) => void;
   onStop: () => void;
+  /** Compact the conversation in place (e.g. context_limit or invalid_request HTTP 400). */
+  onCompact?: () => void;
   /** Continue in a new session, from a summary of this one. */
   /** Absent where a new session cannot be opened from here (a runtime without the handoff). */
   onContinue?: () => void;
@@ -170,10 +173,20 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
         <Button size="sm" disabled={busy || signInPending} onClick={pressed(onSignIn)}>Sign in</Button>
       ))}
       {offer.resend && onResend && <Button size="sm" disabled={busy} onClick={pressed(onResend)}>Resend last prompt</Button>}
+      {offer.compact && onCompact && (
+        <Button size="sm" disabled={busy} onClick={pressed(onCompact)}>
+          <Shrink /> Compact now
+        </Button>
+      )}
+      {kind === "invalid_request" && offer.continueInNewSession && onContinue && (
+        <Button size="sm" variant={onCompact ? "secondary" : undefined} disabled={busy} onClick={pressed(onContinue)}>
+          Continue in new session
+        </Button>
+      )}
       {onOpenTerminal && !native && (kind === "delivery_unconfirmed" || kind === "permission_expired") && (
         <Button size="sm" variant="outline" disabled={busy} onClick={pressed(onOpenTerminal)}>Open terminal</Button>
       )}
-      {offer.retry && <Button size="sm" variant={kind === "signed_out" ? "outline" : undefined} disabled={busy} onClick={pressed(() => onRetry())}>{offer.retry}</Button>}
+      {offer.retry && <Button size="sm" variant={kind === "signed_out" || kind === "invalid_request" ? "outline" : undefined} disabled={busy} onClick={pressed(() => onRetry())}>{offer.retry}</Button>}
       {offer.sendContinue && onSendContinue && <Button size="sm" variant="outline" disabled={busy} title={'Send "continue" to the agent in this conversation'} onClick={pressed(onSendContinue)}>Continue here</Button>}
       {offer.chooseModel && (
         <div
@@ -203,7 +216,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
         </div>
       )}
       <Button size="sm" variant="outline" disabled={busy} onClick={pressed(onStop)}>Stop session</Button>
-      {offer.continueInNewSession && onContinue && <Button size="sm" variant="ghost" disabled={busy} onClick={pressed(onContinue)}>Continue in new session</Button>}
+      {kind !== "invalid_request" && offer.continueInNewSession && onContinue && <Button size="sm" variant="ghost" disabled={busy} onClick={pressed(onContinue)}>Continue in new session</Button>}
     </div>
     {offer.signIn && onSignIn && signInDisabledReason && <p className="mt-1.5 text-xs text-muted-foreground" data-testid="recovery-sign-in-note">{signInDisabledReason}</p>}
     {orgHint && <p className="mt-1.5 text-muted-foreground">{orgHint}</p>}

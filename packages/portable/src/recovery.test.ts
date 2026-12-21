@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "./events";
-import { classifyRecovery, isContextLimitError, RECOVERY_MESSAGES, recoveryFromEvents, recoveryOffer } from "./recovery";
+import { classifyRecovery, isContextLimitError, isInvalidRequestError, RECOVERY_MESSAGES, recoveryFromEvents, recoveryOffer } from "./recovery";
 
 describe("the recovery offer the desktop and the phone share", () => {
   it("preserves native delivery uncertainty without inviting an automatic resend", () => {
@@ -67,11 +67,49 @@ describe("the recovery offer the desktop and the phone share", () => {
     const offer = recoveryOffer("context_limit", { asks: 0, canSendContinue: true });
     expect(offer).toMatchObject({
       title: "Context limit reached",
+      compact: true,
       retry: null,
       sendContinue: false,
       continueInNewSession: true,
     });
     expect(isContextLimitError(offer.message)).toBe(true);
+  });
+
+  it("classifies HTTP 400 / INVALID_ARGUMENT / invalid_request_error distinctly from signed_out and context_limit", () => {
+    for (const msg of [
+      "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      "Error 400: Request contains an invalid argument.",
+      "HTTP 400 Bad Request: oversized tool call payload",
+      "invalid_request_error: messages.14.content: tool_use block malformed",
+      "Provider returned code 400 while executing turn",
+    ]) {
+      expect(classifyRecovery(msg), msg).toBe("invalid_request");
+      expect(isInvalidRequestError(msg), msg).toBe(true);
+    }
+
+    // Separate from context_limit even when wrapped inside invalid_request_error / HTTP 400.
+    expect(classifyRecovery("invalid_request_error (code 400): prompt is too long")).toBe("context_limit");
+    expect(isInvalidRequestError("Error 400: context_length_exceeded")).toBe(false);
+
+    // Separate from signed_out and auth errors.
+    expect(classifyRecovery("INVALID_ARGUMENT (code 400): Invalid API key · Please run /login")).toBe("signed_out");
+    expect(isInvalidRequestError("INVALID_ARGUMENT (code 400): API key not valid")).toBe(false);
+
+    // Unrelated numbers (e.g. port 4000) stay failed.
+    expect(classifyRecovery("Server exited on port 4000")).toBe("failed");
+    expect(isInvalidRequestError("Server exited on port 4000")).toBe(false);
+
+    const offer = recoveryOffer("invalid_request", { asks: 0, canSendContinue: true });
+    expect(offer).toMatchObject({
+      title: "Request rejected (HTTP 400)",
+      compact: true,
+      retry: "Retry",
+      sendContinue: false,
+      chooseModel: false,
+      continueInNewSession: true,
+    });
+    expect(offer.message).toContain("HTTP 400");
+    expect(offer.message).toContain("Compact");
   });
 
   it("clears a stale timeout recovery when real agent progress arrives", () => {
