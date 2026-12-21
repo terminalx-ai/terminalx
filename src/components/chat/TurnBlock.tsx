@@ -64,8 +64,9 @@ import { parseSwarmChatMessage, parseSwarmUserPrompt, SwarmLaunchBubble, SwarmMe
  *
  * Once the agent has answered, the work folds behind one header line that
  * says what it did ("> 6 tool calls · 2 files edited", then the kinds of
- * tools). Opened, it lists the work in the order the agent did it, its own
- * words between the steps included. The footer is a single quiet row: how
+ * tools). Opened, it lists the internal work (tools, thoughts, subagents) in
+ * the order the agent did it, while the agent's normal messages stay outside
+ * the container. The footer is a single quiet row: how
  * long the turn took and when it ended, its cache hit and output speed, a
  * copy of the answer and a second opinion. A failed turn ends in one error
  * card, with Retry. The reader's own time sits inside their bubble.
@@ -223,9 +224,9 @@ function TurnBody({
     toolItems,
     failure,
     work,
-    outsideWork,
+    completedLeadingOutside,
+    completedAfterOutside,
     foldedSteps,
-    trailingSteps,
     leadingOutside,
     liveInnerSteps,
     liveInnerOutside,
@@ -241,11 +242,14 @@ function TurnBody({
     const liveFlowWork = turn.live ? work.filter((w) => w.kind !== "queued") : work;
     const firstStep = liveFlowWork.findIndex(inFoldSummary);
     const lastFoldStep = liveFlowWork.reduce((last, w, i) => (inFoldSummary(w) ? i : last), -1);
-    const lastStep = work.reduce((last, w, i) => (outsideFold(w) ? last : i), -1);
+    const firstCompletedStep = work.findIndex((w) => !outsideFold(w));
     const leadingOutside = firstStep >= 0 ? liveFlowWork.slice(0, firstStep) : liveFlowWork;
-    const liveInnerSteps = firstStep >= 0 ? liveFlowWork.slice(firstStep, lastFoldStep + 1) : [];
-    const liveInnerOutside = liveInnerSteps.filter((w) => !inFoldSummary(w));
+    const liveInnerRange = firstStep >= 0 ? liveFlowWork.slice(firstStep, lastFoldStep + 1) : [];
+    const liveInnerSteps = liveInnerRange.filter(inFoldSummary);
+    const liveInnerOutside = liveInnerRange.filter((w) => !inFoldSummary(w));
     const liveTrailing = firstStep >= 0 ? liveFlowWork.slice(lastFoldStep + 1) : [];
+    const completedLeadingOutside = firstCompletedStep > 0 ? work.slice(0, firstCompletedStep).filter(outsideFold) : [];
+    const completedAfterOutside = (firstCompletedStep > 0 ? work.slice(firstCompletedStep) : work).filter(outsideFold);
     const hasRunningTool = work.some(
       (w) =>
         (w.kind === "tool" && !w.call.result && !w.call.abandoned) ||
@@ -257,9 +261,9 @@ function TurnBody({
       toolItems,
       failure,
       work,
-      outsideWork: work.filter(outsideFold),
-      foldedSteps: work.slice(0, lastStep + 1),
-      trailingSteps: work.slice(lastStep + 1),
+      completedLeadingOutside,
+      completedAfterOutside,
+      foldedSteps: work.filter((w) => !outsideFold(w)),
       leadingOutside,
       liveInnerSteps,
       liveInnerOutside,
@@ -696,28 +700,23 @@ function TurnBody({
               </>
             )}
           </button>
-          {expanded ? (
-            <>
-              <ActivityList
-                className="mt-1 mb-2.5 min-w-0 space-y-1.5 pl-4 scroll-pt-8"
-                testId="turn-fold-body"
-                liveCount={isActivelyProgressing ? turn.toolCount : undefined}
-              >
-                {effectiveFocus && <div className="break-words py-1 text-sm text-muted-foreground">{effectiveFocus}</div>}
-                {renderTimelineSteps(streamingToolNode)}
-                {streamingThinkingNodes}
-              </ActivityList>
-              {liveTrailing.map(row)}
-            </>
-          ) : (
-            <>
-              {liveInnerOutside.map(row)}
-              {liveTrailing.map(row)}
-            </>
+          {expanded && (
+            <ActivityList
+              className="mt-1 mb-2.5 min-w-0 space-y-1.5 pl-4 scroll-pt-8"
+              testId="turn-fold-body"
+              liveCount={isActivelyProgressing ? turn.toolCount : undefined}
+            >
+              {effectiveFocus && <div className="break-words py-1 text-sm text-muted-foreground">{effectiveFocus}</div>}
+              {renderTimelineSteps(streamingToolNode)}
+              {streamingThinkingNodes}
+            </ActivityList>
           )}
+          {liveInnerOutside.map(row)}
+          {liveTrailing.map(row)}
         </div>
       ) : foldable ? (
         <div className="mb-3.5">
+          {completedLeadingOutside.map(row)}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -741,32 +740,28 @@ function TurnBody({
               </span>
             )}
           </button>
-          {expanded ? (
-            <>
-              <ActivityList className="mt-1 mb-3 min-w-0 space-y-1.5 pl-4 scroll-pt-8" testId="turn-fold-body">
-                {completedStepsSummary?.allDone && turnSteps ? (
-                  <ActivityGroupRow
-                    key={turnSteps.latestKey}
-                    name="completed-steps"
-                    label={`${turnSteps.items[turnSteps.items.length - 1].title} finished`}
-                    defaultOpen={false}
-                  >
-                    {runningStepsNode}
-                  </ActivityGroupRow>
-                ) : runningStepsNode}
-                {foldedSteps.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {renderTimelineSteps()}
-                  </div>
-                ) : !runningStepsNode ? (
-                  <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
-                ) : null}
-              </ActivityList>
-              {trailingSteps.map(row)}
-            </>
-          ) : (
-            outsideWork.map(row)
+          {expanded && (
+            <ActivityList className="mt-1 mb-3 min-w-0 space-y-1.5 pl-4 scroll-pt-8" testId="turn-fold-body">
+              {completedStepsSummary?.allDone && turnSteps ? (
+                <ActivityGroupRow
+                  key={turnSteps.latestKey}
+                  name="completed-steps"
+                  label={`${turnSteps.items[turnSteps.items.length - 1].title} finished`}
+                  defaultOpen={false}
+                >
+                  {runningStepsNode}
+                </ActivityGroupRow>
+              ) : runningStepsNode}
+              {foldedSteps.length > 0 ? (
+                <div className="space-y-1.5">
+                  {renderTimelineSteps()}
+                </div>
+              ) : !runningStepsNode ? (
+                <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
+              ) : null}
+            </ActivityList>
           )}
+          {completedAfterOutside.map(row)}
         </div>
       ) : (
         <>

@@ -585,6 +585,8 @@ export function Composer({
   const [switched, setSwitched] = useState<{ to: string; from: string } | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const textProps = usePromptTextProps();
+  const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
+  const useRichEditor = richEditorOverride ?? richComposerPref;
   // A file dropped from this computer can be mentioned only to an agent that runs here.
   const mentionDropped = !remote;
   const attach = useAttachments({ sharedDraft: attachmentDraft, textareaRef: ref, draft, onDraftChange, mentionFiles: mentionDropped, anyFile: attachFiles ?? !remote });
@@ -602,13 +604,21 @@ export function Composer({
     const el = ref.current;
     if (!el || !(el instanceof HTMLTextAreaElement)) return;
     const previous = el.style.height;
+    const previousOverflow = el.style.overflowY;
+    el.style.overflowY = "hidden";
     el.style.height = "0px";
     const content = el.scrollHeight;
-    el.style.height = content > 0 ? Math.min(content, MAX_HEIGHT) + "px" : previous;
+    if (content > 0) {
+      el.style.height = Math.min(content, MAX_HEIGHT) + "px";
+      el.style.overflowY = content > MAX_HEIGHT ? "auto" : "hidden";
+    } else {
+      el.style.height = previous;
+      el.style.overflowY = previousOverflow;
+    }
   }, []);
 
   // autoFocus follows the selected tab, so a switch re-fits before paint.
-  useLayoutEffect(fit, [fit, draft, autoFocus]);
+  useLayoutEffect(fit, [fit, draft, autoFocus, useRichEditor]);
 
   // Focus and place caret at the end when external review comments or image annotations inject into this tab's draft (PRO-612).
   useEffect(() => {
@@ -650,7 +660,7 @@ export function Composer({
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [fit]);
+  }, [fit, useRichEditor]);
 
   // Until the web fonts settle the fallback face measures short, and the
   // explicit height hides that from the observer; fit once more when they do.
@@ -1003,10 +1013,8 @@ export function Composer({
     [orchestratorSettings, remote, swarmSession?.projectPath, cwd, stickySwarm],
   );
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
-  const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
   const autocorrectOn = useSyncExternalStore(subscribePrefs, autocorrectPrefOn, autocorrectPrefOn);
   const contextQuotaIndicator = useSyncExternalStore(subscribePrefs, () => getPrefs().contextQuotaIndicator, () => getPrefs().contextQuotaIndicator);
-  const useRichEditor = richEditorOverride ?? richComposerPref;
   const commandNames = useMemo(
     () => new Set([...ALL_PLUGIN_COMMAND_NAMES, ...commands.map((c) => c.name), ...pluginCommands.map((c) => c.name)]),
     [commands, pluginCommands],
@@ -2224,7 +2232,7 @@ export function Composer({
             rows={1}
             placeholder={placeholder}
             style={commandChip.textStyle}
-            className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
+            className="block max-h-60 w-full resize-none overflow-y-hidden scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
           />
           </div>
         )}

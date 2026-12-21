@@ -7246,3 +7246,50 @@ fn a_long_running_tool_call_past_max_turn_silence_is_not_prematurely_closed() {
 
     rig.manager.terminals.kill(&rig.pane);
 }
+
+#[test]
+fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+
+    let agy_entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Antigravity Progress Guidance",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{
+            "id": TAB, "harness": "antigravity", "transport": "structuredStdio",
+            "created": index::now()
+        }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&agy_entry)).unwrap();
+
+    let (_, _, agy_cfg, _) =
+        rig.manager.prepare_structured_stdio_launch(&rig.rt, &agy_entry, agy_entry.tab(TAB).unwrap());
+    let agy_append = agy_cfg
+        .system_prompt_append
+        .as_deref()
+        .expect("Antigravity structured launch must populate system_prompt_append");
+    assert!(agy_append.contains(STEP_GUIDANCE), "expected STEP_GUIDANCE in Antigravity system_prompt_append, got: {agy_append}");
+    assert!(agy_append.contains("briefly confirm what you understood"), "STEP_GUIDANCE should ask for a brief opening update: {agy_append}");
+
+    let claude_entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Claude Progress Guidance",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{
+            "id": TAB, "harness": "claude", "transport": "structuredStdio",
+            "created": index::now()
+        }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&claude_entry)).unwrap();
+
+    let (_, _, claude_cfg, _) =
+        rig.manager.prepare_structured_stdio_launch(&rig.rt, &claude_entry, claude_entry.tab(TAB).unwrap());
+    assert!(
+        claude_cfg.system_prompt_append.is_none(),
+        "Claude carries guidance via --append-system-prompt without duplicating system_prompt_append"
+    );
+    assert!(
+        claude_cfg.extra_args.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1].contains(STEP_GUIDANCE)),
+        "Claude structured launch must pass STEP_GUIDANCE in --append-system-prompt: {:?}",
+        claude_cfg.extra_args
+    );
+}

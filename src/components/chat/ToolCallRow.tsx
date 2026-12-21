@@ -533,6 +533,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
   const exit = shell && done && !call.abandoned && !committed ? exitCodeOf(call) : null;
   const ran = shell ? callDuration(call) : null;
   const verb = call.abandoned && !call.result ? "Interrupted" : git ? (done ? git.done : git.running) : toolVerb(call.name, done);
+  const longVerb = verb.length > 28;
   // Calm settled shell rows omit noisy icons (even on non-zero exits, where the inline exit note explains it).
   const shellNonZeroExit = shell && exit != null && exit !== 0;
   const isHumanizedShellTarget = shell && !committed && !pushTarget;
@@ -574,12 +575,15 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
             onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }}
             aria-expanded={open}
             aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
-            className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+            className={cn(
+              "flex min-w-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+              longVerb ? "shrink" : "shrink-0",
+            )}
           >
             {!shell && rowIcon}
             <span
               className={cn(
-                "shrink-0",
+                longVerb ? "min-w-0 truncate" : "shrink-0",
                 pending
                   ? paused ? "text-warning" : "text-foreground"
                   : failed && !shellNonZeroExit
@@ -593,11 +597,11 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
             </span>
           </button>
         ) : (
-          <span className="flex shrink-0 items-center gap-1.5">
+          <span className={cn("flex min-w-0 items-center gap-1.5", longVerb ? "shrink" : "shrink-0")}>
             {!shell && rowIcon}
             <span
               className={cn(
-                "shrink-0",
+                longVerb ? "min-w-0 truncate" : "shrink-0",
                 pending
                   ? paused ? "text-warning" : "text-foreground"
                   : failed && !shellNonZeroExit
