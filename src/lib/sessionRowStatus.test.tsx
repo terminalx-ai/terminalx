@@ -108,3 +108,48 @@ it("does not flash back to Working if an in-flight poll resolves with stale in_p
   expect(rows.read).toHaveBeenCalledTimes(3);
   expect(result.current.icon).not.toBe("working");
 });
+
+it("moves immediately from Needs attention to Running when resolved, then to Idle once done", async () => {
+  vi.useFakeTimers();
+  for (const activity of ["needs_permission", "needs_answer", "review_plan", "setup_failed"] as const) {
+    sessionsStore.sessions = [{ id: "attn-row", tabs: [{ id: "t1", status: "waiting" }] }];
+    rows.read.mockResolvedValueOnce({
+      "attn-row": { tabs: [{ status: "waiting", activity }] },
+    });
+    const { result, unmount } = renderHook(() => useSessionRowStatus([{ id: "attn-row", tabs: [{ status: "waiting" }] } as never]));
+    await flush();
+    expect(result.current.id, activity).toBe(activity);
+
+    // Resolving the attention prompt moves the tab to in_progress: attention activity clears at 0 ms.
+    rows.read.mockResolvedValueOnce({
+      "attn-row": { tabs: [{ status: "in_progress", activity: null }] },
+    });
+    act(() => setTabStatus("attn-row", "t1", "in_progress"));
+    expect(result.current.icon, `${activity} -> working`).toBe("working");
+
+    await flush();
+    expect(result.current.icon, `${activity} -> polled working`).toBe("working");
+
+    // Completing and reading the tab moves it cleanly to idle without reverting to Needs attention.
+    rows.read.mockResolvedValueOnce({
+      "attn-row": { tabs: [{ status: "completed", activity: null }] },
+    });
+    act(() => setTabStatus("attn-row", "t1", "completed"));
+    expect(result.current.icon, `${activity} -> completed`).not.toBe("working");
+    expect(result.current.icon, `${activity} -> completed`).not.toBe("approval");
+    expect(result.current.icon, `${activity} -> completed`).not.toBe("attention");
+    await flush();
+
+    rows.read.mockResolvedValueOnce({
+      "attn-row": { tabs: [{ status: "idle", activity: null }] },
+    });
+    act(() => setTabStatus("attn-row", "t1", "idle"));
+    expect(result.current.icon, `${activity} -> idle`).not.toBe("working");
+    expect(result.current.icon, `${activity} -> idle`).not.toBe("approval");
+    expect(result.current.icon, `${activity} -> idle`).not.toBe("attention");
+
+    await flush();
+    unmount();
+    rows.read.mockClear();
+  }
+});

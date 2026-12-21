@@ -353,6 +353,16 @@ export async function refreshSessions() {
     return keepActiveOffSwarmWorkers(keepMessageTime(session, old), old);
   });
   set({ sessions });
+  for (const session of sessions) {
+    const old = beforeById.get(session.id);
+    if (
+      old != null &&
+      (old.tabs.length !== session.tabs.length ||
+        old.tabs.some((tab, idx) => session.tabs[idx]?.status !== tab.status))
+    ) {
+      syncSessionTabStatus(session.id, session.tabs);
+    }
+  }
   // The list was replaced wholesale: what is no longer in it has no row to be closed from.
   const kept = new Map(sessions.map((session) => [session.id, session]));
   const gone = before.filter((session) => !kept.has(session.id)).map((session) => session.id);
