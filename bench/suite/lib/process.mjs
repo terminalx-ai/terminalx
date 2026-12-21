@@ -143,6 +143,56 @@ export async function terminateChild(child, graceMs = 1500) {
 }
 
 /**
+ * Terminate a detached child process and its entire process group (if detached
+ * on Unix, or process tree on Windows), escalating to SIGKILL if needed.
+ *
+ * @param {import('node:child_process').ChildProcess} child
+ * @param {number} [graceMs=1500]
+ * @returns {Promise<boolean>} true if process is confirmed terminated
+ */
+export async function terminateProcessGroup(child, graceMs = 1500) {
+  if (!child) return true;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return true;
+  }
+
+  const pid = child.pid;
+  const signalGroup = (sig) => {
+    if (process.platform !== 'win32' && pid) {
+      try {
+        process.kill(-pid, sig);
+      } catch {
+        // Fallback to direct child signal if not a process group leader.
+      }
+    }
+    try {
+      child.kill(sig);
+    } catch {
+      // Already dead.
+    }
+  };
+
+  signalGroup('SIGTERM');
+  const graceful = await waitForChildExit(child, graceMs);
+  if (graceful.exited) return true;
+
+  if (process.platform === 'win32' && pid) {
+    try {
+      await execFileAsync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        timeout: 3000,
+      });
+    } catch {
+      // Fallback to SIGKILL below.
+    }
+  }
+
+  signalGroup('SIGKILL');
+  const forced = await waitForChildExit(child, 1500);
+  if (forced.exited) return true;
+  return pid ? !isProcessAlive(pid) : true;
+}
+
+/**
  * Wait until a PID is no longer alive (polling briefly).
  *
  * @param {number} pid
@@ -248,6 +298,7 @@ export async function sampleProcessRssKb(pid) {
  * @param {string} [options.cwd]
  * @param {boolean} [options.matchStderr=false]
  * @param {(child: import('node:child_process').ChildProcess) => void} [options.onSpawn]
+ * @param {(line: string, stream: 'stdout' | 'stderr') => void} [options.onLine]
  */
 export function spawnAndWaitForReady(command, args, options) {
   const {
@@ -258,6 +309,7 @@ export function spawnAndWaitForReady(command, args, options) {
     cwd = process.cwd(),
     matchStderr = false,
     onSpawn,
+    onLine,
   } = options;
 
   const startNs = process.hrtime.bigint();
@@ -321,16 +373,19 @@ export function spawnAndWaitForReady(command, args, options) {
     function checkLines(buf, isErr) {
       const lines = buf.split(/\r?\n/);
       const remainder = lines.pop() ?? '';
+      const streamName = isErr ? 'stderr' : 'stdout';
+      let matchedLine = null;
       for (const line of lines) {
-        if (readyPattern.test(line)) {
-          if (!settled) {
-            settled = true;
-            const readyMs = elapsedMs(startNs);
-            cleanup();
-            resolve({ child, readyMs, line, stream: isErr ? 'stderr' : 'stdout' });
-          }
-          return remainder;
+        onLine?.(line, streamName);
+        if (matchedLine === null && readyPattern.test(line)) {
+          matchedLine = line;
         }
+      }
+      if (matchedLine !== null && !settled) {
+        settled = true;
+        const readyMs = elapsedMs(startNs);
+        cleanup();
+        resolve({ child, readyMs, line: matchedLine, stream: streamName });
       }
       return remainder;
     }

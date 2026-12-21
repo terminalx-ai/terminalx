@@ -38,13 +38,20 @@ node --test bench\suite\run.test.mjs
 
 Point `--mode live` at a compiled TerminalX desktop binary (`--binary`) or daemon/runtime binary (`--runtime`). Every iteration receives a fresh, isolated temporary `TERMINALX_HOME` directory that is removed on teardown.
 
+For `survival` in `--mode live`, stream sequence continuity requires either:
+- an explicit sequence probe command via `--probe-cmd "<cmd>"` (or `TERMINALX_SURVIVAL_PROBE_CMD`) that emits JSON-lines `{"seq": N}` across the restart/handover (the suite passes `TERMINALX_HOME` and `TERMINALX_SURVIVAL_STATE_FILE` in the probe's environment), **or**
+- JSON-lines `{"seq": N}` emitted directly on stdout by the live daemon across restarts.
+
+When no live sequence probe is configured and the target does not stream `{"seq": N}`, the sequence continuity check is honestly reported as `UNSUPPORTED` (`supported: false, passed: null`) rather than faking a pass.
+
 ```bash
-# macOS / Linux example
+# macOS / Linux example (with live sequence probe)
 node bench/suite/run.mjs \
   --scenario cold-start,memory,survival \
   --mode live \
   --runtime ./target/release/terminalx-serve \
   --ready-marker "listening|ready" \
+  --probe-cmd "node ./scripts/live-seq-probe.mjs" \
   --runs 5 \
   --out ./bench-live
 ```
@@ -56,8 +63,43 @@ node bench\suite\run.mjs `
   --mode live `
   --runtime .\target\release\terminalx-serve.exe `
   --ready-marker "listening|ready" `
+  --probe-cmd "node .\scripts\live-seq-probe.mjs" `
   --runs 5 `
   --out .\bench-live
+```
+
+---
+
+## Published Baseline
+
+Real-machine reproducible baseline artifacts live in [`bench/results/`](./results/):
+
+- **Markdown report:** [`bench/results/apple-silicon-baseline.md`](./results/apple-silicon-baseline.md)
+- **Structured JSON:** [`bench/results/apple-silicon-baseline.json`](./results/apple-silicon-baseline.json)
+
+> **Measurement mode disclosure:** The published baseline was captured in **`synthetic` mode** (deterministic local harness fixtures with zero external network/API dependencies, 5 measured iterations + 1 warmup excluded) on **Apple M3 Max (16 logical cores, 128 GB RAM, macOS `darwin 25.3.0` / `arm64`, Node.js `v24.20.0`)**. Live desktop/daemon timings (`--mode live`) depend on the compiled target binary and optional `--probe-cmd` stream continuity probe and should not be conflated with synthetic harness baselines.
+
+| Scenario (Synthetic) | Key Metric | p50 | p95 | Verification |
+| :--- | :--- | ---: | ---: | :--- |
+| `cold-start` | `cold_start_ms` | **29.61 ms** | 30.10 ms | PASS (0 orphan PIDs) |
+| `memory` | `idle_rss_mb` -> `active_rss_mb` | **47.18 -> 65.74 MB** | 47.19 -> 65.93 MB | PASS (+18.55 MB delta, 0 orphans) |
+| `first-word` | `cold` -> `warm` (`standby_speedup_ratio`) | **29.35 -> 0.43 ms (67.18x)** | 29.60 -> 0.57 ms | PASS (0 orphan providers) |
+| `diff-render` | `parse_index_200f_ms` / `virtual_frame_p95_ms` | **3.24 ms** / **0.0010 ms** | 4.78 ms / **0.0013 ms** | PASS (7.78M lines/s; well within 16.67 ms 60 fps budget) |
+| `survival` | `handoff_ms` (`dropped_sequences` / `duplicate_sequences`) | **72.71 ms** (`0` / `0`) | 76.56 ms | PASS (74 frames observed, 0 orphans) |
+
+### Reproduce the Published Baseline
+
+```bash
+# Reproduce synthetic baseline JSON + Markdown
+node bench/suite/run.mjs \
+  --iterations 5 \
+  --warmup 1 \
+  --output bench/results/apple-silicon-baseline.json \
+  --markdown bench/results/apple-silicon-baseline.md
+
+# Compare your local run against the published baseline
+node bench/suite/run.mjs --iterations 5 --warmup 1 --output ./local-run.json
+node bench/suite/run.mjs --compare bench/results/apple-silicon-baseline.json ./local-run.json
 ```
 
 ---
@@ -90,14 +132,19 @@ node bench/suite/run.mjs --compare <baseline.json> <current.json> [--out <dir>]
 Options:
   --scenario <list>      all | cold-start | memory | first-word | diff-render | survival
   --runs <n>             Measured iterations per scenario (default: 5)
+  --iterations <n>       Alias for --runs
   --warmup <n>           Warmup iterations excluded from stats (default: 1)
   --mode <mode>          synthetic | live (default: synthetic)
   --binary <path>        Path to TerminalX binary for --mode live
   --runtime <path>       Path to TerminalX daemon/runtime for --mode live
   --ready-marker <re>    Custom ready-marker regex for --mode live
+  --probe-cmd <cmd>      Sequence probe command emitting JSON-lines {"seq": N} for live survival
+                         (also configurable via TERMINALX_SURVIVAL_PROBE_CMD)
   --args <str>           Extra space-separated arguments for live target
   --timeout-ms <n>       Per-iteration timeout in ms (default: 15000)
   --out <dir>            Directory to write results.json and report.md
+  --output <file>        Explicit output file path for JSON results
+  --markdown <file>      Explicit output file path for Markdown report
   --compare <a> <b>      Compare two results.json files
   --threshold <pct>      Noise threshold % for --compare status (default: 2)
   -h, --help             Print CLI help

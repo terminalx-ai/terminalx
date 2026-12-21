@@ -155,8 +155,12 @@ export function renderMarkdownReport(results) {
   const scenarioArg = Array.isArray(cfg.scenarios) && cfg.scenarios.length === 5
     ? 'all'
     : (cfg.scenarios ?? ['all']).join(',');
+  const probeFlag =
+    cfg.mode === 'live' && cfg.hasSequenceProbe
+      ? ' --probe-cmd "<sequence-probe-cmd>"'
+      : '';
   lines.push(
-    `node bench/suite/run.mjs --scenario ${scenarioArg} --mode ${cfg.mode ?? 'synthetic'} --runs ${cfg.runs ?? 5} --out ./bench-out`,
+    `node bench/suite/run.mjs --scenario ${scenarioArg} --mode ${cfg.mode ?? 'synthetic'} --runs ${cfg.runs ?? 5} --warmup ${cfg.warmup ?? 1}${probeFlag} --out ./bench-out`,
   );
   lines.push('```');
   lines.push('');

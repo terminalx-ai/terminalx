@@ -236,8 +236,27 @@ describe('CLI argument parsing', () => {
     assert.deepEqual(resolveScenarioIds(opts.scenario), ['cold-start', 'survival']);
     assert.deepEqual(resolveScenarioIds('all'), ALL_SCENARIO_IDS);
 
+    const aliasOpts = parseCliArgs([
+      '--iterations',
+      '7',
+      '--warmup',
+      '2',
+      '--output',
+      'bench/results/out.json',
+      '--markdown',
+      'bench/results/out.md',
+      '--probe-cmd',
+      'node probe.mjs',
+    ]);
+    assert.equal(aliasOpts.runs, 7);
+    assert.equal(aliasOpts.warmup, 2);
+    assert.equal(aliasOpts.output, 'bench/results/out.json');
+    assert.equal(aliasOpts.markdown, 'bench/results/out.md');
+    assert.equal(aliasOpts.probeCmd, 'node probe.mjs');
+
     assert.throws(() => resolveScenarioIds('unknown-scenario'));
     assert.throws(() => parseCliArgs(['--runs', '0']));
+    assert.throws(() => parseCliArgs(['--iterations', '0']));
     assert.throws(() => parseCliArgs(['--mode', 'invalid']));
   });
 });
@@ -299,10 +318,15 @@ describe('CLI end-to-end execution', () => {
         }
       }
 
-      // Privacy check: zero home directory leaks in generated artifacts.
+      // Privacy check: zero home directory or hostname leaks in generated artifacts.
       const homeDir = os.homedir();
+      const hostName = os.hostname();
       assert.ok(!resultsRaw.includes(homeDir), 'results.json must not contain user home path');
       assert.ok(!reportRaw.includes(homeDir), 'report.md must not contain user home path');
+      if (hostName && hostName.length > 3) {
+        assert.ok(!resultsRaw.includes(hostName), 'results.json must not contain hostname');
+        assert.ok(!reportRaw.includes(hostName), 'report.md must not contain hostname');
+      }
 
       // Exercise --compare CLI mode using the generated results.json + a modified copy.
       const baselinePath = path.join(tmpOut, 'results.json');
@@ -422,5 +446,335 @@ describe('survival.mjs live mode honesty', () => {
       scenarios: { survival: result },
     });
     assert.match(md, /Zero dropped or duplicate sequence numbers \| UNSUPPORTED \| live stream continuity requires sequence probe/);
+  });
+
+  it('measures real live stream continuity with --probe-cmd and passes when contiguous across restart', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tx-survival-probe-ok-'));
+    const probeScript = path.join(tmpDir, 'probe-ok.mjs');
+    await fs.writeFile(
+      probeScript,
+      `
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+let seq = 0;
+function emit() {
+  seq += 1;
+  let phase = 'unknown';
+  try {
+    const st = JSON.parse(fs.readFileSync(process.env.TERMINALX_SURVIVAL_STATE_FILE, 'utf8'));
+    phase = st.phase || 'unknown';
+  } catch {}
+  process.stdout.write(JSON.stringify({ seq, phase }) + '\\n');
+}
+
+emit();
+const timer = setInterval(emit, 15);
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (line.trim() === 'STOP') {
+    clearInterval(timer);
+    rl.close();
+    process.exit(0);
+  }
+});
+rl.on('close', () => {
+  clearInterval(timer);
+  process.exit(0);
+});
+`,
+      'utf8',
+    );
+
+    try {
+      const result = await runSurvivalScenario({
+        mode: 'live',
+        runtime: process.execPath,
+        extraArgs: ['-e', 'console.log("TERMINALX_READY"); setInterval(() => {}, 10000);'],
+        probeCmd: [process.execPath, probeScript],
+        runs: 2,
+        warmup: 0,
+        timeoutMs: 5000,
+      });
+
+      const seqCheck = result.checks.find((c) =>
+        c.name.includes('Zero dropped or duplicate sequence numbers'),
+      );
+      assert.ok(seqCheck, 'expected sequence continuity check entry');
+      assert.equal(seqCheck.supported, true);
+      assert.equal(seqCheck.passed, true);
+      assert.ok(result.metadata.framesObserved > 0, 'expected framesObserved > 0');
+      assert.equal(result.metadata.droppedSequences, 0);
+      assert.equal(result.metadata.duplicateSequences, 0);
+      assert.equal(result.metadata.totalDroppedSequences, 0);
+      assert.equal(result.metadata.totalDuplicateSequences, 0);
+      assert.deepEqual(result.metadata.sequenceContinuity, {
+        supported: true,
+        source: 'probe-cmd',
+      });
+      assert.equal(result.metrics.dropped_sequences.max, 0);
+      assert.equal(result.metrics.duplicate_sequences.max, 0);
+      assert.equal(result.metadata.totalOrphanPids, 0);
+
+      for (const pid of result.metadata.trackedPids) {
+        assert.equal(isProcessAlive(pid), false, `orphan PID left alive: ${pid}`);
+      }
+
+      const md = renderMarkdownReport({
+        schemaVersion: '1.0.0',
+        environment: { timestamp: '2026-01-01T00:00:00.000Z' },
+        config: {
+          mode: 'live',
+          runs: 2,
+          warmup: 0,
+          scenarios: ['survival'],
+          hasSequenceProbe: true,
+        },
+        scenarios: { survival: result },
+      });
+      assert.match(md, /Zero dropped or duplicate sequence numbers \| PASS \| 0 dropped, 0 duplicate/);
+      assert.match(md, /--probe-cmd "<sequence-probe-cmd>"/);
+    } finally {
+      await removeDirSafe(tmpDir);
+    }
+  });
+
+  it('catches a simulated sequence gap via TERMINALX_SURVIVAL_PROBE_CMD and fails continuity check', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tx-survival-probe-gap-'));
+    const probeScript = path.join(tmpDir, 'probe-gap.mjs');
+    await fs.writeFile(
+      probeScript,
+      `
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+let seq = 0;
+let gapped = false;
+function emit() {
+  let phase = 'unknown';
+  try {
+    const st = JSON.parse(fs.readFileSync(process.env.TERMINALX_SURVIVAL_STATE_FILE, 'utf8'));
+    phase = st.phase || 'unknown';
+  } catch {}
+  if (phase === 'gen2_ready' && !gapped) {
+    gapped = true;
+    seq += 3; // Simulate 2 dropped sequence numbers across handover
+  } else {
+    seq += 1;
+  }
+  process.stdout.write(JSON.stringify({ seq, phase }) + '\\n');
+}
+
+emit();
+const timer = setInterval(emit, 15);
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (line.trim() === 'STOP') {
+    clearInterval(timer);
+    rl.close();
+    process.exit(0);
+  }
+});
+rl.on('close', () => {
+  clearInterval(timer);
+  process.exit(0);
+});
+`,
+      'utf8',
+    );
+
+    const prevEnv = process.env.TERMINALX_SURVIVAL_PROBE_CMD;
+    process.env.TERMINALX_SURVIVAL_PROBE_CMD = `"${process.execPath}" "${probeScript}"`;
+    try {
+      const result = await runSurvivalScenario({
+        mode: 'live',
+        runtime: process.execPath,
+        extraArgs: ['-e', 'console.log("TERMINALX_READY"); setInterval(() => {}, 10000);'],
+        runs: 1,
+        warmup: 0,
+        timeoutMs: 5000,
+      });
+
+      const seqCheck = result.checks.find((c) =>
+        c.name.includes('Zero dropped or duplicate sequence numbers'),
+      );
+      assert.ok(seqCheck, 'expected sequence continuity check entry');
+      assert.equal(seqCheck.supported, true);
+      assert.equal(seqCheck.passed, false);
+      assert.ok(result.metadata.framesObserved > 0);
+      assert.ok(result.metadata.droppedSequences >= 2, `expected >= 2 dropped sequences, got ${result.metadata.droppedSequences}`);
+      assert.equal(result.metadata.duplicateSequences, 0);
+      assert.equal(result.metadata.totalOrphanPids, 0);
+
+      for (const pid of result.metadata.trackedPids) {
+        assert.equal(isProcessAlive(pid), false, `orphan PID left alive: ${pid}`);
+      }
+
+      const md = renderMarkdownReport({
+        schemaVersion: '1.0.0',
+        environment: { timestamp: '2026-01-01T00:00:00.000Z' },
+        config: { mode: 'live', runs: 1, warmup: 0, scenarios: ['survival'] },
+        scenarios: { survival: result },
+      });
+      assert.match(md, /Zero dropped or duplicate sequence numbers \| FAIL \|/);
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.TERMINALX_SURVIVAL_PROBE_CMD;
+      } else {
+        process.env.TERMINALX_SURVIVAL_PROBE_CMD = prevEnv;
+      }
+      await removeDirSafe(tmpDir);
+    }
+  });
+
+  it('catches duplicate sequence numbers and zero-frame probe output in live mode', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tx-survival-probe-dup-'));
+    const dupScript = path.join(tmpDir, 'probe-dup.mjs');
+    const emptyScript = path.join(tmpDir, 'probe-empty.mjs');
+    await fs.writeFile(
+      dupScript,
+      `
+process.stdout.write(JSON.stringify({ seq: 1 }) + '\\n');
+process.stdout.write(JSON.stringify({ seq: 2 }) + '\\n');
+process.stdout.write(JSON.stringify({ seq: 2 }) + '\\n');
+process.stdout.write(JSON.stringify({ seq: 3 }) + '\\n');
+`,
+      'utf8',
+    );
+    await fs.writeFile(emptyScript, `process.stdout.write('non-json status\\n');\n`, 'utf8');
+
+    try {
+      const dupRes = await runSurvivalScenario({
+        mode: 'live',
+        runtime: process.execPath,
+        extraArgs: ['-e', 'console.log("TERMINALX_READY"); setInterval(() => {}, 10000);'],
+        probeCmd: [process.execPath, dupScript],
+        runs: 1,
+        warmup: 0,
+        timeoutMs: 5000,
+      });
+
+      const dupCheck = dupRes.checks.find((c) =>
+        c.name.includes('Zero dropped or duplicate sequence numbers'),
+      );
+      assert.equal(dupCheck.supported, true);
+      assert.equal(dupCheck.passed, false);
+      assert.equal(dupRes.metadata.framesObserved, 4);
+      assert.equal(dupRes.metadata.droppedSequences, 0);
+      assert.equal(dupRes.metadata.duplicateSequences, 1);
+
+      const emptyRes = await runSurvivalScenario({
+        mode: 'live',
+        runtime: process.execPath,
+        extraArgs: ['-e', 'console.log("TERMINALX_READY"); setInterval(() => {}, 10000);'],
+        probeCmd: [process.execPath, emptyScript],
+        runs: 1,
+        warmup: 0,
+        timeoutMs: 5000,
+      });
+
+      const emptyCheck = emptyRes.checks.find((c) =>
+        c.name.includes('Zero dropped or duplicate sequence numbers'),
+      );
+      assert.equal(emptyCheck.supported, true);
+      assert.equal(emptyCheck.passed, false);
+      assert.equal(emptyRes.metadata.framesObserved, 0);
+    } finally {
+      await removeDirSafe(tmpDir);
+    }
+  });
+
+  it('measures continuity when live daemon itself emits JSON-lines {"seq": N} across restart', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tx-survival-daemon-seq-'));
+    const daemonScript = path.join(tmpDir, 'seq-daemon.mjs');
+    await fs.writeFile(
+      daemonScript,
+      `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const home = process.env.TERMINALX_HOME;
+const seqFile = path.join(home, 'last-seq.txt');
+let seq = 0;
+try {
+  seq = Number.parseInt(fs.readFileSync(seqFile, 'utf8').trim(), 10) || 0;
+} catch {}
+
+process.stdout.write('TERMINALX_READY\\n');
+function emit() {
+  seq += 1;
+  fs.writeFileSync(seqFile, String(seq), 'utf8');
+  process.stdout.write(JSON.stringify({ seq }) + '\\n');
+}
+emit();
+const timer = setInterval(emit, 15);
+process.on('SIGTERM', () => {
+  clearInterval(timer);
+  process.exit(0);
+});
+`,
+      'utf8',
+    );
+
+    try {
+      const result = await runSurvivalScenario({
+        mode: 'live',
+        runtime: process.execPath,
+        extraArgs: [daemonScript],
+        runs: 1,
+        warmup: 0,
+        timeoutMs: 5000,
+      });
+
+      const seqCheck = result.checks.find((c) =>
+        c.name.includes('Zero dropped or duplicate sequence numbers'),
+      );
+      assert.equal(seqCheck.supported, true);
+      assert.equal(seqCheck.passed, true);
+      assert.ok(result.metadata.framesObserved >= 2);
+      assert.equal(result.metadata.droppedSequences, 0);
+      assert.equal(result.metadata.duplicateSequences, 0);
+      assert.deepEqual(result.metadata.sequenceContinuity, {
+        supported: true,
+        source: 'daemon-stream',
+      });
+    } finally {
+      await removeDirSafe(tmpDir);
+    }
+  });
+
+  it('supports --iterations, --output, and --markdown CLI flags end-to-end', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tx-bench-cli-flags-'));
+    const jsonOut = path.join(tmpDir, 'nested', 'baseline.json');
+    const mdOut = path.join(tmpDir, 'nested', 'baseline.md');
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          RUN_MJS,
+          '--scenario',
+          'diff-render',
+          '--iterations',
+          '2',
+          '--warmup',
+          '1',
+          '--output',
+          jsonOut,
+          '--markdown',
+          mdOut,
+        ],
+        { encoding: 'utf8', timeout: 30000 },
+      );
+
+      const jsonRaw = await fs.readFile(jsonOut, 'utf8');
+      const mdRaw = await fs.readFile(mdOut, 'utf8');
+      const parsed = JSON.parse(jsonRaw);
+      assert.equal(parsed.config.runs, 2);
+      assert.equal(parsed.config.warmup, 1);
+      assert.equal(parsed.allChecksPassed, true);
+      assert.match(mdRaw, /# TerminalX Benchmark Suite Report/);
+    } finally {
+      await removeDirSafe(tmpDir);
+    }
   });
 });
