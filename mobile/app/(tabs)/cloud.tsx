@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, RefreshControl, SectionList, Settings, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { CalendarClock, ChevronDown, ChevronRight, Plus } from "lucide-react-native";
@@ -25,7 +25,14 @@ import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { TopBar, useTopBar } from "@mobile/ui/top-bar";
 import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { HEADING_MAX_POINTS, HEADING_SENTENCE_MAX_POINTS, maxScaleFor, withTextSizePage } from "@mobile/ui/text-size";
+import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
+import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
+import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
+
+const LazyCloudWorkspaceDetailView = lazy(() =>
+  import("../cloud/[workspaceId]").then((m) => ({ default: m.CloudWorkspaceDetailView })),
+);
 
 /** Rows drawn while the first list is read, with none kept from before. */
 const PLACEHOLDER_ROWS = 3;
@@ -109,9 +116,18 @@ function CloudScreen() {
     router.push({ pathname: "/cloud/[workspaceId]", params: { workspaceId: item.workspace.id, orgId: item.workspace.orgId, title: workspaceTitle(snapshot, item.workspace) } });
   }, [router, sections, snapshot]);
 
+  const [selectedWorkspace, setSelectedWorkspace] = useState<{
+    workspaceId: string;
+    orgId: string;
+    title: string;
+  } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const layout = useAppViewportLayout({ sidebarCollapsed });
+  const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
+
   // Signed out, the page scrolls as the signed-out Machines tab does, so Sign in is never left under the tab bar at the
   // largest text sizes; the heading has the whole width of the page, so it wraps between words there (PRO-599).
-  if (!app.session) return <Screen title="Cloud" contentContainerStyle={styles.signedOut}><View testID="cloud-signed-out" style={styles.signedOutBody}>
+  if (!app.session) return <Screen title="Cloud" maxWidth={480} contentContainerStyle={styles.signedOut}><View testID="cloud-signed-out" style={styles.signedOutBody}>
     <View style={styles.signedOutText}><Text accessibilityRole="header" maxFontSizeMultiplier={SIGNED_OUT_TITLE_MAX_SCALE} style={[styles.signedOutTitle, { color: palette.ink }]}>Sign in for cloud workspaces</Text><Text maxFontSizeMultiplier={SIGNED_OUT_DETAIL_MAX_SCALE} style={[styles.signedOutDetail, { color: palette.muted }]}>Cloud workspaces belong to your TerminalX account.</Text></View>
     <Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} onPress={() => void app.signIn()} />
     {app.error ? <Text accessibilityRole="alert" style={[styles.signInError, { color: palette.danger }]}>{app.error}</Text> : null}
@@ -141,7 +157,14 @@ function CloudScreen() {
   ) : null;
   // + launches a workspace (25.05), once there is an organization to launch it in.
   const launch = snapshot.organizations.length ? <GlassIconButton testID="launch-workspace" label="New workspace" icon={<Plus size={22} color={palette.ink} strokeWidth={2} />} onPress={() => router.push("/cloud/new")} /> : null;
-  const open = (item: CloudWorkspaceItem) => router.push({ pathname: "/cloud/[workspaceId]", params: { workspaceId: item.workspace.id, orgId: item.workspace.orgId, title: workspaceTitle(snapshot, item.workspace) } });
+  const open = (item: CloudWorkspaceItem) => {
+    const target = { workspaceId: item.workspace.id, orgId: item.workspace.orgId, title: workspaceTitle(snapshot, item.workspace) };
+    if (layout.isSplit) {
+      setSelectedWorkspace(target);
+      return;
+    }
+    router.push({ pathname: "/cloud/[workspaceId]", params: target });
+  };
 
   const openStep = (orgId: string | null) => (step: SetupStepKey) => router.push(stepHref(step, orgId));
   // The setup is the page while nothing is listed; then the service's warning is drawn as the board's notice.
@@ -160,12 +183,23 @@ function CloudScreen() {
 
   // The list scrolls under its own top bar, never over the status bar (#984).
   const { contentInset, contentOffset, scrollIndicatorInsets, paddingTop } = top.insets;
-  return <View style={[styles.screen, { backgroundColor: palette.page }]}><SectionList sections={sections} keyExtractor={(item) => item.workspace.id} automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never" contentInset={contentInset} contentOffset={contentOffset} scrollIndicatorInsets={scrollIndicatorInsets} onScroll={top.onScroll} scrollEventThrottle={16} stickySectionHeadersEnabled={false} style={{ backgroundColor: palette.page }}
-    contentContainerStyle={[styles.content, { paddingTop: paddingTop + styles.content.paddingTop, paddingBottom: bar + 24 }]}
+  const allWorkspaces = sections.flatMap((section) => section.data);
+  const activeWorkspace = selectedWorkspace && allWorkspaces.some((w) => w.workspace.id === selectedWorkspace.workspaceId)
+    ? selectedWorkspace
+    : layout.isSplit && allWorkspaces[0]
+      ? {
+          workspaceId: allWorkspaces[0].workspace.id,
+          orgId: allWorkspaces[0].workspace.orgId,
+          title: workspaceTitle(snapshot, allWorkspaces[0].workspace),
+        }
+      : null;
+
+  const masterList = <View style={[styles.screen, { backgroundColor: palette.page }]}><SectionList sections={sections} keyExtractor={(item) => item.workspace.id} automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never" contentInset={contentInset} contentOffset={contentOffset} scrollIndicatorInsets={scrollIndicatorInsets} onScroll={top.onScroll} scrollEventThrottle={16} stickySectionHeadersEnabled={false} style={{ backgroundColor: palette.page }}
+    contentContainerStyle={[styles.content, !layout.isSplit && !listed ? { maxWidth: 560, width: "100%", alignSelf: "center" } : null, { paddingTop: paddingTop + styles.content.paddingTop, paddingBottom: bar + 24 }]}
     refreshControl={<RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} progressViewOffset={paddingTop} />}
     ListHeaderComponent={<><LargeTitle title="Cloud" onLayout={(event) => top.onTitleLayout(event, paddingTop + styles.content.paddingTop)}>{automationsShortcut}{launch}</LargeTitle><Pressable accessibilityRole="button" accessibilityLabel="Manage organizations" onPress={() => router.push("/account")} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ color: palette.accent }}>Manage organizations</Text></Pressable>{snapshot.error ? setupPage ? <View style={styles.warning}><Notice tone="warning" text={codeText(snapshot.error) ?? undefined} /></View> : <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}</>}
     renderSectionHeader={({ section }) => <View style={styles.sectionHeader}><Text accessibilityRole="header" numberOfLines={1} style={[styles.sectionTitle, { color: palette.muted }]}>{section.title}</Text>{section.error ? <Text style={[styles.notice, { color: palette.warning }]}>{codeText(section.error)}</Text> : null}</View>}
-    renderItem={({ item, index, section }) => <CloudWorkspaceRow item={item} title={workspaceTitle(snapshot, item.workspace)} first={index === 0} last={index === section.data.length - 1} onPress={() => open(item)} actions={pinActions(item)} />}
+    renderItem={({ item, index, section }) => <CloudWorkspaceRow item={item} title={workspaceTitle(snapshot, item.workspace)} first={index === 0} last={index === section.data.length - 1} onPress={() => open(item)} actions={pinActions(item)} style={layout.isSplit && activeWorkspace?.workspaceId === item.workspace.id ? { backgroundColor: palette.selected } : undefined} />}
     ListEmptyComponent={firstLoad ? <Placeholders />
       : snapshot.error && !snapshot.organizations.length ? undefined
       : setup ? setup
@@ -173,6 +207,40 @@ function CloudScreen() {
       // What this phone kept of the setup is still being read: nothing is said of it on a guess.
       : undefined}
     ListFooterComponent={listed && setup || folded.length ? <>{listed ? setup : null}{folded.length ? <EmptyOrganizations organizations={folded} open={emptyOpen} onToggle={() => setEmptyOpen((value) => !value)} onOpen={(organization) => router.push(stepsHref(organization.orgId))} /> : null}</> : undefined} /><TopBar title="Cloud" shown={top.shown} /></View>;
+
+  if (!layout.isSplit || !listed) return masterList;
+
+  return (
+    <AdaptiveSplitLayout
+      testID="cloud-split-layout"
+      options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
+      sidebarCollapsed={sidebarCollapsed}
+      onToggleSidebar={toggleSidebar}
+      master={masterList}
+      hasSelection={Boolean(activeWorkspace)}
+      detail={
+        activeWorkspace ? (
+          <Suspense fallback={<SplitDetailPlaceholder title="Loading workspace…" detail="Connecting to cloud workspace." />}>
+            <LazyCloudWorkspaceDetailView
+              key={`${activeWorkspace.orgId}/${activeWorkspace.workspaceId}`}
+              workspaceId={activeWorkspace.workspaceId}
+              orgId={activeWorkspace.orgId}
+              title={activeWorkspace.title}
+              embedded
+            />
+          </Suspense>
+        ) : null
+      }
+      emptyDetail={
+        <SplitDetailPlaceholder
+          title="Select a workspace"
+          detail="Choose a cloud workspace from the sidebar to inspect its sessions, terminal, or desktop."
+          actionLabel={snapshot.organizations.length ? "New workspace" : undefined}
+          onAction={snapshot.organizations.length ? () => router.push("/cloud/new") : undefined}
+        />
+      }
+    />
+  );
 }
 
 /** The name of the organization being set up, over its steps, as a section of the list is headed. */

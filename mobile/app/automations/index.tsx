@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -40,11 +40,18 @@ import { GlassIconButton } from "@mobile/ui/glass";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, Card, EmptyState } from "@mobile/ui/primitives";
 import { withTextSizePage } from "@mobile/ui/text-size";
+import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
+import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
+import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 import { orgRoleCanManage, toneColors } from "@mobile/components/automations/automation-format";
 import { AutomationRow } from "@mobile/components/automations/AutomationRow";
 import { ResidentPersonaSheet } from "@mobile/components/automations/ResidentPersonaSheet";
 import { ResidentPersonasSection } from "@mobile/components/automations/ResidentPersonasSection";
+
+const LazyAutomationDetailView = lazy(() =>
+  import("./[automationId]").then((m) => ({ default: m.AutomationDetailView })),
+);
 
 const SCOPE_OPTIONS: readonly { key: AutomationScopeFilter; label: string }[] = [
   { key: "all", label: "All" },
@@ -181,14 +188,28 @@ function AutomationsListScreen() {
     if (!res.ok) setActionError(res.message);
   };
 
+  const [selectedAutomation, setSelectedAutomation] = useState<{
+    automationId: string;
+    source: string;
+    orgId?: string;
+  } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const layout = useAppViewportLayout({ sidebarCollapsed });
+  const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
+
   const openDetail = (item: UnifiedAutomation) => {
+    const target = {
+      automationId: item.id,
+      source: item.source,
+      ...(item.orgId ? { orgId: item.orgId } : selectedOrgId ? { orgId: selectedOrgId } : {}),
+    };
+    if (layout.isSplit) {
+      setSelectedAutomation(target);
+      return;
+    }
     router.push({
       pathname: "/automations/[automationId]",
-      params: {
-        automationId: item.id,
-        source: item.source,
-        ...(item.orgId ? { orgId: item.orgId } : selectedOrgId ? { orgId: selectedOrgId } : {}),
-      },
+      params: target,
     });
   };
 
@@ -225,9 +246,9 @@ function AutomationsListScreen() {
     !state.localSupported &&
     (scope === "local" || (!state.orgSupported && state.automations.length === 0));
 
-  return (
+  const masterList = (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
-      <Stack.Screen options={{ title: "Automations", headerShown: false }} />
+      {layout.isSplit ? null : <Stack.Screen options={{ title: "Automations", headerShown: false }} />}
 
       {/* Sticky Header */}
       <View
@@ -711,6 +732,57 @@ function AutomationsListScreen() {
         mutating={state.mutating}
         onClose={() => setEditingResident(null)}
         onSave={state.updateResident}
+      />
+    </View>
+  );
+
+  if (!layout.isSplit) return masterList;
+
+  const activeAutomation = selectedAutomation && state.automations.some((a) => a.id === selectedAutomation.automationId)
+    ? selectedAutomation
+    : state.automations[0]
+      ? {
+          automationId: state.automations[0].id,
+          source: state.automations[0].source,
+          ...(state.automations[0].orgId
+            ? { orgId: state.automations[0].orgId }
+            : selectedOrgId
+              ? { orgId: selectedOrgId }
+              : {}),
+        }
+      : null;
+
+  return (
+    <View style={[styles.page, { backgroundColor: palette.page }]}>
+      <Stack.Screen options={{ title: "Automations", headerShown: false }} />
+      <AdaptiveSplitLayout
+        testID="automations-split-layout"
+        options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
+        master={masterList}
+        hasSelection={Boolean(activeAutomation)}
+        detail={
+          activeAutomation ? (
+            <Suspense fallback={<SplitDetailPlaceholder title="Loading automation…" detail="Fetching schedule and run history." />}>
+              <LazyAutomationDetailView
+                key={`${activeAutomation.source}:${activeAutomation.automationId}`}
+                automationId={activeAutomation.automationId}
+                source={activeAutomation.source}
+                orgId={activeAutomation.orgId}
+                embedded
+              />
+            </Suspense>
+          ) : null
+        }
+        emptyDetail={
+          <SplitDetailPlaceholder
+            title="Select an automation"
+            detail="Choose a scheduled or event-driven automation from the sidebar to view runs, triggers, and settings."
+            actionLabel={canCreateInScope ? "New Automation" : undefined}
+            onAction={canCreateInScope ? openCreate : undefined}
+          />
+        }
       />
     </View>
   );

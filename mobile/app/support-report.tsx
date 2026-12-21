@@ -13,6 +13,7 @@ import { scopedConnectionSnapshot, supportConnectionClassifications, supportConn
 import { pairingInstancesVersion, subscribePairingInstances, supportPairingsCurrent, type SupportPairing } from "@mobile/store/pairing-instance";
 import { readHosts } from "@mobile/store/hosts";
 import { Button, Card, Screen } from "@mobile/ui/primitives";
+import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 
 // Retain the exact attempted submission and its receipt across navigation.
@@ -33,6 +34,7 @@ export default function SupportReportScreen() {
 
 function ReportForm() {
   const router = useRouter();
+  const split = useSplitPane();
   const app = useApp();
   const { palette } = useTheme();
   const owner = app.session?.user.userId;
@@ -142,7 +144,7 @@ function ReportForm() {
           void Linking.openURL(supportConsole).catch(() => setMessage("Open Support reports at console.terminalx.ai to manage this report."));
         }} />
         {message && <Text accessibilityRole="alert" style={{ color: palette.ink }}>{message}</Text>}
-        <Button label="Done" onPress={() => { if (pendingReport?.owner === owner) pendingReport = undefined; router.back(); }} />
+        <Button label="Done" onPress={() => { if (pendingReport?.owner === owner) pendingReport = undefined; if (!split.isEmbeddedInSplit) router.back(); }} />
       </> : <>
         {!preview && <>
           <Option label="Add to a report" value={attach} onChange={setAttach} disabled={busy} />
@@ -176,7 +178,7 @@ function ReportForm() {
           <Button label={attempted ? "Retry same report" : "Send to TerminalX Support"} disabled={busy || !canSubmitReport(preview, attach)} onPress={() => void submit()} />
         </>}
         {message && <Text accessibilityRole="alert" style={{ color: palette.ink }}>{message}</Text>}
-        <Button label={attempted ? "Close" : "Cancel"} kind="secondary" disabled={busy} onPress={() => router.back()} />
+        <Button label={attempted ? "Close" : "Cancel"} kind="secondary" disabled={busy} onPress={() => { if (!split.isEmbeddedInSplit) router.back(); }} />
       </>}
     </Card>
   </Screen>;

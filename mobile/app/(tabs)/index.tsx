@@ -1,17 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { useCameraPermissions } from "expo-camera";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Cpu, Keyboard, Plus, QrCode, X } from "lucide-react-native";
+import { Cpu, Keyboard, Layers, MoreHorizontal, Plus, QrCode, Search, SlidersHorizontal, X } from "lucide-react-native";
 import type { PairingProgress } from "@mobile/pairing/pair";
+import {
+  chatRows,
+  listSections,
+  LIVE_STATUS_FILTERS,
+  liveStatusCounts,
+  type ChatRow,
+  type LiveStatusFilter,
+  type LiveStatusGroup,
+} from "@mobile/data/session-list";
 import { useApp } from "@mobile/state/AppProvider";
 import { TERMINAL_PAIRING, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
+import { requestSplitSession } from "@mobile/state/split-session-handoff";
 import { useConnectionState, type ConnectionState } from "@mobile/state/connection-view";
+import type { HostPoolSnapshot } from "@mobile/transport/host-pool";
 import { ConnectionLine } from "@mobile/ui/ConnectionLine";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
+import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
+import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
+import { liveStatusColor, LiveStatusGroupIcon } from "@mobile/ui/RowStatusMark";
+import { ScreenHeader } from "@mobile/ui/SessionChrome";
+import { SessionListRow } from "@mobile/ui/SessionListRow";
+import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
 import { Spinner } from "@mobile/ui/Spinner";
 import { TerminalXMark } from "@mobile/ui/TerminalXMark";
 import { HEADING_MAX_POINTS, HEADING_SENTENCE_MAX_POINTS, maxScaleFor, withTextSizePage } from "@mobile/ui/text-size";
@@ -23,6 +40,18 @@ import { takePairingRequest } from "@mobile/state/pairing-request";
 import { SshFleetSection } from "@mobile/components/fleet/SshFleetSection";
 import { TransferWorkspaceSheet } from "@mobile/components/fleet/TransferWorkspaceSheet";
 import { HostResourcesSheet } from "@mobile/components/stats-previews/HostResourcesSheet";
+
+const EMPTY_POOL_SNAPSHOT: HostPoolSnapshot = {
+  foregroundHostId: null,
+  appState: "active",
+  idle: true,
+  maxSecondaryHosts: 4,
+  hosts: {},
+  orderedHostIds: [],
+  secondaryCount: 0,
+  revision: 0,
+};
+const noopPoolSubscribe = () => () => undefined;
 
 /**
  * Machines (#987): one list of every machine this phone knows, paired ones
@@ -42,6 +71,17 @@ function MachinesScreen() {
     visible: false,
     targetId: null,
   });
+  const [selectedMachineId, setSelectedMachineId] = useState<string | null>(null);
+  const [detailStatusFilter, setDetailStatusFilter] = useState<LiveStatusFilter>("all");
+  const [detailQuery, setDetailQuery] = useState("");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const layout = useAppViewportLayout({ sidebarCollapsed });
+  const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
+  const poolSnapshot = useSyncExternalStore<HostPoolSnapshot>(
+    app.hostPool ? app.hostPool.subscribe : noopPoolSubscribe,
+    app.hostPool ? app.hostPool.getSnapshot : () => EMPTY_POOL_SNAPSHOT,
+    () => EMPTY_POOL_SNAPSHOT,
+  );
   const { session, refreshMachines, clearError } = app;
   const pairingOpen = pairing !== null;
   const openPairing = () => { app.clearError(); setPairing("general"); };
@@ -94,15 +134,47 @@ function MachinesScreen() {
   // Sessions' "Add a machine" and "Pair again" land here with pairing open (PRO-465).
   useFocusEffect(useCallback(() => { if (takePairingRequest()) { clearError(); setPairing("general"); } }, [clearError]));
 
+  const shownAvailable = showHidden ? [...available, ...hidden] : available;
+  const allVisibleMachines: Machine[] = [...paired, ...shownAvailable];
+  const selectedMachine =
+    allVisibleMachines.find((m) => m.id === selectedMachineId)
+    ?? paired.find((m) => m.active)
+    ?? allVisibleMachines[0]
+    ?? null;
+  const selectedIsPaired = selectedMachine?.kind === "paired";
+  const selectedIsActive = selectedIsPaired && selectedMachine.active;
+  const selectedHostSessions = useMemo(() => {
+    if (!selectedMachine || selectedMachine.kind !== "paired") return [];
+    if (selectedMachine.active) return app.sessions ?? [];
+    return poolSnapshot.hosts[selectedMachine.id]?.sessions ?? [];
+  }, [app.sessions, poolSnapshot.hosts, selectedMachine]);
+
+  const selectedChatRows = useMemo(
+    () => chatRows([...selectedHostSessions], detailQuery),
+    [detailQuery, selectedHostSessions],
+  );
+  const selectedLiveCounts = useMemo(
+    () => liveStatusCounts(selectedChatRows, { includeArchived: false }),
+    [selectedChatRows],
+  );
+  const selectedSections = useMemo(
+    () =>
+      listSections(selectedChatRows, "all", detailQuery.trim().length > 0, {
+        liveStatus: detailStatusFilter,
+        groupBy: "project",
+      }),
+    [detailQuery, detailStatusFilter, selectedChatRows],
+  );
+
   const add = <GlassIconButton label="Add a machine" icon={<Plus size={22} color={palette.ink} />} onPress={openPairing} testID="add-machine" />;
   const sheet = <PairingSheet key={pairing ?? "closed"} visible={pairingOpen} server={pairing === "server"} progress={app.pairingProgress ?? null} error={app.error} onClearError={app.clearError} onClose={closePairing} onPair={async (code) => { await app.pairCode(code); setPairing(null); }} />;
   const retry = () => session ? app.refreshMachines() : app.retryPairing().catch(() => undefined);
   const errorCard = app.error && !pairingOpen ? <Card style={[styles.errorPanel, { borderColor: `${palette.danger}66` }]}><Text style={[styles.errorTitle, { color: palette.ink }]}>Couldn’t finish that</Text><Text style={[styles.detail, { color: palette.muted }]}>{app.error}</Text><Button label="Retry" kind="secondary" onPress={() => void retry()} /></Card> : null;
 
-  if (!app.ready) return <Screen title="Machines"><EmptyState title="Loading" detail="Reading this phone’s saved machines." /></Screen>;
+  if (!app.ready) return <Screen title="Machines" maxWidth={520}><EmptyState title="Loading" detail="Reading this phone’s saved machines." /></Screen>;
   if (!session && !paired.length) {
     return <>
-      <Screen title="Machines" titleActions={add} aboveTitle={<View style={styles.logo}><TerminalXMark testID="terminalx-mark" /></View>} contentContainerStyle={styles.signedOut}>
+      <Screen title="Machines" titleActions={add} maxWidth={480} aboveTitle={<View style={styles.logo}><TerminalXMark testID="terminalx-mark" /></View>} contentContainerStyle={styles.signedOut}>
         <Text maxFontSizeMultiplier={HERO_TITLE_MAX_SCALE} style={[styles.heroTitle, { color: palette.ink }]}>Your work, away from your desk</Text>
         <Text maxFontSizeMultiplier={HERO_DETAIL_MAX_SCALE} style={[styles.heroDetail, { color: palette.muted }]}>Sign in to see the machines on your TerminalX account, or tap + to pair with a QR code.</Text>
         <Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} onPress={() => void app.signIn()} />
@@ -113,16 +185,45 @@ function MachinesScreen() {
     </>;
   }
 
-  const shownAvailable = showHidden ? [...available, ...hidden] : available;
-  return <>
+  const openSessionFromMachine = async (machine: PairedMachine, row: ChatRow, tabId = row.tabId) => {
+    if (!machine.active) {
+      if (machine.connectBlocked) {
+        menu.open(machine);
+        return;
+      }
+      const ok = await app.connectHost(machine.host);
+      if (!ok) return;
+    }
+    app.setDashboardMode?.("host");
+    requestSplitSession({
+      sessionId: row.session.id,
+      tabId,
+      hostId: machine.id,
+      title: row.title,
+    });
+    router.navigate("/(tabs)/sessions");
+  };
+
+  const masterList = (
     <Screen title="Machines" titleActions={add} refreshControl={session ? <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} /> : undefined}>
       {errorCard}
-      {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} onPress={() => machine.connectBlocked ? menu.open(machine) : void connect(machine)} onMenu={() => menu.open(machine)} />)}</Card> : null}
+      {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
+        if (layout.isSplit) {
+          setSelectedMachineId(machine.id);
+          return;
+        }
+        if (machine.connectBlocked) menu.open(machine);
+        else void connect(machine);
+      }} onMenu={() => menu.open(machine)} />)}</Card> : null}
 
       {session && app.installationState === "reauthentication-required" ? <StateCard title="Sign in again to see your account’s machines" detail="For your security, pairing needs a recent sign-in." action="Sign in again" onPress={() => void app.signIn()} /> : null}
       {session && app.installationState === "approval-required" ? <StateCard title="Waiting for approval" detail="Approve this phone from your TerminalX account, then retry." action="Retry" onPress={() => void app.refreshMachines()} /> : null}
       {session && app.loadingMachines && !paired.length && !shownAvailable.length ? <EmptyState title="Loading" detail="Looking for machines on your account." /> : null}
-      {shownAvailable.length ? <><SectionTitle>Available to pair</SectionTitle><Card>{shownAvailable.map((machine, index) => <MachineRow key={machine.id} machine={machine} divided={index > 0} onPress={() => {
+      {shownAvailable.length ? <><SectionTitle>Available to pair</SectionTitle><Card>{shownAvailable.map((machine, index) => <MachineRow key={machine.id} machine={machine} divided={index > 0} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
+        if (layout.isSplit) {
+          setSelectedMachineId(machine.id);
+          return;
+        }
         if (machine.terminalPairing) openServerPairing();
         else if (machine.pairBlocked) menu.open(machine);
         else void app.pairAvailable(machine.host);
@@ -166,6 +267,268 @@ function MachinesScreen() {
         />
       ) : null}
     </Screen>
+  );
+
+  const machineDetailPane = selectedMachine ? (
+    <View testID="machine-split-detail" style={{ flex: 1, backgroundColor: palette.page }}>
+      <ScreenHeader
+        title={selectedMachine.name}
+        subtitle={selectedIsActive && state !== "none" && state !== "held" && state !== "connected" ? <ConnectionLine state={state} /> : selectedMachine.state}
+        trailing={
+          <View style={styles.detailHeaderActions}>
+            {selectedIsActive ? (
+              <GlassIconButton
+                testID="machine-detail-new-session"
+                label="New session"
+                size={40}
+                icon={<Plus size={20} color={palette.ink} strokeWidth={1.9} />}
+                onPress={() => router.push("/session/new")}
+              />
+            ) : null}
+            {selectedIsActive && hasStatsResources ? (
+              <GlassIconButton
+                testID="machine-detail-resources"
+                label="Host resources"
+                size={40}
+                icon={<Cpu size={18} color={palette.ink} strokeWidth={1.9} />}
+                onPress={() => setResourcesSheetOpen(true)}
+              />
+            ) : null}
+            {selectedIsActive ? (
+              <GlassIconButton
+                testID="machine-detail-settings"
+                label="Machine settings"
+                size={40}
+                icon={<SlidersHorizontal size={18} color={palette.ink} strokeWidth={1.9} />}
+                onPress={() => router.push("/machine-settings")}
+              />
+            ) : null}
+            <GlassIconButton
+              testID="machine-detail-options"
+              label="Device options"
+              size={40}
+              icon={<MoreHorizontal size={18} color={palette.ink} strokeWidth={1.9} />}
+              onPress={() => menu.open(selectedMachine)}
+            />
+          </View>
+        }
+      />
+
+      {selectedIsPaired ? (
+        selectedIsActive || selectedHostSessions.length > 0 ? (
+          <View testID="machine-detail-sessions" style={styles.detailSessionsRoot}>
+            {!selectedIsActive ? (
+              <View style={[styles.switchBanner, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                <View style={styles.rowCopy}>
+                  <Text style={[styles.rowTitle, { color: palette.ink }]}>Background machine preview</Text>
+                  <Text style={[styles.detail, { color: palette.muted }]}>
+                    Tap any session or switch now to make this your active machine.
+                  </Text>
+                </View>
+                <Button
+                  testID="machine-detail-primary-action"
+                  label="Switch"
+                  size="small"
+                  onPress={() => {
+                    if (selectedMachine.connectBlocked) menu.open(selectedMachine);
+                    else void connect(selectedMachine);
+                  }}
+                />
+              </View>
+            ) : null}
+
+            {/* Live status filter pills + search */}
+            <View style={[styles.detailToolbar, { borderBottomColor: palette.border }]}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.detailFilters}
+              >
+                {LIVE_STATUS_FILTERS.map((item) => {
+                  const statusId: LiveStatusGroup | null = item.id === "all" ? null : item.id;
+                  const on = detailStatusFilter === item.id;
+                  const count = statusId !== null ? selectedLiveCounts[statusId] : selectedChatRows.length;
+                  const tone = statusId !== null ? liveStatusColor(statusId, palette) : palette.ink;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: on }}
+                      onPress={() => setDetailStatusFilter(item.id)}
+                      style={[
+                        styles.detailFilterChip,
+                        { backgroundColor: on ? palette.selected : palette.raised },
+                      ]}
+                    >
+                      {statusId ? (
+                        <LiveStatusGroupIcon
+                          status={statusId}
+                          palette={palette}
+                          size={13}
+                          color={on ? tone : palette.muted}
+                          active={statusId === "running" && count > 0}
+                        />
+                      ) : null}
+                      <Text style={[styles.detailFilterText, { color: on ? palette.ink : palette.muted }]}>
+                        {`${item.label} ${count}`}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+              <View style={[styles.detailSearch, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                <Search size={15} color={palette.muted} />
+                <TextInput
+                  value={detailQuery}
+                  onChangeText={setDetailQuery}
+                  placeholder={`Search sessions on ${selectedMachine.name}…`}
+                  placeholderTextColor={palette.faint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[styles.detailSearchInput, { color: palette.ink }]}
+                />
+                {detailQuery ? (
+                  <Pressable onPress={() => setDetailQuery("")} hitSlop={8}>
+                    <X size={14} color={palette.muted} />
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.detailSectionList}
+            >
+              {selectedSections.length > 0 ? (
+                selectedSections.map((section) => (
+                  <View key={section.key} style={{ marginBottom: 10 }}>
+                    {section.title ? (
+                      <Text style={[styles.detailSectionHeading, { color: palette.muted }]}>
+                        {`${section.title.toUpperCase()}  ${section.data.length}`}
+                      </Text>
+                    ) : null}
+                    {section.data.map((item, index) => (
+                      <SessionListRow
+                        key={item.key}
+                        row={item}
+                        hostId={selectedMachine.id}
+                        first={index === 0}
+                        last={index === section.data.length - 1}
+                        onOpen={(tabId) => { void openSessionFromMachine(selectedMachine, item, tabId); }}
+                      />
+                    ))}
+                  </View>
+                ))
+              ) : (
+                <View style={styles.detailEmptyWrap}>
+                  <EmptyState
+                    title={detailQuery || detailStatusFilter !== "all" ? "No matching sessions" : "No sessions yet"}
+                    detail={
+                      detailQuery || detailStatusFilter !== "all"
+                        ? "Try clearing your search or status filter."
+                        : `Start a new session on ${selectedMachine.name} to begin working.`
+                    }
+                  />
+                  {selectedIsActive && !detailQuery && detailStatusFilter === "all" ? (
+                    <Button
+                      label="New session"
+                      icon={(color) => <Plus size={16} color={color} />}
+                      onPress={() => router.push("/session/new")}
+                    />
+                  ) : null}
+                </View>
+              )}
+            </ScrollView>
+          </View>
+        ) : (
+          <Screen maxWidth={560}>
+            <Card style={styles.detailHeroCard}>
+              <View style={styles.detailHeroTop}>
+                <View style={[styles.detailIconBox, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                  <MachineGlyph icon={selectedMachine.icon} color={palette.ink} size={24} />
+                </View>
+                <View style={styles.rowCopy}>
+                  <Text style={[styles.detailHeroTitle, { color: palette.ink }]}>{selectedMachine.name}</Text>
+                  <Text style={[styles.rowDetail, { color: toneColor(selectedMachine.tone, palette) }]}>
+                    {selectedMachine.state}
+                  </Text>
+                </View>
+              </View>
+              <Text style={[styles.detail, { color: palette.muted }]}>
+                Connect to this machine to stream its live sessions and start new work.
+              </Text>
+              <View style={styles.detailActionsRow}>
+                <Button
+                  testID="machine-detail-primary-action"
+                  label="Connect & load sessions"
+                  icon={(color) => <Layers size={16} color={color} />}
+                  onPress={() => {
+                    if (selectedMachine.connectBlocked) menu.open(selectedMachine);
+                    else void connect(selectedMachine);
+                  }}
+                />
+                <Button label="Device options" kind="secondary" onPress={() => menu.open(selectedMachine)} />
+              </View>
+            </Card>
+          </Screen>
+        )
+      ) : (
+        <Screen maxWidth={560}>
+          <Card style={styles.detailHeroCard}>
+            <View style={styles.detailHeroTop}>
+              <View style={[styles.detailIconBox, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                <MachineGlyph icon={selectedMachine.icon} color={palette.ink} size={24} />
+              </View>
+              <View style={styles.rowCopy}>
+                <Text style={[styles.detailHeroTitle, { color: palette.ink }]}>{selectedMachine.name}</Text>
+                <Text style={[styles.rowDetail, { color: toneColor(selectedMachine.tone, palette) }]}>
+                  {selectedMachine.state}
+                </Text>
+              </View>
+            </View>
+            <Text style={[styles.detail, { color: palette.muted }]}>
+              Pair this computer to view its sessions and run agents from here.
+            </Text>
+            <View style={styles.detailActionsRow}>
+              <Button
+                testID="machine-detail-primary-action"
+                label={selectedMachine.terminalPairing ? "Scan server QR" : "Pair machine"}
+                onPress={() => {
+                  if (selectedMachine.terminalPairing) openServerPairing();
+                  else if (selectedMachine.pairBlocked) menu.open(selectedMachine);
+                  else void app.pairAvailable(selectedMachine.host);
+                }}
+              />
+              <Button label="Device options" kind="secondary" onPress={() => menu.open(selectedMachine)} />
+            </View>
+          </Card>
+        </Screen>
+      )}
+    </View>
+  ) : null;
+
+  return <>
+    {layout.isSplit ? (
+      <AdaptiveSplitLayout
+        testID="machines-split-layout"
+        options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
+        master={masterList}
+        hasSelection={Boolean(selectedMachine)}
+        detail={machineDetailPane}
+        emptyDetail={
+          <SplitDetailPlaceholder
+            title="Select a machine"
+            detail="Choose a computer from the sidebar to inspect its connection, settings, and sessions, or tap + to pair a new one."
+            actionLabel="Add a machine"
+            onAction={openPairing}
+          />
+        }
+      />
+    ) : (
+      masterList
+    )}
     {menu.element}
     {sheet}
     <HostResourcesSheet
@@ -190,12 +553,12 @@ function MachinesScreen() {
 }
 
 /** One machine: tap to use it (or pair it); "…" or a long press for its menu. */
-function MachineRow({ machine, connection, divided, onPress, onMenu }: { machine: Machine; connection?: ConnectionState; divided: boolean; onPress(): void; onMenu(): void }) {
+function MachineRow({ machine, connection, divided, selected = false, onPress, onMenu }: { machine: Machine; connection?: ConnectionState; divided: boolean; selected?: boolean; onPress(): void; onMenu(): void }) {
   const { palette } = useTheme();
   const active = machine.kind === "paired" && machine.active;
   const pairable = machine.kind === "available" && machine.pairBlocked === null;
   // The row and its buttons are siblings, so each is its own accessibility element (a button inside a pressable row is hidden from VoiceOver).
-  return <View style={[styles.hostRow, divided && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }]}>
+  return <View style={[styles.hostRow, selected && { backgroundColor: palette.selected }, divided && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }]}>
     <Pressable testID={`machine-row-${machine.id}`} accessibilityRole="button" accessibilityLabel={`${machine.name}${active ? ", active" : ""}, ${machine.state}`} accessibilityActions={[{ name: "options", label: "Device options" }]} onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === "options") onMenu(); }} onPress={onPress} onLongPress={onMenu} style={({ pressed }) => [styles.row, styles.hostRowMain, pressed && { backgroundColor: palette.raised }]}>
       <MachineGlyph icon={machine.icon} color={palette.ink} />
       <View style={styles.rowCopy}>
@@ -362,6 +725,23 @@ const styles = StyleSheet.create({
   // The same characters, the same size as on the Mac, so they are compared at a glance.
   fingerprint: { fontSize: 30, lineHeight: 38, fontWeight: "700", letterSpacing: 2, fontVariant: ["tabular-nums"] },
   codeInput: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, textAlignVertical: "top", fontSize: 15 },
+  detailHeroCard: { padding: 18, gap: 14 },
+  detailHeroTop: { flexDirection: "row", alignItems: "center", gap: 14 },
+  detailIconBox: { width: 48, height: 48, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  detailHeroTitle: { flexShrink: 1, fontSize: 20, fontWeight: "700", letterSpacing: -0.4 },
+  detailActionsRow: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  detailHeaderActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  detailSessionsRoot: { flex: 1, minHeight: 0 },
+  switchBanner: { marginHorizontal: 16, marginTop: 10, padding: 14, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 12 },
+  detailToolbar: { paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  detailFilters: { flexDirection: "row", alignItems: "center", gap: 6 },
+  detailFilterChip: { minHeight: 32, borderRadius: 10, paddingHorizontal: 11, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 5 },
+  detailFilterText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  detailSearch: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12 },
+  detailSearchInput: { flex: 1, fontSize: 15, paddingVertical: 6 },
+  detailSectionList: { paddingTop: 10, paddingBottom: 28 },
+  detailSectionHeading: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, marginHorizontal: 20, marginTop: 6, marginBottom: 8 },
+  detailEmptyWrap: { paddingHorizontal: 24, alignItems: "center", gap: 12 },
   resourcesCard: { padding: 14 },
   resourcesRow: { flexDirection: "row", alignItems: "center", gap: 12 },
 });

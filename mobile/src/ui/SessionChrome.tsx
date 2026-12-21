@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Bell, BellOff, ChevronLeft, FileDiff, MessageSquare, Plus, SquareTerminal, X } from "lucide-react-native";
+import { Bell, BellOff, ChevronLeft, FileDiff, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, SquareTerminal, X } from "lucide-react-native";
 import { providerName } from "@mobile/data/conversations";
 import type { NewTabSettings, SessionSummary } from "@mobile/data/host-api";
 import { branchChats } from "@mobile/data/session-list";
@@ -12,6 +12,7 @@ import { AgentMark } from "./AgentMark";
 import { GlassIconButton } from "./glass";
 import { StateMark } from "./MacIcon";
 import { Button } from "./primitives";
+import { useSplitPane } from "./split-pane-context";
 import { useTheme } from "./theme";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 
@@ -51,11 +52,30 @@ export function SessionHeader({ title, subtitle, connection, onBack, view, onVie
  * quiet line, and at most one glass button on the right. A string subtitle is
  * drawn as that line; anything else is drawn as it is.
  */
-export function ScreenHeader({ title, subtitle, onBack, trailing }: { title: string; subtitle?: ReactNode; onBack(): void; trailing?: ReactNode }) {
+export function ScreenHeader({ title, subtitle, onBack, trailing, embedded }: { title: string; subtitle?: ReactNode; onBack?: () => void; trailing?: ReactNode; embedded?: boolean }) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const split = useSplitPane();
+  const isEmbedded = embedded ?? split.isEmbeddedInSplit;
+  const leading = isEmbedded
+    ? split.onToggleSidebar
+      ? (
+        <GlassIconButton
+          testID="split-sidebar-toggle"
+          label={split.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+          size={40}
+          icon={split.sidebarCollapsed
+            ? <PanelLeftOpen size={19} color={palette.ink} strokeWidth={1.9} />
+            : <PanelLeftClose size={19} color={palette.ink} strokeWidth={1.9} />}
+          onPress={split.onToggleSidebar}
+        />
+      )
+      : null
+    : onBack
+      ? <GlassIconButton label="Back" size={40} icon={<ChevronLeft size={24} color={palette.ink} strokeWidth={2.2} style={styles.chevron} />} onPress={onBack} />
+      : null;
   return <View style={[styles.header, { paddingTop: insets.top + 4 }]}>
-    <GlassIconButton label="Back" size={40} icon={<ChevronLeft size={24} color={palette.ink} strokeWidth={2.2} style={styles.chevron} />} onPress={onBack} />
+    {leading}
     <View style={styles.titles}>
       <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.ink }]}>{title}</Text>
       {typeof subtitle === "string" ? subtitle ? <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>{subtitle}</Text> : null : subtitle}

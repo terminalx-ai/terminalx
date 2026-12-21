@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import {
   Alert,
   KeyboardAvoidingView,
@@ -17,6 +17,8 @@ import {
   ChevronLeft,
   ChevronRight,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   SlidersHorizontal,
@@ -62,7 +64,12 @@ import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, Card, EmptyState } from "@mobile/ui/primitives";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { Spinner } from "@mobile/ui/Spinner";
+import { SplitDetailPlaceholder, useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
+
+const LazySessionDetailView = lazy(() =>
+  import("../session/[sessionId]").then((m) => ({ default: m.SessionDetailView })),
+);
 
 function parseInitialInspector(tabParam: string | undefined): {
   open: boolean;
@@ -96,6 +103,18 @@ function parseInitialInspector(tabParam: string | undefined): {
  * - Toggleable `Inspector` bottom sheet housing `Work` (including proactive `Look around`
  *   Suggestions with 1-tap Start/Dismiss, Backlog, Handoffs), `Duties`, and `Setup` (Settings · Role · Memory).
  */
+export interface BotDetailViewProps {
+  botId: string;
+  name?: string;
+  item?: string;
+  tab?: string;
+  sessionId?: string;
+  tabId?: string;
+  sessionTitle?: string;
+  compose?: string;
+  embedded?: boolean;
+}
+
 export default function BotScreen() {
   const params = useLocalSearchParams<{
     botId: string;
@@ -107,6 +126,43 @@ export default function BotScreen() {
     sessionTitle?: string;
     compose?: string;
   }>();
+  return (
+    <BotDetailView
+      botId={params.botId}
+      name={params.name}
+      item={params.item}
+      tab={params.tab}
+      sessionId={params.sessionId}
+      tabId={params.tabId}
+      sessionTitle={params.sessionTitle}
+      compose={params.compose}
+    />
+  );
+}
+
+export function BotDetailView({
+  botId: propBotId,
+  name: propName,
+  item: propItem,
+  tab: propTab,
+  sessionId: propSessionId,
+  tabId: propTabId,
+  sessionTitle: propSessionTitle,
+  compose: propCompose,
+  embedded = false,
+}: BotDetailViewProps) {
+  const params = {
+    botId: propBotId,
+    name: propName,
+    item: propItem,
+    tab: propTab,
+    sessionId: propSessionId,
+    tabId: propTabId,
+    sessionTitle: propSessionTitle,
+    compose: propCompose,
+  };
+  const split = useSplitPane();
+  const isEmbedded = embedded || split.isEmbeddedInSplit;
   const app = useApp();
   const words = useHostWords();
   const router = useRouter();
@@ -316,18 +372,31 @@ export default function BotScreen() {
       style={[styles.page, { backgroundColor: palette.page, paddingTop: insets.top }]}
       behavior={keyboardAvoidingBehavior()}
     >
-      <Stack.Screen options={{ title: name, headerShown: false }} />
+      {isEmbedded ? null : <Stack.Screen options={{ title: name, headerShown: false }} />}
 
       {/* Slim Persistent Header (SuperDesign 45.07) */}
       <View
         testID="bot-detail-header"
         style={[styles.header, { borderBottomColor: palette.border }]}
       >
-        <GlassIconButton
-          label="Back"
-          icon={<ChevronLeft size={22} color={palette.ink} strokeWidth={1.8} />}
-          onPress={() => router.back()}
-        />
+        {isEmbedded ? (
+          split.onToggleSidebar ? (
+            <GlassIconButton
+              testID="split-sidebar-toggle"
+              label={split.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+              icon={split.sidebarCollapsed
+                ? <PanelLeftOpen size={19} color={palette.ink} strokeWidth={1.9} />
+                : <PanelLeftClose size={19} color={palette.ink} strokeWidth={1.9} />}
+              onPress={split.onToggleSidebar}
+            />
+          ) : null
+        ) : (
+          <GlassIconButton
+            label="Back"
+            icon={<ChevronLeft size={22} color={palette.ink} strokeWidth={1.8} />}
+            onPress={() => router.back()}
+          />
+        )}
         {bot ? <BotAvatar bot={bot} size={34} dot={botStatusDot} /> : null}
         <View style={styles.titles}>
           <Text
@@ -420,22 +489,155 @@ export default function BotScreen() {
         ) : null}
       </View>
 
-      {/* Default Chat-First Canvas */}
-      <ScrollView
-        style={styles.page}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[
-          styles.content,
-          { paddingBottom: manage.supported && manage.canDrive ? 18 : insets.bottom + 32 },
-        ]}
-        refreshControl={
-          <RefreshControl
-            refreshing={pull.refreshing}
-            onRefresh={pull.onRefresh}
-            tintColor={palette.accent}
-          />
-        }
-      >
+      {/* Default Chat-First Canvas: on tablets/iPad/foldables embed the live conversation directly */}
+      {isEmbedded && value && activeChat && host ? (
+        <View testID="bot-embedded-live-chat" style={styles.embeddedChatRoot}>
+          {value.bot.paused || asking.length > 0 || chats.length > 1 || openSuggestionsCount > 0 ? (
+            <View style={[styles.embeddedChatTopStrip, { borderBottomColor: palette.border }]}>
+              {value.bot.paused ? (
+                <Card style={styles.paused}>
+                  <Text style={[styles.pausedText, { color: palette.ink }]}>
+                    {`Paused ${ago(value.bot.paused.at, now) === "now" ? "just now" : `${ago(value.bot.paused.at, now)} ago`}. Duties do not wake, but ${value.bot.name} still answers you in chat.`}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={togglePause}
+                    disabled={!connected}
+                    style={styles.resumeLink}
+                  >
+                    <Text style={[styles.link, { color: palette.accent }]}>
+                      {`Resume ${value.bot.name}`}
+                    </Text>
+                  </Pressable>
+                </Card>
+              ) : null}
+
+              {chats.length > 1 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.sessionPills}
+                >
+                  {chats.map((chat) => {
+                    const selected = activeChat.sessionId === chat.sessionId;
+                    const chipLabel = chat.home ? "Home chat" : chat.title;
+                    return (
+                      <Pressable
+                        key={chat.sessionId}
+                        testID={`bot-session-pill-${chat.sessionId}`}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected }}
+                        onPress={() => setSelectedSessionId(chat.sessionId)}
+                        style={[
+                          styles.sessionPill,
+                          {
+                            backgroundColor: selected ? palette.selected : palette.card,
+                            borderColor: selected ? palette.ink : palette.border,
+                          },
+                        ]}
+                      >
+                        <BotStatusDot kind={chat.running ? "working" : "quiet"} size={6} />
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.sessionPillText,
+                            {
+                              color: selected ? palette.ink : palette.muted,
+                              fontWeight: selected ? "600" : "400",
+                            },
+                          ]}
+                        >
+                          {chipLabel}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              ) : null}
+
+              {asking.length > 0 ? (
+                <View testID="bot-inline-needs-you" style={styles.needsYouStack}>
+                  <NeedsYouHeading count={asking.length} />
+                  {asking.map((item) => (
+                    <BotQuestionCard
+                      key={item.number}
+                      bot={value.bot}
+                      item={item}
+                      busy={answers.answering === `${value.bot.id}:${item.number}`}
+                      disabled={!connected || answers.answering !== null}
+                      error={answers.errors[`${value.bot.id}:${item.number}`]}
+                      onAnswer={(index) =>
+                        void answers.answer(value.bot, item, { answer: index })
+                      }
+                      onOpen={() => setOpenQuestionNumber(item.number)}
+                    />
+                  ))}
+                </View>
+              ) : null}
+
+              {openSuggestionsCount > 0 ? (
+                <Pressable
+                  testID="bot-suggestions-teaser"
+                  accessibilityRole="button"
+                  accessibilityLabel={`Review ${openSuggestionsCount} Look around suggestions in Inspector`}
+                  onPress={() => openInspector("work")}
+                  style={({ pressed }) => [
+                    styles.teaserBanner,
+                    {
+                      backgroundColor: `${palette.info}18`,
+                      borderColor: `${palette.info}44`,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}
+                >
+                  <Sparkles size={15} color={palette.info} strokeWidth={2} />
+                  <Text numberOfLines={1} style={[styles.teaserText, { color: palette.ink }]}>
+                    {`${openSuggestionsCount} Look around suggestion${openSuggestionsCount === 1 ? "" : "s"} ready`}
+                  </Text>
+                  <Text style={[styles.teaserAction, { color: palette.info }]}>Review</Text>
+                  <ChevronRight size={15} color={palette.info} />
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
+          <View style={styles.embeddedChatBody}>
+            <Suspense
+              fallback={
+                <SplitDetailPlaceholder
+                  title="Opening conversation…"
+                  detail={`Loading ${activeSessionLabel} with ${value.bot.name}.`}
+                />
+              }
+            >
+              <LazySessionDetailView
+                key={`${host.id}:${activeChat.sessionId}`}
+                sessionId={activeChat.sessionId}
+                tabId={activeChat.tabId ?? undefined}
+                hostId={host.id}
+                title={activeChat.title}
+                embedded
+                hideHeader
+              />
+            </Suspense>
+          </View>
+        </View>
+      ) : (
+        <ScrollView
+          style={styles.page}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: manage.supported && manage.canDrive ? 18 : insets.bottom + 32 },
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={pull.refreshing}
+              onRefresh={pull.onRefresh}
+              tintColor={palette.accent}
+            />
+          }
+        >
         {home.offered === false ? (
           <EmptyState title="Bots are off" detail={botsOffDetail(app.activeHost?.platform)} />
         ) : !value ? (
@@ -722,10 +924,11 @@ export default function BotScreen() {
         {value && home.error ? (
           <Text style={[styles.error, { color: palette.danger }]}>{home.error}</Text>
         ) : null}
-      </ScrollView>
+        </ScrollView>
+      )}
 
-      {/* Docked Chat-first Quick Composer */}
-      {value && manage.supported && manage.canDrive ? (
+      {/* Docked Chat-first Quick Composer (omitted when live embedded chat already renders the full composer) */}
+      {!(isEmbedded && value && activeChat && host) && value && manage.supported && manage.canDrive ? (
         <View
           style={[
             styles.composerDock,
@@ -837,6 +1040,9 @@ export default function BotScreen() {
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
+  embeddedChatRoot: { flex: 1, minHeight: 0 },
+  embeddedChatTopStrip: { paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  embeddedChatBody: { flex: 1, minHeight: 0 },
   header: {
     flexDirection: "row",
     alignItems: "center",

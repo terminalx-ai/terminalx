@@ -23,6 +23,8 @@ import {
   Layers,
   Loader2,
   Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   SkipForward,
   Terminal,
@@ -45,6 +47,7 @@ import { GlassIconButton } from "@mobile/ui/glass";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, Card, EmptyState } from "@mobile/ui/primitives";
 import { withTextSizePage } from "@mobile/ui/text-size";
+import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 import {
   formatDuration,
@@ -79,13 +82,42 @@ function renderTriggerIcon(icon: TriggerBadgeIcon, color: string) {
   }
 }
 
+export interface AutomationDetailViewProps {
+  automationId?: string;
+  source?: string;
+  orgId?: string;
+  embedded?: boolean;
+}
+
 function AutomationDetailScreen() {
-  const router = useRouter();
   const params = useLocalSearchParams<{
     automationId?: string;
     source?: string;
     orgId?: string;
   }>();
+  return (
+    <AutomationDetailView
+      automationId={params.automationId}
+      source={params.source}
+      orgId={params.orgId}
+    />
+  );
+}
+
+export function AutomationDetailView({
+  automationId: propAutomationId,
+  source: propSource,
+  orgId: propOrgId,
+  embedded = false,
+}: AutomationDetailViewProps) {
+  const router = useRouter();
+  const split = useSplitPane();
+  const isEmbedded = embedded || split.isEmbeddedInSplit;
+  const params = {
+    automationId: propAutomationId,
+    source: propSource,
+    orgId: propOrgId,
+  };
   const app = useApp();
   const cloudCatalog = useCloudCatalog();
   const cloudSnapshot = useCatalogSnapshot(cloudCatalog);
@@ -346,7 +378,7 @@ function AutomationDetailScreen() {
 
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
-      <Stack.Screen options={{ title: automation?.name ?? "Automation", headerShown: false }} />
+      {isEmbedded ? null : <Stack.Screen options={{ title: automation?.name ?? "Automation", headerShown: false }} />}
 
       {/* Sticky Header */}
       <View
@@ -359,12 +391,26 @@ function AutomationDetailScreen() {
           },
         ]}
       >
-        <GlassIconButton
-          label="Back to Automations"
-          size={40}
-          icon={<ChevronLeft size={22} color={palette.ink} strokeWidth={2.2} />}
-          onPress={() => router.back()}
-        />
+        {isEmbedded ? (
+          split.onToggleSidebar ? (
+            <GlassIconButton
+              testID="split-sidebar-toggle"
+              label={split.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+              size={40}
+              icon={split.sidebarCollapsed
+                ? <PanelLeftOpen size={19} color={palette.ink} strokeWidth={1.9} />
+                : <PanelLeftClose size={19} color={palette.ink} strokeWidth={1.9} />}
+              onPress={split.onToggleSidebar}
+            />
+          ) : null
+        ) : (
+          <GlassIconButton
+            label="Back to Automations"
+            size={40}
+            icon={<ChevronLeft size={22} color={palette.ink} strokeWidth={2.2} />}
+            onPress={() => router.back()}
+          />
+        )}
 
         <View style={styles.headerTitleCol}>
           <Text

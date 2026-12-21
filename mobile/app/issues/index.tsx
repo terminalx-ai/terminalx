@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FlatList,
   Platform,
@@ -43,6 +43,9 @@ import { hostDisplayName } from "@mobile/store/host-name";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { Button, EmptyState } from "@mobile/ui/primitives";
+import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
+import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
+import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 import {
   claimStateLabel,
@@ -54,6 +57,10 @@ import {
   sanitizeHexColor,
   statusTone,
 } from "@mobile/components/issues/issue-format";
+
+const LazyIssueDetailView = lazy(() =>
+  import("./[issueId]").then((m) => ({ default: m.IssueDetailView })),
+);
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -332,16 +339,32 @@ export default function IssuesBrowserScreen() {
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
 
+  const [selectedIssue, setSelectedIssue] = useState<{
+    issueId: string;
+    provider: string;
+    projectId?: string;
+    sessionId?: string;
+    projectName?: string;
+  } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const layout = useAppViewportLayout({ sidebarCollapsed });
+  const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
+
   const openIssueDetail = (item: Issue) => {
+    const target = {
+      issueId: item.id,
+      provider: normalizeProvider(item.provider, provider),
+      ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+      ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+      ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
+    };
+    if (layout.isSplit) {
+      setSelectedIssue(target);
+      return;
+    }
     router.push({
       pathname: "/issues/[issueId]",
-      params: {
-        issueId: item.id,
-        provider: normalizeProvider(item.provider, provider),
-        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
-        ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
-        ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
-      },
+      params: target,
     });
   };
 
@@ -358,9 +381,9 @@ export default function IssuesBrowserScreen() {
     });
   };
 
-  return (
+  const masterList = (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
-      <Stack.Screen options={{ title: "Issues", headerShown: false }} />
+      {layout.isSplit ? null : <Stack.Screen options={{ title: "Issues", headerShown: false }} />}
 
       {/* Top Header */}
       <View
@@ -907,6 +930,57 @@ export default function IssuesBrowserScreen() {
           }
         />
       )}
+    </View>
+  );
+
+  if (!layout.isSplit) return masterList;
+
+  const activeIssue = selectedIssue && browser.filteredIssues.some((i) => i.id === selectedIssue.issueId)
+    ? selectedIssue
+    : browser.filteredIssues[0]
+      ? {
+          issueId: browser.filteredIssues[0].id,
+          provider: normalizeProvider(browser.filteredIssues[0].provider, provider),
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+          ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+          ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
+        }
+      : null;
+
+  return (
+    <View style={[styles.page, { backgroundColor: palette.page }]}>
+      <Stack.Screen options={{ title: "Issues", headerShown: false }} />
+      <AdaptiveSplitLayout
+        testID="issues-split-layout"
+        options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
+        master={masterList}
+        hasSelection={Boolean(activeIssue)}
+        detail={
+          activeIssue ? (
+            <Suspense fallback={<SplitDetailPlaceholder title="Loading issue…" detail="Fetching issue details." />}>
+              <LazyIssueDetailView
+                key={`${activeIssue.provider}:${activeIssue.issueId}`}
+                issueId={activeIssue.issueId}
+                provider={activeIssue.provider}
+                projectId={activeIssue.projectId}
+                sessionId={activeIssue.sessionId}
+                projectName={activeIssue.projectName}
+                embedded
+              />
+            </Suspense>
+          ) : null
+        }
+        emptyDetail={
+          <SplitDetailPlaceholder
+            title="Select an issue"
+            detail="Choose an issue from the sidebar to inspect its description, comments, work claims, and pipeline."
+            actionLabel={browser.canWrite ? "New issue" : undefined}
+            onAction={browser.canWrite ? openNewIssue : undefined}
+          />
+        }
+      />
     </View>
   );
 }

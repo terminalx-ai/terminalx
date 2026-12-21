@@ -137,20 +137,60 @@ interface MobileAttachment extends AttachmentInput {
 /** The one slim line above the conversation (#983): only for a real failure, with the one action that can help. */
 interface TranscriptNotice { text: string; action: string; onPress(): void }
 
+export interface SessionDetailViewProps {
+  sessionId: string;
+  tabId?: string;
+  hostId?: string;
+  title?: string;
+  botId?: string;
+  item?: string;
+  /** True when rendered inline inside a split-pane detail column on tablet/iPad/foldable. */
+  embedded?: boolean;
+  /** Hides `SessionHeader` when a parent split container (e.g. `BotDetailView`) already draws its own unified header. */
+  hideHeader?: boolean;
+  onSelectTab?: (tabId: string) => void;
+}
+
 export default function SessionScreen() {
-  const words = useHostWords();
   // `botId` and `item`: a bot's question to show as a sheet over this chat, its home chat (PRO-479).
   const params = useLocalSearchParams<{ sessionId: string; tabId?: string; hostId?: string; title?: string; botId?: string; item?: string }>();
+  return (
+    <SessionDetailView
+      sessionId={params.sessionId}
+      tabId={params.tabId}
+      hostId={params.hostId}
+      title={params.title}
+      botId={params.botId}
+      item={params.item}
+    />
+  );
+}
+
+export function SessionDetailView({
+  sessionId,
+  tabId: propTabId,
+  hostId: propHostId,
+  title: propTitle,
+  botId: propBotId,
+  item: propItem,
+  embedded = false,
+  hideHeader = false,
+  onSelectTab,
+}: SessionDetailViewProps) {
+  const words = useHostWords();
   const router = useRouter();
-  const sessionId = params.sessionId;
   const app = useApp();
   const { palette } = useTheme();
+  const [embeddedTabId, setEmbeddedTabId] = useState<string | undefined>(propTabId);
+  useEffect(() => {
+    setEmbeddedTabId(propTabId);
+  }, [sessionId, propTabId]);
   const summary = app.sessions.find((item) => item.id === sessionId);
-  const tabId = params.tabId ?? summary?.tabs[0]?.id ?? "";
-  const targetHost = params.hostId
-    ? app.hosts?.find((item) => item.id === params.hostId || item.relay?.relayHostId === params.hostId)
+  const tabId = (embedded ? embeddedTabId : propTabId) ?? summary?.tabs[0]?.id ?? "";
+  const targetHost = propHostId
+    ? app.hosts?.find((item) => item.id === propHostId || item.relay?.relayHostId === propHostId)
     : app.activeHost;
-  const activeHostId = targetHost?.id ?? params.hostId ?? app.activeHost?.id ?? null;
+  const activeHostId = targetHost?.id ?? propHostId ?? app.activeHost?.id ?? null;
   const activeRelayHostId = targetHost?.relay?.relayHostId ?? null;
   useEffect(() => {
     if (!sessionId) return;
@@ -285,18 +325,23 @@ export default function SessionScreen() {
     [app.api],
   );
 
-  if (!app.activeHost || !tabId || (params.hostId && params.hostId !== app.activeHost.id)) return <View style={[styles.center, { backgroundColor: palette.page }]}><EmptyState title="Session unavailable" detail={`Reconnect to ${words.your} and open this session again.`} /></View>;
+  if (!app.activeHost || !tabId || (propHostId && propHostId !== app.activeHost.id)) return <View style={[styles.center, { backgroundColor: palette.page }]}><EmptyState title="Session unavailable" detail={`Reconnect to ${words.your} and open this session again.`} /></View>;
   const key = conversationKey(app.activeHost.id, sessionId, tabId);
   const conversation = summary ? agentConversations(summary).find((item) => item.id === tabId) : undefined;
   const available = !summary || !!conversation;
-  const label = conversation?.label ?? params.title ?? "Session";
+  const label = conversation?.label ?? propTitle ?? "Session";
   // Named as the session list names it: its branch, else its title; its project beneath.
   const named = summary ? rowName(summary, summary.title?.trim() || label).name : label;
   const hostId = app.activeHost.id;
   const machine = hostDisplayName(app.activeHost);
   const select = (next: string) => {
     setActiveShellTabId(null);
-    router.setParams({ sessionId, tabId: next, hostId, title: label });
+    if (embedded) {
+      setEmbeddedTabId(next);
+      onSelectTab?.(next);
+    } else {
+      router.setParams({ sessionId, tabId: next, hostId, title: label });
+    }
   };
   // Closing stops that chat's agent, as on the Mac; its history stays there. The neighbour opens in its place.
   const close = (closing: string) => {
@@ -377,9 +422,9 @@ export default function SessionScreen() {
   const currentTabHarness = summary?.tabs.find((t) => t.id === tabId)?.harness ?? "claude";
 
   return <View style={[styles.page, { backgroundColor: palette.page }]}>
-    <Stack.Screen options={{ title: label, headerShown: false }} />
-    {params.botId && params.item && Number.isSafeInteger(Number(params.item)) ? <BotQuestionOver botId={params.botId} number={Number(params.item)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
-    <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />
+    {embedded ? null : <Stack.Screen options={{ title: label, headerShown: false }} />}
+    {!embedded && propBotId && propItem && Number.isSafeInteger(Number(propItem)) ? <BotQuestionOver botId={propBotId} number={Number(propItem)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
+    {hideHeader ? null : <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />}
     {hasSwarmOrchestration ? (
       <SessionSwarmRunPills
         api={app.api}

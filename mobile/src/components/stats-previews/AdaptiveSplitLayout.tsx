@@ -1,16 +1,18 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { StyleSheet, useWindowDimensions, View } from "react-native";
 import {
   useAdaptiveLayout,
   type ViewportLayout,
   type ViewportLayoutOptions,
 } from "@mobile/ui/layout-breakpoints";
+import { SplitPaneContext } from "@mobile/ui/split-pane-context";
+import { InTabs } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 
 export interface AdaptiveSplitLayoutProps {
   /** Primary master/sidebar column (e.g. sessions list). */
   master: ReactNode;
-  /** Detail column shown beside master when `width >= 768`. */
+  /** Detail column shown beside master when viewport enters split mode. */
   detail: ReactNode;
   /** Optional placeholder shown in the detail column when split and `hasSelection` is false. */
   emptyDetail?: ReactNode;
@@ -18,10 +20,12 @@ export interface AdaptiveSplitLayoutProps {
   hasSelection?: boolean;
   /** Optional auxiliary third pane shown when the detail column has room (`canShowAuxiliaryPane`). */
   auxiliary?: ReactNode;
-  /** Which column to display in compact (`width < 768`) viewports (defaults to `"master"`). */
+  /** Which column to display in compact viewports (defaults to `"master"`). */
   compactPane?: "master" | "detail";
   /** Collapse the sidebar even in split mode. */
   sidebarCollapsed?: boolean;
+  /** Optional callback to toggle sidebar collapse, surfaced to embedded detail headers via `SplitPaneContext`. */
+  onToggleSidebar?: () => void;
   /** Optional breakpoint tuning overrides. */
   options?: ViewportLayoutOptions;
   /** Explicit dimensions override (useful for previews and deterministic tests). */
@@ -32,8 +36,8 @@ export interface AdaptiveSplitLayoutProps {
 }
 
 /**
- * PRO-643 Reusable iPad & Landscape two-column Master–Detail wrapper
- * (`width >= 768`, Superdesign 43.04).
+ * PRO-643 Reusable Foldable (Pixel Fold / Z Fold / Surface Duo / iPhone Duo),
+ * iPad, and Android Tablet two-column (and three-column) Master–Detail wrapper.
  */
 export function AdaptiveSplitLayout({
   master,
@@ -43,6 +47,7 @@ export function AdaptiveSplitLayout({
   auxiliary,
   compactPane = "master",
   sidebarCollapsed = false,
+  onToggleSidebar,
   options,
   dimensions,
   renderHeader,
@@ -52,6 +57,16 @@ export function AdaptiveSplitLayout({
   const { palette } = useTheme();
   const dims = dimensions ?? windowDims;
   const layout = useAdaptiveLayout(dims, { ...options, sidebarCollapsed });
+
+  const splitContextValue = useMemo(
+    () => ({
+      isEmbeddedInSplit: layout.isSplit,
+      sidebarCollapsed,
+      onToggleSidebar,
+      formFactor: layout.formFactor,
+    }),
+    [layout.isSplit, sidebarCollapsed, onToggleSidebar, layout.formFactor],
+  );
 
   const activeDetail = hasSelection ? detail : (emptyDetail ?? detail);
 
@@ -97,7 +112,11 @@ export function AdaptiveSplitLayout({
         ) : null}
 
         <View testID={`${testID}-detail`} style={styles.detail}>
-          {activeDetail}
+          <SplitPaneContext.Provider value={splitContextValue}>
+            <InTabs.Provider value={false}>
+              {activeDetail}
+            </InTabs.Provider>
+          </SplitPaneContext.Provider>
         </View>
 
         {auxiliary && layout.panes.canShowAuxiliaryPane && layout.panes.auxiliaryWidth > 0 ? (
@@ -112,7 +131,11 @@ export function AdaptiveSplitLayout({
               testID={`${testID}-auxiliary`}
               style={[styles.auxiliary, { width: layout.panes.auxiliaryWidth }]}
             >
-              {auxiliary}
+              <SplitPaneContext.Provider value={splitContextValue}>
+                <InTabs.Provider value={false}>
+                  {auxiliary}
+                </InTabs.Provider>
+              </SplitPaneContext.Provider>
             </View>
           </>
         ) : null}
