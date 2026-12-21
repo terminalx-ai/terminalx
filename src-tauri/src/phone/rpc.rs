@@ -1996,9 +1996,9 @@ struct PromptImageParams {
 }
 
 /// Target raw chunk size when streaming large media files across multiple RPC responses.
-/// Kept well inside both Direct and fragmented Relay limits and rounded to a multiple of 3
-/// so every non-final base64 chunk has no `=` padding.
-const MEDIA_CHUNK_TARGET_BYTES: usize = 1024 * 1024;
+/// Kept well inside both Direct and fragmented Relay limits and rounded down to a multiple
+/// of 3 so every non-final base64 chunk has no `=` padding.
+const MEDIA_CHUNK_TARGET_BYTES: usize = (1024 * 1024 / 3) * 3;
 
 struct MediaChunk {
     bytes: Vec<u8>,
@@ -2100,18 +2100,26 @@ fn prompt_image_with_limit(params: &PromptImageParams, wire_limit: usize) -> Res
     let overhead = 256 + media_type.len();
     let chunk = read_media_chunk(file, total_size, params.offset, params.max_bytes, wire_limit, overhead)?;
     let data = general_purpose::STANDARD.encode(&chunk.bytes);
-    if chunk.chunked {
-        Ok(json!({
+    let reply = if chunk.chunked {
+        json!({
             "mediaType": media_type,
             "sizeBytes": total_size,
             "offset": chunk.offset,
             "nextOffset": chunk.next_offset,
             "hasMore": chunk.has_more,
             "data": data,
-        }))
+        })
     } else {
-        Ok(json!({ "mediaType": media_type, "data": data }))
+        json!({ "mediaType": media_type, "data": data })
+    };
+    let encoded_len = serde_json::to_vec(&reply)?.len();
+    if encoded_len + 256 > wire_limit || encoded_len + 256 > super::PAIRING_MESSAGE_BYTES_LIMIT {
+        return Err(anyhow::Error::new(PhoneRpcError(crate::remote::protocol::RpcError::new(
+            "too_large",
+            format!("Encoded prompt image ({}) exceeds the active transport wire limit.", megabytes(encoded_len)),
+        ))));
     }
+    Ok(reply)
 }
 
 #[derive(Deserialize)]

@@ -12,10 +12,27 @@ export const PromptImageContext = createContext<PromptImageSource | null>(null);
 // An image is asked for once a conversation, however often its row is drawn; only the latest few are held.
 const HELD = 24;
 const loaded = new Map<string, Promise<Loaded>>();
+function releasePromptFile(pending: Promise<Loaded> | undefined) {
+  if (!pending) return;
+  void pending.then((result) => {
+    if (!("uri" in result) || !result.uri.startsWith("file:")) return;
+    return import("expo-file-system").then((fsMod) => {
+      const FileCtor = (fsMod as { File?: new (uri: string) => { exists?: boolean; delete?: () => void } }).File;
+      if (!FileCtor) return;
+      const file = new FileCtor(result.uri);
+      if (file.exists) file.delete?.();
+    });
+  }).catch(() => { /* The OS also purges cache files. */ });
+}
 const hold = (key: string, pending: Promise<Loaded>) => {
   loaded.delete(key);
   loaded.set(key, pending);
-  while (loaded.size > HELD) loaded.delete(loaded.keys().next().value!);
+  while (loaded.size > HELD) {
+    const oldestKey = loaded.keys().next().value!;
+    const oldest = loaded.get(oldestKey);
+    loaded.delete(oldestKey);
+    releasePromptFile(oldest);
+  }
 };
 // Drawn as it is: an image that comes as data, or over TLS. Any other address, a plain `http:` one
 // included, is the computer's to hand over, so the phone never fetches an image in the clear.

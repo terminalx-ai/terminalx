@@ -1019,42 +1019,47 @@ export function useMediaPreviewLoader(
   sessionId: string | null,
   options: { maxEntries?: number } = {},
 ): MediaPreviewLoader {
-  const { maxEntries = MAX_MEDIA_PREVIEW_CACHE_ENTRIES } = options;
+  const { maxEntries } = options;
   const { supported } = useTranscriptToolsCapability(api);
   const [entries, setEntries] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
 
+  const releaseAllEntries = useCallback(() => {
+    const existing = entriesRef.current;
+    for (const entry of existing.values()) releaseCachedMediaUri(entry);
+  }, []);
+
   // A reply from the previous computer or session must not populate the new cache.
   useEffect(() => {
     inFlightRef.current = new Map();
-    setEntries((prev) => {
-      for (const entry of prev.values()) releaseCachedMediaUri(entry);
-      return new Map();
-    });
-  }, [api, sessionId]);
+    releaseAllEntries();
+    setEntries(new Map());
+  }, [api, sessionId, releaseAllEntries]);
 
   useEffect(() => () => {
-    for (const entry of entriesRef.current.values()) releaseCachedMediaUri(entry);
-  }, []);
+    releaseAllEntries();
+  }, [releaseAllEntries]);
 
   const setEntry = useCallback(
     (path: string, entry: MediaPreviewEntry) => {
-      setEntries((prev) => {
-        const next = new Map(prev);
-        const replaced = next.get(path);
-        if (replaced && replaced !== entry) releaseCachedMediaUri(replaced);
-        next.delete(path);
-        next.set(path, entry);
+      const current = entriesRef.current;
+      const replaced = current.get(path);
+      if (replaced && replaced !== entry) releaseCachedMediaUri(replaced);
+      const next = new Map(current);
+      next.delete(path);
+      next.set(path, entry);
+      if (maxEntries !== undefined) {
         while (next.size > maxEntries) {
           const oldest = next.keys().next().value;
           if (oldest === undefined) break;
           releaseCachedMediaUri(next.get(oldest));
           next.delete(oldest);
         }
-        return next;
-      });
+      }
+      entriesRef.current = next;
+      setEntries(next);
     },
     [maxEntries],
   );
@@ -1111,6 +1116,7 @@ export function useMediaPreviewLoader(
             nextEntry = { status: "error", message: res.message };
           }
           if (requests === inFlightRef.current) setEntry(path, nextEntry);
+          else releaseCachedMediaUri(nextEntry);
           return nextEntry;
         } catch (cause) {
           const message = cause instanceof Error ? cause.message : "Could not load media preview.";
@@ -1132,8 +1138,10 @@ export function useMediaPreviewLoader(
 
   const clear = useCallback(() => {
     inFlightRef.current = new Map();
+    releaseAllEntries();
+    entriesRef.current = new Map();
     setEntries(new Map());
-  }, []);
+  }, [releaseAllEntries]);
 
   return { supported, get, load, clear };
 }
