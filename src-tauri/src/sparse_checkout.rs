@@ -301,9 +301,8 @@ pub(crate) fn populate(worktree: &Path, folders: &[String], hooks: bool) -> Resu
     let mut sparse_args: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
     sparse_args.extend(["sparse-checkout", "set", "--cone", "--stdin"]);
     output(worktree, &sparse_args, Some(input.into_bytes()))?;
-    let run_hooks = hooks && !crate::git::is_only_git_lfs_hook(worktree, "post-checkout");
     let mut checkout: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
-    if !run_hooks {
+    if !hooks {
         checkout.extend(["-c", "core.hooksPath=/dev/null"]);
     }
     checkout.extend(["checkout", "-q"]);

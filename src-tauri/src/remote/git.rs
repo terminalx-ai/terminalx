@@ -1126,9 +1126,6 @@ impl WorkspaceGit {
         if args.first().copied().is_some_and(crate::git::is_lfs_smudge_subcommand) {
             command.args(crate::git::NO_LFS_SMUDGE_ARGS);
         }
-        if args.first().copied() == Some("checkout") && crate::git::is_only_git_lfs_hook(&repo.dir, "post-checkout") {
-            command.args(["-c", "core.hooksPath=/dev/null"]);
-        }
         command.args(args);
         self.barrier("git");
         for (key, value) in env {

@@ -318,10 +318,6 @@ pub struct CloneOutcome {
     pub path: String,
     /// The repository was already cloned there; nothing was fetched.
     pub existing: bool,
-    /// The repository tracks Git LFS files in `.gitattributes`; smudge
-    /// downloads were skipped during clone so pointer files were left in place.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lfs_skipped: bool,
 }
 
 /// `Receiving objects:  45% (123/456), 1.2 MiB` as a stage and a percentage.
@@ -411,7 +407,7 @@ fn transport(source: &Source) -> (String, Vec<String>) {
 /// a clone of the same repository is returned as it is, for the caller to
 /// offer opening; any other directory in the way is never touched.
 pub fn clone_repository(id: &str, source: &str, parent: &str, on_progress: impl Fn(CloneProgress) + Send + 'static) -> Result<CloneOutcome, Failure> {
-    clone_within_stall(id, source, parent, CLONE_BUDGET, Some(CLONE_STALL_TIMEOUT), on_progress)
+    clone_within(id, source, parent, CLONE_BUDGET, on_progress)
 }
 
 /// The desktop command's real blocking boundary; capture before the queue.
@@ -421,19 +417,7 @@ pub(crate) async fn clone_queued(id: String, source: String, parent: String, on_
         .await.map_err(|error| Failure::new(FAILED, error.to_string()))?
 }
 
-#[cfg(test)]
 fn clone_within(id: &str, source: &str, parent: &str, within: Duration, on_progress: impl Fn(CloneProgress) + Send + 'static) -> Result<CloneOutcome, Failure> {
-    clone_within_stall(id, source, parent, within, Some(CLONE_STALL_TIMEOUT), on_progress)
-}
-
-fn clone_within_stall(
-    id: &str,
-    source: &str,
-    parent: &str,
-    within: Duration,
-    stall_timeout: Option<Duration>,
-    on_progress: impl Fn(CloneProgress) + Send + 'static,
-) -> Result<CloneOutcome, Failure> {
     let _request = crate::github_process::scope();
     let source = parse_source(source)?;
     let parent = resolve_parent(parent)?;
@@ -442,7 +426,7 @@ fn clone_within_stall(
     if path.join(".git").exists() {
         let origin = crate::git::remote_url(&path).unwrap_or_default();
         if same_repository(&origin, &source.url) {
-            return Ok(CloneOutcome { path: shown, existing: true, lfs_skipped: false });
+            return Ok(CloneOutcome { path: shown, existing: true });
         }
         return Err(Failure::new(DESTINATION_EXISTS, format!("{shown} already holds a different repository. Choose another folder.")));
     }
@@ -471,7 +455,7 @@ fn clone_within_stall(
         &parent,
         &args,
         within,
-        stall_timeout,
+        Some(CLONE_STALL_TIMEOUT),
         &|| canceled.load(Ordering::SeqCst),
         move |line| {
             if let Some((stage, percent)) = parse_progress(line) {
@@ -508,8 +492,7 @@ fn clone_within_stall(
         remove_made_dirs(&parent, made.as_deref());
         return Err(failure);
     }
-    let lfs_skipped = crate::git::repo_uses_git_lfs(&path);
-    Ok(CloneOutcome { path: shown, existing: false, lfs_skipped })
+    Ok(CloneOutcome { path: shown, existing: false })
 }
 
 // ------------------------------------------------------------- quick start
@@ -1052,7 +1035,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_clone_skips_lfs_smudge_and_reports_lfs_skipped() {
+    fn a_clone_skips_lfs_smudge_and_leaves_pointer_intact() {
         let dir = tempfile::tempdir().unwrap();
         let remote = remote_with_commit(dir.path());
         let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
@@ -1069,7 +1052,6 @@ mod tests {
         let parent = dir.path().join("projects");
         let outcome = clone_repository("lfs-clone", &file_url(&remote), &parent.to_string_lossy(), |_| {}).unwrap();
         assert!(!outcome.existing);
-        assert!(outcome.lfs_skipped, "expected lfs_skipped=true for repo with filter=lfs");
         assert_eq!(
             std::fs::read_to_string(Path::new(&outcome.path).join("hosted_docs/assets/videos/demo.mp4")).unwrap(),
             pointer

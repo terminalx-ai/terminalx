@@ -145,4 +145,27 @@ describe("AddProjectDialog", () => {
     unmount();
     expect(mocks.cancelClone).toHaveBeenCalledWith(activeId);
   });
+
+  it("cancels and ignores a racing clone completion when the dialog closes", async () => {
+    let resolveClone!: (value: { path: string; existing: boolean }) => void;
+    let activeId = "";
+    mocks.clone.mockImplementation((id: string) => {
+      activeId = id;
+      return new Promise((resolve) => {
+        resolveClone = resolve;
+      });
+    });
+
+    const onOpenChange = vi.fn();
+    const { rerender } = render(<AddProjectDialog open onOpenChange={onOpenChange} initialMode="clone" />);
+    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: "NVIDIA/NOCA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clone & open" }));
+
+    await waitFor(() => expect(activeId).toBeTruthy());
+    rerender(<AddProjectDialog open={false} onOpenChange={onOpenChange} initialMode="clone" />);
+    expect(mocks.cancelClone).toHaveBeenCalledWith(activeId);
+
+    await act(async () => resolveClone({ path: "/code/NOCA", existing: false }));
+    expect(mocks.attachProject).not.toHaveBeenCalled();
+  });
 });

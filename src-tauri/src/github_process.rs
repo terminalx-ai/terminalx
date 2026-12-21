@@ -278,9 +278,9 @@ fn output_process(mut command: Command, timeout: Duration, input: Option<Vec<u8>
         let now = Instant::now();
         if now >= deadline { break Err(TimedOut(timeout).into()); }
         if let Some(stall) = stall_timeout {
-            let quiet_ms = now.saturating_duration_since(started).as_millis() as u64;
+            let elapsed_ms = now.saturating_duration_since(started).as_millis() as u64;
             let last_ms = last_activity.load(Ordering::Relaxed);
-            if quiet_ms.saturating_sub(last_ms) >= stall.as_millis() as u64 {
+            if elapsed_ms.saturating_sub(last_ms) >= stall.as_millis() as u64 {
                 #[cfg(unix)]
                 let detail = crate::git::describe_process_group(child.pid());
                 #[cfg(not(unix))]
@@ -338,7 +338,7 @@ fn output_process(mut command: Command, timeout: Duration, input: Option<Vec<u8>
     output
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn output_stalled_for_test(command: Command, timeout: Duration, stall_timeout: Duration) -> Result<Output> {
     output_process(
         command,

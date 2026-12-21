@@ -921,13 +921,13 @@ impl Checkout for GitCheckout {
             std::fs::remove_dir_all(&staging).map_err(CloneError::io)?;
         }
         let staging_arg = staging.to_string_lossy().into_owned();
-        let mut args: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
-        args.extend([
+        // `git::run_within` automatically prepends `NO_LFS_SMUDGE_ARGS` for `clone`.
+        let mut args = vec![
             "-c", "core.hooksPath=/dev/null",
             "-c", LOW_SPEED_LIMIT,
             "-c", LOW_SPEED_TIME,
             "clone", "--template=", "--quiet",
-        ]);
+        ];
         if let Some(base) = repository.base_ref.as_deref() {
             args.extend(["--branch", base]);
         }
@@ -957,26 +957,37 @@ impl Checkout for GitCheckout {
         if !crate::git::is_repo(path) {
             bail!("{} is not a git checkout", repository.path);
         }
+        let skip_lfs_hook = crate::git::is_only_git_lfs_hook(path, "post-checkout");
+        let switch = |switch_args: &[&str]| -> Result<()> {
+            if skip_lfs_hook {
+                let mut args = vec!["-c", "core.hooksPath=/dev/null"];
+                args.extend_from_slice(switch_args);
+                crate::git::run(path, &args)?;
+            } else {
+                crate::git::run(path, switch_args)?;
+            }
+            Ok(())
+        };
         let exists = |name: &str| crate::git::run(path, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")]).is_ok();
         if exists(work_branch) {
             if crate::git::current_branch(path).as_deref() != Some(work_branch) {
-                crate::git::run(path, &["switch", work_branch])?;
+                switch(&["switch", work_branch])?;
             }
         } else {
             if let Some(base) = repository.base_ref.as_deref() {
                 if crate::git::current_branch(path).as_deref() != Some(base) {
                     if exists(base) {
-                        crate::git::run(path, &["switch", base])?;
+                        switch(&["switch", base])?;
                     } else {
                         let remote = format!("refs/remotes/origin/{base}");
                         if crate::git::run(path, &["rev-parse", "--verify", "--quiet", &remote]).is_err() {
                             crate::git::run(path, &["fetch", "--no-tags", "origin", &format!("+refs/heads/{base}:{remote}")])?;
                         }
-                        crate::git::run(path, &["switch", "--create", base, "--track", &format!("origin/{base}")])?;
+                        switch(&["switch", "--create", base, "--track", &format!("origin/{base}")])?;
                     }
                 }
             }
-            crate::git::run(path, &["switch", "--create", work_branch])?;
+            switch(&["switch", "--create", work_branch])?;
         }
         let head = crate::git::head_commit(path).ok_or_else(|| anyhow!("no commit at HEAD"))?;
         Ok(Branch { path: repository.path.clone(), branch: work_branch.to_string(), head })

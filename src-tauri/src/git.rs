@@ -118,6 +118,20 @@ pub(crate) fn is_only_git_lfs_hook(project: &Path, hook_name: &str) -> bool {
     is_only_git_lfs_hook_content(&text, hook_name)
 }
 
+fn has_shell_metacharacters(text: &str) -> bool {
+    text.contains("&&")
+        || text.contains("||")
+        || text.contains("$(")
+        || text.chars().any(|c| matches!(c, ';' | '|' | '&' | '`' | '>' | '<' | '\n' | '\r'))
+}
+
+fn is_stock_lfs_guard_line(line: &str) -> bool {
+    let prefix_ok = line.starts_with("command -v git-lfs >/dev/null 2>&1 ||")
+        || line.starts_with("which git-lfs >/dev/null 2>&1 ||");
+    let suffix_ok = line.ends_with("exit 2; }") || line.ends_with("exit 2");
+    prefix_ok && suffix_ok && !line.contains("$(") && !line.contains('`')
+}
+
 fn is_only_git_lfs_hook_content(content: &str, hook_name: &str) -> bool {
     let mut saw_lfs_exec = false;
     let lfs_cmd = format!("git lfs {hook_name}");
@@ -127,49 +141,26 @@ fn is_only_git_lfs_hook_content(content: &str, hook_name: &str) -> bool {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line.starts_with("command -v git-lfs ") || line.starts_with("which git-lfs ") {
+        if is_stock_lfs_guard_line(line) {
             continue;
         }
         let body = line.strip_prefix("exec ").map(str::trim_start).unwrap_or(line);
-        if body == lfs_cmd
-            || body.starts_with(&format!("{lfs_cmd} "))
-            || body == lfs_bin
-            || body.starts_with(&format!("{lfs_bin} "))
-        {
+        let rest = if body == lfs_cmd || body == lfs_bin {
+            Some("")
+        } else {
+            body.strip_prefix(&format!("{lfs_cmd} "))
+                .or_else(|| body.strip_prefix(&format!("{lfs_bin} ")))
+        };
+        if let Some(args) = rest {
+            if has_shell_metacharacters(args) {
+                return false;
+            }
             saw_lfs_exec = true;
             continue;
         }
         return false;
     }
     saw_lfs_exec
-}
-
-/// Fast local check (zero network) for whether a repository tracks any files
-/// with `filter=lfs` in `.gitattributes`.
-pub(crate) fn repo_uses_git_lfs(repo: &Path) -> bool {
-    let Ok(listed) = run_bounded(
-        repo,
-        &["ls-files", "-z", "--", ".gitattributes", ":(glob)**/.gitattributes"],
-        std::time::Duration::from_secs(5),
-    ) else {
-        return false;
-    };
-    for rel in listed.split('\0').filter(|p| !p.is_empty()) {
-        let path = repo.join(rel);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !meta.is_file() || meta.len() > 256 * 1024 {
-            continue;
-        }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if text.lines().any(|line| {
-                let trimmed = line.trim();
-                !trimmed.is_empty() && !trimmed.starts_with('#') && trimmed.split_whitespace().any(|tok| tok == "filter=lfs")
-            }) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 pub(crate) fn git() -> Command {
@@ -471,10 +462,6 @@ pub fn run_within(cwd: &Path, args: &[&str], timeout: std::time::Duration, stop:
     run_within_reporting(cwd, args, timeout, stop, |_| {})
 }
 
-/// `run_within`, handing each line Git writes to stderr to `on_line` as it
-/// comes. With `--progress` Git redraws a line by ending it with a carriage
-/// return, so those count as lines too. A failure carries only what was not
-/// progress.
 /// Result error for progress-reporting transfers that also monitor for stalls
 /// (zero stdout/stderr output for `stall_timeout`).
 #[derive(Debug)]
@@ -483,6 +470,10 @@ pub(crate) enum ReportingError {
     Stalled { after: std::time::Duration, detail: Option<String> },
 }
 
+/// `run_within`, handing each line Git writes to stderr to `on_line` as it
+/// comes. With `--progress` Git redraws a line by ending it with a carriage
+/// return, so those count as lines too. A failure carries only what was not
+/// progress.
 pub fn run_within_reporting(
     cwd: &Path,
     args: &[&str],
@@ -735,6 +726,20 @@ fn process_group_names(_pgid: u32) -> Vec<String> {
     Vec::new()
 }
 
+#[cfg(unix)]
+fn timeout_io_error(timeout: std::time::Duration, detail: Option<String>) -> std::io::Error {
+    let duration = if timeout.as_secs() > 0 {
+        format!("{} s", timeout.as_secs())
+    } else {
+        format!("{} ms", timeout.as_millis())
+    };
+    let msg = match detail {
+        Some(running) => format!("timed out after {duration} while running {running}"),
+        None => format!("no answer within {} ms", timeout.as_millis()),
+    };
+    std::io::Error::new(std::io::ErrorKind::TimedOut, msg)
+}
+
 /// Multiplex stdin/stdout/stderr on the calling thread via `libc::poll` with
 /// non-blocking pipes — zero extra OS threads and zero 20ms sleep polling.
 #[cfg(unix)]
@@ -806,11 +811,7 @@ fn capture_unix(
         if now >= deadline {
             let detail = describe_process_group(child.id());
             kill_group(&mut child);
-            let msg = match detail {
-                Some(running) => format!("timed out after {} s while running {running}", timeout.as_secs()),
-                None => format!("no answer within {} ms", timeout.as_millis()),
-            };
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, msg));
+            return Err(timeout_io_error(timeout, detail));
         }
         let remaining_ms = (deadline - now).as_millis().clamp(1, i32::MAX as u128) as i32;
         let poll_ms = if cancel.is_some() { remaining_ms.min(50) } else { remaining_ms };
@@ -967,10 +968,7 @@ fn capture_unix(
                 return Err(match ended {
                     Err(error) => error,
                     _ if cancelled() => std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
-                    _ => match detail {
-                        Some(running) => std::io::Error::new(std::io::ErrorKind::TimedOut, format!("timed out after {} s while running {running}", timeout.as_secs())),
-                        None => std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} ms", timeout.as_millis())),
-                    },
+                    _ => timeout_io_error(timeout, detail),
                 });
             }
         }
@@ -3549,16 +3547,20 @@ pub fn add_remote(cwd: &Path, url: &str) -> Result<()> {
 
 pub fn pull(cwd: &Path) -> Result<String> {
     let _request = crate::github_process::scope();
+    let skip_hooks = is_only_git_lfs_hook(cwd, "post-merge");
+    let mut args: Vec<&str> = if skip_hooks { vec!["-c", "core.hooksPath=/dev/null"] } else { Vec::new() };
     // The Branch tab also offers incoming commits for --no-track worktrees.
     // Pull the published branch explicitly without changing its configuration.
     if run(cwd, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).is_err()
         && comparison_ref(cwd).is_some() {
         if let Some(branch) = current_branch(cwd).filter(|b| reject_dash_arg("branch", b).is_ok()) {
             let remote = preferred_remote(cwd);
-            return run(cwd, &["pull", "--ff-only", "--", &remote, &branch]);
+            args.extend(["pull", "--ff-only", "--", &remote, &branch]);
+            return run(cwd, &args);
         }
     }
-    run(cwd, &["pull", "--ff-only"])
+    args.extend(["pull", "--ff-only"]);
+    run(cwd, &args)
 }
 
 /// Whether `branch.<current>.rebase` or `pull.rebase` asks Git to rebase
@@ -5202,36 +5204,44 @@ git lfs post-checkout "$@"
         assert!(is_only_git_lfs_hook_content(stock, "post-checkout"));
         assert!(!is_only_git_lfs_hook_content(stock, "pre-push"));
 
+        let stock_merge = "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || exit 2\ngit lfs post-merge \"$@\"\n";
+        assert!(is_only_git_lfs_hook_content(stock_merge, "post-merge"));
+
         let simple = "#!/bin/sh\nexec git-lfs post-checkout \"$@\"\n";
         assert!(is_only_git_lfs_hook_content(simple, "post-checkout"));
 
-        let custom = "#!/bin/sh\ngit lfs post-checkout \"$@\"\ntouch .ran\n";
-        assert!(!is_only_git_lfs_hook_content(custom, "post-checkout"));
-
-        let plain_custom = "#!/bin/sh\necho hello\n";
-        assert!(!is_only_git_lfs_hook_content(plain_custom, "post-checkout"));
+        // Chained commands or extra steps must NOT be misclassified as stock-only.
+        for custom in [
+            "#!/bin/sh\ngit lfs post-checkout \"$@\" && ./setup.sh\n",
+            "#!/bin/sh\ngit lfs post-checkout \"$@\"; touch .ran\n",
+            "#!/bin/sh\ngit lfs post-checkout \"$@\" | tee log\n",
+            "#!/bin/sh\ngit lfs post-checkout \"$(touch .ran)\"\n",
+            "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || ./custom.sh\ngit lfs post-checkout \"$@\"\n",
+            "#!/bin/sh\ngit lfs post-checkout \"$@\"\ntouch .ran\n",
+            "#!/bin/sh\necho hello\n",
+        ] {
+            assert!(!is_only_git_lfs_hook_content(custom, "post-checkout"), "should not skip custom hook: {custom:?}");
+        }
     }
 
     #[test]
-    fn repo_uses_git_lfs_detects_nested_gitattributes() {
-        let dir = repo();
-        let p = dir.path();
-        assert!(!repo_uses_git_lfs(p));
-
-        std::fs::write(p.join(".gitattributes"), "# *.mp4 filter=lfs\n*.txt text\n").unwrap();
-        run(p, &["add", ".gitattributes"]).unwrap();
-        run(p, &["commit", "-qm", "comments only"]).unwrap();
-        assert!(!repo_uses_git_lfs(p));
-
-        std::fs::create_dir_all(p.join("hosted_docs/assets/videos")).unwrap();
-        std::fs::write(
-            p.join("hosted_docs/.gitattributes"),
-            "assets/videos/*.mp4 filter=lfs diff=lfs merge=lfs -text\n",
-        )
-        .unwrap();
-        run(p, &["add", "hosted_docs/.gitattributes"]).unwrap();
-        run(p, &["commit", "-qm", "add lfs attributes"]).unwrap();
-        assert!(repo_uses_git_lfs(p));
+    fn apply_no_lfs_smudge_env_appends_to_existing_git_config_count() {
+        let mut cmd = Command::new("git");
+        cmd.env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.longpaths")
+            .env("GIT_CONFIG_VALUE_0", "true");
+        apply_no_lfs_smudge_env(&mut cmd, true);
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+            .collect();
+        assert_eq!(envs.get("GIT_LFS_SKIP_SMUDGE").map(String::as_str), Some("1"));
+        assert_eq!(envs.get("GIT_CONFIG_COUNT").map(String::as_str), Some("6"));
+        assert_eq!(envs.get("GIT_CONFIG_KEY_1").map(String::as_str), Some("filter.lfs.smudge"));
+        assert_eq!(envs.get("GIT_CONFIG_VALUE_1").map(String::as_str), Some(""));
+        assert_eq!(envs.get("GIT_CONFIG_KEY_2").map(String::as_str), Some("filter.lfs.process"));
+        assert_eq!(envs.get("GIT_CONFIG_KEY_5").map(String::as_str), Some("core.hooksPath"));
+        assert_eq!(envs.get("GIT_CONFIG_VALUE_5").map(String::as_str), Some("/dev/null"));
     }
 
     #[cfg(unix)]
@@ -5282,6 +5292,12 @@ git lfs post-checkout "$@"
 
         checkout_branch(Path::new(&wt.path), "lfs-subbranch", true).unwrap();
         assert_eq!(current_branch(Path::new(&wt.path)).as_deref(), Some("lfs-subbranch"));
+
+        // Verify filter.lfs.clean is still preserved on user commits (`add`/`commit`).
+        run(Path::new(&wt.path), &["config", "filter.lfs.clean", "sed s/RAW/CLEANED/"]).unwrap();
+        std::fs::write(Path::new(&wt.path).join("hosted_docs/assets/videos/new.mp4"), "RAW payload\n").unwrap();
+        commit_all(Path::new(&wt.path), "commit lfs file", None).unwrap();
+        assert_eq!(run(Path::new(&wt.path), &["show", "HEAD:hosted_docs/assets/videos/new.mp4"]).unwrap(), "CLEANED payload\n");
 
         // A custom post-checkout hook is still honored on local worktrees.
         let marker = p.join("custom-hook-ran");

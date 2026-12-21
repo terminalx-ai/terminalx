@@ -66,11 +66,19 @@ export function AddProjectDialog({
   const [error, setError] = useState<string | null>(null);
   const cloningRef = useRef<string | null>(null);
   const aliveRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
 
-  const cancelActiveClone = () => {
+  const cancelActiveClone = (resetBusy = false) => {
     const active = cloningRef.current;
+    cloningRef.current = null;
     if (active) {
       void projectStart.cancelClone(active).catch(() => {});
+    }
+    if (aliveRef.current) {
+      setCloningId(null);
+      setCloneProgress(null);
+      if (resetBusy) setBusy(false);
     }
   };
 
@@ -78,13 +86,17 @@ export function AddProjectDialog({
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-      cancelActiveClone();
+      const active = cloningRef.current;
+      cloningRef.current = null;
+      if (active) {
+        void projectStart.cancelClone(active).catch(() => {});
+      }
     };
   }, []);
 
   useEffect(() => {
     if (!open) {
-      cancelActiveClone();
+      cancelActiveClone(true);
       return;
     }
     setMode(initialMode);
@@ -162,24 +174,27 @@ export function AddProjectDialog({
         cloningRef.current = id;
         setCloningId(id);
         setCloneProgress(null);
-        const stopProgress = await projectStart.onCloneProgress?.(id, (progress) => {
-          if (aliveRef.current && cloningRef.current === id) {
-            setCloneProgress(progress);
-          }
-        }) ?? (() => {});
+        let stopProgress: (() => void) | null = null;
         try {
+          stopProgress =
+            (await projectStart.onCloneProgress?.(id, (progress) => {
+              if (aliveRef.current && cloningRef.current === id) {
+                setCloneProgress(progress);
+              }
+            })) ?? null;
+          if (!aliveRef.current || !openRef.current || cloningRef.current !== id) return;
           const outcome = await projectStart.clone(id, source, projectsDir);
-          if (!aliveRef.current || cloningRef.current !== id) return;
+          if (!aliveRef.current || !openRef.current || cloningRef.current !== id) return;
           const project = await attachProject(outcome.path);
           finish(project);
         } finally {
-          stopProgress();
+          stopProgress?.();
           if (cloningRef.current === id) {
             cloningRef.current = null;
-          }
-          if (aliveRef.current) {
-            setCloningId(null);
-            setCloneProgress(null);
+            if (aliveRef.current) {
+              setCloningId(null);
+              setCloneProgress(null);
+            }
           }
         }
         return;
@@ -193,7 +208,7 @@ export function AddProjectDialog({
       const project = await attachProject(createdPath);
       finish(project);
     } catch (cause) {
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || !openRef.current) return;
       const failure = startFailure(cause);
       if (failure.code === "canceled") {
         setCanceledNotice(true);
@@ -201,7 +216,7 @@ export function AddProjectDialog({
         setError(failure.message);
       }
     } finally {
-      if (aliveRef.current) setBusy(false);
+      if (aliveRef.current && !cloningRef.current) setBusy(false);
     }
   };
 
@@ -216,7 +231,7 @@ export function AddProjectDialog({
   const handleDialogOpenChange = (next: boolean) => {
     if (!next) {
       if (cloningRef.current) {
-        cancelActiveClone();
+        cancelActiveClone(true);
         onOpenChange(false);
         return;
       }
@@ -246,21 +261,23 @@ export function AddProjectDialog({
         <Tabs
           value={mode}
           onValueChange={(value) => {
+            if (busy) return;
             setMode(value as AddProjectMode);
             setError(null);
+            setCanceledNotice(false);
           }}
           className="flex flex-col gap-5"
         >
           <TabsList className="w-full justify-between p-1" aria-label="Project source">
-            <TabsTrigger value="local" className="flex-1 text-xs">
+            <TabsTrigger value="local" disabled={busy} className="flex-1 text-xs">
               <FolderOpen className="size-3.5" aria-hidden />
               Local folder
             </TabsTrigger>
-            <TabsTrigger value="clone" className="flex-1 text-xs">
+            <TabsTrigger value="clone" disabled={busy} className="flex-1 text-xs">
               <FolderGit2 className="size-3.5" aria-hidden />
               Clone repo
             </TabsTrigger>
-            <TabsTrigger value="create" className="flex-1 text-xs">
+            <TabsTrigger value="create" disabled={busy} className="flex-1 text-xs">
               <FolderPlus className="size-3.5" aria-hidden />
               New project
             </TabsTrigger>
@@ -309,6 +326,7 @@ export function AddProjectDialog({
                   value={repoUrl}
                   onChange={(event) => setRepoUrl(event.target.value)}
                   placeholder="owner/repo or https://github.com/owner/repo.git"
+                  disabled={busy}
                   spellCheck={false}
                   className={`${PILL_INPUT} font-mono text-xs`}
                 />
@@ -361,6 +379,7 @@ export function AddProjectDialog({
                   value={projectName}
                   onChange={(event) => setProjectName(event.target.value)}
                   placeholder="my-project"
+                  disabled={busy}
                   spellCheck={false}
                   className={PILL_INPUT}
                 />
@@ -370,36 +389,6 @@ export function AddProjectDialog({
                 disabled={busy}
                 onChoose={() => void chooseDir()}
               />
-              {cloningId && (
-                <div className="flex flex-col gap-1.5" data-testid="add-project-clone-progress">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
-                    <ProcessingMark tone="current" decorative className="size-3.5" />
-                    <span className="min-w-0 flex-1 truncate">{cloneProgress?.stage ?? "Connecting"}…</span>
-                    {cloneProgress?.percent !== null && cloneProgress?.percent !== undefined && (
-                      <span className="tabular-nums">{cloneProgress.percent}%</span>
-                    )}
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-label="Clone progress"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={cloneProgress?.percent ?? undefined}
-                    aria-valuetext={cloneProgress ? (cloneProgress.percent !== null ? `${cloneProgress.stage} ${cloneProgress.percent}%` : cloneProgress.stage) : "Connecting"}
-                    className="h-1.5 w-full overflow-hidden rounded-full bg-well"
-                  >
-                    <div
-                      className="h-full rounded-full bg-primary transition-[width] duration-150"
-                      style={{ width: `${cloneProgress?.percent ?? 15}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-              {canceledNotice && !cloningId && (
-                <div role="status" className="rounded-xl bg-well px-4 py-2.5 text-xs text-muted-foreground">
-                  Clone canceled. Nothing was added.
-                </div>
-              )}
             </TabsContent>
 
             {error && (
@@ -417,7 +406,7 @@ export function AddProjectDialog({
                   type="button"
                   variant="secondary"
                   size="default"
-                  onClick={cancelActiveClone}
+                  onClick={() => cancelActiveClone(false)}
                 >
                   Cancel clone
                 </Button>
