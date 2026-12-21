@@ -786,3 +786,244 @@ fn automation_precheck_batch_5() {
     an_orphan_ended_meanwhile_is_not_ended_again();
     a_run_now_that_cannot_start_its_thread_ends_as_failed();
 }
+
+#[test]
+fn zero_llm_prefilter_throttle_and_taint_policy_integration() {
+    use serde_json::json;
+
+    let tracker = filter::DebounceThrottleTracker::new();
+    let when: filter::WhenFilter = serde_json::from_value(json!({
+        "op": "all",
+        "rules": [
+            { "op": "eq", "path": "$.pull_request.draft", "value": false },
+            { "op": "eq", "path": "$.issue.labels[*].name", "value": "needs-triage" },
+            { "op": "prefix", "path": "$.action", "value": "open" }
+        ]
+    }))
+    .unwrap();
+    let throttle = filter::ThrottleConfig {
+        throttle_key: "{{$.repository.full_name}}#{{$.pull_request.number}}".into(),
+        debounce_ms: 0,
+        cooldown_ms: 10_000,
+    };
+    let policy = taint::TaintPolicy {
+        trusted_owners: vec!["maintainer".into()],
+        ..taint::TaintPolicy::default()
+    };
+
+    // 1. Draft PR is filtered out with zero LLM calls.
+    let draft_payload = json!({
+        "action": "opened",
+        "repository": { "full_name": "acme/repo" },
+        "pull_request": { "number": 9, "draft": true },
+        "issue": { "labels": [{ "name": "needs-triage" }] }
+    });
+    let external_origin = taint::TriggerOrigin {
+        source_kind: "github_pull_request",
+        actor: Some("external-contributor"),
+        origin: Some("acme/repo"),
+        from_fork: true,
+        external_webhook: false,
+    };
+    assert_eq!(
+        evaluate_event_prefilter(
+            "auto-triage",
+            Some(&when),
+            Some(&throttle),
+            &tracker,
+            &policy,
+            &external_origin,
+            &draft_payload,
+            1_000,
+        ),
+        EventPrefilterVerdict::FilteredOut
+    );
+
+    // 2. Non-draft external PR passes filter, is classified Untrusted -> ReviewBeforeSend.
+    let ready_payload = json!({
+        "action": "opened",
+        "repository": { "full_name": "acme/repo" },
+        "pull_request": { "number": 9, "draft": false },
+        "issue": { "labels": [{ "name": "needs-triage" }] }
+    });
+    let first = evaluate_event_prefilter(
+        "auto-triage",
+        Some(&when),
+        Some(&throttle),
+        &tracker,
+        &policy,
+        &external_origin,
+        &ready_payload,
+        2_000,
+    );
+    match first {
+        EventPrefilterVerdict::Proceed { assessment } => {
+            assert_eq!(assessment.trust, taint::TriggerTrust::Untrusted);
+            assert_eq!(assessment.gate, taint::ExecutionGate::ReviewBeforeSend);
+            assert!(assessment.requires_review);
+        }
+        other => panic!("expected Proceed with Untrusted ReviewBeforeSend, got {other:?}"),
+    }
+
+    // 3. Duplicate webhook burst 1 second later is suppressed by cooldown without any LLM call.
+    let dup = evaluate_event_prefilter(
+        "auto-triage",
+        Some(&when),
+        Some(&throttle),
+        &tracker,
+        &policy,
+        &external_origin,
+        &ready_payload,
+        3_000,
+    );
+    assert!(matches!(
+        dup,
+        EventPrefilterVerdict::Suppressed {
+            decision: filter::ThrottleDecision::Throttled { retry_after_ms: 9_000, .. }
+        }
+    ));
+
+    // 4. After cooldown, owner-authored non-fork PR proceeds with Owner -> AutoExecute.
+    let owner_origin = taint::TriggerOrigin {
+        source_kind: "github_pull_request",
+        actor: Some("maintainer"),
+        origin: Some("acme/repo"),
+        from_fork: false,
+        external_webhook: false,
+    };
+    let owner_res = evaluate_event_prefilter(
+        "auto-triage",
+        Some(&when),
+        Some(&throttle),
+        &tracker,
+        &policy,
+        &owner_origin,
+        &ready_payload,
+        15_000,
+    );
+    match owner_res {
+        EventPrefilterVerdict::Proceed { assessment } => {
+            assert_eq!(assessment.trust, taint::TriggerTrust::Owner);
+            assert_eq!(assessment.gate, taint::ExecutionGate::AutoExecute);
+            assert!(!assessment.requires_review);
+        }
+        other => panic!("expected Proceed with Owner AutoExecute, got {other:?}"),
+    }
+}
+
+#[test]
+fn sources_apply_deterministic_filters_drops_drafts_and_denies_blocked_taint() {
+    use crate::automations::sources::{
+        apply_deterministic_filters, AutomationEventSource, AutomationEventTrigger, Plan,
+        PullRequest, PullRequestEvent, PullRequestSource, Wake, WakeSubject,
+    };
+    use serde_json::json;
+
+    let mut automation: Automation = serde_json::from_value(json!({
+        "id": "auto-pr-filter",
+        "name": "PR filter",
+        "enabled": true,
+        "projectPath": "/tmp/project",
+        "harness": "claude",
+        "prompt": "Review PR",
+        "workspace": "newWorktree",
+        "schedule": { "kind": "preset", "preset": "daily", "timezone": "UTC", "dtstart": "2026-01-01T00:00:00Z" },
+        "nextRunAt": "9999-01-01T00:00:00Z",
+        "created": "2026-01-01T00:00:00Z",
+        "modified": "2026-01-01T00:00:00Z",
+        "when": {
+            "op": "all",
+            "rules": [
+                { "op": "eq", "path": "$.pull_request.draft", "value": false },
+                { "op": "eq", "path": "$.issue.labels[*].name", "value": "ready" }
+            ]
+        },
+        "throttle": {
+            "throttleKey": "{{$.repo}}#{{$.number}}",
+            "debounceMs": 0,
+            "cooldownMs": 60000
+        },
+        "taintPolicy": {
+            "trustedOwners": ["owner-dev"],
+            "untrustedGate": "deny"
+        }
+    }))
+    .unwrap();
+    automation.event_trigger = Some(AutomationEventTrigger {
+        source: AutomationEventSource::GithubPullRequest(PullRequestSource {
+            repo: "acme/app".into(),
+            events: vec![PullRequestEvent::Opened],
+            ..PullRequestSource::default()
+        }),
+        poll_interval_minutes: 5,
+        max_runs_per_tick: 5,
+        max_runs_per_day: None,
+    });
+
+    let make_pr = |number: i64, draft: bool, author: &str, labels: Vec<&str>| PullRequest {
+        number,
+        title: format!("PR {number}"),
+        url: format!("https://github.com/acme/app/pull/{number}"),
+        head: "feat/x".into(),
+        head_sha: "a".repeat(40),
+        base: "main".into(),
+        author: author.into(),
+        labels: labels.into_iter().map(String::from).collect(),
+        draft,
+        from_fork: false,
+        updated_at: "2026-01-01T00:00:00Z".into(),
+        review_requests: vec![],
+        check_failed: false,
+        state: "OPEN".into(),
+    };
+
+    let mut plan = Plan {
+        wakes: vec![
+            // Filtered out (draft == true).
+            Wake {
+                subject: "pr:1".into(),
+                record: vec![("pr:1:opened".into(), String::new())],
+                what: WakeSubject::PullRequest(
+                    Box::new(make_pr(1, true, "owner-dev", vec!["ready"])),
+                    PullRequestEvent::Opened,
+                ),
+            },
+            // Denied by taintPolicy (external author, untrustedGate == deny).
+            Wake {
+                subject: "pr:2".into(),
+                record: vec![("pr:2:opened".into(), String::new())],
+                what: WakeSubject::PullRequest(
+                    Box::new(make_pr(2, false, "stranger", vec!["ready"])),
+                    PullRequestEvent::Opened,
+                ),
+            },
+            // Allowed (ready, non-draft, trusted owner).
+            Wake {
+                subject: "pr:3".into(),
+                record: vec![("pr:3:opened".into(), String::new())],
+                what: WakeSubject::PullRequest(
+                    Box::new(make_pr(3, false, "owner-dev", vec!["ready"])),
+                    PullRequestEvent::Opened,
+                ),
+            },
+            // Duplicate burst for pr:3 within cooldown -> suppressed.
+            Wake {
+                subject: "pr:3".into(),
+                record: vec![("pr:3:pushed".into(), "b".into())],
+                what: WakeSubject::PullRequest(
+                    Box::new(make_pr(3, false, "owner-dev", vec!["ready"])),
+                    PullRequestEvent::Pushed,
+                ),
+            },
+        ],
+        ..Plan::default()
+    };
+
+    let tracker = filter::DebounceThrottleTracker::new();
+    apply_deterministic_filters(&automation, &mut plan, &tracker, 100_000);
+
+    assert_eq!(plan.wakes.len(), 1);
+    assert_eq!(plan.wakes[0].subject, "pr:3");
+    // The 3 filtered/denied/throttled wakes were recorded as seen so they don't re-trigger.
+    assert_eq!(plan.record.len(), 3);
+}

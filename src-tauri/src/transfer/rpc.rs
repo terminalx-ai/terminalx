@@ -18,8 +18,8 @@ use super::git_bundle::{
 };
 use super::{
     default_destination_parent_for_home, normalize_sha256, sanitize_project_name,
-    validate_transfer_id, BeginApplyRequest, BeginApplyResponse, CancelTransferResponse,
-    TransferChunk, TransferKind, TransferPackResult, WriteChunkResponse,
+    validate_transfer_id, AntiClobberConflict, BeginApplyRequest, BeginApplyResponse,
+    CancelTransferResponse, TransferChunk, TransferKind, TransferPackResult, WriteChunkResponse,
     DEFAULT_TRANSFER_CHUNK_BYTES, MAX_TRANSFER_BUNDLE_BYTES, MAX_TRANSFER_CHUNK_BYTES,
     TRANSFER_SLOT_TTL,
 };
@@ -47,6 +47,8 @@ struct ApplySlot {
     total_bytes: u64,
     received_bytes: u64,
     expected_sha256: String,
+    expected_target_fingerprint: Option<String>,
+    force_overwrite: bool,
     last_accessed: Instant,
 }
 
@@ -104,6 +106,8 @@ impl TransferStore {
             total_bytes: packed.total_bytes,
             sha256: packed.sha256,
             chunk_size: DEFAULT_TRANSFER_CHUNK_BYTES,
+            source_tree_fingerprint: packed.source_tree_fingerprint,
+            session_artifacts: None,
         };
 
         let mut slots = self.pack_slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -231,6 +235,8 @@ impl TransferStore {
                 total_bytes: req.total_bytes,
                 received_bytes: 0,
                 expected_sha256,
+                expected_target_fingerprint: req.expected_target_fingerprint,
+                force_overwrite: req.force_overwrite,
                 last_accessed: Instant::now(),
             },
         );
@@ -322,6 +328,8 @@ impl TransferStore {
             remote_url: slot.remote_url,
             expected_sha256: slot.expected_sha256,
             create_worktree,
+            expected_target_fingerprint: slot.expected_target_fingerprint,
+            force_overwrite: slot.force_overwrite,
         };
 
         git_bundle::apply_workspace(&slot.payload_path, &opts).map_err(map_transfer_error)
@@ -350,6 +358,13 @@ impl TransferStore {
 }
 
 pub fn map_transfer_error(err: anyhow::Error) -> RpcError {
+    if let Some(conflict) = err.downcast_ref::<AntiClobberConflict>() {
+        let mut rpc_err = RpcError::new(AntiClobberConflict::CODE, conflict.to_string());
+        if let Ok(data) = serde_json::to_value(conflict) {
+            rpc_err = rpc_err.with_data(data);
+        }
+        return rpc_err;
+    }
     if err.is::<TransferLimitExceeded>() {
         return RpcError::new("too_large", err.to_string());
     }
@@ -563,6 +578,10 @@ mod tests {
                     remote_url: None,
                     total_bytes: (MAX_TRANSFER_BUNDLE_BYTES as u64) + 1,
                     sha256: "a".repeat(64),
+                    source_tree_fingerprint: None,
+                    expected_target_fingerprint: None,
+                    force_overwrite: false,
+                    session_artifacts: None,
                 },
                 tmp.path().join("dest"),
                 None,
@@ -586,6 +605,10 @@ mod tests {
                     remote_url: packed.remote_url.clone(),
                     total_bytes: packed.total_bytes,
                     sha256: packed.sha256.clone(),
+                    source_tree_fingerprint: packed.source_tree_fingerprint.clone(),
+                    expected_target_fingerprint: None,
+                    force_overwrite: false,
+                    session_artifacts: packed.session_artifacts.clone(),
                 },
                 dest_parent.clone(),
                 None,

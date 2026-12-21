@@ -20,10 +20,14 @@ pub mod code_identity;
 pub mod desktop_script;
 #[cfg(unix)]
 pub mod helper_install;
+pub mod hid_gate;
+pub mod indicator;
 pub mod macos_native;
+pub mod password_guard;
 pub mod permissions;
 pub mod screenshot;
 pub mod validation;
+pub mod window_lease;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -227,6 +231,9 @@ pub fn recovery_for(code: &str) -> &'static str {
         "own_app_protected" => "Use terminalx computer self-ui authorize for scoped, person-approved session controls, or terminalx pipelines start SESSION-OR-TAB --adopt-pr for an existing PR. Raw clicks, screenshots, confirmations and security overrides remain protected.",
         "confirmation_pending" => "Stop and wait for the person: only they can answer a TerminalX confirmation. Do not retry in a loop.",
         "window_not_found" | "window_stale" => "Run terminalx computer list-windows --app <app>, choose a current selector, then rerun get-app-state.",
+        "window_busy" => "Another computer-use action holds this window's exclusive lease; wait briefly and retry.",
+        "user_actively_typing" => "The user is actively typing or moving the pointer; wait until host input is quiet before retrying.",
+        "secure_field_blocked" => "Password and secure input fields cannot be read by computer use; ask the user to enter credentials directly.",
         "window_not_focused" => "Retry once with --restore-window; if restore was already requested, bring the app forward manually.",
         "element_not_found" => "Run get-app-state again and use a fresh element index from the returned tree.",
         "unsupported_capability" => "Use a semantic alternative; if the message names a missing helper, build or reinstall TerminalX.",
@@ -452,6 +459,9 @@ pub struct ComputerService {
     app_identifier: Mutex<Option<String>>,
     provider: Mutex<Option<Box<dyn ComputerProvider>>>,
     resolved: ResolvedCache,
+    lease_config: window_lease::LeaseConfig,
+    hid_gate: Arc<hid_gate::HidTypingGate>,
+    indicator: Arc<indicator::TargetWindowIndicator>,
 }
 
 impl ComputerService {
@@ -461,6 +471,37 @@ impl ComputerService {
             app_identifier: Mutex::new(None),
             provider: Mutex::new(None),
             resolved: Arc::new(Mutex::new(None)),
+            lease_config: window_lease::LeaseConfig::default(),
+            hid_gate: Arc::new(hid_gate::HidTypingGate::system_default()),
+            indicator: Arc::new(indicator::TargetWindowIndicator::opt_in_default()),
+        }
+    }
+
+    /// Access the opt-in non-activating target-window indicator controller.
+    pub fn indicator(&self) -> &Arc<indicator::TargetWindowIndicator> {
+        &self.indicator
+    }
+
+    /// Enable or disable the target-window indicator rim overlay.
+    pub fn set_indicator_enabled(&self, enabled: bool) {
+        self.indicator.set_enabled(enabled);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_harness(
+        provider: Box<dyn ComputerProvider>,
+        lease_config: window_lease::LeaseConfig,
+        hid_gate: Arc<hid_gate::HidTypingGate>,
+        indicator: Arc<indicator::TargetWindowIndicator>,
+    ) -> Self {
+        Self {
+            resource_dir: Mutex::new(None),
+            app_identifier: Mutex::new(None),
+            provider: Mutex::new(Some(provider)),
+            resolved: Arc::new(Mutex::new(None)),
+            lease_config,
+            hid_gate,
+            indicator,
         }
     }
 
@@ -576,20 +617,54 @@ impl ComputerService {
                     }
                 }
                 capabilities["supports"]["safety"]["selfUi"] = json!({"authorization": "person-approved", "window": "main", "transport": "semantic", "maxSeconds": 900});
+                capabilities["supports"]["safety"]["windowLease"] = json!({"transport": "flock", "mode": "0600"});
+                capabilities["supports"]["safety"]["hidTypingGate"] = json!({
+                    "enabled": self.hid_gate.config().enabled,
+                    "quietThresholdMs": self.hid_gate.config().quiet_threshold.as_millis() as u64,
+                    "graceWindowMs": self.hid_gate.config().grace_window.as_millis() as u64,
+                });
+                capabilities["supports"]["safety"]["passwordGuard"] = json!({
+                    "phases": 2,
+                    "redactionMarker": password_guard::REDACTED_SECURE_FIELD,
+                });
+                capabilities["supports"]["safety"]["targetIndicator"] = json!({
+                    "enabled": self.indicator.is_enabled(),
+                    "nonActivating": self.indicator.contract().non_activating,
+                });
                 capabilities
             }),
             "listApps" => provider.list_apps(),
             "listWindows" => provider.list_windows(params),
-            "getAppState" => provider
-                .snapshot(params)
-                .map(|mut result| {
+            "getAppState" => {
+                password_guard::check_pre_read_params(&params)?;
+                provider.snapshot(params).map(|mut result| {
+                    password_guard::sanitize_snapshot(&mut result);
                     screenshot::export_to_file(&mut result, request_id);
                     result
-                }),
+                })
+            }
             other => match ActionMethod::from_wire(other) {
                 Some(action) => {
                     validation::validate_action_params(action, &params)?;
+                    password_guard::check_pre_read_params(&params)?;
+                    let window_key = window_lease::window_key_from_params(&params);
+                    let _lease = if window_lease::requires_window_lease(action) {
+                        Some(window_lease::WindowLease::acquire_with_config(
+                            &window_key,
+                            &self.lease_config,
+                        )?)
+                    } else {
+                        None
+                    };
+                    if hid_gate::is_hid_injecting_action(action) {
+                        self.hid_gate.wait_until_quiet()?;
+                    }
+                    let _indicator_guard = self.indicator.activate(
+                        window_key,
+                        indicator::WindowBounds::from_params(&params),
+                    );
                     provider.action(action, params).map(|mut result| {
+                        password_guard::sanitize_snapshot(&mut result);
                         normalize_action_result(&mut result);
                         screenshot::export_to_file(&mut result, request_id);
                         result
@@ -782,6 +857,9 @@ mod tests {
             "app_not_running",
             "app_blocked",
             "window_not_found",
+            "window_busy",
+            "user_actively_typing",
+            "secure_field_blocked",
             "window_stale",
             "window_not_focused",
             "element_not_found",
@@ -941,5 +1019,152 @@ mod tests {
         // Closed: actions are judged as before (here: refused for their own reasons, or run).
         let after = service.call("click", serde_json::json!({ "app": "Finder" }), "r");
         assert!(after.err().is_none_or(|error| error.code != "confirmation_pending"));
+    }
+
+    struct MockProvider {
+        snapshot_response: Value,
+        action_response: Value,
+    }
+
+    impl ComputerProvider for MockProvider {
+        fn capabilities(&mut self) -> Result<Value, ComputerError> {
+            Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+        }
+        fn list_apps(&mut self) -> Result<Value, ComputerError> {
+            Ok(json!({ "apps": [] }))
+        }
+        fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+            Ok(json!({ "windows": [] }))
+        }
+        fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+            Ok(self.snapshot_response.clone())
+        }
+        fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+            Ok(self.action_response.clone())
+        }
+        fn shutdown(&mut self) {}
+    }
+
+    struct StaticIdleProbe(Option<Duration>);
+    impl hid_gate::HidIdleProbe for StaticIdleProbe {
+        fn idle_duration(&self) -> Option<Duration> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn service_enforces_window_lease_hid_gate_password_redaction_and_indicator() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease_cfg = window_lease::LeaseConfig {
+            lock_dir: dir.path().join("locks"),
+            wait_timeout: Duration::from_millis(30),
+            poll_interval: Duration::from_millis(5),
+        };
+        let idle_gate = Arc::new(hid_gate::HidTypingGate::new(
+            Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+            hid_gate::HidGateConfig::default(),
+        ));
+        let indicator = Arc::new(indicator::TargetWindowIndicator::new(
+            true,
+            Arc::new(indicator::NoopIndicatorBackend),
+        ));
+        let provider = MockProvider {
+            snapshot_response: json!({
+                "elements": [
+                    { "role": "AXSecureTextField", "value": "my-secret-pw" },
+                    { "role": "AXTextField", "label": "Name", "value": "Alice" }
+                ]
+            }),
+            action_response: json!({
+                "action": { "path": "accessibility" },
+                "snapshot": {
+                    "focusedElement": {
+                        "role": "AXTextField",
+                        "subrole": "AXSecureTextField",
+                        "axValue": "leaked-after-click"
+                    }
+                }
+            }),
+        };
+        let service = ComputerService::with_test_harness(
+            Box::new(provider),
+            lease_cfg.clone(),
+            idle_gate,
+            indicator.clone(),
+        );
+
+        // Phase 2 redaction on getAppState.
+        let state = service
+            .call("getAppState", json!({ "app": "Safari" }), "req-1")
+            .unwrap();
+        assert_eq!(state["elements"][0]["value"], password_guard::REDACTED_SECURE_FIELD);
+        assert_eq!(state["elements"][1]["value"], "Alice");
+
+        // Phase 1 refusal when explicit secure targetNode is passed.
+        let blocked = service
+            .call(
+                "getAppState",
+                json!({ "app": "Safari", "targetElement": { "role": "AXSecureTextField" } }),
+                "req-2",
+            )
+            .unwrap_err();
+        assert_eq!(blocked.code, password_guard::SECURE_FIELD_BLOCKED_CODE);
+
+        // Contended window lease rejects mutating action with `window_busy`.
+        let held = window_lease::WindowLease::acquire_with_config("555", &lease_cfg).unwrap();
+        let busy = service
+            .call(
+                "click",
+                json!({ "app": "Safari", "windowId": 555, "elementIndex": 1 }),
+                "req-3",
+            )
+            .unwrap_err();
+        assert_eq!(busy.code, window_lease::WINDOW_BUSY_CODE);
+        drop(held);
+
+        // Uncontended action succeeds, scrubs returned snapshot, and clears indicator after drop.
+        let clicked = service
+            .call(
+                "click",
+                json!({
+                    "app": "Safari",
+                    "windowId": 555,
+                    "elementIndex": 1,
+                    "windowBounds": { "x": 0, "y": 0, "width": 800, "height": 600 }
+                }),
+                "req-4",
+            )
+            .unwrap();
+        assert_eq!(
+            clicked["snapshot"]["focusedElement"]["axValue"],
+            password_guard::REDACTED_SECURE_FIELD
+        );
+        assert!(indicator.active_windows().is_empty());
+
+        // Active typing aborts HID-injecting action with `user_actively_typing`.
+        let busy_typing_service = ComputerService::with_test_harness(
+            Box::new(MockProvider {
+                snapshot_response: json!({}),
+                action_response: json!({}),
+            }),
+            lease_cfg,
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(50)))),
+                hid_gate::HidGateConfig {
+                    quiet_threshold: Duration::from_millis(750),
+                    grace_window: Duration::from_millis(40),
+                    poll_interval: Duration::from_millis(10),
+                    enabled: true,
+                },
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+        let typing_err = busy_typing_service
+            .call("typeText", json!({ "app": "Safari", "text": "hello" }), "req-5")
+            .unwrap_err();
+        assert_eq!(typing_err.code, hid_gate::USER_ACTIVELY_TYPING_CODE);
     }
 }

@@ -1788,6 +1788,12 @@ fn poll<G: Into<Gated>>(
         state.viewer = Some(viewer.clone());
     }
     let mut plan = plan(&trigger.source, &snapshot, &state, &context(&automation.id, trigger.max_runs_per_tick as usize, now)?);
+    apply_deterministic_filters(
+        automation,
+        &mut plan,
+        super::precheck::filter::global_tracker(),
+        now.timestamp_millis().max(0) as u64,
+    );
     // A bot's duty wakes at most so often from all its events (PRO-472): past that they wait, unseen, and the status says until when.
     let duty = crate::bots::duties::is_duty(automation);
     let mut duty_held = false;
@@ -2154,7 +2160,161 @@ fn insert_run(automation: &Automation, wake: &Wake) -> Result<AutomationRun> {
         }
     };
     pending.unknown.insert(SUBJECT.into(), json!(wake.subject));
+    let policy = super::precheck::taint::taint_policy_from_automation(automation).unwrap_or_default();
+    let assessment = super::precheck::taint::assess_wake(automation, wake, &policy);
+    if let Ok(taint_val) = serde_json::to_value(&assessment) {
+        pending.unknown.insert("taint".into(), taint_val);
+    }
     automation_store::insert_run(pending)
+}
+
+/// Project a [`Wake`] into a normalized JSON payload for zero-LLM declarative
+/// `WhenFilter` and `ThrottleConfig` evaluation.
+pub(crate) fn wake_to_payload(automation: &Automation, wake: &Wake) -> Value {
+    let repo = source_repo(automation);
+    match &wake.what {
+        WakeSubject::PullRequest(pr, event) => {
+            let label_objs: Vec<Value> = pr
+                .labels
+                .iter()
+                .map(|name| json!({ "name": name }))
+                .collect();
+            json!({
+                "kind": "pullRequest",
+                "action": event.name(),
+                "event": event.name(),
+                "repo": repo,
+                "repository": { "full_name": repo },
+                "number": pr.number,
+                "pull_request": {
+                    "number": pr.number,
+                    "title": pr.title,
+                    "url": pr.url,
+                    "draft": pr.draft,
+                    "from_fork": pr.from_fork,
+                    "state": pr.state,
+                    "author": { "login": pr.author },
+                    "head": { "ref": pr.head, "sha": pr.head_sha },
+                    "base": { "ref": pr.base },
+                    "labels": label_objs,
+                    "check_failed": pr.check_failed,
+                },
+                "issue": {
+                    "number": pr.number,
+                    "title": pr.title,
+                    "labels": label_objs,
+                },
+            })
+        }
+        WakeSubject::Linear(issue) => {
+            let label_objs: Vec<Value> = issue
+                .labels
+                .iter()
+                .map(|label| json!({ "name": label.name }))
+                .collect();
+            json!({
+                "kind": "linearIssue",
+                "action": "created",
+                "event": "created",
+                "issue": {
+                    "id": issue.id,
+                    "identifier": issue.identifier,
+                    "title": issue.title,
+                    "url": issue.url,
+                    "state": issue.state,
+                    "assignee": issue.assignee.as_ref().map(|a| a.name.as_str()),
+                    "labels": label_objs,
+                }
+            })
+        }
+        WakeSubject::Issue { provider, issue, event } => {
+            let label_objs: Vec<Value> = issue
+                .labels
+                .iter()
+                .map(|label| json!({ "name": label.name }))
+                .collect();
+            json!({
+                "kind": format!("{provider}Issue"),
+                "provider": provider,
+                "action": event.name(),
+                "event": event.name(),
+                "issue": {
+                    "id": issue.id,
+                    "number": issue.number,
+                    "identifier": issue.identifier,
+                    "title": issue.title,
+                    "url": issue.url,
+                    "state": issue.state,
+                    "assignee": issue.assignee.as_ref().map(|a| a.name.as_str()),
+                    "labels": label_objs,
+                }
+            })
+        }
+        WakeSubject::IssueDeleted(del) => json!({
+            "kind": format!("{}Issue", del.provider),
+            "provider": del.provider,
+            "action": "deleted",
+            "event": "deleted",
+            "issue": {
+                "id": del.id,
+                "identifier": del.identifier,
+                "url": del.url,
+            }
+        }),
+        WakeSubject::Bot(event) => serde_json::to_value(event.as_ref()).unwrap_or_default(),
+    }
+}
+
+/// Apply optional zero-LLM `when` filters and `throttle` debounce/cooldown
+/// rules to `plan.wakes` before any shell precheck or LLM session is started.
+pub(crate) fn apply_deterministic_filters(
+    automation: &Automation,
+    plan: &mut Plan,
+    tracker: &super::precheck::filter::DebounceThrottleTracker,
+    now_ms: u64,
+) {
+    let when_filter = super::precheck::filter::when_filter_from_automation(automation)
+        .ok()
+        .flatten();
+    let throttle_cfg = super::precheck::filter::throttle_config_from_automation(automation)
+        .ok()
+        .flatten();
+    let taint_policy = super::precheck::taint::taint_policy_from_automation(automation).ok();
+    let enforce_taint = super::precheck::taint::has_explicit_taint_policy(automation);
+
+    if when_filter.is_none() && throttle_cfg.is_none() && !enforce_taint {
+        return;
+    }
+
+    let original = std::mem::take(&mut plan.wakes);
+    for wake in original {
+        let payload = wake_to_payload(automation, &wake);
+        if let Some(ref rule) = when_filter {
+            if !rule.evaluate(&payload) {
+                plan.record.extend(wake.record);
+                continue;
+            }
+        }
+        if let Some(ref cfg) = throttle_cfg {
+            let decision = tracker.evaluate_at(&automation.id, cfg, &payload, now_ms);
+            if !decision.is_allowed() {
+                if matches!(decision, super::precheck::filter::ThrottleDecision::Throttled { .. }) {
+                    plan.record.extend(wake.record);
+                }
+                continue;
+            }
+        }
+        if enforce_taint {
+            if let Some(ref policy) = taint_policy {
+                let assessment = super::precheck::taint::assess_wake(automation, &wake, policy);
+                if assessment.gate == super::precheck::taint::ExecutionGate::Deny {
+                    plan.record.extend(wake.record);
+                    continue;
+                }
+            }
+        }
+        plan.wakes.push(wake);
+    }
 }
 
 fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, run: AutomationRun) -> Result<AutomationRun> {
@@ -2172,19 +2332,27 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, run: A
         let prompt = duty_prompt(automation, hydrated.as_ref().unwrap_or(&wake.what));
         return start_run(app, automation, run, prompt, None, None);
     }
+    let taint_decorate = |prompt: String| -> String {
+        if !super::precheck::taint::has_explicit_taint_policy(automation) {
+            return prompt;
+        }
+        let policy = super::precheck::taint::taint_policy_from_automation(automation).unwrap_or_default();
+        let assessment = super::precheck::taint::assess_wake(automation, wake, &policy);
+        super::precheck::taint::annotate_prompt_with_taint(&prompt, &assessment)
+    };
     let run = match &wake.what {
         WakeSubject::Linear(issue) => {
             let full = hydrate_issue_for_run(automation, "linear", issue);
-            start_run(app, automation, run, issue_prompt(&automation.prompt, &full), Some(linear_ref(&full)), Some(issue_worktree_name(&full)))?
+            start_run(app, automation, run, taint_decorate(issue_prompt(&automation.prompt, &full)), Some(linear_ref(&full)), Some(issue_worktree_name(&full)))?
         }
         WakeSubject::Issue { provider, issue, event } => {
             let full = hydrate_issue_for_run(automation, provider, issue);
             let template = automation.prompt.replace("{{event}}", event.name());
-            start_run(app, automation, run, issue_prompt(&template, &full), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)))?
+            start_run(app, automation, run, taint_decorate(issue_prompt(&template, &full)), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)))?
         }
         WakeSubject::IssueDeleted(del) => {
             let worktree = slug(&format!("deleted {} {}", del.provider, del.identifier), 40);
-            start_run(app, automation, run, deleted_issue_prompt(&automation.prompt, del), Some(deleted_issue_ref(del)), Some(worktree))?
+            start_run(app, automation, run, taint_decorate(deleted_issue_prompt(&automation.prompt, del)), Some(deleted_issue_ref(del)), Some(worktree))?
         }
         WakeSubject::PullRequest(pr, event) => {
             let repo = match automation.event_trigger.as_ref().map(|trigger| &trigger.source) {
@@ -2192,9 +2360,9 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, run: A
                 _ => String::new(),
             };
             let worktree = slug(&format!("pr {} {} {}", pr.number, event.name(), pr.title), 40);
-            start_run(app, automation, run, pull_request_prompt(&automation.prompt, &repo, pr, event), None, Some(worktree))?
+            start_run(app, automation, run, taint_decorate(pull_request_prompt(&automation.prompt, &repo, pr, event)), None, Some(worktree))?
         }
-        WakeSubject::Bot(event) => start_run(app, automation, run, crate::bots::wakes::event_prompt(&automation.prompt, event), None, None)?,
+        WakeSubject::Bot(event) => start_run(app, automation, run, taint_decorate(crate::bots::wakes::event_prompt(&automation.prompt, event)), None, None)?,
     };
     if run.status == AutomationRunStatus::Failed && run.issue.is_some() {
         spawn_report(app, automation.id.clone(), run.run_id.clone(), true);

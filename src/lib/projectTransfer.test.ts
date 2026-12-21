@@ -69,9 +69,14 @@ vi.mock("@/lib/platform", () => ({ ThisComputer: "This Mac" }));
 
 import {
   formatTransferredContinuationPrompt,
+  isAntiClobberConflict,
   listTransferTargets,
+  parseAntiClobberConflict,
   transferProject,
+  type AntiClobberConflict,
+  type FingerprintedTransferPackResult,
   type TransferProgress,
+  type WorkingTreeFingerprint,
 } from "./projectTransfer";
 
 function makePack(overrides: Partial<TransferPackResult> = {}): TransferPackResult {
@@ -910,5 +915,90 @@ describe("listTransferTargets", () => {
       destination: { kind: "local", targetProjectPath: "/Users/dev/code/demo-app" },
     });
     expect(fromMachine.some((t) => t.id === "machine:m-ssh")).toBe(false);
+  });
+});
+
+describe("tree-fingerprinted transfer & anti-clobber guard", () => {
+  it("forwards sourceTreeFingerprint, expectedTargetFingerprint, and forceOverwrite to beginApply", async () => {
+    const fingerprint: WorkingTreeFingerprint = {
+      headCommit: "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa",
+      branch: "feat/demo",
+      dirty: true,
+      trackedDirtyCount: 1,
+      untrackedCount: 1,
+      dirtyPaths: ["README.md", "notes.txt"],
+      treeDigest: "a".repeat(64),
+    };
+    const pack: FingerprintedTransferPackResult = {
+      ...makePack({ totalBytes: 4, chunkSize: 4 }),
+      sourceTreeFingerprint: fingerprint,
+    };
+    mocks.api.transferPackLocal.mockResolvedValue(pack);
+    mocks.api.transferReadLocalChunk.mockResolvedValue({ dataB64: btoa("abcd"), offset: 0, eof: true });
+    const destClient = makeFakeRemoteClient({ pack });
+
+    const outcome = await transferProject({
+      source: { kind: "local", path: "/Users/dev/code/demo-app", projectName: "demo-app" },
+      destination: {
+        kind: "machine",
+        machineId: "m-ssh",
+        machineName: "Ubuntu-resolute",
+        expectedTargetFingerprint: "b".repeat(64),
+        forceOverwrite: false,
+        client: destClient,
+      },
+    });
+
+    expect(destClient.transferBeginApply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceTreeFingerprint: fingerprint,
+        expectedTargetFingerprint: "b".repeat(64),
+        forceOverwrite: false,
+      }),
+    );
+    expect(outcome.sourceTreeFingerprint).toEqual(fingerprint);
+  });
+
+  it("parses AntiClobberConflict payloads and cleans up both transfer sides on conflict", async () => {
+    const conflict: AntiClobberConflict = {
+      code: "anti_clobber_conflict",
+      targetPath: "/home/dev/projects/demo-app",
+      expectedFingerprint: "0".repeat(64),
+      actualFingerprint: "f".repeat(64),
+      conflictingPaths: ["src/main.rs", "wip.txt"],
+      reason: "Target checkout has dirty changes whose working-tree fingerprint does not match expectedTargetFingerprint.",
+    };
+    expect(isAntiClobberConflict(conflict)).toBe(true);
+    expect(isAntiClobberConflict({ code: "other" })).toBe(false);
+
+    const rpcErr = Object.assign(new Error(conflict.reason), {
+      code: "anti_clobber_conflict",
+      data: conflict,
+    });
+    expect(parseAntiClobberConflict(rpcErr)).toEqual(conflict);
+
+    mocks.api.transferPackLocal.mockResolvedValue(makePack({ totalBytes: 4, chunkSize: 4 }));
+    mocks.api.transferReadLocalChunk.mockResolvedValue({ dataB64: btoa("abcd"), offset: 0, eof: true });
+    const destClient = makeFakeRemoteClient({ failCommit: rpcErr });
+
+    let caught: unknown;
+    try {
+      await transferProject({
+        source: { kind: "local", path: "/Users/dev/code/demo-app", projectName: "demo-app" },
+        destination: {
+          kind: "machine",
+          machineId: "m-ssh",
+          machineName: "Ubuntu-resolute",
+          expectedTargetFingerprint: "0".repeat(64),
+          client: destClient,
+        },
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(parseAntiClobberConflict(caught)).toEqual(conflict);
+    expect(mocks.api.transferCancelLocal).toHaveBeenCalledWith("tx-100");
+    expect(destClient.transferCancel).toHaveBeenCalledWith("tx-100");
   });
 });

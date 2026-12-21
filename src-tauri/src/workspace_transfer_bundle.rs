@@ -2,9 +2,82 @@
 //! pinned branch and never supplies a destination path or updates a ref.
 
 use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub(crate) use crate::transfer::fingerprint::{
+    compute_working_tree_fingerprint, verify_target_not_clobbered, WorkingTreeFingerprint,
+};
+pub(crate) use crate::transfer::session_artifacts::{
+    collect_session_artifacts, SessionArtifactPackage, SessionArtifactSources,
+    SessionArtifactsManifest,
+};
+#[cfg(test)]
+use crate::transfer::{
+    restore_session_artifacts_archive, write_session_artifacts_archive, AntiClobberConflict,
+};
+
+/// Tree-fingerprinted transfer manifest paired with a workspace transfer bundle.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TransferBundleManifest {
+    pub(crate) branch: String,
+    pub(crate) commit: String,
+    pub(crate) source_tree_fingerprint: WorkingTreeFingerprint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expected_target_fingerprint: Option<String>,
+    #[serde(default)]
+    pub(crate) force_overwrite: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session_artifacts: Option<SessionArtifactsManifest>,
+}
+
+/// Build a fingerprinted transfer manifest for `repo`, optionally including
+/// scrubbed Claude/Codex transcripts and hidden checkpoints.
+#[allow(dead_code)]
+pub(crate) fn build_manifest(
+    repo: &Path,
+    expected: &BranchCommit,
+    artifact_sources: Option<&SessionArtifactSources>,
+) -> Result<(TransferBundleManifest, Option<SessionArtifactPackage>)> {
+    let source_tree_fingerprint = compute_working_tree_fingerprint(repo)?;
+    let artifact_package = match artifact_sources {
+        Some(sources) => {
+            let mut with_fp = sources.clone();
+            if with_fp.source_tree_fingerprint.is_none() {
+                with_fp.source_tree_fingerprint = Some(source_tree_fingerprint.clone());
+            }
+            Some(collect_session_artifacts(&with_fp)?)
+        }
+        None => None,
+    };
+    let manifest = TransferBundleManifest {
+        branch: expected.branch().to_string(),
+        commit: expected.commit().to_string(),
+        source_tree_fingerprint,
+        expected_target_fingerprint: None,
+        force_overwrite: false,
+        session_artifacts: artifact_package.as_ref().map(|p| p.manifest.clone()),
+    };
+    Ok((manifest, artifact_package))
+}
+
+/// Verify that `target_repo` will not have unrelated dirty work clobbered by
+/// applying `manifest`.
+#[allow(dead_code)]
+pub(crate) fn verify_manifest_target(
+    target_repo: &Path,
+    manifest: &TransferBundleManifest,
+) -> Result<WorkingTreeFingerprint> {
+    verify_target_not_clobbered(
+        target_repo,
+        manifest.expected_target_fingerprint.as_deref(),
+        manifest.force_overwrite,
+    )
+}
 
 const BUNDLE_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(any(feature = "desktop", test))]
@@ -2141,5 +2214,61 @@ mod tests {
         assert!(export(&cloud, &initial).is_err());
         assert!(import_objects(&local, &bundle.path, &moved).is_err());
         assert!(git(&local, &["cat-file", "-e", &initial.commit]).is_err());
+    }
+
+    #[test]
+    fn manifest_fingerprints_source_tree_blocks_dirty_clobber_and_packages_artifacts() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        let dst = temp.path().join("dst");
+        repository(&src);
+        let head = commit(&src);
+        git(
+            temp.path(),
+            &["clone", "-q", src.to_str().unwrap(), dst.to_str().unwrap()],
+        )
+        .unwrap();
+
+        let claude = temp.path().join("session.jsonl");
+        std::fs::write(&claude, "{\"text\":\"token sk-ant-api03-abcdef1234567890\"}\n").unwrap();
+        let ckpt = temp.path().join("checkpoints-t1.json");
+        std::fs::write(&ckpt, "{\"turns\":[]}\n").unwrap();
+
+        let pin = BranchCommit::new("main", &head).unwrap();
+        let (mut manifest, pkg) = build_manifest(
+            &src,
+            &pin,
+            Some(&SessionArtifactSources {
+                claude_transcripts: vec![claude],
+                codex_rollouts: vec![],
+                hidden_checkpoints: vec![ckpt],
+                source_tree_fingerprint: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(manifest.source_tree_fingerprint.head_commit.as_deref(), Some(head.as_str()));
+        assert_eq!(manifest.session_artifacts.as_ref().unwrap().entries.len(), 2);
+
+        // Clean target passes verification.
+        assert!(verify_manifest_target(&dst, &manifest).is_ok());
+
+        // Dirty target without matching expected_target_fingerprint fails closed.
+        std::fs::write(dst.join("dirty.txt"), "uncommitted local work\n").unwrap();
+        let err = verify_manifest_target(&dst, &manifest).unwrap_err();
+        let conflict = err.downcast_ref::<AntiClobberConflict>().unwrap();
+        assert_eq!(conflict.conflicting_paths, vec!["dirty.txt".to_string()]);
+
+        // Matching expected_target_fingerprint succeeds.
+        let dst_fp = compute_working_tree_fingerprint(&dst).unwrap();
+        manifest.expected_target_fingerprint = Some(dst_fp.tree_digest);
+        assert!(verify_manifest_target(&dst, &manifest).is_ok());
+
+        // Packaged artifacts round-trip safely with secrets scrubbed.
+        let archive = temp.path().join("artifacts.json.gz");
+        write_session_artifacts_archive(pkg.as_ref().unwrap(), &archive).unwrap();
+        let restored = temp.path().join("restored-artifacts");
+        let report = restore_session_artifacts_archive(&archive, &restored).unwrap();
+        assert_eq!(report.restored_paths.len(), 2);
+        assert!(report.total_scrubbed_secrets >= 1);
     }
 }
