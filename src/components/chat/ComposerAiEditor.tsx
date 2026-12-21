@@ -10,6 +10,7 @@ import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/clipboard";
 import { getPrefs } from "@/lib/prefs";
 import { applyDiffDecisions, diffHunks, wordDiff, type DiffSegment } from "@/lib/wordDiff";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 type Mode = "fix" | "style" | "translate";
 
@@ -298,17 +299,18 @@ export function ComposerAiEditor({
           <span aria-hidden className="sr-only" />
         ) : (
           // aria-disabled, not disabled: the button stays focusable and hoverable so its reason can be read.
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-veil-raised hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
-            aria-label="AI Editor"
-            title={reason ?? "AI Editor: fix, restyle or translate"}
-            aria-disabled={disabled || undefined}
-            data-testid="ai-editor"
-          >
-            <Sparkles className="size-3.5" aria-hidden />
-          </Button>
+          <WithTooltip label={reason ?? "AI Editor: fix, restyle or translate"}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-veil-raised hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
+              aria-label="AI Editor"
+              aria-disabled={disabled || undefined}
+              data-testid="ai-editor"
+            >
+              <Sparkles className="size-3.5" aria-hidden />
+            </Button>
+          </WithTooltip>
         )}
       </PopoverTrigger>
       <PopoverContent

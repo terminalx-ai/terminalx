@@ -331,16 +331,17 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         {onlyShared && only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />}
         <RowActions open={menu.open} trailingInset="chevron">
           {onlyRunning && only && (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title={`Open desktop for ${only.item.workspace.name}`}
-              aria-label={`Open desktop for ${only.item.workspace.name}`}
-              data-testid="cloud-open-desktop"
-              onClick={() => openDesktopFor(only)}
-            >
-              <Monitor />
-            </Button>
+            <WithTooltip label={`Open desktop for ${only.item.workspace.name}`}>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Open desktop for ${only.item.workspace.name}`}
+                data-testid="cloud-open-desktop"
+                onClick={() => openDesktopFor(only)}
+              >
+                <Monitor />
+              </Button>
+            </WithTooltip>
           )}
           {/* A member is not shown a + that could only be refused; the menu's "New session" says why. */}
           {mayStart === true && (
@@ -651,28 +652,30 @@ export function WorkspaceRows({ node, projectKey, named, open, onLifecycle, extr
         <ShareBadge you={workspace.you} sharedWith={workspace.sharedWith} className={yieldsToRowActions} />
         <RowActions open={menu.open}>
           {mayStart && projectKey && (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title={`New session in ${workspace.name}`}
-              aria-label={`New session in ${workspace.name}`}
-              data-testid="cloud-workspace-new-session"
-              onClick={() => startNewCloudSession(projectKey)}
-            >
-              <Plus />
-            </Button>
+            <WithTooltip label={`New session in ${workspace.name}`}>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`New session in ${workspace.name}`}
+                data-testid="cloud-workspace-new-session"
+                onClick={() => startNewCloudSession(projectKey)}
+              >
+                <Plus />
+              </Button>
+            </WithTooltip>
           )}
           {running && (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title={`Open desktop for ${workspace.name}`}
-              aria-label={`Open desktop for ${workspace.name}`}
-              data-testid="cloud-open-desktop"
-              onClick={openDesktop}
-            >
-              <Monitor />
-            </Button>
+            <WithTooltip label={`Open desktop for ${workspace.name}`}>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Open desktop for ${workspace.name}`}
+                data-testid="cloud-open-desktop"
+                onClick={openDesktop}
+              >
+                <Monitor />
+              </Button>
+            </WithTooltip>
           )}
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -910,18 +913,19 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
       <CloudSessionOwner node={node} />
       {manage && !renaming && (
         <RowActions open={menu.open}>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            title={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
-            aria-label={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              toggleArchive();
-            }}
-          >
-            {row.archived ? <ArchiveRestore /> : <Archive />}
-          </Button>
+          <WithTooltip label={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleArchive();
+              }}
+            >
+              {row.archived ? <ArchiveRestore /> : <Archive />}
+            </Button>
+          </WithTooltip>
           <AsyncDropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>

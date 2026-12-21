@@ -2,7 +2,7 @@
  * Single-Column 5-Tab Swarm View: Overview, Board, Members, Graph, and Raw
  * (PRO-616 / PRO-624).
  *
- * Calm, single-column Onyx layout:
+ * Calm, single-column layout:
  * - Compact 2-line sticky header (`Swarm` + `Live` status on line 1;
  *   `Overview | Board N | Members N | Graph | Raw` underline strip on line 2).
  * - Overview (default): GOAL card, Running tasks card, collapsible progress bar,

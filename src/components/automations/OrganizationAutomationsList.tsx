@@ -8,7 +8,7 @@ import { describeTiming, runText, scheduleErrorMessage, whenText } from "@/lib/c
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
-import { CalendarClock, CircleAlert, Cloud, Monitor, MoreHorizontal, Pause, Search, X } from "@/icons";
+import { CalendarClock, CircleAlert, Cloud, Monitor, EllipsisVertical, Pause, Search, X } from "@/icons";
 import { InlineError, NoAccessNote, SkeletonRows, SurfaceState } from "@/components/ui/SurfaceState";
 import { confirmInApp } from "@/lib/confirm";
 import { WebhookSecretDialog } from "@/components/cloud/WebhookDetails";
@@ -438,7 +438,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
                             <DropdownMenu modal={false}>
                               <DropdownMenuTrigger asChild>
                                 <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${row.name}`}>
-                                  <MoreHorizontal />
+                                  <EllipsisVertical />
                                 </Button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">

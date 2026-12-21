@@ -12,6 +12,7 @@ import { CloudDesktopChannel, type CloudDesktopMetrics } from "@/lib/cloudDeskto
 import { cn } from "@/lib/cn";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { getSessions } from "@/lib/sessions";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 const SETUP_RETRY_MS = 10_000;
 const BACKPRESSURE_RETRY_MS = 250;
@@ -900,36 +901,37 @@ export function CloudDesktopPane({
               </Button>
             </>
           )}
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            data-testid="cloud-desktop-send-screenshot"
-            disabled={state !== "connected" || sendingScreenshot}
-            aria-label="Send screenshot to chat"
-            title="Send screenshot to chat"
-            onClick={() => {
-              if (sendingScreenshot) return;
-              setSendingScreenshot(true);
-              void (async () => {
-                try {
-                  const dataUrl = await vncActions.current?.captureScreenshot();
-                  if (!dataUrl) return;
-                  const targetSessionId = sessionId ?? getSessions().selectedSessionId ?? "";
-                  await sendBrowserScreenshotToComposer({
-                    sessionId: targetSessionId,
-                    pageUrl: workspaceName ? `cloud-desktop://${workspaceName}` : "cloud-desktop://session",
-                    pageTitle: workspaceName ? `Cloud Desktop (${workspaceName})` : "Cloud Desktop",
-                    imageSrc: dataUrl,
-                    fallbackSize: desktopSize ?? undefined,
-                  });
-                } finally {
-                  setSendingScreenshot(false);
-                }
-              })();
-            }}
-          >
-            <Camera className="size-3" aria-hidden />
-          </Button>
+          <WithTooltip label="Send screenshot to chat">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              data-testid="cloud-desktop-send-screenshot"
+              disabled={state !== "connected" || sendingScreenshot}
+              aria-label="Send screenshot to chat"
+              onClick={() => {
+                if (sendingScreenshot) return;
+                setSendingScreenshot(true);
+                void (async () => {
+                  try {
+                    const dataUrl = await vncActions.current?.captureScreenshot();
+                    if (!dataUrl) return;
+                    const targetSessionId = sessionId ?? getSessions().selectedSessionId ?? "";
+                    await sendBrowserScreenshotToComposer({
+                      sessionId: targetSessionId,
+                      pageUrl: workspaceName ? `cloud-desktop://${workspaceName}` : "cloud-desktop://session",
+                      pageTitle: workspaceName ? `Cloud Desktop (${workspaceName})` : "Cloud Desktop",
+                      imageSrc: dataUrl,
+                      fallbackSize: desktopSize ?? undefined,
+                    });
+                  } finally {
+                    setSendingScreenshot(false);
+                  }
+                })();
+              }}
+            >
+              <Camera className="size-3" aria-hidden />
+            </Button>
+          </WithTooltip>
           {effectiveControl && !driving && (
             <>
               <Button
@@ -985,28 +987,30 @@ export function CloudDesktopPane({
               <span>Display</span>
             </Button>
           ) : (
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              data-testid="cloud-desktop-reconnect-button"
-              aria-label="Reconnect cloud desktop"
-              title="Reconnect cloud desktop"
-              onClick={reconnect}
-            >
-              <RefreshCw className="size-3" aria-hidden />
-            </Button>
+            <WithTooltip label="Reconnect cloud desktop">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                data-testid="cloud-desktop-reconnect-button"
+                aria-label="Reconnect cloud desktop"
+                onClick={reconnect}
+              >
+                <RefreshCw className="size-3" aria-hidden />
+              </Button>
+            </WithTooltip>
           )}
           {fullscreenSupported && (
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              data-testid="cloud-desktop-fullscreen-toggle"
-              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-              title={isFullscreen ? "Exit fullscreen" : "Fullscreen desktop"}
-              onClick={() => void toggleFullscreen()}
-            >
-              {isFullscreen ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
-            </Button>
+            <WithTooltip label={isFullscreen ? "Exit fullscreen" : "Fullscreen desktop"}>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                data-testid="cloud-desktop-fullscreen-toggle"
+                aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                onClick={() => void toggleFullscreen()}
+              >
+                {isFullscreen ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
+              </Button>
+            </WithTooltip>
           )}
           {onToggleExpand && (
             <Button

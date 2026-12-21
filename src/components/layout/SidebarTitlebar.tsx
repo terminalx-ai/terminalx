@@ -378,24 +378,25 @@ export function ViewMenu() {
   return (
     <>
       <DropdownMenu open={menu.root.open} onOpenChange={handleOpenChange}>
-        <DropdownMenuTrigger asChild {...menu.trigger}>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={label}
-            title={label}
-            className={cn(
-              "rounded-md transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-              filter.active || showArchived || hasAdvancedFilter
-                ? "bg-veil-raised text-foreground"
-                : "text-faint hover:bg-surface-hover hover:text-foreground",
-            )}
-            data-testid="sidebar-filter"
-            data-filter={filter.filter}
-          >
-            <SlidersHorizontal className="size-3.5" />
-          </Button>
-        </DropdownMenuTrigger>
+        <WithTooltip label={label}>
+          <DropdownMenuTrigger asChild {...menu.trigger}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={label}
+              className={cn(
+                "rounded-md transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                filter.active || showArchived || hasAdvancedFilter
+                  ? "bg-veil-raised text-foreground"
+                  : "text-faint hover:bg-surface-hover hover:text-foreground",
+              )}
+              data-testid="sidebar-filter"
+              data-filter={filter.filter}
+            >
+              <SlidersHorizontal className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+        </WithTooltip>
         <DropdownMenuContent align="start" sideOffset={6} className="w-[244px] rounded-xl p-1.5" data-testid="sidebar-view-popover">
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">

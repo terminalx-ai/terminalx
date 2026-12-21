@@ -113,7 +113,7 @@ describe("SwarmMessageCard clean chat rendering", () => {
   it("renders worker assignment dispatches cleanly with role badge and collapsed raw brief", () => {
     const rawWorkerPrompt = [
       "You are swarm member chat-composer. Coordinator is @coordinator. Work only in your assigned paths.",
-      "Polish the Onyx chat timeline and composer popovers in src/components/chat/*.",
+      "Polish the chat timeline and composer popovers in src/components/chat/*.",
       "Isolated worktree directory: /worktrees/chat-composer",
     ].join("\n");
 
@@ -123,7 +123,7 @@ describe("SwarmMessageCard clean chat rendering", () => {
     expect(card.getAttribute("data-swarm-message-kind")).toBe("worker_assignment");
     expect(screen.getByTestId("swarm-role-badge").textContent).toBe("@chat-composer");
     expect([...screen.getByTestId("swarm-role-badge").classList].filter((c) => /^(border|ring)(-|$)/.test(c))).toEqual([]);
-    expect(screen.getByTestId("swarm-assignment-summary").textContent).toContain("Polish the Onyx chat timeline");
+    expect(screen.getByTestId("swarm-assignment-summary").textContent).toContain("Polish the chat timeline");
     expect(card.textContent).toContain("Isolated worktree");
     expect(card.textContent).not.toContain("Work only in your assigned paths.");
 

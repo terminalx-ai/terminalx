@@ -1,6 +1,9 @@
 import { revealInFileManager } from "@/lib/platform";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const mocks = vi.hoisted(() => ({
   listDir: vi.fn(),

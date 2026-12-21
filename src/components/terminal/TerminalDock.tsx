@@ -240,14 +240,16 @@ export function TerminalDock({
         />
       )}
       <div className={cn("flex h-10 shrink-0 items-center gap-0.5 bg-card px-1 @[340px]:gap-1 @[340px]:px-1.5", open && (drawer ? "shadow-[inset_0_-1px_0_var(--hairline)]" : "border-b border-hairline"))}>
-        {!drawer && <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} title={showConnectedDevices ? toggleLabel : undefined} aria-expanded={open} onClick={toggle} className="relative shrink-0 text-muted-foreground">
-          {open ? <ChevronDown /> : <ChevronUp />}
-          {showConnectedDevices && (
-            <span className="absolute -right-0.5 -top-0.5 rounded-full bg-card text-add" aria-hidden="true">
-              <Smartphone className="size-3" />
-            </span>
-          )}
-        </Button>}
+        {!drawer && <WithTooltip label={showConnectedDevices ? toggleLabel : undefined}>
+          <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} aria-expanded={open} onClick={toggle} className="relative shrink-0 text-muted-foreground">
+            {open ? <ChevronDown /> : <ChevronUp />}
+            {showConnectedDevices && (
+              <span className="absolute -right-0.5 -top-0.5 rounded-full bg-card text-add" aria-hidden="true">
+                <Smartphone className="size-3" />
+              </span>
+            )}
+          </Button>
+        </WithTooltip>}
         <div role="tablist" aria-label="Terminals" onKeyDown={onRovingTabKeyDown} className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
           <button type="button" role="tab" aria-selected={open && showingSetup} tabIndex={open && showingSetup || !anyTabSelected ? 0 : -1} title={setup ? setupStatus(setup) : "Setup"} onClick={() => show("setup")} className={dockTabClass(open && showingSetup)}>
             Setup<DockDot {...setupMark} />

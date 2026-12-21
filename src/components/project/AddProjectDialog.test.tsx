@@ -59,7 +59,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AddProjectDialog", () => {
-  it("renders a centered rounded-[24px] Onyx dialog with text-sm labels and pill buttons", () => {
+  it("renders a centered rounded-[24px] dialog with text-sm labels and pill buttons", () => {
     render(<AddProjectDialog open onOpenChange={vi.fn()} />);
     const dialog = screen.getByTestId("add-project-dialog");
     expect(dialog.className).toContain("rounded-[24px]");

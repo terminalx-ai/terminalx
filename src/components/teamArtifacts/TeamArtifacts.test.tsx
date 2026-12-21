@@ -279,7 +279,7 @@ it("a slug a teammate took after the dialog looked is refused by the server and 
   expect((screen.getByRole("button", { name: "Publish" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-it("uses Onyx custom checkboxes inside PublishDialog (zero unstyled native checkboxes)", async () => {
+it("uses the app's custom checkboxes inside PublishDialog (zero unstyled native checkboxes)", async () => {
   await publishTemplate("Migration plan");
   const dialog = screen.getByTestId("team-artifact-publish");
   const checkboxes = within(dialog).getAllByRole("checkbox");

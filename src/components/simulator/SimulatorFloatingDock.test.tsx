@@ -1,11 +1,7 @@
 import { act, cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SimulatorFloatingDock } from "./SimulatorFloatingDock";
 import { SimulatorPanel } from "./SimulatorPanel";
-// The app draws everything inside one tooltip provider.
-const render = (ui: ReactElement) => baseRender(<TooltipProvider>{ui}</TooltipProvider>);
 import {
   closeFloatingSimulator,
   openFloatingSimulator,
@@ -13,6 +9,9 @@ import {
   setFloatingSimulatorWidth,
   SIMULATOR_DEFAULT_WIDTH,
 } from "@/lib/simulator";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const { invokeMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(async (cmd: string) => {

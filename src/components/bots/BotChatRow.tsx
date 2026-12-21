@@ -1,4 +1,4 @@
-import { Ellipsis, Github, Hash, Home, MessageSquare, Send, SquareKanban } from "@/icons";
+import { EllipsisVertical, Github, Hash, Home, MessageSquare, Send, SquareKanban } from "@/icons";
 import { RowActions, actionRow } from "@/components/layout/RowActions";
 import { ConversationMenuItems, RowContextMenu, rowMenuKeys } from "@/components/layout/SessionSidebar";
 import { ArchiveRowButton } from "@/components/layout/SessionRowExtras";
@@ -66,7 +66,7 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
                 {!home && <ArchiveRowButton session={chat} title={title} />}
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon-xs" aria-label={`Menu for ${title}`}>
-                    <Ellipsis />
+                    <EllipsisVertical />
                   </Button>
                 </DropdownMenuTrigger>
               </RowActions>

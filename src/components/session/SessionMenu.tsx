@@ -3,7 +3,7 @@ import { openPairPhone } from "@/lib/pairing";
 import { copyText } from "@/lib/clipboard";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useState, type ReactNode } from "react";
-import { Archive, ArrowLeftRight, CircleDot, Copy, Ellipsis, EllipsisVertical, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
+import { Archive, ArrowLeftRight, CircleDot, Copy, EllipsisVertical, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
 import { message } from "@tauri-apps/plugin-dialog";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { openShareDialog } from "@/components/cloud/CloudShareDialog";
@@ -205,7 +205,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
               className={cn(trigger === "header" ? cn(HEADER_ICON_BUTTON, "shrink-0") : "ml-0.5 shrink-0 text-faint transition-colors hover:bg-surface-hover hover:text-foreground", className)}
               data-testid="session-menu-trigger"
             >
-              {trigger === "header" ? <EllipsisVertical /> : <Ellipsis />}
+              <EllipsisVertical />
             </Button>
           </DropdownMenuTrigger>
         </WithTooltip>

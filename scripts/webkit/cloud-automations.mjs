@@ -113,7 +113,7 @@ try {
   await dialog.getByRole('radio',{name:'GitHub event',exact:true}).click();
   await dialog.getByRole('combobox',{name:'GitHub repository',exact:true}).click();
   const missingId = page.getByRole('option',{name:'acme/no-id (repository ID unavailable)',exact:true});
-  assert(await missingId.evaluate(el=>el.getAttribute('aria-disabled')==='true' && el.hasAttribute('data-disabled')), 'missing authoritative repository ID disables Onyx option');
+  assert(await missingId.evaluate(el=>el.getAttribute('aria-disabled')==='true' && el.hasAttribute('data-disabled')), 'missing authoritative repository ID disables the option');
   await page.getByRole('option',{name:'acme/repo',exact:true}).click();
   await dialog.getByRole('combobox',{name:'Workspace mode',exact:true}).click();
   await page.getByRole('option',{name:'New workspace per run',exact:true}).click();

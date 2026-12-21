@@ -44,6 +44,7 @@ import { CloudImageError } from "@/lib/cloudComposer";
 import type { ReplicaSessionRecord } from "@/lib/replicaCache";
 import { adaptUnifiedClientForLegacyConsumers, type WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { NotSharedNotice } from "./CloudCollab";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * The projects a new agent tab may be created in: a paired machine's
@@ -681,17 +682,18 @@ export function CloudOutbox({
               </Button>
             )}
             {onDismiss && dismissable && (
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Dismiss"
-                title="Dismiss"
-                className="shrink-0 self-center"
-                onClick={() => onDismiss(entry)}
-                data-testid="cloud-outbox-dismiss"
-              >
-                <X aria-hidden />
-              </Button>
+              <WithTooltip label="Dismiss">
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Dismiss"
+                  className="shrink-0 self-center"
+                  onClick={() => onDismiss(entry)}
+                  data-testid="cloud-outbox-dismiss"
+                >
+                  <X aria-hidden />
+                </Button>
+              </WithTooltip>
             )}
           </li>
         );

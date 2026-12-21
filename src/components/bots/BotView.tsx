@@ -434,29 +434,31 @@ function BotHeader({
 
         {/* Back & forward navigation arrows */}
         <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Bots"
-            title={canGoBack ? "Back" : "Back to Bots"}
-            onClick={() => (canGoBack ? goBack() : showBotsTeam())}
-            className="text-muted-foreground hover:text-foreground"
-            data-testid="bot-back-team"
-          >
-            <ArrowLeft className="size-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Forward"
-            title="Forward"
-            disabled={!canGoForward}
-            onClick={() => goForward()}
-            className="text-muted-foreground hover:text-foreground disabled:opacity-35"
-            data-testid="bot-nav-forward"
-          >
-            <ArrowRight className="size-3.5" />
-          </Button>
+          <WithTooltip label={canGoBack ? "Back" : "Back to Bots"}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Bots"
+              onClick={() => (canGoBack ? goBack() : showBotsTeam())}
+              className="text-muted-foreground hover:text-foreground"
+              data-testid="bot-back-team"
+            >
+              <ArrowLeft className="size-3.5" />
+            </Button>
+          </WithTooltip>
+          <WithTooltip label="Forward">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Forward"
+              disabled={!canGoForward}
+              onClick={() => goForward()}
+              className="text-muted-foreground hover:text-foreground disabled:opacity-35"
+              data-testid="bot-nav-forward"
+            >
+              <ArrowRight className="size-3.5" />
+            </Button>
+          </WithTooltip>
         </div>
 
         <h1 className="sr-only">{bot.name}</h1>

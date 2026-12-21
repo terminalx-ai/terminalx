@@ -56,7 +56,7 @@ export interface SemanticModeToggleProps {
 }
 
 /**
- * Shared Onyx segmented switcher between classic `Flat Files` and semantic `Guide View`.
+ * Shared segmented switcher between classic `Flat Files` and semantic `Guide View`.
  */
 export function SemanticModeToggle({
   value,

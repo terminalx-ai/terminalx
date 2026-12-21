@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   InlineBackgroundTaskOutput,
@@ -7,6 +7,9 @@ import {
   stripAnsi,
 } from "./BackgroundTaskOutputView";
 import { api } from "@/lib/api";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@/lib/api", () => ({
   api: {

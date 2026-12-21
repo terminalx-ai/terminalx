@@ -42,7 +42,7 @@ function newCloneId(): string {
 }
 
 /**
- * Centered Onyx Add / Create Project dialog (`rounded-[24px]`).
+ * Centered Add / Create Project dialog (`rounded-[24px]`).
  * Supports opening an existing local folder, cloning a Git repository, or
  * creating a fresh project folder with generous spacing, legible `text-sm`
  * labels, and pill buttons.

@@ -30,6 +30,7 @@ import {
   useSideQuestionThread,
   type SideQuestionResponder,
 } from "@/lib/sideQuestions";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 export interface SideQuestionDrawerProps {
   sessionId: string;
@@ -157,36 +158,38 @@ export function SideQuestionDrawer({
               )}
             </button>
           )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="size-6"
-            aria-label="Refresh context snapshot"
-            title="Refresh bounded snapshot from current session"
-            data-testid="side-question-refresh"
-            disabled={thinking}
-            onClick={() => refreshSideQuestionSnapshot(sessionId, turns)}
-          >
-            <RefreshCw className="size-3" aria-hidden />
-          </Button>
-          {messages.length > 0 && (
+          <WithTooltip label="Refresh bounded snapshot from current session">
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
               className="size-6"
-              aria-label="Clear side question"
-              title="Clear side question thread"
-              data-testid="side-question-clear"
+              aria-label="Refresh context snapshot"
+              data-testid="side-question-refresh"
               disabled={thinking}
-              onClick={() => {
-                clearSideQuestionThread(sessionId);
-                openSideQuestionThread(sessionId, turns, { fresh: true });
-              }}
+              onClick={() => refreshSideQuestionSnapshot(sessionId, turns)}
             >
-              <Trash2 className="size-3" aria-hidden />
+              <RefreshCw className="size-3" aria-hidden />
             </Button>
+          </WithTooltip>
+          {messages.length > 0 && (
+            <WithTooltip label="Clear side question thread">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="size-6"
+                aria-label="Clear side question"
+                data-testid="side-question-clear"
+                disabled={thinking}
+                onClick={() => {
+                  clearSideQuestionThread(sessionId);
+                  openSideQuestionThread(sessionId, turns, { fresh: true });
+                }}
+              >
+                <Trash2 className="size-3" aria-hidden />
+              </Button>
+            </WithTooltip>
           )}
           <Button
             type="button"

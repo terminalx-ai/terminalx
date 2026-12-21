@@ -13,7 +13,7 @@ import {
   Columns2,
   Copy,
   CopyPlus,
-  Ellipsis,
+  EllipsisVertical,
   FolderOpen,
   GitFork,
   Globe,
@@ -510,7 +510,7 @@ export function TabMenuItems({
       ) : null}
       <ContextMenuSub>
         <ContextMenuSubTrigger>
-          <Ellipsis /> More
+          <EllipsisVertical /> More
         </ContextMenuSubTrigger>
         <ContextMenuSubContent>
           {tab.kind !== "review" && <ContextMenuItem disabled={off} onSelect={() => void duplicateTab(row, tab).catch(failed("duplicating the tab"))}>

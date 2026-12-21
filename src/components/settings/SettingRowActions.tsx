@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { Ellipsis, FolderInput, Link, RotateCcw } from "@/icons";
+import { EllipsisVertical, FolderInput, Link, RotateCcw } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { copyText } from "@/lib/clipboard";
@@ -66,7 +66,7 @@ export function SettingRowActions({ id, title, label = title, userKeys, reset: o
         <button type="button" aria-label={`Actions for ${label}`}
           className={cn("ml-1 inline-grid size-5 shrink-0 place-items-center align-middle rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-veil-strong data-[state=open]:text-foreground",
             "opacity-0 focus-visible:opacity-100 group-hover/setting:opacity-100 group-focus-within/setting:opacity-100 data-[state=open]:opacity-100")}>
-          <Ellipsis className="size-3.5" />
+          <EllipsisVertical className="size-3.5" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-[270px]">

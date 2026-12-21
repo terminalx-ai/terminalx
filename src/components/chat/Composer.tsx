@@ -168,7 +168,7 @@ const PERSON = "person:";
 const NO_HISTORY: string[] = [];
 
 /**
- * Circular primary action button (Send / Stop) in the Onyx composer toolbar.
+ * Circular primary action button (Send / Stop) in the composer toolbar.
  */
 const CORNER = "rounded-full";
 

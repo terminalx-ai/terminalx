@@ -12,6 +12,7 @@ import { copyText } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
 import { AnsiLog, plainLog } from "./AnsiLog";
 import { addThreadsToChat, githubAuthorName, githubReviewLocation, refreshThreads, requestThreadJump, threadCounts, threadInitials, type ReviewThread, type ThreadView } from "@/lib/reviewThreads";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 export const checkKey = (check: PrCheck, index: number) => `${check.name}\0${check.url ?? ""}\0${index}`;
 
@@ -95,7 +96,9 @@ export function PrChecks({ pr, source, disabled, fixBusy, onRerun, onRerunCheck,
         const inline = selected === key;
         const openLog = () => onOpenLog ? onOpenLog(c) : setSelected(inline ? null : key);
         const logButton = hasLog && finished && <Button size="sm" variant="ghost" className={cn("h-6 px-1.5", !failed && "opacity-0 group-hover/check:opacity-100 focus-visible:opacity-100")} aria-label={`View logs for ${c.name}`} aria-expanded={onOpenLog ? undefined : inline} onClick={openLog}>Logs</Button>;
-        const external = !hasLog && webUrl(c.url) && <Button size="icon-xs" variant="ghost" className="opacity-0 group-hover/check:opacity-100 focus-visible:opacity-100" onClick={() => void openExternalWebUrl(webUrl(c.url)!)} aria-label={`Open on GitHub: ${c.name}`} title="Open on GitHub"><ExternalLink /></Button>;
+        const external = !hasLog && webUrl(c.url) && <WithTooltip label="Open on GitHub">
+          <Button size="icon-xs" variant="ghost" className="opacity-0 group-hover/check:opacity-100 focus-visible:opacity-100" onClick={() => void openExternalWebUrl(webUrl(c.url)!)} aria-label={`Open on GitHub: ${c.name}`}><ExternalLink /></Button>
+        </WithTooltip>;
         if (!failing) return <li key={key} className={cn("group/check flex min-h-8 min-w-0 items-center gap-2 px-3 text-xs", inCentre && "bg-veil-strong")} aria-label={`${c.name}: ${c.state}`}>
           <CheckIcon state={c.state} />
           <CheckName check={c} />
@@ -163,7 +166,9 @@ function TimedCheckRow({ check, now }: { check: PrCheck; now: number }) {
     <span className={cn("w-16 shrink-0", checkBucket(check.state) === "failed" ? "text-destructive" : "text-muted-foreground")}>{checkStateLabel(check.state)}</span>
     <span className="w-12 shrink-0 text-right tabular-nums text-muted-foreground">{minutes == null ? "" : minutesLabel(minutes)}</span>
     {url
-      ? <button type="button" onClick={() => void openExternalWebUrl(url)} aria-label={`Open the run: ${check.name}`} title="Open the run" className="shrink-0 text-faint hover:text-foreground"><ArrowUpRight className="size-3.5" /></button>
+      ? <WithTooltip label="Open the run">
+        <button type="button" onClick={() => void openExternalWebUrl(url)} aria-label={`Open the run: ${check.name}`} className="shrink-0 text-faint hover:text-foreground"><ArrowUpRight className="size-3.5" /></button>
+      </WithTooltip>
       : <span className="w-3.5 shrink-0" aria-hidden />}
   </CheckRow>;
 }
@@ -305,9 +310,11 @@ export function ReviewThreadList({ workspace, view }: { workspace: string; view:
             ? `Added the first ${added} of ${open.length} open threads to the chat draft. Add the rest once these are done.`
             : `Added ${added} open ${added === 1 ? "thread" : "threads"} to the chat draft.`);
         }}>Add all {counts.open} to chat</Button>}
-        <Button size="icon-xs" variant="ghost" aria-label="Refresh threads" title="Refresh threads" disabled={view.loading || !!view.working} onClick={() => void refreshThreads(workspace, view.pr.url, true)}>
-          {view.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
-        </Button>
+        <WithTooltip label="Refresh threads">
+          <Button size="icon-xs" variant="ghost" aria-label="Refresh threads" disabled={view.loading || !!view.working} onClick={() => void refreshThreads(workspace, view.pr.url, true)}>
+            {view.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
+          </Button>
+        </WithTooltip>
       </span>
     </div>
     {/* Said quietly, like an unreachable GitHub: the checks' own alerts and notices stay the ones read out. */}

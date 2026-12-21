@@ -42,7 +42,7 @@ function cssVar(name: string): string {
 /** The terminal's palette follows the app's mode; ANSI colours are tuned per mode. */
 export function themeFor(mode: "dark" | "light") {
   const fg = terminalColorHex(cssVar("--foreground"), mode === "dark" ? "#e6e6e6" : "#222222");
-  // Match the calm Onyx pane surface (--surface-card) so the terminal canvas
+  // Match the calm pane surface (--surface-card) so the terminal canvas
   // sits edge-to-edge without a harsh box seam in either dark or light mode.
   const bg = terminalColorHex(
     cssVar("--surface-card") || cssVar("--surface-terminal"),

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Clipboard, Cloud, Ellipsis, Monitor, Play } from "@/icons";
+import { Clipboard, Cloud, EllipsisVertical, Monitor, Play } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -25,6 +25,7 @@ import { canTypeInTerminals } from "@/lib/cloudCollab";
 import { archiving, deletion, isArchived, machineRunning, machineStarting, stopping } from "@/lib/cloudLifecycle";
 import { openCloudVms } from "@/lib/sessions";
 import { openCloudSetup } from "@/lib/cloudSetupFlow";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 type Place = "local" | "cloud";
 type Busy = "start" | "stop" | "reset" | "runtime" | null;
@@ -317,7 +318,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
         {!target && <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-xs" aria-label="Local VM actions">
-              <Ellipsis />
+              <EllipsisVertical />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -530,15 +531,16 @@ function CloudVm({ active }: { active: boolean }) {
           options={options}
           className="h-6 min-w-0 flex-1 rounded-md px-2 text-xs"
         />
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Open Cloud VMs"
-          title="Open Cloud VMs"
-          onClick={() => openCloudVms()}
-        >
-          <Cloud className="size-3.5" aria-hidden />
-        </Button>
+        <WithTooltip label="Open Cloud VMs">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Open Cloud VMs"
+            onClick={() => openCloudVms()}
+          >
+            <Cloud className="size-3.5" aria-hidden />
+          </Button>
+        </WithTooltip>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
         {selected && isRunning ? (

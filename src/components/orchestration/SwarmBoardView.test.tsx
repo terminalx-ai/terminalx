@@ -168,7 +168,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
         overview: {
           version: 1,
           goal: {
-            title: "Ship Onyx Workbench Swarm Board",
+            title: "Ship the Swarm Board",
             line: "Overview, Live Roster, and Hive graph wired to host telemetry",
           },
           tasks: [
@@ -214,7 +214,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     rerender(<SwarmBoardView state={stateWithOverview} />);
     expect(screen.getByTestId("swarm-overview-revision").textContent).toContain("rev #4");
     expect(screen.getByTestId("swarm-overview-goal").textContent).toContain(
-      "Ship Onyx Workbench Swarm Board",
+      "Ship the Swarm Board",
     );
     expect(screen.getByTestId("swarm-overview-thread-th-ui").textContent).toContain(
       "Frontend Delivery",

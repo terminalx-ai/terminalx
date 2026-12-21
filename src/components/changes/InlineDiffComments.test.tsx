@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   InlineCommentComposer,
@@ -6,6 +6,9 @@ import {
   PendingReviewCommentsBar,
 } from "./InlineDiffComments";
 import type { InlineDiffComment } from "@/lib/diffReview";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(cleanup);
 

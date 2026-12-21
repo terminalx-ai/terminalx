@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Cpu, Ellipsis, Pencil, Trash2 } from "@/icons";
+import { Cpu, EllipsisVertical, Pencil, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,7 @@ export function BotMenu({ bot, onDeleted }: { bot: Bot; onDeleted: () => void })
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="icon-sm" aria-label={`More for ${bot.name}`} data-testid="bot-menu">
-            <Ellipsis />
+            <EllipsisVertical />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">

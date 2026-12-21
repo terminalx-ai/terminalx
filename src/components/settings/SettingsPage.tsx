@@ -96,7 +96,7 @@ import { HighlightedText } from "@/components/ui/HighlightedText";
 import { movePaletteSelection, type PaletteNavigationKey } from "@/lib/commandPalette";
 import { groupSettingsByPage, searchSettings, settingsSearchSummary, type SettingSearchMatch } from "@/lib/settingsSearch";
 
-/** Primary tabs in the centered Onyx Settings modal left navigation rail. */
+/** Primary tabs in the centered Settings modal left navigation rail. */
 export type PrimarySettingsTab =
   | "general"
   | "application"

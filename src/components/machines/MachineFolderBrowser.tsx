@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { folderLabel } from "@/lib/machineProjects";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 export interface MachineFolders {
   listing: MachineFolderListing | null;
@@ -193,18 +194,19 @@ export function MachineFolderBrowser({
                   {folderLabel(folder)}
                 </span>
               </button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={disabled}
-                className="mr-1.5 shrink-0 text-faint hover:text-foreground"
-                aria-label={`Open ${folder.name}`}
-                title={`Browse inside ${folder.name}`}
-                onClick={() => open(folder.path)}
-              >
-                <ChevronRight className="size-3.5" aria-hidden />
-              </Button>
+              <WithTooltip label={`Browse inside ${folder.name}`}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={disabled}
+                  className="mr-1.5 shrink-0 text-faint hover:text-foreground"
+                  aria-label={`Open ${folder.name}`}
+                  onClick={() => open(folder.path)}
+                >
+                  <ChevronRight className="size-3.5" aria-hidden />
+                </Button>
+              </WithTooltip>
             </div>
           );
         })}

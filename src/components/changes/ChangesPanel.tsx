@@ -39,6 +39,7 @@ import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
 import { useAgentTab } from "./useAgentTab";
 import { onThreadJump, onThreadJumpFallback, pendingThreadJump, setPendingThreadJump, threadCounts, threadFile, type ThreadView } from "@/lib/reviewThreads";
 import { useSessionThreads } from "./ReviewThreads";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * Review the accumulated workspace by default; turn snapshots are opt-in.
@@ -644,42 +645,44 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
+              <WithTooltip label="Open full Review tab">
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Open full Review tab"
+                  onClick={() => {
+                    const first = result.files[0];
+                    if (!first) return;
+                    openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
+                      scope: choice.scope === "turn" ? "turn" : "all",
+                      range: { base: result.range.base, head: result.range.head },
+                      target: choice.target,
+                      uncommitted: choice.scope === "uncommitted",
+                    });
+                  }}
+                >
+                  <Layers className="size-3.5" />
+                </Button>
+              </WithTooltip>
+            )}
+            {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
+            <WithTooltip label="Filter changed files">
               <Button
-                type="button"
                 size="icon-xs"
-                variant="ghost"
-                aria-label="Open full Review tab"
-                title="Open full Review tab"
+                variant={turnSearchOpen ? "secondary" : "ghost"}
+                aria-label="Filter changed files"
+                aria-pressed={turnSearchOpen}
                 onClick={() => {
-                  const first = result.files[0];
-                  if (!first) return;
-                  openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
-                    scope: choice.scope === "turn" ? "turn" : "all",
-                    range: { base: result.range.base, head: result.range.head },
-                    target: choice.target,
-                    uncommitted: choice.scope === "uncommitted",
+                  setTurnSearchOpen((prev) => {
+                    if (prev) setTurnSearchQuery("");
+                    return !prev;
                   });
                 }}
               >
-                <Layers className="size-3.5" />
+                <Search className="size-3.5" />
               </Button>
-            )}
-            {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
-            <Button
-              size="icon-xs"
-              variant={turnSearchOpen ? "secondary" : "ghost"}
-              aria-label="Filter changed files"
-              aria-pressed={turnSearchOpen}
-              title="Filter changed files"
-              onClick={() => {
-                setTurnSearchOpen((prev) => {
-                  if (prev) setTurnSearchQuery("");
-                  return !prev;
-                });
-              }}
-            >
-              <Search className="size-3.5" />
-            </Button>
+            </WithTooltip>
             {railToggle}
           </div>
         </div>
@@ -725,25 +728,26 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
               />
             )}
             {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Open full Review tab"
-                title="Open full Review tab"
-                onClick={() => {
-                  const first = result.files[0];
-                  if (!first) return;
-                  openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
-                    scope: choice.scope === "turn" ? "turn" : "all",
-                    range: { base: result.range.base, head: result.range.head },
-                    target: choice.target,
-                    uncommitted: choice.scope === "uncommitted",
-                  });
-                }}
-              >
-                <Layers className="size-3.5" />
-              </Button>
+              <WithTooltip label="Open full Review tab">
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Open full Review tab"
+                  onClick={() => {
+                    const first = result.files[0];
+                    if (!first) return;
+                    openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
+                      scope: choice.scope === "turn" ? "turn" : "all",
+                      range: { base: result.range.base, head: result.range.head },
+                      target: choice.target,
+                      uncommitted: choice.scope === "uncommitted",
+                    });
+                  }}
+                >
+                  <Layers className="size-3.5" />
+                </Button>
+              </WithTooltip>
             )}
             {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
             {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && railToggle}

@@ -85,8 +85,8 @@ export const checks = [
   "automations-parity",
   "right-panel-parity",
   "ask-question-card",
-  "onyx-home-skills-parity",
-  "onyx-chat-composer-parity",
+  "home-skills-parity",
+  "chat-composer-parity",
   "composer-command-chip",
 ];
 

@@ -48,6 +48,7 @@ import { relativeTime } from "@/lib/time";
 import type { Cap, CommandRun, GateResult, OrchestratorLimits, PieceTry, Run, RunEvent, RunLimits, RunPiece, RunPlan, RunPlanPiece, RunReview, RunState, RunVerification, RunVerifier, Tier } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
 import { WindowControls } from "@/components/layout/WindowControls";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 export { PLAN_A_RUN_PROMPT };
 
@@ -1156,9 +1157,11 @@ function PieceTable({ run, numbers, selected, editable, busy, refused, costOf, o
               <div role="cell" title={piece.note} className={cn("min-w-0 truncate text-xs", piece.state === "blocked" || piece.state === "failed" ? "text-destructive" : "text-muted-foreground", wide)} data-testid="piece-report">{reportLine(piece, waitsFor, limitsOf(run))}</div>
               <div role="cell" className="flex justify-end">
                 {piece.worker && (
-                  <Button variant="ghost" size="icon-xs" aria-label={`Open the worker of ${piece.title}`} title="Open worker" onClick={(event) => { event.stopPropagation(); selectSession(piece.worker!.sessionId); }}>
-                    <SquareArrowOutUpRight />
-                  </Button>
+                  <WithTooltip label="Open worker">
+                    <Button variant="ghost" size="icon-xs" aria-label={`Open the worker of ${piece.title}`} onClick={(event) => { event.stopPropagation(); selectSession(piece.worker!.sessionId); }}>
+                      <SquareArrowOutUpRight />
+                    </Button>
+                  </WithTooltip>
                 )}
               </div>
             </>}

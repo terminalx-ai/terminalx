@@ -273,7 +273,7 @@ export function parseSwarmUserPrompt(rawText: string): ParsedSwarmUserPrompt | n
 }
 
 /**
- * Clean right-aligned Onyx user pill bubble for `/swarm <goal>` prompts:
+ * Clean right-aligned user pill bubble for `/swarm <goal>` prompts:
  * inline `<> swarm` tag followed by the goal text, with no heavy card chrome,
  * no details disclosure, and no timestamp clutter inside the bubble.
  */

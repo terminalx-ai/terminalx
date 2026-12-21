@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AtSign, ChevronDown, ChevronRight, Ellipsis, Eye, History, Trash2, X } from "@/icons";
+import { AtSign, ChevronDown, ChevronRight, EllipsisVertical, Eye, History, Trash2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Markdown } from "@/components/chat/Markdown";
@@ -131,7 +131,7 @@ export function ArtifactViewer({ open, history, onHistory }: { open: OpenArtifac
           {artifact && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="More"><Ellipsis /></Button>
+                <Button variant="ghost" size="icon-sm" aria-label="More"><EllipsisVertical /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
                 <DropdownMenuItem onSelect={() => void copyText(`@${artifact.slug}`)}><AtSign />Copy @{artifact.slug}</DropdownMenuItem>

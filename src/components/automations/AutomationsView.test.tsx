@@ -1014,7 +1014,7 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(screen.queryByText(/Runs only on/)).toBeNull();
   });
 
-  it("validates 5-field cron, picks timezone via Onyx popover, supports Cmd/Ctrl+Enter, and guards dirty close", async () => {
+  it("validates 5-field cron, picks timezone via the timezone popover, supports Cmd/Ctrl+Enter, and guards dirty close", async () => {
     const { chooseInApp } = await import("@/lib/confirm");
     const chooseMock = vi.mocked(chooseInApp);
     chooseMock.mockReset();
@@ -1324,7 +1324,7 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(updateAutomation).toHaveBeenLastCalledWith("automation-3", expect.objectContaining({ runTimeoutMinutes: null }));
   });
 
-  it("creates a one-time (Once) automation using Onyx controls with zero native date/time inputs", async () => {
+  it("creates a one-time (Once) automation using the app's date and time controls with zero native date/time inputs", async () => {
     // The run date below must stay in the future: a past "Once" is refused (G1).
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-01T00:00:00Z") });
     onTestFinished(() => { vi.useRealTimers(); });

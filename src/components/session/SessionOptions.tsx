@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
-import { ChevronDown, Ellipsis, GitFork } from "@/icons";
+import { ChevronDown, EllipsisVertical, GitFork } from "@/icons";
 import { Switch } from "@/components/ui/controls";
 import type { usePipelineLaunch } from "@/lib/pipelineLaunch";
 import { cn } from "@/lib/cn";
@@ -57,7 +57,7 @@ export function SessionOptions({
             title="Branch and automation"
             className={cn("relative flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground", open && "bg-veil-raised text-foreground")}
           >
-            <Ellipsis className="size-4" />
+            <EllipsisVertical className="size-4" />
             {automated && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" aria-label="Automation on" />}
           </button>
         )}

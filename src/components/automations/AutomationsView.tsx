@@ -20,7 +20,7 @@ import {
   GitPullRequest,
   MessageSquare,
   Monitor,
-  MoreHorizontal,
+  EllipsisVertical,
   Pencil,
   Play,
   Plus,
@@ -1173,7 +1173,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                   <DropdownMenu modal={false}>
                                     <DropdownMenuTrigger asChild>
                                       <Button variant="ghost" size="icon-xs" aria-label="More actions" data-testid={`narrow-actions-${automation.id}`}>
-                                        <MoreHorizontal />
+                                        <EllipsisVertical />
                                       </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end">

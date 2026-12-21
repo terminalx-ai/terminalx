@@ -6,6 +6,7 @@ import {
   Play, Rocket, Search, Server, Settings, Shield, Sparkles, Star, Terminal, Wrench, Zap,
 } from "@/icons";
 import { Button } from "./button";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 // Named imports keep the picker small and use TerminalX's drawings where available.
 // Stable string ids can be shared by action and repository icon settings.
@@ -67,9 +68,11 @@ export function IconPicker({ value, onChange, disabled = false, label = "Icon" }
       </label>
       <div role="group" aria-label={`${label} choices`} className="flex max-h-32 flex-wrap gap-1 overflow-y-auto scrollbar-thin">
         {choices.map((entry) => (
-          <Button key={entry.id} variant={value === entry.id ? "secondary" : "ghost"} size="icon" title={entry.label} aria-label={entry.label} aria-pressed={value === entry.id} onClick={() => onChange(entry.id)}>
-            <entry.icon aria-hidden />
-          </Button>
+          <WithTooltip label={entry.label}>
+            <Button key={entry.id} variant={value === entry.id ? "secondary" : "ghost"} size="icon" aria-label={entry.label} aria-pressed={value === entry.id} onClick={() => onChange(entry.id)}>
+              <entry.icon aria-hidden />
+            </Button>
+          </WithTooltip>
         ))}
         {!choices.length && <p role="status" className="py-2 text-xs text-muted-foreground">No matching icons.</p>}
       </div>

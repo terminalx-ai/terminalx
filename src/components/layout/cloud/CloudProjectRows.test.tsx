@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceListItem } from "@/lib/api";
 import type { CloudProject } from "@/types/target";
@@ -15,6 +15,9 @@ import { ArchivedWorkspaces, CloudProjectGroup, RowToneMark } from "./CloudProje
 import { CloudSessionTabRows } from "./CloudSessionTabRows";
 import { DEFAULT_SIDEBAR_VISIBILITY, SidebarVisibilityContext } from "../ProjectRail";
 import { handleSidebarListKeyDown } from "../SessionSidebar";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const owners = vi.hoisted(() => ({ enabled: false, members: [] as import("@/lib/organizationMembers").OrganizationMember[], error: null as unknown }));
 vi.mock("@/lib/featureFlags", () => ({ featureFlags: { teamRoster: "team.roster.v1" }, useFeatureFlag: () => owners.enabled }));

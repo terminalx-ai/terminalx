@@ -1,9 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GitSource } from "@/lib/gitSource";
 import { saveChangesChoice } from "@/lib/changesScope";
 import { reviewSnapshot as snapshot, reviewThread as thread } from "@/test/reviewThreads";
 import { requestThreadJump, type ReviewThreadAccess } from "@/lib/reviewThreads";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const { invoke, openReviewStack } = vi.hoisted(() => ({ invoke: vi.fn(async (command: string) => { throw new Error(`unexpected ${command}`); }), openReviewStack: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
