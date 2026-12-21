@@ -320,7 +320,10 @@ fn scrub_string_leaf_depth(raw: &str, depth: usize) -> (String, usize) {
         let mut count = 0usize;
         let replaced = regex.replace_all(&current, |caps: &Captures<'_>| {
             let value = &caps[2];
-            if value == REDACTED_SECRET_MARKER || value.starts_with(REDACTED_SECRET_MARKER) {
+            if value == REDACTED_SECRET_MARKER
+                || value.starts_with(REDACTED_SECRET_MARKER)
+                || value.starts_with("[REDACTED:")
+            {
                 return caps[0].to_string();
             }
             count += 1;
