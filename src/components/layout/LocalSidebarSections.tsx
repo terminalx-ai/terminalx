@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuItemText } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { RowActions, actionRow } from "./RowActions";
+import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import { useFold } from "./useFold";
 import { cn } from "@/lib/cn";
 import { holdMenuFocus, keepFocusForNameField } from "@/lib/cloudSidebarSections";
@@ -126,7 +127,7 @@ function Section({ section, sessions, index, count, filtered, groupByStatus, ren
           <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><Ellipsis /></Button></DropdownMenuTrigger>
         </>}
       />
-      <DropdownMenuContent align="end" onCloseAutoFocus={keepFocusForNameField}>
+      <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} onCloseAutoFocus={keepFocusForNameField}>
         <DropdownMenuItem onSelect={() => { holdMenuFocus(); startSessionInSection(section.id); }}>New session in section</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openDialog({ kind: "rename", section })}>Rename section…</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openDialog({ kind: "emoji", section })}>Change emoji…</DropdownMenuItem>

@@ -27,6 +27,7 @@ import { AgentMark } from "@/components/AgentMark";
 import { WorkspaceNameEditor } from "@/components/session/WorkspaceNameEditor";
 import { MergedNote } from "@/components/layout/MergedNote";
 import { RowActions } from "@/components/layout/RowActions";
+import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import {
   AgentTabRow,
   BrowserTabRow,
@@ -296,7 +297,7 @@ function WorkspaceNode({
                   <Ellipsis />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT}>
                 <DropdownMenuItem onSelect={openWorkspace}>
                   <FolderOpen /> Open
                 </DropdownMenuItem>
@@ -481,7 +482,7 @@ function NewTabButton({ session }: { session: SessionEntry }) {
           <Plus />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT}>
         <DropdownMenuLabel>New tab with</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => { selectSession(session.id); void runTerminalOpen(session.id, () => openTerminal(session.id, session.cwd)); }}><Terminal /> Shell terminal</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => { selectSession(session.id); void openBrowserTab(session.id, session.cwd).catch((error) => console.error("browser open failed", error)); }}><Globe /> Browser tab</DropdownMenuItem>
@@ -499,7 +500,7 @@ function NewTabButton({ session }: { session: SessionEntry }) {
 
 function SessionMenu({ session }: { session: SessionEntry }) {
   return (
-    <DropdownMenuContent align="end" onCloseAutoFocus={keepFocusForNameField}>
+    <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} onCloseAutoFocus={keepFocusForNameField}>
       <RenameSessionItem session={session} />
       <DropdownMenuItem onSelect={() => void showFloatingWindow(session.id, session.activeTab)}>
         <PictureInPicture2 /> Open in floating window

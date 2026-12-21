@@ -12,7 +12,7 @@ import { draftAiEditor, localAiEditor } from "@/lib/aiEdit";
 import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
-import { agent as agentApi, errorMessage, experimental, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
+import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
 import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
 import type { Transcript } from "@/lib/transcript";
@@ -42,7 +42,10 @@ import { ForkedFromLine, useParentChat } from "@/components/chat/ForkedFromLine"
 import { ATTACHMENT_ONLY_MESSAGE, continuationPrompt, parseContinuationPrompt, replaceUserMessage, withUserMessage, type ContextMode, type Launched } from "@/lib/continuation";
 import { holdHandoff, pendingHandoff, releaseHandoff, usePendingHandoff } from "@/lib/pendingHandoffs";
 import { FirstMessage } from "@/components/chat/FirstMessage";
+import { hasTextPreview, textSnippet, TEXT_PREVIEW_BYTES } from "@/components/chat/AttachmentPreview";
+import type { EditablePromptFile } from "@/components/chat/MessageActions";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
+import { countLines, isPastedTextFileName, longPasteLabel } from "@/lib/smartPaste";
 import { Composer, type Handoff } from "@/components/chat/Composer";
 import type { TurnTrackMode } from "@/components/chat/TurnTrackPill";
 import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
@@ -1568,14 +1571,63 @@ export function TabView({
       }
     });
   }, [tab.id]);
-  const editPrompt = useCallback((promptText: string) => {
+  const editPromptGenRef = useRef(0);
+  useEffect(() => () => {
+    editPromptGenRef.current += 1;
+  }, [tab.id]);
+  const editPrompt = useCallback((promptText: string, promptFiles?: readonly EditablePromptFile[]) => {
     const put = () => {
+      const gen = ++editPromptGenRef.current;
       setDraft(tab.id, promptText);
       notifyDraftInjected(tab.id);
       focusDraftEnd();
+      attachmentDraft.setAttachments((list) => {
+        for (const item of list) {
+          if (item.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewUrl);
+          if (item.mediaToken) void Promise.resolve().then(() => fs.closeMedia(item.mediaToken!)).catch(() => {});
+        }
+        return [];
+      });
+      if (!local) return;
+      if (!promptFiles?.length) return;
+      void (async () => {
+        const restored: Attachment[] = [];
+        for (const file of promptFiles) {
+          if (editPromptGenRef.current !== gen) return;
+          if (!file.path) continue;
+          let text: string | null | undefined;
+          let fullText: string | undefined;
+          let note: string | undefined;
+          if (hasTextPreview(file.name)) {
+            const read = await fs.readText(file.path).catch(() => null);
+            if (editPromptGenRef.current !== gen) return;
+            if (read && !read.binary) {
+              text = textSnippet(read.content.slice(0, TEXT_PREVIEW_BYTES));
+              if (isPastedTextFileName(file.name)) {
+                fullText = read.content;
+                note = longPasteLabel(read.content.length, countLines(read.content));
+              }
+            }
+          }
+          restored.push({
+            id: `restored-file-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+            name: file.name,
+            size: file.size,
+            ...(text !== undefined ? { text } : {}),
+            ...(fullText !== undefined ? { fullText } : {}),
+            ...(note !== undefined ? { note } : {}),
+            file: { name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) },
+          });
+        }
+        if (editPromptGenRef.current !== gen) return;
+        if (restored.length) {
+          attachmentDraft.setAttachments(() => restored);
+        }
+      })();
     };
     const current = getDraft(tab.id).trim();
-    if (!current || current === promptText.trim()) return put();
+    const hasCurrentAttachments = attachmentDraft.current.current.length > 0;
+    if ((!current && !hasCurrentAttachments) || (current === promptText.trim() && !hasCurrentAttachments)) return put();
     showError("Edit & resend puts that prompt in the composer, which holds a message you haven't sent", undefined, {
       title: "Replace your current draft?",
       key: `prompt-edit:${tab.id}`,
@@ -1583,7 +1635,7 @@ export function TabView({
       copy: false,
       actions: [{ label: "Replace the draft", primary: true, run: put }],
     });
-  }, [tab.id, focusDraftEnd]);
+  }, [tab.id, focusDraftEnd, local, attachmentDraft]);
   const chatAgent = useMemo(() => ({ id: tab.harness, name: agentLabel }), [tab.harness, agentLabel]);
   // A switch waiting for the reader's next message holds the history that message will carry.
   const waitingHandoff = usePendingHandoff(tab.id);

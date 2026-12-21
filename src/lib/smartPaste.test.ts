@@ -111,6 +111,6 @@ describe("smartPaste (PRO-238)", () => {
     expect(file.name).toBe("pasted-text.txt");
     expect(file.type).toBe("text/plain");
     expect(makeLongPasteFile(text, 2).name).toBe("pasted-text-2.txt");
-    expect(longPasteLabel(20_000)).toBe("Pasted 20,000 characters → file");
+    expect(longPasteLabel(20_000, 92)).toBe("20,000 chars · 92 lines");
   });
 });

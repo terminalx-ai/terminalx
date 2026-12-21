@@ -284,15 +284,15 @@ describe("PRO-205 rich inline-chip composer", () => {
       const { container } = render(<PasteHarness />);
       const content = container.querySelector(".cm-content") as HTMLElement;
 
-      // 1. Long text paste (>5,000 chars) attaches exactly once and inserts one @pasted-text.txt mention.
+      // 1. Long text paste (>5,000 chars) attaches exactly once without inserting an @pasted-text.txt mention.
       fireEvent.paste(content, {
         clipboardData: {
           files: [],
           getData: (type: string) => (type === "text/plain" ? "x".repeat(6_000) : ""),
         },
       });
-      await waitFor(() => expect(latestDraft).toBe("@pasted-text.txt "));
       expect(await screen.findAllByTestId("attachment-preview")).toHaveLength(1);
+      expect(latestDraft).toBe("");
 
       // 2. HTML table paste inserts TSV exactly once (not duplicated by parent dropZone onPaste).
       const tableHarness = render(

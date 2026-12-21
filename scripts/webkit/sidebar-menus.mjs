@@ -76,8 +76,20 @@ try {
       await page.getByRole("menu").first().waitFor({ state: "hidden" });
     };
 
-    // The session menu: the designed list, inside the window, nothing clipped.
+    // The session menu: the designed list, opens to the right of the sidebar, inside the window, nothing clipped.
+    await row.hover();
+    const triggerBox = await row.getByRole("button", { name: /^Menu for / }).boundingBox();
     await openMenu();
+    const placement = await menu.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const aside = document.querySelector('[data-testid="sidebar-rail"]') ?? document.querySelector("aside");
+      const sb = aside?.getBoundingClientRect();
+      return { side: node.getAttribute("data-side"), menuLeft: box.left, menuRight: box.right, sidebarRight: sb?.right ?? null };
+    });
+    const triggerRight = triggerBox ? triggerBox.x + triggerBox.width : null;
+    checks["the session menu opens to the right of the sidebar"] =
+      placement.side === "right" && triggerRight !== null && placement.menuLeft >= triggerRight - 1 && placement.sidebarRight !== null && placement.menuRight > placement.sidebarRight;
+    if (!checks["the session menu opens to the right of the sidebar"]) console.log("session menu placement:", JSON.stringify({ ...placement, triggerRight }));
     const items = await menu.locator(':scope > [role^="menuitem"]').evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
     const fit = await menu.evaluate((node) => {
       const box = node.getBoundingClientRect();
@@ -98,10 +110,19 @@ try {
     checks["the session menu fits the window and clips no item"] = fit.inWindow && fit.clipped.length === 0 && fit.height < 460;
     if (!checks["the session menu is the designed 3-group list"] || !checks["the session menu fits the window and clips no item"]) console.log(JSON.stringify({ items, fit }));
 
-    // Copy > submenu lists Conversation Name, Conversation ID, Project Name, Copy link.
+    // Copy > submenu lists Conversation Name, Conversation ID, Project Name, Copy link, opening to the right of the menu.
     await menu.getByRole("menuitem", { name: "Copy" }).hover();
     await page.getByRole("menuitem", { name: "Conversation Name" }).waitFor();
     const copySub = page.getByRole("menu").last();
+    const subPlacement = await page.evaluate(() => {
+      const menus = [...document.querySelectorAll('[role="menu"]')];
+      const parent = menus[0]?.getBoundingClientRect();
+      const subEl = menus.at(-1);
+      const sub = subEl?.getBoundingClientRect();
+      return { subSide: subEl?.getAttribute("data-side") ?? null, parentRight: parent?.right ?? null, subLeft: sub?.left ?? null };
+    });
+    checks["Copy submenu opens to the right of the session menu"] =
+      subPlacement.subSide === "right" && subPlacement.parentRight !== null && subPlacement.subLeft !== null && subPlacement.subLeft >= subPlacement.parentRight - 16;
     const copyItems = await copySub.locator(':scope > [role^="menuitem"]').evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
     checks["Copy submenu has Conversation Name, ID, Project Name, and Copy link"] =
       JSON.stringify(copyItems) === JSON.stringify(["Conversation Name", "Conversation ID", "Project Name", "Copy link"]);
@@ -209,6 +230,26 @@ try {
     if (errors.length) console.log(errors.join("\n"));
     failed += report(`sidebar-menus ${colorScheme}`, checks);
     await page.close();
+  }
+
+  // Narrow viewport flip check: sidebar menu stays fully on screen when there is no room to the right.
+  {
+    const narrow = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width: 420, height: 800 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n(${setup})()`, colorScheme: "dark" });
+    narrow.setDefaultTimeout(30_000);
+    await sidebar(narrow);
+    const row = narrow.locator('[data-testid="conversation-list"] li').filter({ hasText: "Local long session" }).first();
+    await row.hover();
+    await row.getByRole("button", { name: /^Menu for / }).click();
+    const narrowMenu = narrow.getByRole("menu").first();
+    await narrowMenu.waitFor();
+    const box = await narrowMenu.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { side: el.getAttribute("data-side"), left: r.left, right: r.right, top: r.top, bottom: r.bottom, innerWidth, innerHeight };
+    });
+    failed += report("sidebar-menus narrow flip", {
+      "at 420px wide, the session menu flips/shifts to stay fully on screen": box.left >= -1 && box.right <= box.innerWidth + 1 && box.top >= -1 && box.bottom <= box.innerHeight + 1,
+    }, box);
+    await narrow.close();
   }
 } finally {
   await browser.close();

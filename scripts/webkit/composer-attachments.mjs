@@ -17,18 +17,46 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '/src/styles/app.css';
 import { Composer } from '/src/components/chat/Composer.tsx';
+import { TurnBlock } from '/src/components/chat/TurnBlock.tsx';
 import { Toasts } from '/src/components/ui/Toasts.tsx';
 import { NoticeColumn } from '/src/components/ui/NoticeColumn.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
+import { buildTranscript } from '/src/lib/transcript.ts';
 const tab = { id: 'tab-1', harness: 'claude', model: 'default', permissionMode: 'default', status: 'idle', created: '', modified: '' };
 const noop = () => {};
 window.__sent = [];
 function App() {
   const [draft, setDraft] = useState('Compare these traces and tell me which device fails first.');
+  const [sentTurns, setSentTurns] = useState([]);
+  const events = sentTurns.map((m, idx) => ({
+    id: 'sent-' + idx,
+    seq: idx + 1,
+    sessionId: 's1',
+    tabId: 'tab-1',
+    harness: 'claude',
+    ts: '2026-12-21T10:00:00Z',
+    messageTs: '2026-12-21T10:00:00Z',
+    payload: {
+      type: 'user_message',
+      text: m.text,
+      files: m.files.map((f) => ({ name: f.name, path: '/Users/me/.terminalx/attachments/s1/p1/' + f.name, mediaType: f.mediaType || 'text/plain', size: m.size || 6144 })),
+      queued: false,
+    },
+  }));
+  const turns = buildTranscript(events, false).turns;
   return <TooltipProvider>
     <div className="flex h-dvh flex-col justify-end bg-background text-foreground">
+      {window.__showSent && turns.length > 0 && (
+        <div className="p-4" data-testid="sent-bubbles">
+          {turns.map((turn) => <TurnBlock key={turn.key} turn={turn} sessionId="s1" cwd="/repo" stream={[]} working={false} />)}
+        </div>
+      )}
       <Composer tab={tab} busy={false} draft={draft} onDraftChange={setDraft}
-        onSend={(text, images, alternate, files) => { window.__sent.push({ text, images: images.map(i => i.name), files: (files ?? []).map(f => f.name) }); }}
+        onSend={(text, images, alternate, files) => {
+          window.__sent.push({ text, images: images.map(i => i.name), files: (files ?? []).map(f => f.name) });
+          setSentTurns((prev) => [...prev, { text, files: files ?? [], size: window.__longPasteBytes || 6144 }]);
+          setDraft('');
+        }}
         onStop={noop} onSetModel={noop} onSetEffort={noop} onSetMode={noop}/>
     </div>
     <NoticeColumn><Toasts/></NoticeColumn>
@@ -180,6 +208,107 @@ try {
     assert.equal(await page.getByTestId("attachment-summary").count(), 0, `${label}: nothing left above the draft`);
     assert.deepEqual(errors, [], `${label}: no page errors`);
     console.log(`ok ${label}: 10 chips + reserved chip wrap in ${layout.rows} rows, no sideways scroll, Send visible, both toasts, send carries the ten`);
+    await page.close();
+  }
+
+  // Issue B: pasting >5,000 characters starting with a ```markdown fence attaches as a "Pasted text" card
+  // without @pasted-text.txt, strips markdown markers in the snippet, opens a preview dialog on click,
+  // and renders full-width readable collapsible text with Show more / Show less in the sent bubble.
+  const longMarkdown = [
+    "```markdown",
+    "You are working on **TerminalX** desktop workbench and verifying long pasted prompt rendering without mid-word clipping.",
+    "Second line of pasted markdown content.",
+    "Third line of pasted markdown content.",
+    "Fourth line of pasted markdown content.",
+    "Fifth line of pasted markdown content.",
+    "Sixth line of pasted markdown content.",
+    "Seventh line of pasted markdown content.",
+    "Eighth line of pasted markdown content.",
+    "```",
+    "x".repeat(5_600),
+  ].join("\n");
+  for (const scheme of ["dark", "light"]) {
+    const label = `long-paste ${scheme}`;
+    const page = await browser.newPage({ viewport: { width: 760, height: 800 }, colorScheme: scheme });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error));
+    await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8")}`);
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/attachments-page`);
+    await page.evaluate((text) => {
+      window.__showSent = true;
+      window.__longPasteBytes = text.length;
+      window.__PW_STUB__.answers.read_text_file = { content: text, binary: false, truncated: false, mtimeMs: 1, size: text.length };
+    }, longMarkdown);
+    const textarea = page.locator("textarea[data-composer]").first();
+    await textarea.waitFor();
+    await textarea.fill("");
+    await page.evaluate((text) => {
+      const el = document.querySelector("textarea[data-composer]");
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, longMarkdown);
+    await page.locator('[data-composer-box] [data-testid="attachment-text"]').first().waitFor();
+    const composerState = await page.evaluate(() => {
+      const draft = document.querySelector("textarea[data-composer]")?.value ?? "";
+      const name = document.querySelector('[data-composer-box] [data-testid="attachment-name"]')?.textContent ?? "";
+      const meta = document.querySelector('[data-composer-box] [data-testid="attachment-meta"]')?.textContent ?? "";
+      const preview = document.querySelector('[data-composer-box] [data-testid="attachment-text"]');
+      return {
+        draft,
+        name,
+        meta,
+        text: preview?.textContent ?? "",
+        overflow: preview ? preview.scrollWidth - preview.clientWidth : 999,
+      };
+    });
+    assert.equal(composerState.draft, "", `${label}: no @pasted-text.txt in draft (${JSON.stringify(composerState)})`);
+    assert.equal(composerState.name, "Pasted text", `${label}: composer card title is Pasted text (${JSON.stringify(composerState)})`);
+    assert.ok(composerState.meta.includes("chars · ") && composerState.meta.includes("lines"), `${label}: composer card shows chars and lines (${JSON.stringify(composerState)})`);
+    assert.ok(!composerState.text.includes("```markdown") && !composerState.text.includes("**TerminalX**"), `${label}: composer preview skips fence and strips markdown (${JSON.stringify(composerState)})`);
+    assert.ok(composerState.text.includes("TerminalX"), `${label}: composer preview keeps plain text (${JSON.stringify(composerState)})`);
+    assert.ok(composerState.overflow <= 1, `${label}: composer preview does not overflow sideways (${JSON.stringify(composerState)})`);
+
+    // Click card to open preview dialog, verify actions, then close.
+    await page.getByRole("button", { name: "Open Pasted text" }).click();
+    const dialog = page.getByTestId("pasted-text-preview-dialog");
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Insert as text" }).count(), 1, `${label}: preview dialog offers Insert as text`);
+    await dialog.getByRole("button", { name: "Close", exact: true }).first().click();
+    await dialog.waitFor({ state: "detached" });
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator('[data-testid="sent-bubbles"] [data-testid="pasted-text-block"]').first().waitFor();
+    const collapsedState = await page.evaluate(() => {
+      const bubble = document.querySelector('[data-testid="sent-bubbles"] [data-testid="reader-message"]');
+      const block = bubble?.querySelector('[data-testid="pasted-text-block"]');
+      const toggle = bubble?.querySelector('[data-testid="pasted-text-toggle"]');
+      const cardCount = bubble?.querySelectorAll('[data-testid="attachment-preview"]').length ?? 0;
+      const br = block?.getBoundingClientRect();
+      return {
+        bubbleText: bubble?.textContent ?? "",
+        cardCount,
+        blockWidth: br?.width ?? 0,
+        blockHeight: br?.height ?? 0,
+        toggleText: toggle?.textContent ?? "",
+      };
+    });
+    assert.ok(!collapsedState.bubbleText.includes("@pasted-text.txt"), `${label}: no @pasted-text.txt in sent bubble`);
+    assert.equal(collapsedState.cardCount, 0, `${label}: sent pasted text is full-width text, not a 220px card`);
+    assert.ok(collapsedState.blockWidth >= 300, `${label}: sent pasted block uses full bubble width (${JSON.stringify(collapsedState)})`);
+    assert.ok(collapsedState.toggleText.startsWith("Show more · "), `${label}: sent pasted block has Show more toggle (${JSON.stringify(collapsedState)})`);
+
+    await page.locator('[data-testid="sent-bubbles"] [data-testid="pasted-text-toggle"]').first().click();
+    const expandedState = await page.evaluate(() => {
+      const bubble = document.querySelector('[data-testid="sent-bubbles"] [data-testid="reader-message"]');
+      const block = bubble?.querySelector('[data-testid="pasted-text-block"]');
+      const toggle = bubble?.querySelector('[data-testid="pasted-text-toggle"]');
+      return { blockHeight: block?.getBoundingClientRect().height ?? 0, toggleText: toggle?.textContent ?? "" };
+    });
+    assert.equal(expandedState.toggleText, "Show less", `${label}: expanded toggle says Show less`);
+    assert.ok(expandedState.blockHeight > collapsedState.blockHeight + 40, `${label}: expanding grows pasted block height (${JSON.stringify({ collapsedState, expandedState })})`);
+    assert.deepEqual(errors, [], `${label}: no page errors`);
+    console.log(`ok ${label}: composer Pasted text card + preview dialog + full-width collapsible sent block`);
     await page.close();
   }
 } finally {

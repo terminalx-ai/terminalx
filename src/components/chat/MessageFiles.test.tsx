@@ -78,7 +78,7 @@ it("draws each attached file on the sent message with its preview (PRO-461)", as
   expect(within(message).getByRole("button", { name: "Open clip.mp4" })).toBeDefined();
   expect(cards[0].getAttribute("title")).toBe("~/.terminalx/attachments/files/k3f9qa/notes.md");
   // The text file's first lines, the image's thumbnail from its stored copy, the other file's size and type.
-  await waitFor(() => expect(within(cards[0]).getByTestId("attachment-text").textContent).toBe("# Notes\n\nThe plan."));
+  await waitFor(() => expect(within(cards[0]).getByTestId("attachment-text").textContent).toBe("Notes\n\nThe plan."));
   expect(cards.map((card) => card.dataset.kind)).toEqual(["text", "image", "file"]);
   expect(within(cards[1]).getByRole("img", { name: "shot.png" }).getAttribute("src")).toBe(`asset://localhost/${encodeURIComponent(SHOT.path)}`);
   expect(within(cards[2]).getByTestId("attachment-meta").textContent).toBe("4 MB · MP4");
@@ -194,4 +194,51 @@ it("files sent from a Windows path are local too: the image previews and the tex
   expect(screen.getByRole("button", { name: "View shot.png" })).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "Open notes.md" }));
   expect(getEditors().editors).toMatchObject([{ sessionId: SESSION, root: "C:\\Users\\sample\\.terminalx\\attachments\\files", rel: "k3f9qa/notes.md", kind: "attachment", attachment: { path: winNotes.path } }]);
+});
+
+it("renders pasted-text attachments full-width in the sent bubble with Show more/Show less, preserves typed text above, copies full text, and passes files on edit", async () => {
+  const pasted = { path: `${FOLDER}/pasted-text.txt`, name: "pasted-text.txt", mediaType: "text/plain", size: 11 * 1024 };
+  const longContent = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of the pasted specification.`).join("\n");
+  vi.mocked(fs.readText).mockResolvedValue({
+    content: longContent,
+    binary: false,
+    truncated: false,
+    mtimeMs: 1,
+    size: longContent.length,
+  });
+  const onEditPrompt = vi.fn();
+  const events: AgentEvent[] = [{
+    id: "e-paste", seq: 1, sessionId: SESSION, tabId: "tab", harness: "claude", ts: SENT, messageTs: SENT,
+    payload: { type: "user_message", text: "Please review this spec:", files: [pasted], queued: false },
+  }];
+  const [turn] = buildTranscript(events, false).turns;
+  render(
+    <TooltipProvider>
+      <TurnBlock turn={turn} sessionId={SESSION} cwd="/repo" stream={[]} working={false} onEditPrompt={onEditPrompt} />
+    </TooltipProvider>,
+  );
+
+  const message = screen.getByTestId("reader-message");
+  // Not rendered as a cramped 220px attachment-preview card.
+  expect(within(message).queryByTestId("attachment-preview")).toBeNull();
+  expect(within(message).getByText("Please review this spec:")).toBeTruthy();
+
+  const block = await within(message).findByTestId("pasted-text-block");
+  expect(block.textContent).toContain("Line 1 of the pasted specification.");
+  const toggle = within(message).getByTestId("pasted-text-toggle");
+  expect(toggle.textContent).toBe("Show more · 11 KB (12 lines)");
+  fireEvent.click(toggle);
+  expect(toggle.textContent).toBe("Show less");
+  fireEvent.click(toggle);
+  expect(toggle.textContent).toBe("Show more · 11 KB (12 lines)");
+
+  // Copy copies typed text + full pasted-text file contents.
+  const copyBtn = within(message).getByRole("button", { name: "Copy prompt" });
+  fireEvent.click(copyBtn);
+  await waitFor(() => expect(copyText).toHaveBeenCalledWith(`Please review this spec:\n\n${longContent}`));
+
+  // Edit & resend passes message.text and message.files.
+  const editBtn = within(message).getByTestId("prompt-edit-resend");
+  fireEvent.click(editBtn);
+  expect(onEditPrompt).toHaveBeenCalledWith("Please review this spec:", [pasted]);
 });

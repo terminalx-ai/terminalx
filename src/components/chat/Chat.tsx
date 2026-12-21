@@ -12,7 +12,7 @@ import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 export type { EditMessageRequest };
-import { parseTurnAnchorHash, TurnLinkContext } from "./MessageActions";
+import { parseTurnAnchorHash, TurnLinkContext, type EditablePromptFile } from "./MessageActions";
 import { PermissionCard, QuestionCard } from "./AskCards";
 import { PlanCard } from "./PlanCard";
 import { SecretRequestApproval } from "@/components/session/SecretRequestApproval";
@@ -297,7 +297,7 @@ export const Chat = memo(function Chat({
   /** Puts the goal in the composer to change. */
   onEditGoal?: (objective: string) => void;
   /** Loads an earlier turn's prompt into the composer to edit and resend without wiping history (legacy fallback). */
-  onEditPrompt?: (text: string) => void;
+  onEditPrompt?: (text: string, files?: readonly EditablePromptFile[]) => void;
   /** True in-place edit & rewind for a user prompt bubble. */
   onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */

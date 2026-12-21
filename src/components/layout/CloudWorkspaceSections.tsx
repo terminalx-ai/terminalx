@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { RowActions, actionRow, yieldsToRowActions } from "./RowActions";
+import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import { SectionNameInput } from "./CloudSectionNameInput";
 import { WorkspaceRows, CloudProjectGroup } from "./cloud/CloudProjectRows";
 import { WorkspaceFollowingSection } from "./WorkspaceFollowingSection";
@@ -173,7 +174,7 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
       </button>}
       {!renaming && <RowActions persistent open={menu.open}><DropdownMenu {...menu.root}>
         <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-60" onCloseAutoFocus={keepFocusForNameField}>
+        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-60" onCloseAutoFocus={keepFocusForNameField}>
           <DropdownMenuItem onSelect={() => createCloudSection(orgId)}><FolderPlus />New section…</DropdownMenuItem>
           <DropdownMenuItem disabled={builtIn} onSelect={() => { holdMenuFocus(); setRenaming(true); }}><Pencil />Rename section</DropdownMenuItem>
           <DropdownMenuSub><DropdownMenuSubTrigger disabled={builtIn}><Folder />Change icon</DropdownMenuSubTrigger><DropdownMenuSubContent>

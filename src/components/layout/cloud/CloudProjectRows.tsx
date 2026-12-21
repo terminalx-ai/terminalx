@@ -31,6 +31,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
+import { SIDEBAR_MENU_PLACEMENT } from "../sidebarMenu";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
 import { pinwheelForStatus, StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { sessionStatus as detailedStatus, statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
@@ -355,7 +356,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
                 <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-[17rem]" onCloseAutoFocus={keepFocusForNameField}>
+            <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-[17rem]" onCloseAutoFocus={keepFocusForNameField}>
               <DropdownMenuItem onSelect={() => startNewCloudSession(project.key)} disabled={startBlocked} title={mayStart === false ? NEW_SESSION_ADMIN_REASON : undefined}>
                 <Plus /> New session
                 {mayStart === false && <span className="ml-auto pl-3 text-2xs text-faint">admins only</span>}
@@ -679,7 +680,7 @@ export function WorkspaceRows({ node, projectKey, named, open, onLifecycle, extr
                 <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-[17rem]">
+            <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-[17rem]">
               {mayStart && projectKey && (
                 <DropdownMenuItem onSelect={() => startNewCloudSession(projectKey)}>
                   <Plus /> New session
@@ -927,7 +928,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
                 <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-56">
               <DropdownMenuItem
                 onSelect={() => {
                   setTitle(row.title);
@@ -1112,7 +1113,7 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
                 <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-[17rem]">
+            <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-[17rem]">
               {readable && (
                 <DropdownMenuItem onSelect={() => selectCloudWorkspace(key)} title="Read saved agent conversations; nothing is started" data-testid="cloud-read-conversations">
                   <BookOpen /> Read conversations
