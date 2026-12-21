@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { UpdateButton } from "./UpdateNotice";
 import { showPanelTab } from "@/lib/panelTab";
-import { ariaKeyShortcut, joinKeycaps, keycaps, useKeymap } from "@/lib/shortcuts";
+import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
 import { WithTooltip } from "@/components/ui/tooltip";
 import {
   AsyncContextMenu,
@@ -1187,7 +1187,7 @@ const FOOTER_ICON =
   "size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:size-6";
 
 /**
- * The sidebar's footer: one quiet row of icons. Settings (with its key hint), Pull requests and Issues lead; Update and the account
+ * The sidebar's footer: one quiet row of icons. Settings, Pull requests and Issues lead; Update and the account
  * sit at the far end. The full account bar stays behind `showAccountFooter`.
  */
 export function SidebarFooter({
@@ -1242,7 +1242,6 @@ function SidebarIconFooter({
   const prsReason = !hasSession ? PRS_NEED_SESSION : !hasRepository ? PRS_NEED_REPOSITORY : null;
   const prsReasonId = useId();
   const settingsBinding = useKeymap()["app.settings"][0];
-  const settingsKeys = settingsBinding ? keycaps(settingsBinding) : [];
   // A pointer click drops focus so the tooltip does not linger; the keyboard keeps it for the next Tab.
   const run = (action: () => void) => (event: React.MouseEvent<HTMLButtonElement>) => {
     if (event.detail > 0) event.currentTarget.blur();
@@ -1255,29 +1254,17 @@ function SidebarIconFooter({
       className="flex flex-nowrap items-center gap-1 overflow-hidden px-2 pb-2 pt-1.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5"
       data-testid="sidebar-footer"
     >
-      {/* Its key hint sits beside the icon, so the tooltip only names it. */}
-      <WithTooltip label="Settings" side="top">
+      <WithTooltip label="Settings" shortcut="app.settings" side="top">
         <Button
           variant="ghost"
-          size="sm"
-          // The row's icon look, widened to hold the hint: the same height and padding at rest, hover and focus.
-          className="h-7 shrink-0 gap-1.5 rounded-lg px-1.5 text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:h-6 @max-[220px]/sidebar-footer:gap-1 @max-[220px]/sidebar-footer:px-1"
+          size="icon-sm"
+          className={FOOTER_ICON}
           aria-label="Settings"
           aria-keyshortcuts={settingsBinding ? ariaKeyShortcut(settingsBinding) : undefined}
           data-testid="sidebar-footer-settings"
           onClick={run(() => onOpenSettings())}
         >
           <Settings aria-hidden />
-          {settingsKeys.length > 0 && (
-            // Never wraps; only at the narrowest width, where it cannot fit, does it give way to the icon alone.
-            <kbd
-              aria-hidden
-              className="whitespace-nowrap font-sans text-2xs font-medium text-faint @max-[168px]/sidebar-footer:hidden"
-              data-testid="sidebar-footer-settings-kbd"
-            >
-              {joinKeycaps(settingsKeys)}
-            </kbd>
-          )}
         </Button>
       </WithTooltip>
       <WithTooltip label={prsReason ?? "Pull requests"} shortcut={prsReason ? undefined : "panel.repository"} side="top">

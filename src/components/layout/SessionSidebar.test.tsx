@@ -635,10 +635,10 @@ describe("the conversation list", () => {
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Search" })).toBeTruthy();
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
     const footer = screen.getByTestId("sidebar-footer");
-    // Icons with no visible text label, every one named for assistive tech; Settings' key hint is the only text.
-    const settingsHint = within(footer).getByTestId("sidebar-footer-settings-kbd").textContent;
-    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual([settingsHint, "", ""]);
-    expect([...footer.children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.textContent).join("")).toBe(settingsHint);
+    // Icons with no visible text label, every one named for assistive tech.
+    expect(within(footer).queryByTestId("sidebar-footer-settings-kbd")).toBeNull();
+    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual(["", "", ""]);
+    expect([...footer.children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.textContent).join("")).toBe("");
     expect(within(footer).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Settings", "Pull requests", "Issues"]);
     // Usage lives in the status bar only; the footer has no usage control.
     expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
@@ -1276,15 +1276,7 @@ describe("the archive (#718)", () => {
     expect(footer.className).toContain("overflow-hidden");
     expect(footer.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
     expect(footer.className).toContain("flex-nowrap");
-    // Settings holds its key hint: the row's height and inset focus ring, never resized by hover or focus.
-    const settingsBtn = screen.getByTestId("sidebar-footer-settings");
-    expect(settingsBtn.className).toContain("shrink-0");
-    expect(settingsBtn.className).toContain("h-7");
-    expect(settingsBtn.className).toContain("focus-visible:ring-inset");
-    expect(settingsBtn.className).toContain("@max-[220px]/sidebar-footer:h-6");
-    expect(settingsBtn.className).not.toMatch(/(hover|focus-visible):(size|w|h|p[xy]?|m[lrxy]?|gap)-/);
-    expect(within(settingsBtn).getByTestId("sidebar-footer-settings-kbd").className).toContain("whitespace-nowrap");
-    for (const id of ["sidebar-footer-prs", "sidebar-footer-issues"]) {
+    for (const id of ["sidebar-footer-settings", "sidebar-footer-prs", "sidebar-footer-issues"]) {
       const btn = screen.getByTestId(id);
       expect(btn.className).toContain("shrink-0");
       expect(btn.className).toContain("focus-visible:ring-inset");
@@ -1294,6 +1286,7 @@ describe("the archive (#718)", () => {
       expect(btn.className).not.toMatch(/(^|\s)px-\d/);
       expect(btn.className).not.toMatch(/(hover|focus-visible):(size|w|h|p[xy]?|m[lrxy]?)-/);
     }
+    expect(screen.queryByTestId("sidebar-footer-settings-kbd")).toBeNull();
     // Update and Account sit at the far end, after a spacer.
     const spacer = within(footer).getByTestId("sidebar-footer-spacer");
     expect(spacer.className).toContain("flex-1");
@@ -1311,20 +1304,17 @@ describe("the archive (#718)", () => {
 });
 
 describe("sidebar footer icon row", () => {
-  it.each(["simple", "list"] as const)("shows Settings' shortcut beside its icon and no usage button in the %s layout's footer", async (sidebarLayout) => {
+  it.each(["simple", "list"] as const)("renders Settings as an icon-only button without an inline shortcut hint and no usage button in the %s layout's footer", async (sidebarLayout) => {
     const { isMac } = await import("@/lib/platform");
     await boot([]);
     prefs.setPrefs({ sidebarLayout });
     mount();
     const footer = screen.getByTestId("sidebar-footer");
     const settings = within(footer).getByRole("button", { name: "Settings" });
-    const hint = within(settings).getByTestId("sidebar-footer-settings-kbd");
-    expect(hint.textContent).toBe(isMac ? "⌘," : "Ctrl+,");
-    // The hint is visual; the shortcut reaches assistive tech through aria-keyshortcuts, the name stays "Settings".
-    expect(hint.getAttribute("aria-hidden")).toBe("true");
+    expect(within(settings).queryByTestId("sidebar-footer-settings-kbd")).toBeNull();
+    expect(settings.textContent).toBe("");
+    // The shortcut still reaches assistive tech through aria-keyshortcuts while the name stays "Settings".
     expect(settings.getAttribute("aria-keyshortcuts")).toBe(isMac ? "Meta+," : "Control+,");
-    // Never wraps; the label may only collapse at the narrowest container width.
-    expect(hint.className).toContain("whitespace-nowrap");
     expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
     expect(within(footer).queryByRole("button", { name: /usage/i })).toBeNull();
   });
