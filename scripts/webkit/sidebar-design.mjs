@@ -132,21 +132,18 @@ try {
     const titlebarButtons = await titlebar.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
     const footer = rail.getByTestId("sidebar-footer");
     const footerButtons = await footer.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
-    // The icon row: Settings with its key hint, Pull requests and Issues lead; Update and Account sit at the far end.
+    // The icon row: Settings, Pull requests and Issues lead; Update and Account sit at the far end.
     // Usage is not in the footer at all; the status bar keeps it.
     // Hovering or focusing an icon moves nothing, and at the narrowest sidebar (200px) the row stays on one line.
     const footerRow = async () => footer.evaluate((node) => {
       const rect = node.getBoundingClientRect();
-      const kbd = node.querySelector('[data-testid="sidebar-footer-settings-kbd"]');
-      const kbdRects = kbd ? [...kbd.getClientRects()] : [];
-      const settingsRect = node.querySelector('[data-testid="sidebar-footer-settings"]').getBoundingClientRect();
-      const hint = { text: kbd?.textContent ?? null, visible: kbdRects.length > 0 && kbdRects[0].width > 0, lines: kbdRects.length, inside: kbdRects.every((r) => r.left >= settingsRect.left - 0.5 && r.right <= settingsRect.right + 0.5), fontSize: kbd ? getComputedStyle(kbd).fontSize : null };
+      const hasSettingsKbd = !!node.querySelector('[data-testid="sidebar-footer-settings-kbd"]');
       const buttons = [...node.querySelectorAll("button")].map((button) => {
         const r = button.getBoundingClientRect();
         // Positions within the row, so the window settling around the sidebar is not read as a hover or focus shift.
         return { label: button.getAttribute("aria-label"), text: button.textContent.trim(), x: Math.round(r.x - rect.x), top: Math.round(r.top - rect.top), width: Math.round(r.width), height: Math.round(r.height), inside: r.left >= rect.left - 0.5 && r.right <= rect.right + 0.5 };
       });
-      return { width: Math.round(rect.width), scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, buttons, hint, overflow: node.scrollWidth > node.clientWidth + 1, oneLine: new Set(buttons.map((button) => button.top)).size <= 1 };
+      return { width: Math.round(rect.width), scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, buttons, hasSettingsKbd, overflow: node.scrollWidth > node.clientWidth + 1, oneLine: new Set(buttons.map((button) => button.top)).size <= 1 };
     });
     const footerAtRest = await footerRow();
     let footerShift = false;
@@ -174,12 +171,7 @@ try {
       });
       const tops = new Set(boxes.map((box) => box.top));
       const clipped = [...node.querySelectorAll("button")].some((button) => button.getBoundingClientRect().right > rect.right + 0.5);
-      const kbd = node.querySelector('[data-testid="sidebar-footer-settings-kbd"]');
-      const kbdRects = kbd ? [...kbd.getClientRects()] : [];
-      const settingsRect = node.querySelector('[data-testid="sidebar-footer-settings"]').getBoundingClientRect();
-      // At 200px the hint is still shown, on one line, inside its button.
-      const hint = { visible: kbdRects.length > 0 && kbdRects[0].width > 0, lines: kbdRects.length, inside: kbdRects.every((r) => r.left >= settingsRect.left - 0.5 && r.right <= settingsRect.right + 0.5) };
-      const result = { width: Math.round(rect.width), scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, boxes, hint, overflow: node.scrollWidth > node.clientWidth + 1, oneLine: tops.size <= 1, clipped };
+      const result = { width: Math.round(rect.width), scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, boxes, overflow: node.scrollWidth > node.clientWidth + 1, oneLine: tops.size <= 1, clipped };
       sidebar.style.width = before;
       return result;
     });
@@ -269,16 +261,15 @@ try {
       "footer is a row led by Settings, Pull requests and Issues, with Account last":
         JSON.stringify(footerButtons.slice(0, 3)) === JSON.stringify(["Settings", "Pull requests", "Issues"]) &&
         /^(Account|Sign in|Finish signing in)$/.test(footerButtons.at(-1) ?? ""),
-      "Settings shows its shortcut beside its icon (Ctrl+, or ⌘,), the other icons carry no text":
-        /^(Ctrl\+,|⌘,)$/.test(footerAtRest.hint.text ?? "") && footerAtRest.hint.visible && footerAtRest.hint.lines === 1 && footerAtRest.hint.inside &&
-        footerAtRest.buttons.every((button) => (button.label === "Settings" ? button.text === footerAtRest.hint.text : button.text === "")),
+      "footer icons carry no text (including Settings)":
+        !footerAtRest.hasSettingsKbd &&
+        footerAtRest.buttons.every((button) => button.text === ""),
       "footer has no usage button": !footerButtons.some((btn) => /usage/i.test(btn ?? "")) && (await footer.getByTestId("sidebar-footer-usage").count()) === 0,
       "footer icons fit on one line with no overflow at rest": footerAtRest.oneLine && !footerAtRest.overflow && footerAtRest.buttons.every((button) => button.inside),
       "footer icons do not move on hover or keyboard focus": !footerShift && focusedInFooter === "Pull requests",
       "Pull requests is inert with its reason when no session is open, live once one is":
         footerPrs.disabled === null ? footerPrs.reason === null : footerPrs.disabled === "true" && footerPrs.reason === "Open a session to see pull requests",
       "footer row fits a 200px sidebar on one line, nothing clipped": footerNarrow.oneLine && !footerNarrow.overflow && !footerNarrow.clipped,
-      "at 200px Settings' shortcut still shows on one line inside its button": footerNarrow.hint.visible && footerNarrow.hint.lines === 1 && footerNarrow.hint.inside,
       "pinned Archived disclosure row opens dedicated searchable Archived sub-view":
         archivedEntryVisible && archivedEntryCount === "1" && archivedViewOk,
       "list headings are 12px and medium-weight": facts.headingsStyled,
@@ -301,7 +292,7 @@ try {
     await page.close();
   }
 
-  // The footer's widest case: an update ready beside Settings (with its key hint), Pull requests, Issues and Account,
+  // The footer's widest case: an update ready beside Settings, Pull requests, Issues and Account,
   // with live usage. The row still fits a 200px sidebar on one line with nothing clipped; usage stays in the status bar
   // with the sidebar open, and the footer has no usage control.
   for (const colorScheme of ["dark", "light"]) {
@@ -364,9 +355,9 @@ try {
     const fits = (row) => row.oneLine && !row.overflow && !row.clipped;
     if (!fits(atRest) || !fits(narrow)) console.log(`footer ${name}: ${JSON.stringify({ atRest, narrow })}`);
     failed += report(name, {
-      "every control is present: Settings with its shortcut, Pull requests, Issues, Update, Account; no usage":
+      "every control is present: Settings, Pull requests, Issues, Update, Account; no usage or inline shortcut text":
         JSON.stringify(labels.slice(0, 3)) === JSON.stringify(["Settings", "Pull requests", "Issues"]) &&
-        /^(Ctrl\+,|⌘,)$/.test(narrow.boxes[0]?.text ?? "") &&
+        narrow.boxes[0]?.text === "" &&
         footerUsage === 0 && !labels.some((label) => /usage/i.test(label)) &&
         labels.some((label) => /^(Install TerminalX|Installing update)/.test(label)) &&
         /^(Account|Sign in|Finish signing in)$/.test(labels.at(-1)),
