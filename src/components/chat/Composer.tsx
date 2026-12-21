@@ -7,7 +7,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, CircleAlert, Eye, FileText, FolderOpen, Maximize2, MessageSquare, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, MessageSquare, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -34,8 +34,11 @@ import { useRowMenu } from "@/components/ui/useRowMenu";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
+import { Popover } from "radix-ui";
 import { AgentMark } from "@/components/AgentMark";
 import { getSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
@@ -118,11 +121,20 @@ import {
   turnTrackUsesAlternate,
   type TurnTrackMode,
 } from "./TurnTrackPill";
-import type {
-  LoadoutSlotIndex,
-  ModelLoadoutSlot,
-  UnifiedModelChoice,
+import {
+  DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
+  getSidekickSettings,
+  type DualModelLoadoutSettings,
+  type LoadoutSlotIndex,
+  type ModelLoadoutSlot,
+  type UnifiedModelChoice,
 } from "@/lib/modelLoadouts";
+import {
+  formatSidekickShortLabel,
+  isValidDualModelSettings,
+  LeadSidekickLoadoutCard,
+  resolveActiveSidekickProfile,
+} from "./LeadSidekickLoadoutCard";
 import { cancelSideQuestionThread, formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
@@ -492,6 +504,29 @@ export function Composer({
     },
   });
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [sidekickSettings, setSidekickSettingsState] = useState<DualModelLoadoutSettings>(DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS);
+  const [sidekickLoadoutOpen, setSidekickLoadoutOpen] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve(getSidekickSettings())
+      .then((loaded) => {
+        if (!cancelled && isValidDualModelSettings(loaded)) {
+          setSidekickSettingsState(loaded);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const activeSidekickProfile = useMemo(
+    () => resolveActiveSidekickProfile(sidekickSettings),
+    [sidekickSettings],
+  );
+  const activeSidekickLabel = useMemo(
+    () => formatSidekickShortLabel(activeSidekickProfile),
+    [activeSidekickProfile],
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   useLayoutEffect(() => {
@@ -2286,8 +2321,94 @@ export function Composer({
                 onSwitch={handleSwitchModel}
                 onClose={() => modelMenu.root.onOpenChange(false)}
               />
+              {!modelQuery.trim() && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    data-testid="composer-sidekick-loadout-item"
+                    disabled={!!modelLock}
+                    onSelect={() => {
+                      modelMenu.root.onOpenChange(false);
+                      setSidekickLoadoutOpen(true);
+                    }}
+                    className="gap-2 text-xs"
+                  >
+                    <GitFork
+                      aria-hidden
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        sidekickSettings.enabled ? "text-thinking" : "text-muted-foreground",
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate">Lead + Sidekick</span>
+                    <span className="ml-auto shrink-0 text-2xs text-faint">
+                      {sidekickSettings.enabled ? activeSidekickLabel : "Off"}
+                    </span>
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
+
+          {(sidekickSettings.enabled || sidekickLoadoutOpen) && (
+            <Popover.Root open={sidekickLoadoutOpen} onOpenChange={setSidekickLoadoutOpen}>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  disabled={!!modelLock}
+                  data-testid="composer-sidekick-trigger"
+                  aria-label={`Lead and Sidekick loadout: ${sidekickSettings.enabled ? `${modelName} + ${activeSidekickLabel}` : "Single Model"}`}
+                  title={
+                    sidekickSettings.enabled
+                      ? `Lead + Sidekick: ${modelName} + ${activeSidekickLabel}${sidekickSettings.rules.readOnlySidekick ? " (Read-Only Sidekick)" : ""}`
+                      : "Configure Lead + Sidekick loadout"
+                  }
+                  className={cn(
+                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-pill border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
+                    sidekickSettings.enabled
+                      ? "border-card-edge bg-veil-raised text-foreground hover:bg-veil-strong"
+                      : "border-hairline bg-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                  )}
+                >
+                  <GitFork aria-hidden className={cn("size-3 shrink-0", sidekickSettings.enabled ? "text-thinking" : "text-muted-foreground")} />
+                  <span className="min-w-0 truncate">
+                    {sidekickSettings.enabled ? `+ ${activeSidekickLabel}` : "Sidekick"}
+                  </span>
+                  {sidekickSettings.enabled && sidekickSettings.rules.readOnlySidekick && (
+                    <Lock
+                      aria-hidden
+                      data-testid="composer-sidekick-lock-icon"
+                      className="size-2.5 shrink-0 text-success"
+                    />
+                  )}
+                  {sidekickLoadoutOpen ? (
+                    <ChevronUp aria-hidden className="size-3 shrink-0 text-faint" />
+                  ) : (
+                    <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
+                  )}
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  side="top"
+                  align="start"
+                  sideOffset={8}
+                  collisionPadding={12}
+                  sticky="always"
+                  data-testid="composer-sidekick-popover"
+                  className="z-(--z-menu) w-[min(34rem,calc(100vw-1.5rem))] outline-none"
+                >
+                  <LeadSidekickLoadoutCard
+                    leadModelLabel={modelName}
+                    leadProvider={tab.harness}
+                    initialSettings={sidekickSettings}
+                    onSettingsChange={setSidekickSettingsState}
+                    onClose={() => setSidekickLoadoutOpen(false)}
+                  />
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          )}
 
           {/* While a turn runs, what a message sent now does (queue, steer or interrupt) is in view too when it fits. */}
           {showTurnTrackInline && (
