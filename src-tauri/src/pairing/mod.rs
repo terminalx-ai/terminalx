@@ -331,10 +331,12 @@ impl PairingManager {
                     // without ever creating one for an unpaired desktop.
                     let Some(relay_host_id) = manager.cached_relay_host_id() else { continue };
                     let host_label = PairingManager::host_name(&context.user_id);
+                    let recipients = manager.registry.push_recipients(Some(&context.user_id));
                     let payload = crate::phone::cloud_push::build_push_payload(
                         &relay_host_id,
                         Some(&host_label),
                         &event,
+                        &recipients,
                     );
                     let api_base_url = crate::account::api_base_url();
                     let _ = crate::phone::cloud_push::send_push_notify_with_retry(
@@ -512,6 +514,7 @@ impl PairingManager {
             approved_at: None,
             connection: None,
             last_seen_transport: None,
+            push_public_key: None,
         };
         if let Err(error) = self.registry.add(entry) {
             let _ = self.secrets.delete_device_token(&device_id);
@@ -1242,6 +1245,7 @@ impl PairingManager {
             approved_at: None,
             connection: None,
             last_seen_transport: None,
+            push_public_key: None,
         };
         if let Err(error) = self.registry.add(entry) {
             let _ = self.secrets.delete_device_token(&device_id);

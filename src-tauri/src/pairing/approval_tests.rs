@@ -111,6 +111,7 @@ fn entry(id: &str, token: &str) -> DeviceEntry {
         approved_at: None,
         connection: None,
         last_seen_transport: None,
+        push_public_key: None,
     }
 }
 

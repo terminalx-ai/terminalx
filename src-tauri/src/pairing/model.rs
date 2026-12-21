@@ -58,6 +58,10 @@ pub struct DeviceEntry {
     /// How the device reached this Mac the last time it connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_transport: Option<PairingTransport>,
+    /// Curve25519 public key (base64, 32 bytes) registered by the paired phone
+    /// over E2EE RPC for encrypting rich push notification previews on-device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_public_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

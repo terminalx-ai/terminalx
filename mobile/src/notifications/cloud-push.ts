@@ -11,7 +11,17 @@ const PUSH_REGISTER_PATH = "/v1/mobile/push/register";
 const PUSH_REQUEST_TIMEOUT_MS = 10_000;
 
 let lastRegisteredKey: string | null = null;
+let currentPushRelayDeviceId: string | null = null;
 let syncEpoch = 0;
+
+export function getPushEncryptionDeviceId(): string | null {
+  return currentPushRelayDeviceId;
+}
+
+export function setPushEncryptionDeviceId(relayDeviceId: string | null): void {
+  const trimmed = relayDeviceId?.trim() ?? "";
+  currentPushRelayDeviceId = trimmed.length > 0 ? trimmed : null;
+}
 let pendingUnregister: Promise<unknown> | null = null;
 const activeSyncPromises = new Set<Promise<unknown>>();
 const activeSyncControllers = new Set<AbortController>();
@@ -239,6 +249,7 @@ export async function syncCloudPushRegistration(options: {
       (async (userId: string) => (await loadOrCreateInstallation(userId)).clientInstallationId)
     )(options.session.user.userId).catch(() => null);
     if (epoch !== syncEpoch || !relayDeviceId) return false;
+    currentPushRelayDeviceId = relayDeviceId;
 
     const apnsEnvironment =
       platform === "ios"
@@ -289,6 +300,7 @@ export async function unregisterCloudPushRegistration(options: {
   const run = (async (): Promise<boolean> => {
     syncEpoch += 1;
     lastRegisteredKey = null;
+    currentPushRelayDeviceId = null;
     for (const controller of activeSyncControllers) controller.abort();
     if (activeSyncPromises.size > 0) await Promise.allSettled(Array.from(activeSyncPromises));
 
@@ -354,6 +366,7 @@ export function subscribeCloudPushTokenRotation(onToken: (token: string) => void
 export function resetCloudPushRegistrationForTests(): void {
   syncEpoch += 1;
   lastRegisteredKey = null;
+  currentPushRelayDeviceId = null;
   pendingUnregister = null;
   for (const controller of activeSyncControllers) controller.abort();
   activeSyncControllers.clear();
