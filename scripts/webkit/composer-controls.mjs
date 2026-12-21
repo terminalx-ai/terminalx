@@ -214,27 +214,29 @@ try {
       await page.keyboard.press("Escape");
       await plusPopover.waitFor({ state: "detached" });
 
-      // ── The open picker: Agent, Model, Effort rows, each with a submenu beside it.
+      // ── The open picker: 3-pane layout with Agent rail, Model list, and Effort pane inline.
       await page.getByTestId("model-picker").click();
       const menu = page.getByRole("menu").first();
       await menu.waitFor();
-      const rows = await menu.evaluate((el) => [...el.querySelectorAll('[role="menuitem"]')].map((item) => {
-        const r = item.getBoundingClientRect();
-        return { text: item.textContent, haspopup: item.getAttribute("aria-haspopup"), rect: r.toJSON() };
-      }));
-      assert.deepEqual(rows.map((r) => r.text), ["AgentClaude Code", "ModelOpus 5.5", "EffortHigh"], `${scheme}: picker rows`);
-      assert.ok(rows.every((r) => r.haspopup === "menu" && r.rect.height >= 24 && r.rect.height <= 36 && inside(r.rect, viewport)), `${scheme}: rows open submenus, one line each ${JSON.stringify(rows)}`);
+      assert.equal(await menu.getByTestId("model-picker-three-pane").count(), 1, `${scheme}: 3-pane layout rendered`);
+      const agentRail = menu.getByTestId("model-picker-agent");
+      const modelPane = menu.getByTestId("model-picker-model");
+      const effortPane = menu.getByTestId("model-picker-effort");
+      const [menuBox, railBox, modelBox, effortBox] = await Promise.all([
+        menu.boundingBox(),
+        agentRail.boundingBox(),
+        modelPane.boundingBox(),
+        effortPane.boundingBox(),
+      ]);
+      assert.ok(inside(menuBox, viewport), `${scheme}: picker menu inside viewport ${JSON.stringify(menuBox)}`);
+      assert.ok(railBox.x < modelBox.x && modelBox.x < effortBox.x, `${scheme}: panes laid out side by side ${JSON.stringify({ railBox, modelBox, effortBox })}`);
       assert.ok(!(await menu.textContent()).includes("prompt cache"), `${scheme}: no standing cache paragraph`);
-      await page.getByRole("menuitem", { name: /^Model/ }).hover();
-      const sub = page.getByRole("menu").nth(1);
-      await sub.waitFor();
-      const [menuBox, subBox] = [await menu.boundingBox(), await sub.boundingBox()];
-      assert.ok(subBox.x >= menuBox.x + menuBox.width - 8 && subBox.x + subBox.width <= 1440 && subBox.y >= 0 && subBox.y + subBox.height <= 900, `${scheme}: the model list opens beside the picker ${JSON.stringify({ menuBox, subBox })}`);
-      assert.deepEqual(await sub.getByRole("menuitemradio").allTextContents(), ["Opus 5.5", "Sonnet 5.5"], `${scheme}: models in the submenu`);
+      assert.deepEqual(await modelPane.getByRole("menuitemradio").allTextContents(), ["Opus 5.5", "Sonnet 5.5"], `${scheme}: models in the middle pane`);
+      assert.ok((await effortPane.textContent()).includes("High"), `${scheme}: effort options in the right pane`);
       await shot(page, "picker");
 
       // ── A pick mid-chat asks first and switches nothing.
-      await sub.getByRole("menuitemradio", { name: "Sonnet 5.5" }).click();
+      await modelPane.getByRole("menuitemradio", { name: "Sonnet 5.5" }).click();
       const card = page.getByTestId("model-switch-confirm");
       await card.waitFor();
       await page.getByRole("menu").first().waitFor({ state: "detached" });
@@ -380,11 +382,10 @@ try {
       await page.waitForFunction(() => document.querySelector('[data-testid="model-picker-model-value"]')?.textContent === "None found");
       assert.equal(await value.evaluate((el) => getComputedStyle(el).color), await token(page, "--destructive"), `${scheme}: None found in red`);
       assert.ok(!(await button.textContent()).includes("None found"), `${scheme}: never on the button`);
-      await page.getByRole("menuitem", { name: /^Model/ }).hover();
-      const card = page.getByTestId("model-picker-empty");
+      const card = menu.getByTestId("model-picker-empty");
       await card.waitFor();
       const layout = await card.evaluate((el) => {
-        const r = el.closest('[role="menu"]').getBoundingClientRect();
+        const r = el.closest('[data-testid="model-picker-model"]').getBoundingClientRect();
         const top = document.querySelector('[role="menu"]').getBoundingClientRect();
         const title = [...el.querySelectorAll("p")].find((p) => p.textContent === "No models from Codex");
         const items = [...el.querySelectorAll('[role="menuitem"]')].map((item) => { const q = item.getBoundingClientRect(); return { text: item.textContent, inside: q.left >= r.left && q.right <= r.right, hit: item.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)) }; });
@@ -396,7 +397,7 @@ try {
       assert.deepEqual(layout.items.map((i) => i.text), ["Open Settings › Agents", "Retry"], `${scheme}: card buttons`);
       assert.ok(layout.items.every((i) => i.inside && i.hit), `${scheme}: card buttons inside and clickable`);
       assert.ok(layout.text.includes("Claude Code models still work."), `${scheme}: footer note`);
-      assert.ok(layout.card.left >= layout.top.right - 8 && inside(layout.card, viewport), `${scheme}: the card stands beside the Model row ${JSON.stringify(layout)}`);
+      assert.ok(inside(layout.card, viewport) && inside(layout.top, viewport), `${scheme}: the empty card fits inside the 3-pane picker ${JSON.stringify(layout)}`);
       await shot(page, "no-models");
       assert.deepEqual(errors, [], `${scheme}: no page errors`);
       await page.close();

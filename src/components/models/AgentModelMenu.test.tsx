@@ -210,4 +210,100 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     fireEvent.click(codex);
     expect(onSwitch).not.toHaveBeenCalled();
   });
+
+  it("renders a 3-pane layout where clicking another agent in the left rail previews its models and opens in a new tab in running context", () => {
+    const { onPickAgent, onSwitch, onClose, onPickEffort, onToggleFast } = renderMenu({ context: "running" });
+
+    // All 3 panes are rendered side by side immediately without nested submenus.
+    expect(screen.getByTestId("model-picker-three-pane")).toBeTruthy();
+    const modelPane = screen.getByTestId("model-picker-model");
+    expect(within(modelPane).getByRole("menuitemradio", { name: "Opus 5.5" })).toBeTruthy();
+    expect(within(modelPane).getByRole("menuitemradio", { name: "Sonnet 5.5" })).toBeTruthy();
+
+    // Effort and Fast live in the right pane and can be clicked directly.
+    const effortPane = screen.getByTestId("model-picker-effort");
+    fireEvent.click(within(effortPane).getByRole("menuitemradio", { name: "Medium" }));
+    expect(onPickEffort).toHaveBeenCalledWith("medium");
+
+    fireEvent.click(screen.getByTestId("model-picker-fast-mode"));
+    expect(onToggleFast).toHaveBeenCalledWith(true);
+
+    // Clicking Codex in the left rail previews Codex models without calling onPickAgent or closing.
+    fireEvent.click(screen.getByTestId("model-picker-agent-codex"));
+    expect(onPickAgent).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(modelPane).getByText("Codex")).toBeTruthy();
+    expect(within(modelPane).getByText("GPT-6.1 Sol")).toBeTruthy();
+    expect(modelPane.querySelector('[data-opens-new-tab="true"]')).toBeTruthy();
+
+    // Picking a previewed model triggers onSwitch with source "agent".
+    fireEvent.click(screen.getByTestId("unified-model-codex-gpt-6.1-sol"));
+    expect(onSwitch).toHaveBeenCalledWith({
+      provider: "codex",
+      model: "gpt-6.1-sol",
+      effort: "medium",
+      fast: false,
+      source: "agent",
+    });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("switches agent directly from the left rail in new-session context without closing the menu", () => {
+    const { onPickAgent, onClose } = renderMenu({ context: "new", onToggleFast: undefined });
+    fireEvent.click(screen.getByTestId("model-picker-agent-antigravity"));
+    expect(onPickAgent).toHaveBeenCalledWith("antigravity");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("only lists Claude, Codex, ChatGPT, and Antigravity in the left rail and search results", () => {
+    renderMenu({
+      context: "new",
+      agents: [
+        ...AGENTS,
+        { id: "chatgpt", name: "ChatGPT", state: "ready" as const },
+        { id: "opencode", name: "OpenCode", state: "missing" as const, available: false },
+        { id: "cursor", name: "Cursor", state: "missing" as const, available: false },
+        { id: "gemini", name: "Gemini CLI", state: "missing" as const, available: false },
+      ],
+      allChoices: [
+        ...ALL_CHOICES,
+        { provider: "opencode", model: "local/custom", label: "Custom model", efforts: [], defaultEffort: null },
+        { provider: "cursor", model: "cursor-fast", label: "Cursor Fast", efforts: [], defaultEffort: null },
+      ],
+    });
+
+    const rail = screen.getByTestId("model-picker-agent");
+    expect(within(rail).getByTestId("model-picker-agent-claude")).toBeTruthy();
+    expect(within(rail).getByTestId("model-picker-agent-codex")).toBeTruthy();
+    expect(within(rail).getByTestId("model-picker-agent-antigravity")).toBeTruthy();
+    expect(within(rail).getByTestId("model-picker-agent-chatgpt")).toBeTruthy();
+    expect(within(rail).queryByTestId("model-picker-agent-opencode")).toBeNull();
+    expect(within(rail).queryByTestId("model-picker-agent-cursor")).toBeNull();
+    expect(within(rail).queryByTestId("model-picker-agent-gemini")).toBeNull();
+
+    fireEvent.change(screen.getByTestId("model-picker-search"), { target: { value: "Custom" } });
+    expect(screen.getByTestId("model-picker-no-match")).toBeTruthy();
+  });
+
+  it("keeps rail filtering intact when running-context agents are all unavailable and omits Fast divider when no efforts exist", () => {
+    renderMenu({
+      context: "running",
+      efforts: [],
+      fastSupported: true,
+      agents: [
+        { id: "claude", name: "Claude Code", state: "missing" as const, available: false },
+        { id: "codex", name: "Codex", state: "missing" as const, available: false },
+        { id: "opencode", name: "OpenCode", state: "missing" as const, available: false },
+      ],
+    });
+
+    const rail = screen.getByTestId("model-picker-agent");
+    expect(within(rail).getByTestId("model-picker-agent-claude")).toBeTruthy();
+    expect(within(rail).getByTestId("model-picker-agent-codex")).toBeTruthy();
+    expect(within(rail).queryByTestId("model-picker-agent-opencode")).toBeNull();
+
+    expect(screen.queryByTestId("model-picker-effort")).toBeNull();
+    expect(screen.getByTestId("model-picker-fast-mode")).toBeTruthy();
+    expect(screen.queryByTestId("fast-mode-divider")).toBeNull();
+  });
 });

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronDown, Pencil, Settings, Sparkles } from "@/icons";
+import { AGENT_MODEL_MENU_CONTENT_CLASS } from "@/components/models/AgentModelMenu";
 import { reviewModelLabel, ReviewModelPicker } from "@/components/models/SavedModelPicker";
 import { Button } from "@/components/ui/button";
 import {
@@ -111,7 +112,7 @@ export function ReviewMenu({
             <span className="flex-1">Review model</span>
             <span className="ml-auto max-w-[9rem] truncate pl-3 text-xs text-faint">{modelDisplay}</span>
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="min-w-[14rem]">
+          <DropdownMenuSubContent className={AGENT_MODEL_MENU_CONTENT_CLASS}>
             <ReviewModelPicker value={reviewModel} />
           </DropdownMenuSubContent>
         </DropdownMenuSub>

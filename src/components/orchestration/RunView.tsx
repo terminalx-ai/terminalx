@@ -4,7 +4,7 @@ import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
 import { agentName } from "@/components/AgentMark";
-import { AgentModelMenu } from "@/components/models/AgentModelMenu";
+import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu } from "@/components/models/AgentModelMenu";
 import { useFormAgentPicker } from "@/components/models/useFormAgentPicker";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { PieceStateMark } from "@/components/orchestration/PieceStateMark";
@@ -1482,7 +1482,7 @@ function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece; disabl
             <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+        <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
           <AgentModelMenu {...picker.menu} testIdPrefix="piece-model" />
         </DropdownMenuContent>
       </DropdownMenu>

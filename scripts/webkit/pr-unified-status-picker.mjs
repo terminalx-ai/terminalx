@@ -862,24 +862,13 @@ try {
         await page.getByTestId("model-picker-search").fill("");
         await page.waitForTimeout(200);
 
-        await page.getByTestId("model-picker-agent").hover();
-        await page.keyboard.press("ArrowRight");
-        await page.waitForTimeout(300);
-        await shot(page, "06", "picker-running-agent", theme);
         const codexAgent = page.getByTestId("model-picker-agent-codex");
-        check(await codexAgent.count() === 1 && await codexAgent.locator("[data-opens-new-tab]").count() === 1, "running chat: Codex in the Agent list opens elsewhere");
-        await page.keyboard.press("ArrowDown");
-        await page.waitForTimeout(150);
-        await shot(page, "06", "picker-running-agent-focus", theme);
-        await page.keyboard.press("ArrowLeft");
-        await page.waitForTimeout(150);
+        check(await codexAgent.count() === 1 && await codexAgent.getAttribute("data-opens-new-tab") === "true", "running chat: Codex in the Agent rail opens elsewhere");
+        await shot(page, "06", "picker-running-agent", theme);
 
         // F stars the focused row, and again unstars it.
         await optional("F stars the focused row", async () => {
-          await page.getByTestId("model-picker-model").hover();
-          await page.keyboard.press("ArrowRight");
-          await page.waitForTimeout(300);
-          const sonnet = page.getByRole("menuitemradio", { name: /Sonnet 5\.5/ });
+          const sonnet = page.getByTestId("model-picker-model").getByRole("menuitemradio", { name: /Sonnet 5\.5/ });
           await sonnet.focus();
           await page.waitForTimeout(100);
           const star = page.getByTestId("favorite-toggle-claude-claude-sonnet-5-5");

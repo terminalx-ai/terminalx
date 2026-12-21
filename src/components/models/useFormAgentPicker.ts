@@ -126,7 +126,6 @@ export function useFormAgentPicker(input: FormAgentPickerInput) {
     efforts: effortShown ? efforts : [],
     allowDefaultEffort: defaultEffortLabel !== null,
     ...(defaultEffortLabel !== null ? { defaultEffortLabel } : {}),
-    effortRowValue: effortText,
     alwaysShowEffort: effortShown,
     modelRowValue: modelText,
     ...(defaultModelLabel !== null ? { defaultModelLabel } : {}),

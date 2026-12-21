@@ -55,6 +55,7 @@ const MULTI_PROVIDER_MODELS = [
   { harness: "codex", id: "gpt-5.4", label: "GPT-5.4", efforts: ["medium", "high"], defaultEffort: "medium" },
   { harness: "claude", id: "claude-opus-5-5", label: "Opus 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
   { harness: "claude", id: "claude-sonnet-5-5", label: "Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  { harness: "antigravity", id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: [], defaultEffort: null },
   { harness: "opencode", id: "deepseek-r1", label: "DeepSeek R1", efforts: [], defaultEffort: null },
   { harness: "gemini", id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", efforts: [], defaultEffort: null },
 ];
@@ -62,6 +63,7 @@ const MULTI_PROVIDER_MODELS = [
 const HARNESSES = [
   { id: "claude", name: "Claude Code", available: true },
   { id: "codex", name: "Codex", available: true },
+  { id: "antigravity", name: "Antigravity", available: true },
   { id: "opencode", name: "OpenCode", available: true },
   { id: "gemini", name: "Gemini", available: false },
 ];
@@ -233,7 +235,7 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     const modelTrigger = await screen.findByTestId("model-picker");
     mouseClick(modelTrigger);
 
-    // No All providers expander; search surfaces available providers (claude, codex, opencode) and hides unavailable gemini.
+    // No All providers expander; search surfaces visible available providers (claude, codex, antigravity) and hides unavailable gemini.
     expect(screen.queryByTestId("model-picker-all-providers-toggle")).toBeNull();
     const searchInput = await screen.findByTestId("model-picker-search");
     fireEvent.change(searchInput, { target: { value: "gpt" } });
@@ -246,18 +248,18 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(screen.getByTestId("model-picker-favorite-codex-gpt-5.4")).toBeTruthy();
 
     // Unavailable gemini does not appear in search.
-    fireEvent.change(searchInput, { target: { value: "gemini" } });
+    fireEvent.change(searchInput, { target: { value: "gemini-2.5" } });
     expect(screen.queryByTestId("unified-model-gemini-gemini-2.5-pro")).toBeNull();
 
     // Selecting a cross-provider model in an empty tab opens the new tab and replaces the empty one in place.
-    fireEvent.change(searchInput, { target: { value: "deepseek" } });
-    fireEvent.click(await screen.findByTestId("unified-model-opencode-deepseek-r1"));
+    fireEvent.change(searchInput, { target: { value: "neon" } });
+    fireEvent.click(await screen.findByTestId("unified-model-antigravity-gemini-4-neon"));
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
         sessionId: session.id,
         tab: {
-          harness: "opencode",
-          model: "deepseek-r1",
+          harness: "antigravity",
+          model: "gemini-4-neon",
           effort: null,
           permissionMode: "manual",
         },
@@ -278,16 +280,16 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     mouseClick(modelTrigger);
 
     const searchInput = await screen.findByTestId("model-picker-search");
-    fireEvent.change(searchInput, { target: { value: "deepseek" } });
+    fireEvent.change(searchInput, { target: { value: "neon" } });
 
-    const deepseekBtn = await screen.findByTestId("unified-model-opencode-deepseek-r1");
-    fireEvent.click(deepseekBtn);
+    const neonBtn = await screen.findByTestId("unified-model-antigravity-gemini-4-neon");
+    fireEvent.click(neonBtn);
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
         sessionId: session.id,
         tab: {
-          harness: "opencode",
-          model: "deepseek-r1",
+          harness: "antigravity",
+          model: "gemini-4-neon",
           effort: null,
           permissionMode: "manual",
         },

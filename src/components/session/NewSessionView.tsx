@@ -59,7 +59,7 @@ import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
-import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
 import { AccountRadioItems } from "./SessionAgentControls";
@@ -2569,7 +2569,7 @@ export function NewSessionView({
                 </Popover.Root>
 
                 {/* Quiet Model selector right beside +. */}
-                <DropdownMenu {...modelMenu.root}>
+                <DropdownMenu modal={false} {...modelMenu.root}>
                   <DropdownMenuTrigger asChild {...modelMenu.trigger}>
                     <button
                       type="button"
@@ -2586,7 +2586,7 @@ export function NewSessionView({
                       <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+                  <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
                     <AgentModelMenu
                       context="new"
                       current={{

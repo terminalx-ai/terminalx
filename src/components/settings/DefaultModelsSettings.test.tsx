@@ -44,8 +44,8 @@ beforeEach(() => {
     if (cmd === "list_models") return Promise.resolve([
       { harness: "codex", id: "gpt-6-astra", label: "Astra", efforts: ["high"], defaultEffort: "high" },
       { harness: "antigravity", id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "medium"], defaultEffort: "medium" },
-      { harness: "opencode", id: "local/custom", label: "Custom model", efforts: [], defaultEffort: null },
-      { harness: "pi", id: "", label: "Default", isDefault: true, efforts: ["low", "high"], defaultEffort: null },
+      { harness: "chatgpt", id: "gpt-5-chat", label: "GPT-5 Chat", efforts: [], defaultEffort: null },
+      { harness: "claude", id: "", label: "Default", isDefault: true, efforts: ["low", "high"], defaultEffort: null },
     ]);
     return Promise.resolve(null);
   });
@@ -72,33 +72,33 @@ describe("DefaultModelsSettings (PRO-219 + P7)", () => {
     render(<DefaultModelsSettings />);
     open("favourite-slot-menu-0");
     fireEvent.click(await screen.findByTestId("model-picker-agent"));
-    fireEvent.click(await screen.findByTestId("model-picker-agent-opencode"));
+    fireEvent.click(await screen.findByTestId("model-picker-agent-chatgpt"));
     expect(getFavourites()[0].provider).toBe("claude");
     fireEvent.click(screen.getByTestId("model-picker-model"));
-    fireEvent.click(await screen.findByText("Custom model"));
-    expect(getFavourites()).toEqual([{ provider: "opencode", model: "local/custom", label: "Custom model", effort: null, fast: false }]);
-    expect(launchDefaults()).toMatchObject({ harness: "opencode", model: "local/custom", effort: null });
+    fireEvent.click(await screen.findByText("GPT-5 Chat"));
+    expect(getFavourites()).toEqual([{ provider: "chatgpt", model: "gpt-5-chat", label: "GPT-5 Chat", effort: null, fast: false }]);
+    expect(launchDefaults()).toMatchObject({ harness: "chatgpt", model: "gpt-5-chat", effort: null });
   });
 
   it("uses the shared picker for the review model without changing favourites", async () => {
     render(<DefaultModelsSettings />);
     open("review-model-trigger");
-    fireEvent.change(await screen.findByTestId("model-picker-search"), { target: { value: "opencode" } });
-    fireEvent.click(screen.getByTestId("unified-model-opencode-local/custom"));
-    expect(resolveReviewModel()).toEqual({ agent: "opencode", model: "local/custom", effort: null });
+    fireEvent.change(await screen.findByTestId("model-picker-search"), { target: { value: "chatgpt" } });
+    fireEvent.click(screen.getByTestId("unified-model-chatgpt-gpt-5-chat"));
+    expect(resolveReviewModel()).toEqual({ agent: "chatgpt", model: "gpt-5-chat", effort: null });
     expect(getFavourites()).toEqual([]);
   });
 
   it("saves an agent whose catalog only offers its own Default and lets the user edit effort", async () => {
     render(<DefaultModelsSettings />);
     open("add-favourite-button");
-    fireEvent.change(await screen.findByTestId("model-picker-search"), { target: { value: "pi" } });
-    fireEvent.click(screen.getByTestId("unified-model-pi-"));
-    expect(screen.getByTestId("favourite-slot-0").textContent).toContain("Pi · Default");
+    fireEvent.change(await screen.findByTestId("model-picker-search"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByTestId("unified-model-claude-"));
+    expect(screen.getByTestId("favourite-slot-0").textContent).toContain("Claude · Default");
     await act(async () => { open("favourite-slot-menu-0"); });
     fireEvent.click(screen.getByTestId("model-picker-effort"));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
-    await waitFor(() => expect(launchDefaults()).toMatchObject({ harness: "pi", model: "", effort: "high" }));
+    await waitFor(() => expect(launchDefaults()).toMatchObject({ harness: "claude", model: "", effort: "high" }));
   });
 
   it("shows empty hint when no favourites are saved", () => {

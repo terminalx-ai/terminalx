@@ -27,6 +27,8 @@ export function FastModeMenuRow({
   effective,
   requested,
   disabled = false,
+  compact = false,
+  showDivider = true,
   onToggle,
 }: {
   harness: string;
@@ -35,6 +37,8 @@ export function FastModeMenuRow({
   effective?: boolean | null;
   requested?: boolean | null;
   disabled?: boolean;
+  compact?: boolean;
+  showDivider?: boolean;
   onToggle: (next: boolean) => void;
 }) {
   const keysOf = useShortcutKeycaps();
@@ -44,6 +48,50 @@ export function FastModeMenuRow({
   const effectiveOn = effective === true;
   const pending = requested != null && requested !== effectiveOn;
   const keys = keysOf("composer.toggleFastMode");
+
+  if (compact) {
+    return (
+      <>
+        {showDivider && <div className="my-1.5 h-px bg-hairline" data-testid="fast-mode-divider" />}
+        <DropdownMenuItem
+          disabled={disabled || !supported}
+          onSelect={(e) => {
+            e.preventDefault();
+            if (!supported || disabled) return;
+            onToggle(!effectiveOn);
+          }}
+          title={
+            supported
+              ? `Uses credits 2× faster${keys.length > 0 ? ` (${keys.join("")})` : ""}`
+              : `Not available for ${modelLabel}`
+          }
+          data-testid="model-picker-fast-mode"
+          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <Zap className={cn("size-3.5 shrink-0", effectiveOn ? "text-warning" : "text-faint")} />
+            <span className="truncate">Fast</span>
+          </span>
+          <span
+            aria-hidden
+            data-testid="fast-mode-state"
+            className={cn(
+              "inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors",
+              effectiveOn ? "justify-end bg-accent" : "justify-start bg-veil-strong",
+              !supported && "opacity-40",
+            )}
+          >
+            <span className="size-3 rounded-full bg-background shadow-xs" />
+          </span>
+        </DropdownMenuItem>
+        {pending && (
+          <div className="px-2 pt-0.5 text-2xs text-faint" data-testid="fast-mode-pending">
+            {requested ? "turning on…" : "turning off…"} (effective: {effectiveOn ? "On" : "Off"})
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <>

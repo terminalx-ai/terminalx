@@ -13,7 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
-import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { cn } from "@/lib/cn";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
 import { BYPASS_MODE, EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modeLabel, runningModelName, useModels } from "@/lib/models";
@@ -88,7 +88,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
 
   return (
     <>
-      <DropdownMenu {...menu.root}>
+      <DropdownMenu modal={false} {...menu.root}>
         <DropdownMenuTrigger asChild {...menu.trigger}>
           <Button
             variant="secondary"
@@ -118,7 +118,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
             <ChevronDown className="text-faint" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+        <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
           <AgentModelMenu
             context="new"
             testIdPrefix="session-agent"

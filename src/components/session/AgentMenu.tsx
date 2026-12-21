@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { ChevronDown, ShieldCheck, TriangleAlert } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
-import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -95,7 +95,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
 
   return (
     <>
-    <DropdownMenu {...menu.root}>
+    <DropdownMenu modal={false} {...menu.root}>
       <DropdownMenuTrigger asChild {...menu.trigger}>
         <button
           type="button"
@@ -119,7 +119,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
           <ChevronDown className={cn("shrink-0 text-faint", split ? "size-3" : "size-3.5")} />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+      <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
         <AgentModelMenu
           context="new"
           current={{

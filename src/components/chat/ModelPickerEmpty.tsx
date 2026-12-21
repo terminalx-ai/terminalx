@@ -38,7 +38,7 @@ export function ModelPickerEmpty({ agent, signIn, other, loading, retrying, onRe
           </p>
         </div>
       </div>
-      <div className="flex gap-1 px-1.5 pb-1.5 pl-[2.6rem]">
+      <div className="flex flex-wrap gap-1 px-1.5 pb-1.5 pl-[2.6rem]">
         <DropdownMenuItem onSelect={onOpenSettings} className="rounded-md bg-veil-raised px-2.5 py-1 text-xs">Open Settings › Agents</DropdownMenuItem>
         <DropdownMenuItem onSelect={(e) => { e.preventDefault(); onRetry(); }} className="rounded-md px-2.5 py-1 text-xs">Retry</DropdownMenuItem>
       </div>
