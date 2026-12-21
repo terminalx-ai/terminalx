@@ -36,6 +36,56 @@ use super::{
 };
 use crate::store::{automations as automation_store, index};
 
+#[path = "filter.rs"]
+pub mod filter;
+#[path = "taint.rs"]
+pub mod taint;
+
+/// Combined zero-LLM pre-filter outcome for an incoming webhook or event payload.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum EventPrefilterVerdict {
+    /// Declarative `when` filter did not match; drop without any LLM call.
+    FilteredOut,
+    /// Debounce or cooldown suppressed a duplicate burst; skip without any LLM call.
+    Suppressed {
+        decision: filter::ThrottleDecision,
+    },
+    /// Passed zero-LLM filter & throttle; carry taint classification and execution gate.
+    Proceed {
+        assessment: taint::TaintAssessment,
+    },
+}
+
+/// Evaluate declarative `WhenFilter`, `DebounceThrottleTracker`, and `TaintPolicy`
+/// in deterministic zero-LLM order before spawning any shell or agent session.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub fn evaluate_event_prefilter(
+    scope: &str,
+    when: Option<&filter::WhenFilter>,
+    throttle: Option<&filter::ThrottleConfig>,
+    tracker: &filter::DebounceThrottleTracker,
+    taint_policy: &taint::TaintPolicy,
+    origin: &taint::TriggerOrigin<'_>,
+    payload: &serde_json::Value,
+    now_ms: u64,
+) -> EventPrefilterVerdict {
+    if let Some(rule) = when {
+        if !rule.evaluate(payload) {
+            return EventPrefilterVerdict::FilteredOut;
+        }
+    }
+    if let Some(cfg) = throttle {
+        let decision = tracker.evaluate_at(scope, cfg, payload, now_ms);
+        if !decision.is_allowed() {
+            return EventPrefilterVerdict::Suppressed { decision };
+        }
+    }
+    let assessment = taint::classify_trigger_origin(origin, taint_policy);
+    EventPrefilterVerdict::Proceed { assessment }
+}
+
 /// The timeout a check gets when none (or zero) is saved.
 pub const DEFAULT_TIMEOUT_SECONDS: u32 = 60;
 /// The longest a check may run. Checks are meant to be cheap.

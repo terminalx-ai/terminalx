@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContinuationContext } from "@terminalx/portable/continuation";
-import type { MachineProject, TransferPackResult, WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import type {
+  MachineProject,
+  TransferPackResult,
+  WorkspaceRpcClient,
+} from "@terminalx/portable/workspace";
+import { WorkspaceRpcClient as WorktreeWorkspaceRpcClient } from "../../packages/portable/src/workspace";
 
 const mocks = vi.hoisted(() => ({
   api: {
@@ -69,9 +74,14 @@ vi.mock("@/lib/platform", () => ({ ThisComputer: "This Mac" }));
 
 import {
   formatTransferredContinuationPrompt,
+  isAntiClobberConflict,
   listTransferTargets,
+  parseAntiClobberConflict,
   transferProject,
+  type AntiClobberConflict,
+  type FingerprintedTransferPackResult,
   type TransferProgress,
+  type WorkingTreeFingerprint,
 } from "./projectTransfer";
 
 function makePack(overrides: Partial<TransferPackResult> = {}): TransferPackResult {
@@ -94,7 +104,7 @@ function makePack(overrides: Partial<TransferPackResult> = {}): TransferPackResu
 function makeFakeRemoteClient(options: {
   capabilities?: string[];
   connected?: boolean;
-  pack?: TransferPackResult;
+  pack?: FingerprintedTransferPackResult;
   payload?: string;
   project?: MachineProject;
   worktreePath?: string;
@@ -910,5 +920,283 @@ describe("listTransferTargets", () => {
       destination: { kind: "local", targetProjectPath: "/Users/dev/code/demo-app" },
     });
     expect(fromMachine.some((t) => t.id === "machine:m-ssh")).toBe(false);
+  });
+});
+
+describe("tree-fingerprinted transfer & anti-clobber guard", () => {
+  it("forwards sourceTreeFingerprint, expectedTargetFingerprint, and forceOverwrite to beginApply", async () => {
+    const fingerprint: WorkingTreeFingerprint = {
+      headCommit: "1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa",
+      branch: "feat/demo",
+      dirty: true,
+      trackedDirtyCount: 1,
+      untrackedCount: 1,
+      dirtyPaths: ["README.md", "notes.txt"],
+      treeDigest: "a".repeat(64),
+    };
+    const pack: FingerprintedTransferPackResult = {
+      ...makePack({ totalBytes: 4, chunkSize: 4 }),
+      sourceTreeFingerprint: fingerprint,
+    };
+    mocks.api.transferPackLocal.mockResolvedValue(pack);
+    mocks.api.transferReadLocalChunk.mockResolvedValue({ dataB64: btoa("abcd"), offset: 0, eof: true });
+    const destClient = makeFakeRemoteClient({ pack });
+
+    const outcome = await transferProject({
+      source: { kind: "local", path: "/Users/dev/code/demo-app", projectName: "demo-app" },
+      destination: {
+        kind: "machine",
+        machineId: "m-ssh",
+        machineName: "Ubuntu-resolute",
+        expectedTargetFingerprint: "b".repeat(64),
+        forceOverwrite: false,
+        client: destClient,
+      },
+    });
+
+    expect(destClient.transferBeginApply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceTreeFingerprint: fingerprint,
+        expectedTargetFingerprint: "b".repeat(64),
+        forceOverwrite: false,
+      }),
+    );
+    expect(outcome.sourceTreeFingerprint).toEqual(fingerprint);
+  });
+
+  it("parses AntiClobberConflict payloads and cleans up both transfer sides on conflict", async () => {
+    const conflict: AntiClobberConflict = {
+      code: "anti_clobber_conflict",
+      targetPath: "/home/dev/projects/demo-app",
+      expectedFingerprint: "0".repeat(64),
+      actualFingerprint: "f".repeat(64),
+      conflictingPaths: ["src/main.rs", "wip.txt"],
+      reason: "Target checkout has dirty changes whose working-tree fingerprint does not match expectedTargetFingerprint.",
+    };
+    expect(isAntiClobberConflict(conflict)).toBe(true);
+    expect(isAntiClobberConflict({ code: "other" })).toBe(false);
+
+    const rpcErr = Object.assign(new Error(conflict.reason), {
+      code: "anti_clobber_conflict",
+      data: conflict,
+    });
+    expect(parseAntiClobberConflict(rpcErr)).toEqual(conflict);
+
+    mocks.api.transferPackLocal.mockResolvedValue(makePack({ totalBytes: 4, chunkSize: 4 }));
+    mocks.api.transferReadLocalChunk.mockResolvedValue({ dataB64: btoa("abcd"), offset: 0, eof: true });
+    const destClient = makeFakeRemoteClient({ failCommit: rpcErr });
+
+    let caught: unknown;
+    try {
+      await transferProject({
+        source: { kind: "local", path: "/Users/dev/code/demo-app", projectName: "demo-app" },
+        destination: {
+          kind: "machine",
+          machineId: "m-ssh",
+          machineName: "Ubuntu-resolute",
+          expectedTargetFingerprint: "0".repeat(64),
+          client: destClient,
+        },
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(parseAntiClobberConflict(caught)).toEqual(conflict);
+    expect(mocks.api.transferCancelLocal).toHaveBeenCalledWith("tx-100");
+    expect(destClient.transferCancel).toHaveBeenCalledWith("tx-100");
+  });
+
+  it("parses structured AntiClobberConflict payloads serialized through local Tauri IPC strings", async () => {
+    const conflict: AntiClobberConflict = {
+      code: "anti_clobber_conflict",
+      targetPath: "/Users/dev/code/demo-app",
+      expectedFingerprint: "1".repeat(64),
+      actualFingerprint: "2".repeat(64),
+      conflictingPaths: ["src/index.ts"],
+      reason: "Target checkout changed after conflict inspection.",
+    };
+    const serializedIpcError = JSON.stringify({
+      code: "anti_clobber_conflict",
+      message: conflict.reason,
+      data: conflict,
+    });
+
+    expect(parseAntiClobberConflict(serializedIpcError)).toEqual(conflict);
+    expect(parseAntiClobberConflict(new Error(serializedIpcError))).toEqual(conflict);
+
+    const sourceClient = makeFakeRemoteClient({
+      payload: "abcd",
+      pack: makePack({ totalBytes: 4, chunkSize: 4 }),
+    });
+    mocks.api.transferBeginApplyLocal.mockResolvedValue({ accepted: true });
+    mocks.api.transferWriteLocalChunk.mockResolvedValue({ receivedBytes: 4 });
+    mocks.api.transferCommitApplyLocal.mockRejectedValueOnce(serializedIpcError);
+
+    let caught: unknown;
+    try {
+      await transferProject({
+        source: {
+          kind: "machine",
+          machineId: "m-ssh",
+          machineName: "Ubuntu",
+          projectId: "proj-1",
+          projectName: "demo-app",
+          client: sourceClient,
+        },
+        destination: {
+          kind: "local",
+          targetProjectPath: "/Users/dev/code/demo-app",
+          expectedTargetFingerprint: "1".repeat(64),
+          forceOverwrite: true,
+        },
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(parseAntiClobberConflict(caught)).toEqual(conflict);
+    expect(mocks.api.transferCancelLocal).toHaveBeenCalledWith("tx-100");
+  });
+
+  it("forwards all fingerprint, forceOverwrite, and sessionArtifact fields through WorkspaceRpcClient transport", async () => {
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const rpcClient = Object.create(WorktreeWorkspaceRpcClient.prototype) as WorktreeWorkspaceRpcClient;
+    Object.defineProperty(rpcClient, "call", {
+      value: vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+        sent.push({ method, params });
+        return method === "transfer.beginApply" ? { accepted: true } : makePack();
+      }),
+    });
+
+    const fingerprint: WorkingTreeFingerprint = {
+      headCommit: "1".repeat(40),
+      branch: "main",
+      dirty: true,
+      trackedDirtyCount: 1,
+      untrackedCount: 0,
+      dirtyPaths: ["src/app.ts"],
+      treeDigest: "a".repeat(64),
+    };
+    const artifacts = {
+      version: 1,
+      sourceTreeFingerprint: fingerprint,
+      entries: [
+        {
+          kind: "claudeTranscript" as const,
+          relativePath: "claude-transcripts/s1.jsonl",
+          entryDigest: "c".repeat(64),
+          byteLen: 42,
+          scrubbedSecretCount: 1,
+        },
+      ],
+    };
+
+    await rpcClient.transferPack({
+      projectId: "proj-1",
+      sessionId: "sess-1",
+      includeSessionArtifacts: true,
+    });
+    await rpcClient.transferBeginApply({
+      transferId: "tx-rpc-1",
+      kind: "gitBundle",
+      projectName: "demo-app",
+      totalBytes: 10,
+      sha256: "d".repeat(64),
+      sourceTreeFingerprint: fingerprint,
+      expectedTargetFingerprint: "b".repeat(64),
+      forceOverwrite: true,
+      includeSessionArtifacts: true,
+      sessionArtifacts: artifacts,
+      sessionArtifactsArchiveB64: "H4sIAAAAAAAA",
+    });
+
+    expect(sent[0]).toEqual({
+      method: "transfer.pack",
+      params: {
+        projectId: "proj-1",
+        sessionId: "sess-1",
+        includeSessionArtifacts: true,
+      },
+    });
+    expect(sent[1]).toEqual({
+      method: "transfer.beginApply",
+      params: {
+        transferId: "tx-rpc-1",
+        kind: "gitBundle",
+        projectName: "demo-app",
+        totalBytes: 10,
+        sha256: "d".repeat(64),
+        sourceTreeFingerprint: fingerprint,
+        expectedTargetFingerprint: "b".repeat(64),
+        forceOverwrite: true,
+        includeSessionArtifacts: true,
+        sessionArtifacts: artifacts,
+        sessionArtifactsArchiveB64: "H4sIAAAAAAAA",
+      },
+    });
+  });
+
+  it("keeps includeSessionArtifacts decoupled from includeConversation during pack and apply", async () => {
+    const artifacts = {
+      version: 1,
+      entries: [
+        {
+          kind: "claudeTranscript" as const,
+          relativePath: "claude-transcripts/session.jsonl",
+          entryDigest: "e".repeat(64),
+          byteLen: 128,
+          scrubbedSecretCount: 2,
+        },
+      ],
+    };
+    const sourceClient = makeFakeRemoteClient({
+      payload: "abcd",
+      pack: {
+        ...makePack({ totalBytes: 4, chunkSize: 4 }),
+        sessionArtifacts: artifacts,
+        sessionArtifactsArchiveB64: "H4sIAAAAAAAA",
+      },
+    });
+    const destClient = makeFakeRemoteClient();
+
+    const outcome = await transferProject({
+      source: {
+        kind: "machine",
+        machineId: "m-src",
+        machineName: "SourceBox",
+        projectId: "proj-src",
+        projectName: "demo-app",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        client: sourceClient,
+      },
+      destination: {
+        kind: "machine",
+        machineId: "m-dst",
+        machineName: "DestBox",
+        client: destClient,
+      },
+      includeConversation: false,
+      includeSessionArtifacts: true,
+    });
+
+    // Conversation opt-out must be respected even when includeSessionArtifacts is true.
+    expect(sourceClient.prepareContinuation).not.toHaveBeenCalled();
+    expect(outcome.conversationCarried).toBe(false);
+    // Session artifacts must be explicitly requested on pack and forwarded to beginApply.
+    expect(sourceClient.transferPack).toHaveBeenCalledWith({
+      projectId: "proj-src",
+      sessionId: "sess-1",
+      includeSessionArtifacts: true,
+    });
+    expect(destClient.transferBeginApply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        includeSessionArtifacts: true,
+        sessionArtifacts: artifacts,
+        sessionArtifactsArchiveB64: "H4sIAAAAAAAA",
+      }),
+    );
+    expect(outcome.sessionArtifacts).toEqual(artifacts);
   });
 });

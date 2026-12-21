@@ -4,10 +4,23 @@
 //! (or secret-filtered `.tar.gz` archives for non-Git / 0-commit folders),
 //! SHA-256 integrity verification, and atomic rollback on failure.
 
+pub mod fingerprint;
 pub mod git_bundle;
 pub mod rpc;
+pub mod session_artifacts;
 #[cfg(feature = "desktop")]
 pub mod commands;
+
+pub use fingerprint::{
+    compute_working_tree_fingerprint, verify_target_not_clobbered, AntiClobberConflict,
+    WorkingTreeFingerprint,
+};
+pub use session_artifacts::{
+    collect_session_artifacts, discover_session_artifact_sources,
+    restore_session_artifacts_archive, scrub_transcript_secrets, write_session_artifacts_archive,
+    SessionArtifactEntry, SessionArtifactKind, SessionArtifactPackage, SessionArtifactSources,
+    SessionArtifactsManifest,
+};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,6 +62,12 @@ pub struct TransferPackResult {
     pub total_bytes: u64,
     pub sha256: String,
     pub chunk_size: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tree_fingerprint: Option<WorkingTreeFingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_artifacts: Option<SessionArtifactsManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_artifacts_archive_b64: Option<String>,
 }
 
 /// One base64-encoded chunk returned by `transfer.readChunk` and `transfer_read_local_chunk`.
@@ -83,6 +102,18 @@ pub struct BeginApplyRequest {
     pub remote_url: Option<String>,
     pub total_bytes: u64,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tree_fingerprint: Option<WorkingTreeFingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_target_fingerprint: Option<String>,
+    #[serde(default)]
+    pub force_overwrite: bool,
+    #[serde(default)]
+    pub include_session_artifacts: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_artifacts: Option<SessionArtifactsManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_artifacts_archive_b64: Option<String>,
 }
 
 /// Response returned by `transfer.beginApply` and `transfer_begin_apply_local`.

@@ -2820,6 +2820,53 @@ pub async fn automation_run_now(window: tauri::WebviewWindow, state: State<'_, A
         .map_err(err)?
 }
 
+#[tauri::command]
+pub async fn automation_list_pending_reviews(
+    window: tauri::WebviewWindow,
+    automation_id: String,
+) -> CmdResult<Vec<crate::automations::PendingReviewEvent>> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::automations::sources::list_pending_reviews(&automation_id).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn automation_approve_pending_review(
+    window: tauri::WebviewWindow,
+    automation_id: String,
+    review_id: String,
+    expected_version: String,
+) -> CmdResult<crate::automations::PendingReviewEvent> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::automations::sources::approve_pending_review_version(
+            &automation_id,
+            &review_id,
+            &expected_version,
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn automation_reject_pending_review(
+    window: tauri::WebviewWindow,
+    automation_id: String,
+    review_id: String,
+) -> CmdResult<bool> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::automations::sources::reject_pending_review(&automation_id, &review_id).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// The snippets the agent dashboard draws on its cards. Reading tails off the
 /// disk is blocking work, and the dashboard asks for every session at once, so
 /// it runs off the UI thread.

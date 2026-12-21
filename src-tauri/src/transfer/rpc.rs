@@ -16,15 +16,20 @@ use super::git_bundle::{
     self, ApplyWorkspaceOptions, ApplyWorkspaceResult, MissingBaseCommits, Sha256Mismatch,
     TransferLimitExceeded,
 };
+use super::session_artifacts;
 use super::{
     default_destination_parent_for_home, normalize_sha256, sanitize_project_name,
-    validate_transfer_id, BeginApplyRequest, BeginApplyResponse, CancelTransferResponse,
-    TransferChunk, TransferKind, TransferPackResult, WriteChunkResponse,
-    DEFAULT_TRANSFER_CHUNK_BYTES, MAX_TRANSFER_BUNDLE_BYTES, MAX_TRANSFER_CHUNK_BYTES,
-    TRANSFER_SLOT_TTL,
+    validate_transfer_id, AntiClobberConflict, BeginApplyRequest, BeginApplyResponse,
+    CancelTransferResponse, SessionArtifactSources, SessionArtifactsManifest, TransferChunk,
+    TransferKind, TransferPackResult, WriteChunkResponse, DEFAULT_TRANSFER_CHUNK_BYTES,
+    MAX_TRANSFER_BUNDLE_BYTES, MAX_TRANSFER_CHUNK_BYTES, TRANSFER_SLOT_TTL,
 };
 
 const MAX_ACTIVE_SLOTS: usize = 16;
+/// Maximum compressed size of an inline gzipped session artifact archive carried
+/// in `TransferPackResult` / `BeginApplyRequest` (512 KiB raw -> ~683 KiB b64,
+/// safely below the 1 MiB RPC frame limit).
+const MAX_INLINE_SESSION_ARTIFACTS_ARCHIVE_BYTES: usize = 512 * 1024;
 
 struct PackSlot {
     _temp_dir: tempfile::TempDir,
@@ -47,6 +52,11 @@ struct ApplySlot {
     total_bytes: u64,
     received_bytes: u64,
     expected_sha256: String,
+    expected_target_fingerprint: Option<String>,
+    force_overwrite: bool,
+    include_session_artifacts: bool,
+    session_artifacts: Option<SessionArtifactsManifest>,
+    session_artifacts_archive_path: Option<PathBuf>,
     last_accessed: Instant,
 }
 
@@ -77,6 +87,37 @@ impl TransferStore {
         cwd: &Path,
         project_name_hint: Option<&str>,
     ) -> Result<TransferPackResult, RpcError> {
+        self.pack_with_options(cwd, project_name_hint, false, None)
+    }
+
+    /// Pack a workspace directory, optionally collecting and attaching scrubbed
+    /// Claude/Codex transcripts and TerminalX hidden checkpoints when
+    /// `include_session_artifacts` is `true`.
+    pub fn pack_with_options(
+        &self,
+        cwd: &Path,
+        project_name_hint: Option<&str>,
+        include_session_artifacts: bool,
+        session_id: Option<&str>,
+    ) -> Result<TransferPackResult, RpcError> {
+        let sources = if include_session_artifacts {
+            Some(session_artifacts::discover_session_artifact_sources(
+                cwd, session_id, None,
+            ))
+        } else {
+            None
+        };
+        self.pack_with_artifact_sources(cwd, project_name_hint, sources.as_ref())
+    }
+
+    /// Pack a workspace directory with explicit optional [`SessionArtifactSources`].
+    /// When `artifact_sources` is `None`, returns `session_artifacts: None`.
+    pub fn pack_with_artifact_sources(
+        &self,
+        cwd: &Path,
+        project_name_hint: Option<&str>,
+        artifact_sources: Option<&SessionArtifactSources>,
+    ) -> Result<TransferPackResult, RpcError> {
         {
             let mut slots = self.pack_slots.lock().unwrap_or_else(|e| e.into_inner());
             Self::prune_pack(&mut slots);
@@ -90,6 +131,16 @@ impl TransferStore {
 
         let packed = git_bundle::pack_workspace(cwd, project_name_hint)
             .map_err(map_transfer_error)?;
+        let (session_artifacts_manifest, session_artifacts_archive_b64) = match artifact_sources {
+            Some(sources) => {
+                let mut with_fp = sources.clone();
+                if with_fp.source_tree_fingerprint.is_none() {
+                    with_fp.source_tree_fingerprint = packed.source_tree_fingerprint.clone();
+                }
+                package_session_artifacts_inline(&with_fp, packed._temp_dir.path())?
+            }
+            None => (None, None),
+        };
         let transfer_id = format!("tx-{}", uuid::Uuid::new_v4().simple());
 
         let result = TransferPackResult {
@@ -104,6 +155,9 @@ impl TransferStore {
             total_bytes: packed.total_bytes,
             sha256: packed.sha256,
             chunk_size: DEFAULT_TRANSFER_CHUNK_BYTES,
+            source_tree_fingerprint: packed.source_tree_fingerprint,
+            session_artifacts: session_artifacts_manifest,
+            session_artifacts_archive_b64,
         };
 
         let mut slots = self.pack_slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -200,6 +254,32 @@ impl TransferStore {
         let payload_path = temp_dir.path().join("payload.bin");
         File::create(&payload_path).map_err(RpcError::internal)?;
 
+        let session_artifacts_archive_path =
+            if req.include_session_artifacts || req.session_artifacts.is_some() {
+                if let Some(ref archive_b64) = req.session_artifacts_archive_b64 {
+                    let decoded = STANDARD.decode(archive_b64.as_bytes()).map_err(|_| {
+                        RpcError::invalid("sessionArtifactsArchiveB64 is not valid base64.")
+                    })?;
+                    if decoded.len() > MAX_INLINE_SESSION_ARTIFACTS_ARCHIVE_BYTES {
+                        return Err(RpcError::new(
+                            "too_large",
+                            "Session artifacts archive exceeds the maximum inline transfer size.",
+                        ));
+                    }
+                    let archive_path = temp_dir.path().join("session-artifacts.json.gz");
+                    let mut archive_file =
+                        File::create(&archive_path).map_err(RpcError::internal)?;
+                    archive_file
+                        .write_all(&decoded)
+                        .map_err(RpcError::internal)?;
+                    Some(archive_path)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
         let mut slots = self.apply_slots.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune_apply(&mut slots);
         if slots.contains_key(&req.transfer_id) {
@@ -231,6 +311,11 @@ impl TransferStore {
                 total_bytes: req.total_bytes,
                 received_bytes: 0,
                 expected_sha256,
+                expected_target_fingerprint: req.expected_target_fingerprint,
+                force_overwrite: req.force_overwrite,
+                include_session_artifacts: req.include_session_artifacts,
+                session_artifacts: req.session_artifacts,
+                session_artifacts_archive_path,
                 last_accessed: Instant::now(),
             },
         );
@@ -322,9 +407,42 @@ impl TransferStore {
             remote_url: slot.remote_url,
             expected_sha256: slot.expected_sha256,
             create_worktree,
+            expected_target_fingerprint: slot.expected_target_fingerprint,
+            force_overwrite: slot.force_overwrite,
         };
 
-        git_bundle::apply_workspace(&slot.payload_path, &opts).map_err(map_transfer_error)
+        // Validate any attached session-artifact archive and verify strict
+        // manifest equality BEFORE mutating the destination workspace so a
+        // malformed or tampered archive fails atomically with zero side effects.
+        if let Some(ref archive_path) = slot.session_artifacts_archive_path {
+            if slot.include_session_artifacts || slot.session_artifacts.is_some() {
+                session_artifacts::validate_session_artifacts_archive(
+                    archive_path,
+                    slot.session_artifacts.as_ref(),
+                )
+                .map_err(map_transfer_error)?;
+            }
+        }
+
+        let applied =
+            git_bundle::apply_workspace(&slot.payload_path, &opts).map_err(map_transfer_error)?;
+
+        if let Some(ref archive_path) = slot.session_artifacts_archive_path {
+            if slot.include_session_artifacts || slot.session_artifacts.is_some() {
+                let restore_root = crate::store::root()
+                    .map_err(RpcError::internal)?
+                    .join("transferred-artifacts")
+                    .join(transfer_id);
+                let _report = session_artifacts::restore_session_artifacts_archive_checked(
+                    archive_path,
+                    &restore_root,
+                    slot.session_artifacts.as_ref(),
+                )
+                .map_err(map_transfer_error)?;
+            }
+        }
+
+        Ok(applied)
     }
 
     /// Cancel an outbound or inbound transfer and clean up its temporary files immediately.
@@ -349,7 +467,36 @@ impl TransferStore {
     }
 }
 
+fn package_session_artifacts_inline(
+    sources: &SessionArtifactSources,
+    staging_dir: &Path,
+) -> Result<(Option<SessionArtifactsManifest>, Option<String>), RpcError> {
+    let package =
+        session_artifacts::collect_session_artifacts(sources).map_err(map_transfer_error)?;
+    if package.items.is_empty() {
+        return Ok((None, None));
+    }
+    let archive_path = staging_dir.join("session-artifacts.json.gz");
+    session_artifacts::write_session_artifacts_archive(&package, &archive_path)
+        .map_err(map_transfer_error)?;
+    let archive_bytes = std::fs::read(&archive_path).map_err(RpcError::internal)?;
+    if archive_bytes.len() > MAX_INLINE_SESSION_ARTIFACTS_ARCHIVE_BYTES {
+        return Err(RpcError::new(
+            "too_large",
+            "Session artifacts archive exceeds the maximum inline transfer size.",
+        ));
+    }
+    Ok((Some(package.manifest), Some(STANDARD.encode(&archive_bytes))))
+}
+
 pub fn map_transfer_error(err: anyhow::Error) -> RpcError {
+    if let Some(conflict) = err.downcast_ref::<AntiClobberConflict>() {
+        let mut rpc_err = RpcError::new(AntiClobberConflict::CODE, conflict.to_string());
+        if let Ok(data) = serde_json::to_value(conflict) {
+            rpc_err = rpc_err.with_data(data);
+        }
+        return rpc_err;
+    }
     if err.is::<TransferLimitExceeded>() {
         return RpcError::new("too_large", err.to_string());
     }
@@ -563,6 +710,12 @@ mod tests {
                     remote_url: None,
                     total_bytes: (MAX_TRANSFER_BUNDLE_BYTES as u64) + 1,
                     sha256: "a".repeat(64),
+                    source_tree_fingerprint: None,
+                    expected_target_fingerprint: None,
+                    force_overwrite: false,
+                    include_session_artifacts: false,
+                    session_artifacts: None,
+                    session_artifacts_archive_b64: None,
                 },
                 tmp.path().join("dest"),
                 None,
@@ -586,6 +739,12 @@ mod tests {
                     remote_url: packed.remote_url.clone(),
                     total_bytes: packed.total_bytes,
                     sha256: packed.sha256.clone(),
+                    source_tree_fingerprint: packed.source_tree_fingerprint.clone(),
+                    expected_target_fingerprint: None,
+                    force_overwrite: false,
+                    include_session_artifacts: false,
+                    session_artifacts: packed.session_artifacts.clone(),
+                    session_artifacts_archive_b64: packed.session_artifacts_archive_b64.clone(),
                 },
                 dest_parent.clone(),
                 None,
@@ -782,6 +941,104 @@ mod tests {
             .await;
         assert_eq!(cancel_resp["ok"], true, "{cancel_resp}");
         assert_eq!(cancel_resp["result"]["ok"], true);
+    }
+
+    #[test]
+    fn pack_and_apply_packages_and_restores_session_artifacts_only_when_enabled() {
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("artifact-proj");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("README.md"), "hello\n").unwrap();
+
+        let transcript = tmp.path().join("claude-session.jsonl");
+        std::fs::write(
+            &transcript,
+            r#"{"role":"user","apiKey":"secret-value-123","text":"hi"}"#,
+        )
+        .unwrap();
+
+        let store = TransferStore::new();
+
+        // Disabled -> session_artifacts MUST be None.
+        let without = store.pack_with_options(&src, None, false, None).unwrap();
+        assert!(without.session_artifacts.is_none());
+        assert!(without.session_artifacts_archive_b64.is_none());
+        let _ = store.cancel(&without.transfer_id);
+
+        // Enabled -> collects, scrubs, attaches archive, and restores safely on commit_apply.
+        let packed = store
+            .pack_with_artifact_sources(
+                &src,
+                None,
+                Some(&SessionArtifactSources {
+                    claude_transcripts: vec![transcript],
+                    codex_rollouts: vec![],
+                    hidden_checkpoints: vec![],
+                    source_tree_fingerprint: None,
+                }),
+            )
+            .unwrap();
+        let manifest = packed
+            .session_artifacts
+            .as_ref()
+            .expect("session_artifacts manifest must be populated when enabled");
+        assert_eq!(manifest.entries.len(), 1);
+        assert!(packed.session_artifacts_archive_b64.is_some());
+
+        let dest_parent = tmp.path().join("dest");
+        store
+            .begin_apply(
+                BeginApplyRequest {
+                    transfer_id: packed.transfer_id.clone(),
+                    kind: packed.kind,
+                    project_name: packed.project_name.clone(),
+                    destination_parent: None,
+                    target_project_id: None,
+                    target_project_path: None,
+                    branch: packed.branch.clone(),
+                    tip: packed.tip.clone(),
+                    snapshot: packed.snapshot.clone(),
+                    remote_url: packed.remote_url.clone(),
+                    total_bytes: packed.total_bytes,
+                    sha256: packed.sha256.clone(),
+                    source_tree_fingerprint: packed.source_tree_fingerprint.clone(),
+                    expected_target_fingerprint: None,
+                    force_overwrite: false,
+                    include_session_artifacts: true,
+                    session_artifacts: packed.session_artifacts.clone(),
+                    session_artifacts_archive_b64: packed.session_artifacts_archive_b64.clone(),
+                },
+                dest_parent,
+                None,
+            )
+            .unwrap();
+
+        let mut offset = 0u64;
+        loop {
+            let chunk = store.read_chunk(&packed.transfer_id, offset, None).unwrap();
+            let written = store
+                .write_chunk(&packed.transfer_id, chunk.offset, &chunk.data_b64)
+                .unwrap();
+            offset = written.received_bytes;
+            if chunk.eof {
+                break;
+            }
+        }
+
+        store.commit_apply(&packed.transfer_id, false).unwrap();
+        let restored_file = crate::store::root()
+            .unwrap()
+            .join("transferred-artifacts")
+            .join(&packed.transfer_id)
+            .join("claude-transcripts/claude-session.jsonl");
+        let restored = std::fs::read_to_string(&restored_file).unwrap();
+        assert!(!restored.contains("secret-value-123"));
+        let parsed: Value = serde_json::from_str(restored.trim()).unwrap();
+        assert_eq!(
+            parsed["apiKey"].as_str(),
+            Some(session_artifacts::REDACTED_SECRET_MARKER)
+        );
     }
 }
 

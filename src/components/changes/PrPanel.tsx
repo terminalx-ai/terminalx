@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListChecks, Maximize2, MessageSquare, RefreshCw, Sparkles, Unplug, Users, X } from "@/icons";
+import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListChecks, Maximize2, MessageSquare, RefreshCw, Sparkles, Unplug, Users, VideoCamera, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { PrConversation as Conversation } from "@terminalx/portable/workspaceGit";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -45,6 +45,7 @@ import { showPanelTab } from "@/lib/panelTab";
 import { buildSyncStackPrompt, requestStackChangesScope } from "@/lib/stackScope";
 import { withActionPrompt } from "@/lib/sharedSetups";
 import { PrStackCard } from "./PrStackCard";
+import { VerifyPrCard, parseGithubPrTarget } from "./VerifyPrCard";
 import { useAgentTab } from "./useAgentTab";
 
 type WorkspaceCleanup = {
@@ -220,6 +221,7 @@ export function PrPanel({
   const [conversationRefresh, setConversationRefresh] = useState(0);
   // What each conversation read said that the panel shows outside it: the merge menu's methods, who approved.
   const [conversations, setConversations] = useState<Record<string, Conversation>>({});
+  const [verifyOpenPrs, setVerifyOpenPrs] = useState<Record<string, boolean>>({});
   const cleanup = useMergedCleanup();
   const prefs = usePrefs();
   const agentTab = useAgentTab(sessionId);
@@ -330,6 +332,7 @@ export function PrPanel({
     setWorking(null);
     setPrStack(null);
     setGraphiteState(null);
+    setVerifyOpenPrs({});
   }, [selection]);
 
   // Read Graphite stack via `gt state` only when Settings → Experimental → Graphite stacks is on (PRO-259).
@@ -767,7 +770,27 @@ export function PrPanel({
             {pr.autoMergeEnabled ? "Automerge on" : "Automerge"}
           </Button>
         ) : null;
+        const verifyTarget = githubOnly && pr.state === "OPEN" && !source.cloud && cwd
+          ? parseGithubPrTarget(pr.url)
+          : null;
+        const verifyOpen = Boolean(verifyTarget && verifyOpenPrs[row.identity]);
+        const toggleVerify = verifyTarget
+          ? () => setVerifyOpenPrs((old) => ({ ...old, [row.identity]: !old[row.identity] }))
+          : undefined;
+        const verifyCard = verifyTarget && verifyOpen && cwd ? (
+          <VerifyPrCard
+            repoSlug={verifyTarget.repoSlug}
+            prNumber={pr.number}
+            branch={pr.head}
+            headSha={pr.headSha ?? ""}
+            workspaceDir={cwd}
+            githubHost={verifyTarget.githubHost}
+            onClose={() => setVerifyOpenPrs((old) => ({ ...old, [row.identity]: false }))}
+            onPublished={() => setConversationRefresh((value) => value + 1)}
+          />
+        ) : null;
         if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} onOpenExternal={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} openPrTarget={prefs.openPrIn} forge={forge} pr={pr} ready={ready} held={held} checks={checks}
+          verifyOpen={verifyOpen} onToggleVerify={toggleVerify} verifyCard={verifyCard}
           commits={row.current && status?.branch === pr.head ? status.aheadOfBase : null} summary={summaries[row.identity]} actions={pr.state === "OPEN" && source.canWrite && ((pr.isDraft && !gitlab) || queueable(pr) || (ready.ok && !pr.mergeQueueEnabled) || showAutomerge) && (
           <>
             {pr.isDraft && !gitlab && (
@@ -824,6 +847,23 @@ export function PrPanel({
                   {automergeButton}
                   {source.canWrite && !pr.mergeQueueEnabled && mergeMenu(row, "sm", !!working || loading || !fresh || !ready.ok)}
                 </div>
+              </div>
+            )}
+            {toggleVerify && (
+              <div className="mt-2.5 flex flex-col gap-2">
+                <div>
+                  <Button
+                    size="xs"
+                    variant={verifyOpen ? "secondary" : "outline"}
+                    aria-expanded={verifyOpen}
+                    data-testid="pr-verify-toggle"
+                    onClick={toggleVerify}
+                  >
+                    <VideoCamera className="size-3" />
+                    Verify &amp; Record PR
+                  </Button>
+                </div>
+                {verifyCard}
               </div>
             )}
             <div className="mt-3">{conversation}</div>
@@ -1088,7 +1128,7 @@ function StatusCard({ pr, ready, actions }: { pr: PullRequest; ready: ReturnType
   );
 }
 
-function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, onOpenExternal, openPrTarget, forge, onUnlink, unlinkDisabled = false, commits, summary }: { linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; forge?: ProjectForge; onUnlink?: () => void; unlinkDisabled?: boolean; pr: PullRequest; ready: ReturnType<typeof mergeReadiness>; held: boolean; actions: ReactNode; checks: ReactNode; reviews: ReactNode; commits?: number | null; summary?: PrSummary }) {
+function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, onOpenExternal, openPrTarget, forge, onUnlink, unlinkDisabled = false, commits, summary, verifyOpen = false, onToggleVerify, verifyCard }: { linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; forge?: ProjectForge; onUnlink?: () => void; unlinkDisabled?: boolean; pr: PullRequest; ready: ReturnType<typeof mergeReadiness>; held: boolean; actions: ReactNode; checks: ReactNode; reviews: ReactNode; commits?: number | null; summary?: PrSummary; verifyOpen?: boolean; onToggleVerify?: () => void; verifyCard?: ReactNode }) {
   const failing = pr.checks.some(isFailingCheck);
   return (
     <div className="flex min-w-0 flex-col" data-testid="branch-pr">
@@ -1098,6 +1138,23 @@ function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, o
       {pr.state === "OPEN" && held && pr.mergeQueueEntry && <p className="px-3 pt-2 text-xs text-muted-foreground">{ready.label}</p>}
       {pr.state === "OPEN" && pr.mergeQueueEntry && pr.mergeQueueEntry.state !== "QUEUED" && pr.mergeQueueEntry.state !== "MERGEABLE" && <p className="px-3 pt-2 text-xs text-faint">Queue position {pr.mergeQueueEntry.position}</p>}
       {pr.detailsError && <p role="alert" className="px-3 pt-2 text-xs text-destructive">Could not refresh merge details: {pr.detailsError}</p>}
+      {onToggleVerify && (
+        <div className="flex flex-col gap-2 border-b border-hairline px-3 py-2">
+          <div>
+            <Button
+              size="xs"
+              variant={verifyOpen ? "secondary" : "outline"}
+              aria-expanded={verifyOpen}
+              data-testid="pr-verify-toggle"
+              onClick={onToggleVerify}
+            >
+              <VideoCamera className="size-3" />
+              Verify &amp; Record PR
+            </Button>
+          </div>
+          {verifyCard}
+        </div>
+      )}
       {checks}
       <div className="flex min-w-0 flex-col gap-2 px-3 pt-2">
         <Deployments pr={pr} />

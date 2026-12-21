@@ -1,30 +1,66 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const tauriMocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: tauriMocks.invoke,
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: tauriMocks.listen,
+}));
+
 import {
   applyModelLoadoutSlot,
   assignNextEmptyLoadoutSlot,
   buildUnifiedModelChoices,
+  BUILTIN_DUAL_MODEL_PRESETS,
+  calculateByteReductionPercent,
+  calculateDelegationRate,
+  calculateSidekickSavings,
   clearModelLoadoutSlot,
+  DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
+  estimateTokensFromChars,
   filterUnifiedModels,
   findLoadoutSlotFor,
   formatLoadoutSummary,
+  formatSidekickSavingsSummary,
+  getBuiltinDualModelPresets,
   getFavoriteModels,
   getModelLoadoutSlot,
   getModelLoadoutSlots,
+  getSidekickSettings,
+  getSidekickStats,
   isFavoriteModel,
+  isValidSidekickDelegationEvent,
   MODEL_LOADOUTS_STORAGE_KEY,
   moveModelLoadoutSlot,
+  onSidekickDelegationCompleted,
   parseLoadoutHotkey,
+  planSidekickDelegation,
   reloadModelLoadoutsFromStorage,
   resetModelLoadoutsForTest,
+  resolveEffectiveSidekickRules,
+  runSidekickDelegation,
   setModelLoadoutSlot,
+  setSidekickSettings,
   toggleFavoriteModel,
+  toModelLoadoutSlot,
+  updateEffectiveSidekickRules,
   useFavoriteModels,
   useModelLoadoutSlots,
+  type DualModelLoadoutSettings,
+  type SidekickDelegationCompletedEvent,
   type UnifiedModelChoice,
 } from "./modelLoadouts";
 
 beforeEach(() => {
+  tauriMocks.invoke.mockReset();
+  tauriMocks.listen.mockReset();
+  tauriMocks.listen.mockResolvedValue(() => {});
   resetModelLoadoutsForTest(true);
 });
 
@@ -185,5 +221,229 @@ describe("modelLoadouts (PRO-611)", () => {
       "opencode:deepseek-r1",
       "gemini:gemini-2.5-pro",
     ]);
+  });
+
+  it("persists optional sidekick pairing metadata on loadout slots and converts built-in dual-model presets", () => {
+    expect(DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS.enabled).toBe(false);
+    expect(BUILTIN_DUAL_MODEL_PRESETS.map((p) => p.id)).toEqual([
+      "frontier-fast",
+      "frontier-local-ollama",
+      "codex-fast",
+      "frontier-openrouter-fast",
+    ]);
+
+    const presets = getBuiltinDualModelPresets();
+    const ollamaPreset = presets.find((p) => p.id === "frontier-local-ollama")!;
+    const slot = toModelLoadoutSlot(ollamaPreset);
+    expect(slot.provider).toBe("claude");
+    expect(slot.sidekick).toMatchObject({
+      provider: "ollama",
+      model: "qwen2.5-coder:14b",
+      routeProvider: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+    });
+
+    setModelLoadoutSlot(1, slot);
+    expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("Sidekick");
+    expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("Ollama");
+
+    // Verify persistence across storage reload.
+    resetModelLoadoutsForTest(false);
+    reloadModelLoadoutsFromStorage(false);
+    const reloaded = getModelLoadoutSlot(1);
+    expect(reloaded?.sidekick?.provider).toBe("ollama");
+    expect(reloaded?.sidekick?.model).toBe("qwen2.5-coder:14b");
+    expect(reloaded?.sidekick?.routeProvider).toBe("ollama");
+  });
+
+  it("wraps Lead + Sidekick Tauri IPC commands with exact command names and payloads", async () => {
+    const sampleSettings: DualModelLoadoutSettings = {
+      ...DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
+      enabled: true,
+      activeProfileId: "frontier-fast",
+      rules: { ...DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS.rules },
+      profiles: [],
+    };
+    tauriMocks.invoke.mockResolvedValueOnce(sampleSettings);
+    expect(await getSidekickSettings()).toEqual(sampleSettings);
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_get_settings");
+
+    tauriMocks.invoke.mockResolvedValueOnce(sampleSettings);
+    expect(await setSidekickSettings(sampleSettings)).toEqual(sampleSettings);
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_set_settings", {
+      settings: sampleSettings,
+    });
+
+    tauriMocks.invoke.mockResolvedValueOnce({ decision: { route: "sidekick" } });
+    await planSidekickDelegation("repoSearch", "Find all settings tests", "/repo");
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_plan_delegation", {
+      taskKind: "repoSearch",
+      prompt: "Find all settings tests",
+      workspaceDir: "/repo",
+    });
+
+    tauriMocks.invoke.mockResolvedValueOnce({
+      delegatedTurns: 3,
+      leadTurns: 2,
+      rawInputBytesOffloaded: 40000,
+      compactSummaryBytesReturned: 2000,
+      estimatedLeadTokensSaved: 9500,
+      compressionRatio: 20,
+    });
+    const stats = await getSidekickStats();
+    expect(stats.delegatedTurns).toBe(3);
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_stats");
+  });
+
+  it("computes Lead + Sidekick token and compression savings accurately", () => {
+    expect(estimateTokensFromChars(0)).toBe(0);
+    expect(estimateTokensFromChars(400)).toBe(100);
+    expect(estimateTokensFromChars(401)).toBe(101);
+
+    const snapshot = calculateSidekickSavings({
+      delegatedTurns: 3,
+      leadTurns: 2,
+      rawInputBytesOffloaded: 50_000,
+      compactSummaryBytesReturned: 2_500,
+    });
+    expect(snapshot.estimatedLeadTokensSaved).toBe(11_875);
+    expect(snapshot.compressionRatio).toBe(20);
+    expect(calculateDelegationRate(snapshot)).toBeCloseTo(0.6);
+    expect(calculateByteReductionPercent(snapshot)).toBeCloseTo(95.0);
+    expect(formatSidekickSavingsSummary(snapshot)).toContain("3/5 delegated");
+    expect(formatSidekickSavingsSummary(snapshot)).toContain("~11.9k lead tokens saved");
+    expect(formatSidekickSavingsSummary(snapshot)).toContain("20.0x compression");
+
+    const empty = calculateSidekickSavings({
+      delegatedTurns: 0,
+      leadTurns: 0,
+      rawInputBytesOffloaded: 0,
+      compactSummaryBytesReturned: 0,
+    });
+    expect(empty.compressionRatio).toBe(1);
+    expect(calculateDelegationRate(empty)).toBe(0);
+    expect(calculateByteReductionPercent(empty)).toBe(0);
+  });
+
+  it("resolves and updates effective rules on the active custom profile without mutating top-level rules", () => {
+    const settings: DualModelLoadoutSettings = {
+      enabled: true,
+      activeProfileId: "custom-fast",
+      rules: {
+        ...DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS.rules,
+        readOnlySidekick: true,
+        delegateDiffSummaries: true,
+      },
+      profiles: [
+        {
+          id: "custom-fast",
+          name: "Custom Fast",
+          lead: { harness: "claude", model: "claude-opus-5-5" },
+          sidekick: { harness: "claude", model: "claude-haiku-5-5" },
+          rules: {
+            ...DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS.rules,
+            readOnlySidekick: false,
+            delegateDiffSummaries: false,
+          },
+        },
+      ],
+    };
+
+    expect(resolveEffectiveSidekickRules(settings).readOnlySidekick).toBe(false);
+    expect(resolveEffectiveSidekickRules(settings).delegateDiffSummaries).toBe(false);
+
+    const updated = updateEffectiveSidekickRules(settings, (rules) => ({
+      ...rules,
+      readOnlySidekick: true,
+    }));
+    expect(updated.profiles[0]?.rules.readOnlySidekick).toBe(true);
+    expect(updated.rules.readOnlySidekick).toBe(true);
+    expect(resolveEffectiveSidekickRules(updated).readOnlySidekick).toBe(true);
+
+    // Built-in preset updates top-level rules directly.
+    const builtinSettings: DualModelLoadoutSettings = {
+      ...settings,
+      activeProfileId: "frontier-fast",
+    };
+    const updatedBuiltin = updateEffectiveSidekickRules(builtinSettings, (rules) => ({
+      ...rules,
+      readOnlySidekick: false,
+    }));
+    expect(updatedBuiltin.rules.readOnlySidekick).toBe(false);
+    expect(updatedBuiltin.profiles[0]?.rules.readOnlySidekick).toBe(false);
+  });
+
+  it("wraps sidekick_run_delegation and subscribes to sidekick_delegation_completed events", async () => {
+    tauriMocks.invoke.mockResolvedValueOnce({ plan: { profileId: "frontier-fast" }, delegation: null });
+    await runSidekickDelegation({
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      taskKind: "repoSearch",
+      prompt: "Find auth middleware",
+      workspaceDir: "/repo",
+    });
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith("sidekick_run_delegation", {
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      taskKind: "repoSearch",
+      prompt: "Find auth middleware",
+      workspaceDir: "/repo",
+    });
+
+    const captured: { handler: ((evt: { payload: unknown }) => void) | null } = {
+      handler: null,
+    };
+    const unlisten = vi.fn();
+    tauriMocks.listen.mockImplementationOnce(async (_name, cb) => {
+      captured.handler = cb;
+      return unlisten;
+    });
+
+    const received: SidekickDelegationCompletedEvent[] = [];
+    const stop = onSidekickDelegationCompleted((ev) => received.push(ev));
+    await Promise.resolve();
+
+    const payload: SidekickDelegationCompletedEvent = {
+      tabId: "tab-1",
+      profileId: "frontier-fast",
+      profileName: "Frontier Lead + Fast Sidekick",
+      taskKind: "repoSearch",
+      sidekickHarness: "claude",
+      sidekickModel: "claude-haiku-5-5",
+      sidekickRouteProvider: "native",
+      turnNumber: 1,
+      readOnlyEnforced: true,
+      summaryHeadline: "searched repo (1 citation) → 120 B summary",
+      compacted: {
+        summary: "src/auth.rs:42: token check",
+        truncated: true,
+        rawBytes: 12_000,
+        summaryBytes: 120,
+        preservedCitations: 1,
+        preservedErrorLines: 0,
+        estimatedLeadTokensSaved: 2_970,
+      },
+      rawTokens: 3_000,
+      summaryTokens: 30,
+      durationMs: 850,
+      findings: [{ location: "src/auth.rs:42", detail: "token check" }],
+      stats: {
+        delegatedTurns: 1,
+        leadTurns: 0,
+        rawInputBytesOffloaded: 12_000,
+        compactSummaryBytesReturned: 120,
+        estimatedLeadTokensSaved: 2_970,
+        compressionRatio: 100,
+      },
+    };
+    expect(isValidSidekickDelegationEvent(payload)).toBe(true);
+    expect(isValidSidekickDelegationEvent({})).toBe(false);
+
+    captured.handler?.({ payload });
+    expect(received).toHaveLength(1);
+    expect(received[0]?.tabId).toBe("tab-1");
+
+    stop();
+    expect(unlisten).toHaveBeenCalledTimes(1);
   });
 });

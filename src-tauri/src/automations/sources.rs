@@ -503,6 +503,42 @@ pub struct SeenEvent {
     pub run_id: Option<String>,
 }
 
+/// An event held in a debounce quiet window until `deliver_after_ms` elapses.
+/// Persisted so debounced events survive restarts and never advance `last_read_at`
+/// past an undelivered event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDebounce {
+    pub event_id: String,
+    pub version: String,
+    pub throttle_bucket_id: String,
+    pub first_seen_ms: u64,
+    pub deliver_after_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_at: Option<String>,
+}
+
+/// An untrusted event held for explicit human approval (`ExecutionGate::ReviewBeforeSend`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingReviewEvent {
+    pub review_id: String,
+    pub subject: String,
+    pub version: String,
+    #[serde(default)]
+    pub record: Vec<(String, String)>,
+    pub assessment: super::precheck::taint::TaintAssessment,
+    /// Bounded JSON summary of the triggering event for human review.
+    pub payload_summary: String,
+    pub queued_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_at: Option<String>,
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceSeen {
@@ -543,6 +579,12 @@ pub struct SourceSeen {
     /// When the trigger started (its first complete read): a bot source wakes only on what happens after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    /// Events waiting out a debounce quiet window, keyed by event_id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_debounces: BTreeMap<String, PendingDebounce>,
+    /// Untrusted events awaiting explicit human approval (`ReviewBeforeSend`), keyed by review_id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_reviews: BTreeMap<String, PendingReviewEvent>,
 }
 
 fn seen_path(automation_id: &str) -> Result<PathBuf> {
@@ -1228,6 +1270,9 @@ pub struct PlanContext {
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
     pub wakes: Vec<Wake>,
+    /// Untrusted wakes held by `ExecutionGate::ReviewBeforeSend` awaiting explicit
+    /// human approval before any shell precheck or autonomous dispatch.
+    pub review_queue: Vec<(Wake, super::precheck::taint::TaintAssessment)>,
     /// Seen without a run: what an automation did not ask for, or what the baseline holds.
     pub record: Vec<(String, String)>,
     /// Entries to drop so the event can happen again (a review asked for anew).
@@ -1561,7 +1606,12 @@ const LEFT_HEADS: &str = "leftHeads";
 fn context(automation_id: &str, cap: usize, now: DateTime<Utc>) -> Result<PlanContext> {
     let mut context = PlanContext { cap, now, ..PlanContext::default() };
     for run in automation_store::list_runs(automation_id)? {
-        if !run.status.is_terminal() {
+        let awaiting_approval = run
+            .unknown
+            .get("awaitingHumanApproval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !run.status.is_terminal() && !awaiting_approval {
             if let Some(subject) = run.unknown.get(SUBJECT).and_then(Value::as_str) {
                 context.active.insert(subject.into());
             }
@@ -1590,7 +1640,14 @@ pub(super) fn due(automation: &Automation, now: DateTime<Utc>) -> bool {
         AutomationEventSource::JiraIssue(_) => state.credential != jira_credential_print(),
         _ => false,
     };
-    key_changed || poll_due(&state, trigger.poll_interval_minutes, now)
+    let now_ms = now.timestamp_millis().max(0) as u64;
+    let debounce_ready = state.pending_debounces.values().any(|pending| {
+        now_ms >= pending.deliver_after_ms
+            && parse(state.last_polled_at.as_deref())
+                .is_none_or(|last| (last.timestamp_millis().max(0) as u64) < pending.deliver_after_ms)
+    });
+    let approved_review_ready = state.pending_reviews.values().any(|review| review.approved);
+    key_changed || debounce_ready || approved_review_ready || poll_due(&state, trigger.poll_interval_minutes, now)
 }
 
 pub(super) fn evaluate(app: &impl AutomationHost, automation: &Automation, now: DateTime<Utc>) -> Result<()> {
@@ -1652,6 +1709,84 @@ fn day_notice(held: &BTreeMap<String, String>, cap: u32) -> Option<String> {
 /// The status of an automation that met its runs a day, until `resume`: an event trigger's and an issue search's.
 pub(crate) fn day_hold_notice(resume: &str, cap: u32) -> String {
     format!("Holding what it read until {}: it started {cap} runs in a day, the most this automation starts. They are kept and start then.", when(resume))
+}
+
+fn review_notice(pending: &BTreeMap<String, PendingReviewEvent>) -> Option<String> {
+    let awaiting = pending.values().filter(|item| !item.approved).count();
+    (awaiting > 0).then(|| {
+        format!(
+            "{awaiting} untrusted event{} awaiting human approval before execution (reviewBeforeSend).",
+            if awaiting == 1 { "" } else { "s" }
+        )
+    })
+}
+
+/// List pending human-approval events queued by `ExecutionGate::ReviewBeforeSend`.
+pub fn list_pending_reviews(automation_id: &str) -> Result<Vec<PendingReviewEvent>> {
+    let Some(state) = load_seen(automation_id)? else {
+        return Ok(Vec::new());
+    };
+    Ok(state.pending_reviews.into_values().collect())
+}
+
+/// Explicitly approve one pending `ReviewBeforeSend` event so the next poll
+/// (or explicit start) is authorized to execute that exact event version.
+#[allow(dead_code)]
+pub fn approve_pending_review(automation_id: &str, review_id: &str) -> Result<PendingReviewEvent> {
+    let state = load_seen(automation_id)?.context("automation source record missing")?;
+    let expected_version = state
+        .pending_reviews
+        .get(review_id)
+        .with_context(|| format!("pending review '{review_id}' not found"))?
+        .version
+        .clone();
+    approve_pending_review_version(automation_id, review_id, &expected_version)
+}
+
+/// Explicitly approve one pending `ReviewBeforeSend` event ONLY if its current
+/// queued version strictly matches `expected_version` (preventing stale approval
+/// of a replacement event version).
+pub fn approve_pending_review_version(
+    automation_id: &str,
+    review_id: &str,
+    expected_version: &str,
+) -> Result<PendingReviewEvent> {
+    let expected_clean = expected_version.trim();
+    if expected_clean.is_empty() {
+        bail!("expected_version is required to approve a pending review");
+    }
+    let mut state = load_seen(automation_id)?.context("automation source record missing")?;
+    let entry = state
+        .pending_reviews
+        .get_mut(review_id)
+        .with_context(|| format!("pending review '{review_id}' not found"))?;
+    if entry.version != expected_clean {
+        bail!(
+            "Pending review '{review_id}' version changed since inspection; refresh and re-approve."
+        );
+    }
+    entry.approved = true;
+    entry.approved_at = Some(stamp(Utc::now()));
+    let updated = entry.clone();
+    // Allow the next poll to run immediately so the approved event dispatches without waiting.
+    state.last_polled_at = None;
+    save_seen(automation_id, &state)?;
+    Ok(updated)
+}
+
+/// Explicitly reject one pending `ReviewBeforeSend` event, marking its
+/// underlying event records as seen so it is never re-queued or dispatched.
+pub fn reject_pending_review(automation_id: &str, review_id: &str) -> Result<bool> {
+    let Some(mut state) = load_seen(automation_id)? else {
+        return Ok(false);
+    };
+    let Some(removed) = state.pending_reviews.remove(review_id) else {
+        return Ok(false);
+    };
+    let at = stamp(Utc::now());
+    write(&mut state, &removed.record, &at, None);
+    save_seen(automation_id, &state)?;
+    Ok(true)
 }
 
 fn held_notice(held: &BTreeMap<String, String>) -> Option<String> {
@@ -1788,6 +1923,23 @@ fn poll<G: Into<Gated>>(
         state.viewer = Some(viewer.clone());
     }
     let mut plan = plan(&trigger.source, &snapshot, &state, &context(&automation.id, trigger.max_runs_per_tick as usize, now)?);
+    if let Err(policy_err) = apply_deterministic_filters_with_state(
+        automation,
+        &mut plan,
+        &mut state,
+        super::precheck::filter::global_tracker(),
+        now.timestamp_millis().max(0) as u64,
+    ) {
+        // Fail closed on malformed `when`, `throttle`, or `taintPolicy` configuration:
+        // retain all pending events (do not mark seen or advance `last_read_at`) and
+        // surface a clear non-sensitive configuration error diagnostic.
+        let diagnostic = format!("{policy_err:#}");
+        state.last_poll_error = Some(diagnostic.clone());
+        save_seen(&automation.id, &state)?;
+        emit_state(app, &automation.id, &state);
+        record_source_error(app, automation, run_trigger(&trigger.source), &diagnostic)?;
+        return Ok(());
+    }
     // A bot's duty wakes at most so often from all its events (PRO-472): past that they wait, unseen, and the status says until when.
     let duty = crate::bots::duties::is_duty(automation);
     let mut duty_held = false;
@@ -1848,6 +2000,7 @@ fn poll<G: Into<Gated>>(
         held_notice(&state.held),
         duty_notice(&state.held),
         day_notice(&state.held, trigger.runs_per_day()),
+        review_notice(&state.pending_reviews),
         (plan.looped > 0).then(|| format!(
             "{} message{} had passed between bots {} times and woke nobody, so two bots cannot keep waking each other.",
             plan.looped,
@@ -1912,12 +2065,39 @@ fn poll<G: Into<Gated>>(
     }
     state.initialized = true;
     // The next read pages back to the oldest match left for later, so none is starved.
-    let oldest_pending = plan.pending.iter().filter_map(|at| parse(Some(at))).min();
+    // Also retain the read cursor behind any undelivered debounced event or unapproved
+    // `ReviewBeforeSend` event so they never disappear behind an advancing cursor.
+    let oldest_pending = plan
+        .pending
+        .iter()
+        .filter_map(|at| parse(Some(at)))
+        .chain(state.pending_debounces.values().filter_map(|pending| {
+            parse(pending.event_at.as_deref())
+                .or_else(|| DateTime::<Utc>::from_timestamp_millis(pending.first_seen_ms as i64))
+        }))
+        .chain(
+            state
+                .pending_reviews
+                .values()
+                .filter(|review| !review.approved)
+                .filter_map(|review| {
+                    parse(review.event_at.as_deref()).or_else(|| parse(Some(&review.queued_at)))
+                }),
+        )
+        .min();
+    let has_undelivered_holds = !state.pending_debounces.is_empty()
+        || state.pending_reviews.values().any(|review| !review.approved);
     if !duty_held && !day_held {
         // Held back by the duty's limit or the day's cap: the next read pages back as far as this one did.
         let next = match oldest_pending {
             Some(oldest) if oldest < now => oldest - chrono::TimeDelta::seconds(1),
+            Some(oldest) if has_undelivered_holds => oldest - chrono::TimeDelta::seconds(1),
             _ => now,
+        };
+        let next = if has_undelivered_holds {
+            parse(state.last_read_at.as_deref()).map_or(next, |prev| next.min(prev))
+        } else {
+            next
         };
         // A read that stopped at its bound: the next one goes on from where it stopped (the overlap is taken off again).
         let next = resume.map_or(next, |resume| next.min(resume + READ_OVERLAP));
@@ -1938,6 +2118,17 @@ fn poll<G: Into<Gated>>(
         !wakes.is_empty()
     });
     save_seen(&automation.id, &state)?;
+    for (wake, assessment) in &plan.review_queue {
+        app.sink().emit(
+            "automation_review_pending",
+            &json!({
+                "automationId": automation.id,
+                "reviewId": wake_review_id(wake),
+                "subject": wake.subject,
+                "taint": assessment,
+            }),
+        );
+    }
     for (index, wake) in plan.wakes.iter().enumerate() {
         if !still_current(automation) {
             break;
@@ -1972,6 +2163,15 @@ fn poll<G: Into<Gated>>(
         }
         save_seen(&automation.id, &state)?;
         start(wake, run)?;
+        let review_id = wake_review_id(wake);
+        if state
+            .pending_reviews
+            .get(&review_id)
+            .is_some_and(|entry| entry.approved)
+        {
+            state.pending_reviews.remove(&review_id);
+            save_seen(&automation.id, &state)?;
+        }
     }
     // Messages passed on too often: one row in the duty's history (repeats fold into it), not only the notice.
     if plan.looped > 0 {
@@ -2154,37 +2354,475 @@ fn insert_run(automation: &Automation, wake: &Wake) -> Result<AutomationRun> {
         }
     };
     pending.unknown.insert(SUBJECT.into(), json!(wake.subject));
+    let policy = super::precheck::taint::taint_policy_from_automation(automation)?;
+    let assessment = super::precheck::taint::assess_wake(automation, wake, &policy);
+    if let Ok(taint_val) = serde_json::to_value(&assessment) {
+        pending.unknown.insert("taint".into(), taint_val);
+    }
     automation_store::insert_run(pending)
 }
 
-fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, run: AutomationRun) -> Result<AutomationRun> {
-    // A bot's duty is given the event fenced, as information (PRO-472).
+/// Project a [`Wake`] into a normalized JSON payload for zero-LLM declarative
+/// `WhenFilter` and `ThrottleConfig` evaluation.
+pub(crate) fn wake_to_payload(automation: &Automation, wake: &Wake) -> Value {
+    let repo = source_repo(automation);
+    match &wake.what {
+        WakeSubject::PullRequest(pr, event) => {
+            let label_objs: Vec<Value> = pr
+                .labels
+                .iter()
+                .map(|name| json!({ "name": name }))
+                .collect();
+            json!({
+                "kind": "pullRequest",
+                "action": event.name(),
+                "event": event.name(),
+                "repo": repo,
+                "repository": { "full_name": repo },
+                "number": pr.number,
+                "pull_request": {
+                    "number": pr.number,
+                    "title": pr.title,
+                    "url": pr.url,
+                    "draft": pr.draft,
+                    "from_fork": pr.from_fork,
+                    "state": pr.state,
+                    "author": { "login": pr.author },
+                    "head": { "ref": pr.head, "sha": pr.head_sha },
+                    "base": { "ref": pr.base },
+                    "labels": label_objs,
+                    "check_failed": pr.check_failed,
+                },
+                "issue": {
+                    "number": pr.number,
+                    "title": pr.title,
+                    "labels": label_objs,
+                },
+            })
+        }
+        WakeSubject::Linear(issue) => {
+            let label_objs: Vec<Value> = issue
+                .labels
+                .iter()
+                .map(|label| json!({ "name": label.name }))
+                .collect();
+            json!({
+                "kind": "linearIssue",
+                "action": "created",
+                "event": "created",
+                "issue": {
+                    "id": issue.id,
+                    "identifier": issue.identifier,
+                    "title": issue.title,
+                    "url": issue.url,
+                    "state": issue.state,
+                    "assignee": issue.assignee.as_ref().map(|a| a.name.as_str()),
+                    "labels": label_objs,
+                }
+            })
+        }
+        WakeSubject::Issue { provider, issue, event } => {
+            let label_objs: Vec<Value> = issue
+                .labels
+                .iter()
+                .map(|label| json!({ "name": label.name }))
+                .collect();
+            json!({
+                "kind": format!("{provider}Issue"),
+                "provider": provider,
+                "action": event.name(),
+                "event": event.name(),
+                "issue": {
+                    "id": issue.id,
+                    "number": issue.number,
+                    "identifier": issue.identifier,
+                    "title": issue.title,
+                    "url": issue.url,
+                    "state": issue.state,
+                    "assignee": issue.assignee.as_ref().map(|a| a.name.as_str()),
+                    "labels": label_objs,
+                }
+            })
+        }
+        WakeSubject::IssueDeleted(del) => json!({
+            "kind": format!("{}Issue", del.provider),
+            "provider": del.provider,
+            "action": "deleted",
+            "event": "deleted",
+            "issue": {
+                "id": del.id,
+                "identifier": del.identifier,
+                "url": del.url,
+            }
+        }),
+        WakeSubject::Bot(event) => serde_json::to_value(event.as_ref()).unwrap_or_default(),
+    }
+}
+
+fn wake_event_id(wake: &Wake) -> String {
+    wake.record
+        .first()
+        .map(|(key, _)| key.clone())
+        .unwrap_or_else(|| wake.subject.clone())
+}
+
+fn wake_event_at(wake: &Wake) -> Option<String> {
+    match &wake.what {
+        WakeSubject::PullRequest(pr, _) => {
+            (!pr.updated_at.trim().is_empty()).then(|| pr.updated_at.clone())
+        }
+        WakeSubject::Linear(issue) | WakeSubject::Issue { issue, .. } => {
+            (!issue.updated_at.trim().is_empty()).then(|| issue.updated_at.clone())
+        }
+        WakeSubject::IssueDeleted(del) => {
+            (!del.updated_at.trim().is_empty()).then(|| del.updated_at.clone())
+        }
+        WakeSubject::Bot(event) => event.at.clone(),
+    }
+}
+
+fn wake_event_version(wake: &Wake) -> String {
+    let mut parts: Vec<String> = wake.record.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    if let Some(at) = wake_event_at(wake) {
+        parts.push(format!("at={at}"));
+    }
+    parts.join("|")
+}
+
+fn wake_review_id(wake: &Wake) -> String {
+    wake_event_id(wake)
+}
+
+fn bounded_payload_summary(payload: &Value) -> String {
+    const MAX_SUMMARY_BYTES: usize = 4096;
+    let raw = payload.to_string();
+    if raw.len() <= MAX_SUMMARY_BYTES {
+        return raw;
+    }
+    let mut end = MAX_SUMMARY_BYTES;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &raw[..end])
+}
+
+fn is_review_approved(automation_id: &str, wake: &Wake) -> bool {
+    let review_id = wake_review_id(wake);
+    let version = wake_event_version(wake);
+    load_seen(automation_id)
+        .ok()
+        .flatten()
+        .is_some_and(|state| {
+            state
+                .pending_reviews
+                .get(&review_id)
+                .is_some_and(|entry| entry.approved && entry.version == version)
+        })
+}
+
+/// Apply zero-LLM `when` filters, versioned `throttle` debounce/cooldown
+/// tracking, and resolved default or explicit `taintPolicy` enforcement BEFORE
+/// shell prechecks or agent/bot dispatch.
+///
+/// Fails closed on any malformed `when`, `throttle`, or `taintPolicy`
+/// configuration, returning a clear non-sensitive error without dropping
+/// pending events.
+pub(crate) fn apply_deterministic_filters_with_state(
+    automation: &Automation,
+    plan: &mut Plan,
+    state: &mut SourceSeen,
+    tracker: &super::precheck::filter::DebounceThrottleTracker,
+    now_ms: u64,
+) -> Result<()> {
+    let when_filter = super::precheck::filter::when_filter_from_automation(automation).map_err(
+        |_| {
+            anyhow::anyhow!(
+                "Invalid automation `when` filter configuration; autonomous dispatch paused until fixed."
+            )
+        },
+    )?;
+    let throttle_cfg =
+        super::precheck::filter::throttle_config_from_automation(automation).map_err(|_| {
+            anyhow::anyhow!(
+                "Invalid automation `throttle` configuration; autonomous dispatch paused until fixed."
+            )
+        })?;
+    let taint_policy =
+        super::precheck::taint::taint_policy_from_automation(automation).map_err(|_| {
+            anyhow::anyhow!(
+                "Invalid automation `taintPolicy` configuration; autonomous dispatch paused until fixed."
+            )
+        })?;
+
+    if plan.wakes.is_empty() {
+        return Ok(());
+    }
+
+    let now_iso = DateTime::<Utc>::from_timestamp_millis(now_ms as i64)
+        .map(stamp)
+        .unwrap_or_else(|| stamp(Utc::now()));
+    let original = std::mem::take(&mut plan.wakes);
+
+    for wake in original {
+        let payload = wake_to_payload(automation, &wake);
+        let event_id = wake_event_id(&wake);
+        let event_version = wake_event_version(&wake);
+        let event_at = wake_event_at(&wake);
+
+        if let Some(ref rule) = when_filter {
+            if !rule.evaluate(&payload) {
+                state.pending_debounces.remove(&event_id);
+                plan.record.extend(wake.record);
+                continue;
+            }
+        }
+
+        // Enforce resolved default OR explicit taint policy BEFORE debounce/cooldown
+        // accounting, prechecks, and `start_run` / bot dispatch so unapproved
+        // `ReviewBeforeSend` events never consume cooldown budgets and explicitly
+        // approved events are never swallowed by cooldown on rediscovery.
+        let assessment = super::precheck::taint::assess_wake(automation, &wake, &taint_policy);
+        let mut human_approved = false;
+        match assessment.gate {
+            super::precheck::taint::ExecutionGate::Deny => {
+                state.pending_debounces.remove(&event_id);
+                state.pending_reviews.remove(&wake_review_id(&wake));
+                plan.record.extend(wake.record);
+                continue;
+            }
+            super::precheck::taint::ExecutionGate::ReviewBeforeSend => {
+                let review_id = wake_review_id(&wake);
+                let is_approved = state
+                    .pending_reviews
+                    .get(&review_id)
+                    .is_some_and(|entry| entry.approved && entry.version == event_version);
+                if !is_approved {
+                    let already_queued = state
+                        .pending_reviews
+                        .get(&review_id)
+                        .is_some_and(|entry| entry.version == event_version && !entry.approved);
+                    if !already_queued {
+                        state.pending_reviews.insert(
+                            review_id.clone(),
+                            PendingReviewEvent {
+                                review_id,
+                                subject: wake.subject.clone(),
+                                version: event_version,
+                                record: wake.record.clone(),
+                                assessment: assessment.clone(),
+                                payload_summary: bounded_payload_summary(&payload),
+                                queued_at: now_iso.clone(),
+                                event_at: event_at.clone(),
+                                approved: false,
+                                approved_at: None,
+                            },
+                        );
+                    }
+                    plan.pending.push(event_at.unwrap_or_else(|| now_iso.clone()));
+                    plan.review_queue.push((wake, assessment));
+                    continue;
+                }
+                human_approved = true;
+            }
+            super::precheck::taint::ExecutionGate::AutoExecute => {}
+        }
+
+        if let Some(ref cfg) = throttle_cfg {
+            if !human_approved {
+                let bucket_id =
+                    super::precheck::filter::throttle_bucket_id(&automation.id, cfg, &payload);
+                if let Some(existing) = state.pending_debounces.get(&event_id) {
+                    if existing.version == event_version
+                        && existing.throttle_bucket_id == bucket_id
+                    {
+                        tracker.seed_pending_debounce(
+                            &automation.id,
+                            cfg,
+                            &payload,
+                            &existing.version,
+                            existing.first_seen_ms,
+                            existing.deliver_after_ms,
+                        );
+                    }
+                }
+                let decision = tracker.evaluate_versioned_at(
+                    &automation.id,
+                    cfg,
+                    &payload,
+                    Some(&event_version),
+                    now_ms,
+                );
+                match decision {
+                    super::precheck::filter::ThrottleDecision::Allow => {
+                        state.pending_debounces.remove(&event_id);
+                    }
+                    super::precheck::filter::ThrottleDecision::Debounced {
+                        retry_after_ms,
+                        ..
+                    } => {
+                        let keep_existing = state.pending_debounces.get(&event_id).is_some_and(|e| {
+                            e.version == event_version && e.throttle_bucket_id == bucket_id
+                        });
+                        if !keep_existing {
+                            state.pending_debounces.insert(
+                                event_id.clone(),
+                                PendingDebounce {
+                                    event_id: event_id.clone(),
+                                    version: event_version.clone(),
+                                    throttle_bucket_id: bucket_id,
+                                    first_seen_ms: now_ms,
+                                    deliver_after_ms: now_ms.saturating_add(retry_after_ms),
+                                    event_at: event_at.clone(),
+                                },
+                            );
+                        }
+                        // Retain read cursor behind undelivered debounced event.
+                        plan.pending.push(event_at.unwrap_or_else(|| now_iso.clone()));
+                        continue;
+                    }
+                    super::precheck::filter::ThrottleDecision::Throttled { .. } => {
+                        state.pending_debounces.remove(&event_id);
+                        plan.record.extend(wake.record);
+                        continue;
+                    }
+                }
+            }
+        }
+
+        plan.wakes.push(wake);
+    }
+
+    Ok(())
+}
+
+/// Apply optional zero-LLM `when` filters, `throttle` debounce/cooldown rules,
+/// and resolved `taintPolicy` to `plan.wakes` using a fresh state container.
+#[cfg(test)]
+pub(crate) fn apply_deterministic_filters(
+    automation: &Automation,
+    plan: &mut Plan,
+    tracker: &super::precheck::filter::DebounceThrottleTracker,
+    now_ms: u64,
+) -> Result<()> {
+    let mut state = SourceSeen::default();
+    apply_deterministic_filters_with_state(automation, plan, &mut state, tracker, now_ms)
+}
+
+fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut run: AutomationRun) -> Result<AutomationRun> {
+    // Defense in depth: enforce resolved default OR explicit taint policy BEFORE
+    // ANY `start_run` dispatch — including bot duties — so `ReviewBeforeSend`
+    // and `Deny` can never be bypassed.
+    let policy = super::precheck::taint::taint_policy_from_automation(automation).map_err(|_| {
+        anyhow::anyhow!(
+            "Invalid automation `taintPolicy` configuration; autonomous dispatch paused until fixed."
+        )
+    })?;
+    let assessment = super::precheck::taint::assess_wake(automation, wake, &policy);
+    match assessment.gate {
+        super::precheck::taint::ExecutionGate::Deny => {
+            bail!("Automation trigger denied by taintPolicy.");
+        }
+        super::precheck::taint::ExecutionGate::ReviewBeforeSend => {
+            if !is_review_approved(&automation.id, wake) {
+                let review_id = wake_review_id(wake);
+                let payload = wake_to_payload(automation, wake);
+                let now_iso = stamp(Utc::now());
+                if let Ok(stored) = load_seen(&automation.id) {
+                    let mut state = stored.unwrap_or_default();
+                    let version = wake_event_version(wake);
+                    state.pending_reviews.entry(review_id.clone()).or_insert_with(|| {
+                        PendingReviewEvent {
+                            review_id: review_id.clone(),
+                            subject: wake.subject.clone(),
+                            version,
+                            record: wake.record.clone(),
+                            assessment: assessment.clone(),
+                            payload_summary: bounded_payload_summary(&payload),
+                            queued_at: now_iso.clone(),
+                            event_at: wake_event_at(wake),
+                            approved: false,
+                            approved_at: None,
+                        }
+                    });
+                    let _ = save_seen(&automation.id, &state);
+                }
+                if let Ok(updated) = automation_store::replace_run(&automation.id, &run.run_id, |value| {
+                    value.unknown.insert("awaitingHumanApproval".into(), json!(true));
+                    value.unknown.insert("reviewId".into(), json!(review_id));
+                    Ok(())
+                }) {
+                    run = updated;
+                }
+                emit_run(app, &run);
+                app.sink().emit(
+                    "automation_review_pending",
+                    &json!({
+                        "automationId": automation.id,
+                        "reviewId": review_id,
+                        "subject": wake.subject,
+                        "taint": assessment,
+                    }),
+                );
+                return Ok(run);
+            }
+        }
+        super::precheck::taint::ExecutionGate::AutoExecute => {}
+    }
+
+    let taint_decorate = |prompt: String| -> String {
+        super::precheck::taint::annotate_prompt_with_taint(&prompt, &assessment)
+    };
+
+    let require_approved_version_match =
+        matches!(assessment.gate, super::precheck::taint::ExecutionGate::ReviewBeforeSend);
+
+    let hydrate_checked = |provider: &str, polled: &crate::issues::Issue| -> Result<crate::issues::Issue> {
+        let full = hydrate_issue_for_run(automation, provider, polled);
+        if require_approved_version_match {
+            let updated_mismatch = full.updated_at != polled.updated_at;
+            let title_mismatch = full.title != polled.title;
+            let body_mismatch = polled.body.is_some() && full.body != polled.body;
+            if updated_mismatch || title_mismatch || body_mismatch {
+                bail!(
+                    "Approved issue '{}' was modified after human approval; re-approval of the updated version is required.",
+                    polled.identifier
+                );
+            }
+        }
+        Ok(full)
+    };
+
+    // A bot's duty is given the event fenced, as information (PRO-472), AND
+    // still obeys the resolved taint gate and provenance annotation above.
     if crate::bots::duties::is_duty(automation) {
         let hydrated = match &wake.what {
-            WakeSubject::Linear(issue) => Some(WakeSubject::Linear(Box::new(hydrate_issue_for_run(automation, "linear", issue)))),
+            WakeSubject::Linear(issue) => {
+                Some(WakeSubject::Linear(Box::new(hydrate_checked("linear", issue)?)))
+            }
             WakeSubject::Issue { provider, issue, event } => Some(WakeSubject::Issue {
                 provider: provider.clone(),
-                issue: Box::new(hydrate_issue_for_run(automation, provider, issue)),
+                issue: Box::new(hydrate_checked(provider, issue)?),
                 event: event.clone(),
             }),
             _ => None,
         };
-        let prompt = duty_prompt(automation, hydrated.as_ref().unwrap_or(&wake.what));
+        let prompt = taint_decorate(duty_prompt(automation, hydrated.as_ref().unwrap_or(&wake.what)));
         return start_run(app, automation, run, prompt, None, None);
     }
+
     let run = match &wake.what {
         WakeSubject::Linear(issue) => {
-            let full = hydrate_issue_for_run(automation, "linear", issue);
-            start_run(app, automation, run, issue_prompt(&automation.prompt, &full), Some(linear_ref(&full)), Some(issue_worktree_name(&full)))?
+            let full = hydrate_checked("linear", issue)?;
+            start_run(app, automation, run, taint_decorate(issue_prompt(&automation.prompt, &full)), Some(linear_ref(&full)), Some(issue_worktree_name(&full)))?
         }
         WakeSubject::Issue { provider, issue, event } => {
-            let full = hydrate_issue_for_run(automation, provider, issue);
+            let full = hydrate_checked(provider, issue)?;
             let template = automation.prompt.replace("{{event}}", event.name());
-            start_run(app, automation, run, issue_prompt(&template, &full), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)))?
+            start_run(app, automation, run, taint_decorate(issue_prompt(&template, &full)), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)))?
         }
         WakeSubject::IssueDeleted(del) => {
             let worktree = slug(&format!("deleted {} {}", del.provider, del.identifier), 40);
-            start_run(app, automation, run, deleted_issue_prompt(&automation.prompt, del), Some(deleted_issue_ref(del)), Some(worktree))?
+            start_run(app, automation, run, taint_decorate(deleted_issue_prompt(&automation.prompt, del)), Some(deleted_issue_ref(del)), Some(worktree))?
         }
         WakeSubject::PullRequest(pr, event) => {
             let repo = match automation.event_trigger.as_ref().map(|trigger| &trigger.source) {
@@ -2192,9 +2830,9 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, run: A
                 _ => String::new(),
             };
             let worktree = slug(&format!("pr {} {} {}", pr.number, event.name(), pr.title), 40);
-            start_run(app, automation, run, pull_request_prompt(&automation.prompt, &repo, pr, event), None, Some(worktree))?
+            start_run(app, automation, run, taint_decorate(pull_request_prompt(&automation.prompt, &repo, pr, event)), None, Some(worktree))?
         }
-        WakeSubject::Bot(event) => start_run(app, automation, run, crate::bots::wakes::event_prompt(&automation.prompt, event), None, None)?,
+        WakeSubject::Bot(event) => start_run(app, automation, run, taint_decorate(crate::bots::wakes::event_prompt(&automation.prompt, event)), None, None)?,
     };
     if run.status == AutomationRunStatus::Failed && run.issue.is_some() {
         spawn_report(app, automation.id.clone(), run.run_id.clone(), true);

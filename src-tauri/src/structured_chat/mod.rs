@@ -19,8 +19,11 @@ pub mod pi_rpc;
 pub mod provider;
 pub mod relay_spool;
 pub mod runtime_request;
+pub mod sidekick;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Condvar, Mutex,
@@ -117,6 +120,10 @@ pub struct TabStructuredState {
 
 type EventCallback = Arc<dyn Fn(&SpooledEvent) + Send + Sync>;
 
+/// Callback invoked whenever an isolated Sidekick delegation turn completes.
+pub type SidekickEventCallback =
+    Arc<dyn Fn(&sidekick::SidekickDelegationCompletedEvent) + Send + Sync>;
+
 struct StructuredSessionEntry {
     config: Mutex<StructuredSessionConfig>,
     driver: Mutex<Option<Arc<dyn StructuredProvider>>>,
@@ -126,6 +133,12 @@ struct StructuredSessionEntry {
     /// True once a child process for this session received injected credential
     /// environment variables and relies on its in-memory redaction snapshot.
     has_redaction_snapshot: AtomicBool,
+    /// Set to true when `stop_session` removes this entry so an in-flight
+    /// Sidekick prepass cannot subsequently respawn the Lead driver.
+    stopped: AtomicBool,
+    /// Active Sidekick prepass cancellation token for this session (signalled by
+    /// `cancel_turn` and `stop_session`).
+    active_sidekick_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 type StartGate = Arc<(Mutex<bool>, Condvar)>;
@@ -137,6 +150,10 @@ pub struct StructuredChatEngine {
     requests: Arc<RuntimeRequestStore>,
     command_outputs: Arc<CommandOutputHub>,
     secret_handles: Arc<ApprovedSecretHandleStore>,
+    sidekick: Arc<sidekick::SidekickCoordinator>,
+    sidekick_event_callback: Mutex<Option<SidekickEventCallback>>,
+    sidekick_settings_override: Mutex<Option<sidekick::DualModelLoadoutSettings>>,
+    sidekick_options_override: Mutex<Option<sidekick::SidekickExecutionOptions>>,
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
     /// Per-tab in-flight start gates so background pre-warming and foreground
     /// prompt sends coalesce instead of spawning duplicate child processes.
@@ -174,6 +191,10 @@ impl StructuredChatEngine {
             requests: Arc::new(RuntimeRequestStore::new()),
             command_outputs: Arc::new(CommandOutputHub::default()),
             secret_handles,
+            sidekick: Arc::new(sidekick::SidekickCoordinator::default()),
+            sidekick_event_callback: Mutex::new(None),
+            sidekick_settings_override: Mutex::new(None),
+            sidekick_options_override: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
             #[cfg(unix)]
@@ -186,6 +207,544 @@ impl StructuredChatEngine {
 
     pub fn secret_handles(&self) -> &Arc<ApprovedSecretHandleStore> {
         &self.secret_handles
+    }
+
+    pub fn sidekick(&self) -> &Arc<sidekick::SidekickCoordinator> {
+        &self.sidekick
+    }
+
+    /// Register an optional in-process listener for completed Sidekick delegation events.
+    pub fn set_sidekick_event_callback(&self, callback: Option<SidekickEventCallback>) {
+        *self
+            .sidekick_event_callback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = callback;
+    }
+
+    /// Override the dual-model loadout settings read by `send_prompt` (primarily for tests).
+    pub fn set_sidekick_settings_override(
+        &self,
+        settings: Option<sidekick::DualModelLoadoutSettings>,
+    ) {
+        *self
+            .sidekick_settings_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = settings;
+    }
+
+    /// Override isolated Sidekick execution options (timeout / binary path, primarily for tests).
+    pub fn set_sidekick_execution_options_override(
+        &self,
+        options: Option<sidekick::SidekickExecutionOptions>,
+    ) {
+        *self
+            .sidekick_options_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = options;
+    }
+
+    fn resolve_sidekick_settings(&self) -> sidekick::DualModelLoadoutSettings {
+        if let Some(override_settings) = self
+            .sidekick_settings_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return override_settings;
+        }
+        #[cfg(test)]
+        {
+            sidekick::DualModelLoadoutSettings::default()
+        }
+        #[cfg(not(test))]
+        {
+            crate::store::settings::load_arc()
+                .dual_model_loadouts
+                .clone()
+        }
+    }
+
+    fn resolve_sidekick_execution_options(&self) -> sidekick::SidekickExecutionOptions {
+        self.sidekick_options_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// Plan an isolated Lead + Sidekick delegation turn using the active
+    /// dual-model loadout settings.
+    pub fn plan_sidekick_delegation(
+        &self,
+        task_kind: sidekick::DelegationTaskKind,
+        prompt: &str,
+        workspace_dir: Option<&str>,
+        settings: &sidekick::DualModelLoadoutSettings,
+    ) -> sidekick::SidekickExecutionPlan {
+        self.sidekick
+            .plan_delegation(task_kind, prompt, workspace_dir, settings)
+    }
+
+    /// Execute an isolated Sidekick subtask when `settings.enabled` is true and
+    /// [`sidekick::classify_delegation_task`] routes `task_kind` to `Sidekick`.
+    ///
+    /// Guarantees:
+    /// - Acquires a RAII [`sidekick::SidekickTurnPermit`] via `self.sidekick.try_acquire(...)`
+    ///   and holds it until completion or teardown.
+    /// - Enforces read-only `"plan"` permission mode whenever `read_only_sidekick == true`
+    ///   and automatically denies any unexpected interactive approval requests.
+    /// - Bounds execution with `options.timeout`, cancels on timeout, and synchronously
+    ///   reaps the isolated Sidekick driver on exit.
+    /// - Compacts raw output through [`sidekick::compact_sidekick_output`], records telemetry
+    ///   via `self.sidekick.record_completion(...)`, and emits `"sidekick_delegation_completed"`
+    ///   with zero `session_id` or secret cleartext logging.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_sidekick_subtask(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        task_kind: sidekick::DelegationTaskKind,
+        prompt: &str,
+        cwd: PathBuf,
+        settings: &sidekick::DualModelLoadoutSettings,
+        options: sidekick::SidekickExecutionOptions,
+    ) -> anyhow::Result<sidekick::SidekickExecutionOutcome> {
+        self.execute_sidekick_subtask_with_cancel(
+            session_id, tab_id, task_kind, prompt, cwd, settings, options, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_sidekick_subtask_with_cancel(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        task_kind: sidekick::DelegationTaskKind,
+        prompt: &str,
+        cwd: PathBuf,
+        settings: &sidekick::DualModelLoadoutSettings,
+        options: sidekick::SidekickExecutionOptions,
+        external_cancel: Option<Arc<AtomicBool>>,
+    ) -> anyhow::Result<sidekick::SidekickExecutionOutcome> {
+        let workspace_str = cwd.to_string_lossy().to_string();
+        let plan =
+            self.sidekick
+                .plan_delegation(task_kind, prompt, Some(&workspace_str), settings);
+        let session_key = tab_key(session_id, tab_id);
+
+        if plan.decision.route != sidekick::DelegationRoute::Sidekick {
+            if settings.enabled {
+                self.sidekick.record_lead_turn(Some(&session_key));
+                sidekick::record_desktop_lead_turn(Some(&session_key));
+            }
+            return Ok(sidekick::SidekickExecutionOutcome {
+                plan,
+                delegation: None,
+            });
+        }
+
+        if self.shutting_down.load(Ordering::Acquire) {
+            anyhow::bail!("structured chat engine is shutting down");
+        }
+        if self.handover_frozen.load(Ordering::SeqCst) {
+            anyhow::bail!("structured chat engine is frozen for handover");
+        }
+
+        // Hold the RAII concurrency + session-turn permit for the full turn lifetime.
+        let permit = self
+            .sidekick
+            .try_acquire(&session_key, plan.max_sidekick_turns)
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        let turn_number = permit.turn_number();
+
+        let sidekick_cfg = sidekick::build_sidekick_session_config(
+            &plan,
+            session_id,
+            tab_id,
+            cwd,
+            turn_number,
+            options.binary_override,
+        );
+
+        #[derive(Default)]
+        struct SidekickTurnCollector {
+            streamed_text: String,
+            assistant_messages: Vec<String>,
+            final_text: Option<String>,
+            tool_outputs: Vec<String>,
+            pending_denials: Vec<String>,
+            done: bool,
+            failed_message: Option<String>,
+        }
+
+        impl SidekickTurnCollector {
+            fn assemble_raw_output(&self) -> String {
+                let primary = if let Some(final_text) = self
+                    .final_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    final_text.to_string()
+                } else if !self.assistant_messages.is_empty() {
+                    self.assistant_messages.join("\n")
+                } else {
+                    self.streamed_text.trim().to_string()
+                };
+
+                if self.tool_outputs.is_empty() {
+                    return primary;
+                }
+                if primary.is_empty() {
+                    return self.tool_outputs.join("\n");
+                }
+                format!("{primary}\n{}", self.tool_outputs.join("\n"))
+            }
+        }
+
+        let collector = Arc::new((Mutex::new(SidekickTurnCollector::default()), Condvar::new()));
+        let event_collector = Arc::clone(&collector);
+        let event_scrub = Arc::clone(&self.secret_handles);
+        let on_event = move |mut ev: StructuredEvent| {
+            let now_ms = current_unix_ms();
+            event_scrub.scrub_structured_event(&mut ev, &[], now_ms);
+            let (lock, cvar) = &*event_collector;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            match ev {
+                StructuredEvent::TokenDelta { text, .. } => {
+                    state.streamed_text.push_str(&text);
+                }
+                StructuredEvent::AssistantMessage { text, .. } => {
+                    if !text.trim().is_empty() {
+                        state.assistant_messages.push(text);
+                    }
+                }
+                StructuredEvent::ToolResult { output, .. } => {
+                    if !output.trim().is_empty() {
+                        state.tool_outputs.push(output);
+                    }
+                }
+                StructuredEvent::RuntimeRequest { request } => {
+                    state.pending_denials.push(request.request_id);
+                    cvar.notify_all();
+                }
+                StructuredEvent::TurnCompleted {
+                    final_text, status, ..
+                } => {
+                    if let Some(text) = final_text.filter(|t| !t.trim().is_empty()) {
+                        state.final_text = Some(text);
+                    }
+                    if status == StructuredTurnStatus::Failed && state.failed_message.is_none() {
+                        state.failed_message = Some("sidekick turn failed".to_string());
+                    }
+                    state.done = true;
+                    cvar.notify_all();
+                }
+                StructuredEvent::TurnFailed { message, .. }
+                | StructuredEvent::AuthRequired { message, .. } => {
+                    state.failed_message = Some(message);
+                    state.done = true;
+                    cvar.notify_all();
+                }
+                StructuredEvent::ProviderExited { code, stderr } => {
+                    if code.is_some_and(|c| c != 0) && state.failed_message.is_none() {
+                        state.failed_message = Some(exit_reason(code, &stderr));
+                    }
+                    state.done = true;
+                    cvar.notify_all();
+                }
+                _ => {}
+            }
+        };
+
+        let exit_collector = Arc::clone(&collector);
+        let exit_scrub = Arc::clone(&self.secret_handles);
+        let on_exit = move |code: Option<i32>, stderr: String| {
+            let now_ms = current_unix_ms();
+            let scrubbed_stderr = exit_scrub.scrub_text(&stderr, &[], now_ms).scrubbed_text;
+            let (lock, cvar) = &*exit_collector;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if code.is_some_and(|c| c != 0) && state.failed_message.is_none() {
+                state.failed_message = Some(exit_reason(code, &scrubbed_stderr));
+            }
+            state.done = true;
+            cvar.notify_all();
+        };
+
+        let started_at = Instant::now();
+        let driver = self.spawn_isolated_sidekick_driver(&sidekick_cfg, on_event, on_exit)?;
+
+        struct SidekickDriverGuard {
+            driver: Arc<dyn StructuredProvider>,
+        }
+        impl Drop for SidekickDriverGuard {
+            fn drop(&mut self) {
+                let _ = self.driver.close_sync(Duration::from_millis(250));
+            }
+        }
+        let driver_guard = SidekickDriverGuard {
+            driver: Arc::clone(&driver),
+        };
+
+        let wire_prompt = if plan.system_framing.is_empty() {
+            plan.prompt_envelope.clone()
+        } else {
+            format!("{}\n\n{}", plan.system_framing, plan.prompt_envelope)
+        };
+        driver.send_prompt(&wire_prompt)?;
+
+        let deadline = Instant::now() + options.timeout;
+        let mut timed_out = false;
+        let mut cancelled_by_shutdown = false;
+        loop {
+            let to_deny: Vec<String> = {
+                let (lock, cvar) = &*collector;
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if !state.pending_denials.is_empty() {
+                    std::mem::take(&mut state.pending_denials)
+                } else if state.done {
+                    break;
+                } else if self.shutting_down.load(Ordering::Acquire)
+                    || external_cancel
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                {
+                    cancelled_by_shutdown = true;
+                    break;
+                } else {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        timed_out = true;
+                        break;
+                    }
+                    let wait_for = deadline
+                        .saturating_duration_since(now)
+                        .min(Duration::from_millis(250));
+                    let (mut next_state, _) = cvar
+                        .wait_timeout(state, wait_for)
+                        .unwrap_or_else(|e| e.into_inner());
+                    std::mem::take(&mut next_state.pending_denials)
+                }
+            };
+            for req_id in to_deny {
+                let _ = driver.respond_request(
+                    &req_id,
+                    &RuntimeRequestResolution::Deny {
+                        message: Some(
+                            "Isolated Sidekick turn cannot request interactive approvals or mutations"
+                                .to_string(),
+                        ),
+                    },
+                );
+            }
+        }
+
+        if timed_out {
+            let _ = driver.cancel_turn();
+            drop(driver_guard);
+            drop(permit);
+            anyhow::bail!(
+                "isolated sidekick turn timed out after {}ms",
+                options.timeout.as_millis()
+            );
+        }
+        if cancelled_by_shutdown {
+            let _ = driver.cancel_turn();
+            drop(driver_guard);
+            drop(permit);
+            anyhow::bail!("isolated sidekick turn cancelled during shutdown");
+        }
+
+        // Explicitly close and reap the isolated Sidekick driver before finalizing.
+        drop(driver_guard);
+
+        let (raw_output, failed_message) = {
+            let (lock, _) = &*collector;
+            let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            (state.assemble_raw_output(), state.failed_message.clone())
+        };
+
+        if raw_output.trim().is_empty() {
+            drop(permit);
+            if let Some(message) = failed_message {
+                anyhow::bail!("isolated sidekick turn failed: {message}");
+            }
+            anyhow::bail!("isolated sidekick turn returned empty output");
+        }
+
+        let raw_chars = raw_output.chars().count();
+        let compacted =
+            self.sidekick
+                .record_completion(Some(&session_key), &raw_output, plan.max_summary_chars);
+        let summary_chars = compacted.summary.chars().count();
+        sidekick::record_desktop_delegated_turn(
+            Some(&session_key),
+            compacted.raw_bytes,
+            compacted.summary_bytes,
+            raw_chars,
+            summary_chars,
+        );
+
+        let findings = sidekick::extract_sidekick_findings(&compacted.summary, 6);
+        let summary_headline = sidekick::format_sidekick_headline(
+            plan.decision.effective_task_kind,
+            compacted.summary_bytes,
+            compacted.preserved_citations,
+        );
+        let duration_ms = started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let event = sidekick::SidekickDelegationCompletedEvent {
+            tab_id: tab_id.to_string(),
+            profile_id: plan.profile_id.clone(),
+            profile_name: plan.profile_name.clone(),
+            task_kind: plan.decision.effective_task_kind,
+            sidekick_harness: plan.sidekick.harness.clone(),
+            sidekick_model: plan.sidekick.model.clone(),
+            sidekick_route_provider: plan.sidekick.route_provider.clone(),
+            turn_number,
+            read_only_enforced: plan.read_only_enforced,
+            summary_headline,
+            raw_tokens: sidekick::estimate_tokens_from_chars(raw_chars),
+            summary_tokens: sidekick::estimate_tokens_from_chars(summary_chars),
+            duration_ms,
+            findings,
+            stats: self.sidekick.stats(),
+            compacted,
+        };
+
+        if let Some(cb) = self
+            .sidekick_event_callback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            cb(&event);
+        }
+        sidekick::emit_sidekick_delegation_completed(&event);
+
+        drop(permit);
+        Ok(sidekick::SidekickExecutionOutcome {
+            plan,
+            delegation: Some(event),
+        })
+    }
+
+    fn spawn_isolated_sidekick_driver(
+        &self,
+        config: &StructuredSessionConfig,
+        on_event: impl Fn(StructuredEvent) + Send + Sync + 'static,
+        on_exit: impl FnOnce(Option<i32>, String) + Send + 'static,
+    ) -> anyhow::Result<Arc<dyn StructuredProvider>> {
+        match &config.provider {
+            ProviderKind::Claude => {
+                let cmd = build_claude_command(config);
+                let driver =
+                    ClaudeStdioDriver::spawn_with_command(config, cmd, on_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::Codex => {
+                drop(on_exit);
+                let cmd = build_codex_app_server_command(config);
+                let driver = PooledCodexDriver::open_dedicated(
+                    Arc::clone(&self.codex_pool),
+                    config,
+                    cmd,
+                    on_event,
+                )?;
+                Ok(Arc::new(driver))
+            }
+            ProviderKind::Pi => {
+                let cmd = build_pi_command(config);
+                let driver = PiRpcDriver::spawn_with_command(config, cmd, on_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+            _ => {
+                let cmd = build_acp_command(config);
+                let driver = AcpStdioDriver::spawn_with_command(config, cmd, on_event, on_exit)?;
+                Ok(Arc::new(driver))
+            }
+        }
+    }
+
+    fn maybe_run_sidekick_prepass<'a>(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        prompt: &'a str,
+        entry: &Arc<StructuredSessionEntry>,
+    ) -> anyhow::Result<Cow<'a, str>> {
+        let settings = self.resolve_sidekick_settings();
+        if !settings.enabled {
+            return Ok(Cow::Borrowed(prompt));
+        }
+        let task_kind = sidekick::infer_delegation_task_kind(prompt);
+        let decision = sidekick::classify_delegation_task(task_kind, prompt, &settings);
+        if decision.route != sidekick::DelegationRoute::Sidekick {
+            let key = tab_key(session_id, tab_id);
+            self.sidekick.record_lead_turn(Some(&key));
+            sidekick::record_desktop_lead_turn(Some(&key));
+            return Ok(Cow::Borrowed(prompt));
+        }
+        let cwd = entry
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cwd
+            .clone();
+        let options = self.resolve_sidekick_execution_options();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        *entry
+            .active_sidekick_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cancel_flag));
+        struct ActiveSidekickCancelGuard<'g> {
+            entry: &'g Arc<StructuredSessionEntry>,
+        }
+        impl Drop for ActiveSidekickCancelGuard<'_> {
+            fn drop(&mut self) {
+                *self
+                    .entry
+                    .active_sidekick_cancel
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        let _cancel_guard = ActiveSidekickCancelGuard { entry };
+
+        match self.execute_sidekick_subtask_with_cancel(
+            session_id,
+            tab_id,
+            task_kind,
+            prompt,
+            cwd,
+            &settings,
+            options,
+            Some(Arc::clone(&cancel_flag)),
+        ) {
+            Ok(outcome) => {
+                if cancel_flag.load(Ordering::SeqCst) || entry.stopped.load(Ordering::SeqCst) {
+                    anyhow::bail!("turn cancelled during sidekick prepass");
+                }
+                if let Some(delegation) = outcome.delegation {
+                    Ok(Cow::Owned(sidekick::format_lead_handoff_prompt(prompt, &delegation)))
+                } else {
+                    Ok(Cow::Borrowed(prompt))
+                }
+            }
+            Err(_) => {
+                if cancel_flag.load(Ordering::SeqCst) || entry.stopped.load(Ordering::SeqCst) {
+                    anyhow::bail!("turn cancelled during sidekick prepass");
+                }
+                let key = tab_key(session_id, tab_id);
+                self.sidekick.record_lead_turn(Some(&key));
+                sidekick::record_desktop_lead_turn(Some(&key));
+                Ok(Cow::Borrowed(prompt))
+            }
+        }
+    }
+
+    /// Return global Lead + Sidekick token/quota savings telemetry.
+    pub fn sidekick_stats(&self) -> sidekick::SidekickSavingsSnapshot {
+        self.sidekick.stats()
     }
 
     pub fn codex_pool(&self) -> &Arc<CodexServerPool<SharedCodexServer>> {
@@ -378,6 +937,8 @@ impl StructuredChatEngine {
                         callback: Mutex::new(on_event.clone()),
                         last_activity: Mutex::new(Instant::now()),
                         has_redaction_snapshot: AtomicBool::new(false),
+                        stopped: AtomicBool::new(false),
+                        active_sidekick_cancel: Mutex::new(None),
                     })
                 })
                 .clone();
@@ -1042,8 +1603,19 @@ impl StructuredChatEngine {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("structured session '{key}' is not started"))?;
 
+        let effective_prompt = if images.is_empty() {
+            self.maybe_run_sidekick_prepass(session_id, tab_id, prompt, &entry)?
+        } else {
+            Cow::Borrowed(prompt)
+        };
+
         let driver = {
             let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+            // Serialize lifecycle check with `stop_session` under `entry.driver`
+            // so a concurrent stop can never race and allow a zombie Lead respawn.
+            if entry.stopped.load(Ordering::SeqCst) {
+                anyhow::bail!("structured session '{key}' was stopped");
+            }
             let needs_spawn = guard.as_ref().is_none_or(|d| !d.is_alive());
             if needs_spawn {
                 let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1054,7 +1626,7 @@ impl StructuredChatEngine {
                 Arc::clone(guard.as_ref().unwrap())
             }
         };
-        driver.send_prompt_with_images(prompt, images)
+        driver.send_prompt_with_images(&effective_prompt, images)
     }
 
     /// Answer a pending approval or question request.
@@ -1117,14 +1689,27 @@ impl StructuredChatEngine {
             Some(e) => e,
             None => return Ok(false),
         };
+        let mut cancelled_sidekick = false;
+        if let Some(cancel_flag) = entry
+            .active_sidekick_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            cancel_flag.store(true, Ordering::SeqCst);
+            cancelled_sidekick = true;
+        }
         let driver = entry
             .driver
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         match driver {
-            Some(d) => d.cancel_turn(),
-            None => Ok(false),
+            Some(d) => {
+                let cancelled_lead = d.cancel_turn()?;
+                Ok(cancelled_lead || cancelled_sidekick)
+            }
+            None => Ok(cancelled_sidekick),
         }
     }
 
@@ -1254,13 +1839,27 @@ impl StructuredChatEngine {
             .requests
             .cancel_session(&key, "session_stopped", now_ms);
         self.secret_handles.revoke_for_tab(session_id, tab_id);
+        self.sidekick.reset_session(&key);
         let entry = self
             .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
         if let Some(entry) = entry {
-            if let Some(driver) = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if let Some(cancel_flag) = entry
+                .active_sidekick_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                cancel_flag.store(true, Ordering::SeqCst);
+            }
+            let driver = {
+                let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+                entry.stopped.store(true, Ordering::SeqCst);
+                guard.take()
+            };
+            if let Some(driver) = driver {
                 driver.close()?;
             }
         }
@@ -1866,6 +2465,8 @@ impl StructuredChatEngine {
                         callback: Mutex::new(callback),
                         last_activity: Mutex::new(Instant::now()),
                         has_redaction_snapshot: AtomicBool::new(false),
+                        stopped: AtomicBool::new(false),
+                        active_sidekick_cancel: Mutex::new(None),
                     });
 
                     let (dispatch_event, on_exit) =
@@ -3445,5 +4046,202 @@ done
             std::thread::sleep(Duration::from_millis(25));
         }
         engine.stop_session("sess-restart-1", "tab-restart-1").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidekick_enabled_dispatches_isolated_readonly_turn_and_preserves_disabled_lead_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sidekick_args_file = dir.path().join("sidekick-args.txt");
+        let lead_input_file = dir.path().join("lead-input.txt");
+
+        let fake_sidekick = dir.path().join("fake-sidekick.sh");
+        let mut noisy_body = String::new();
+        for i in 0..160 {
+            noisy_body.push_str(&format!(
+                "info: scanning repository index entry {i} padding padding padding\\n"
+            ));
+        }
+        noisy_body.push_str("src/auth.rs:42: token verification guard\\n");
+        std::fs::write(
+            &fake_sidekick,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" > \"{}\"\n\
+                 echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sk-1\",\"model\":\"claude-haiku-5-5\"}}'\n\
+                 while IFS= read -r line; do\n\
+                   case \"$line\" in\n\
+                     *'\"type\":\"user\"'*)\n\
+                       echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{noisy_body}\"}}'\n\
+                       exit 0\n\
+                       ;;\n\
+                   esac\n\
+                 done\n",
+                sidekick_args_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_sidekick, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_lead = dir.path().join("fake-lead.sh");
+        std::fs::write(
+            &fake_lead,
+            format!(
+                "#!/bin/sh\n\
+                 echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"lead-1\",\"model\":\"claude-opus-5-5\"}}'\n\
+                 while IFS= read -r line; do\n\
+                   case \"$line\" in\n\
+                     *'\"type\":\"user\"'*)\n\
+                       printf '%s\\n' \"$line\" >> \"{}\"\n\
+                       echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Lead done\"}}'\n\
+                       ;;\n\
+                   esac\n\
+                 done\n",
+                lead_input_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_lead, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let engine = StructuredChatEngine::new();
+        let captured_events: Arc<Mutex<Vec<sidekick::SidekickDelegationCompletedEvent>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let events_cb = Arc::clone(&captured_events);
+        engine.set_sidekick_event_callback(Some(Arc::new(move |ev| {
+            events_cb.lock().unwrap().push(ev.clone());
+        })));
+
+        let cfg = StructuredSessionConfig {
+            session_id: "sess-sk".into(),
+            tab_id: "tab-sk".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(fake_lead),
+            model: Some("claude-opus-5-5".into()),
+            effort: None,
+            permission_mode: Some("default".into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+        engine.start_session(cfg, None).unwrap();
+
+        // 1. Default disabled state preserves direct Lead path unchanged.
+        engine.set_sidekick_settings_override(Some(sidekick::DualModelLoadoutSettings::default()));
+        engine
+            .send_prompt("sess-sk", "tab-sk", "Find where auth is implemented")
+            .unwrap();
+        assert!(!sidekick_args_file.exists());
+        assert_eq!(engine.sidekick_stats().delegated_turns, 0);
+
+        // 2. Enabling dual-model loadouts dispatches an isolated read-only Sidekick turn.
+        let enabled = sidekick::DualModelLoadoutSettings {
+            enabled: true,
+            active_profile_id: Some(sidekick::PRESET_FRONTIER_FAST.into()),
+            rules: sidekick::SidekickRoutingRules {
+                max_summary_chars: 600,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        engine.set_sidekick_settings_override(Some(enabled));
+        engine.set_sidekick_execution_options_override(Some(sidekick::SidekickExecutionOptions {
+            timeout: Duration::from_secs(5),
+            binary_override: Some(fake_sidekick),
+        }));
+
+        engine
+            .send_prompt("sess-sk", "tab-sk", "Find where auth is implemented")
+            .unwrap();
+
+        let sidekick_args = std::fs::read_to_string(&sidekick_args_file).unwrap();
+        assert!(
+            sidekick_args.contains("--permission-mode plan"),
+            "read-only sidekick must pass --permission-mode plan, got: {sidekick_args}"
+        );
+        assert_eq!(engine.sidekick().active_sidekick_turns(), 0);
+        assert_eq!(engine.sidekick_stats().delegated_turns, 1);
+        assert!(engine.sidekick_stats().estimated_lead_tokens_saved > 0);
+
+        let events = captured_events.lock().unwrap().clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].tab_id, "tab-sk");
+        assert!(events[0].read_only_enforced);
+        assert!(events[0].compacted.summary.contains("src/auth.rs:42"));
+        assert!(events[0]
+            .findings
+            .iter()
+            .any(|f| f.location == "src/auth.rs:42"));
+
+        // Wait briefly for Lead script to flush its received user prompt line.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let lead_received = loop {
+            if let Ok(text) = std::fs::read_to_string(&lead_input_file) {
+                if text.contains("TerminalX Sidekick Summary") {
+                    break text;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Lead did not receive compacted Sidekick summary"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(lead_received.contains("src/auth.rs:42"));
+
+        engine.stop_session("sess-sk", "tab-sk").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidekick_execution_enforces_timeout_and_releases_permit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let hanging_sidekick = dir.path().join("hanging-sidekick.sh");
+        std::fs::write(
+            &hanging_sidekick,
+            "#!/bin/sh\n\
+             echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sk-hang\"}'\n\
+             exec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hanging_sidekick, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+
+        let engine = StructuredChatEngine::new();
+        let settings = sidekick::DualModelLoadoutSettings {
+            enabled: true,
+            active_profile_id: Some(sidekick::PRESET_FRONTIER_FAST.into()),
+            ..Default::default()
+        };
+
+        let err = engine
+            .execute_sidekick_subtask(
+                "sess-timeout",
+                "tab-timeout",
+                sidekick::DelegationTaskKind::RepoSearch,
+                "Find all commands",
+                dir.path().to_path_buf(),
+                &settings,
+                sidekick::SidekickExecutionOptions {
+                    timeout: Duration::from_millis(150),
+                    binary_override: Some(hanging_sidekick),
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("timed out"));
+        assert_eq!(engine.sidekick().active_sidekick_turns(), 0);
     }
 }

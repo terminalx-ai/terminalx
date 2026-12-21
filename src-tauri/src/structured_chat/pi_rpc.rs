@@ -41,6 +41,11 @@ pub fn build_pi_command(config: &StructuredSessionConfig) -> Command {
     if let Some(effort) = config.effort.as_deref().filter(|e| !e.trim().is_empty()) {
         cmd.args(["--thinking", effort]);
     }
+    if config.permission_mode.as_deref() == Some("plan") {
+        // Enforce read-only tool allowlist when running Pi in plan / read-only Sidekick mode.
+        cmd.args(["--tools", "read,grep,find,ls"]);
+        cmd.env("PI_PERMISSION_MODE", "plan");
+    }
     cmd.env("PI_NO_PTY", "1");
     for (k, v) in &config.env {
         cmd.env(k, v);

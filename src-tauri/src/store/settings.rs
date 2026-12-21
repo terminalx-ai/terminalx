@@ -93,6 +93,9 @@ pub struct Settings {
     /// Opt-in local OS-level sandboxing (macOS Seatbelt, Linux bwrap + seccomp)
     /// and declarative security profiles. Defaults to `unrestricted` (`off`).
     pub security_profiles: crate::os_sandbox::SecurityProfilesSettings,
+    /// Opt-in Lead + Sidekick dual-model loadout routing settings.
+    /// Defaults to `enabled: false` for zero regression on existing sessions.
+    pub dual_model_loadouts: crate::structured_chat::sidekick::DualModelLoadoutSettings,
 }
 
 pub const MCP_GATEWAY_MODES: [&str; 3] = ["local", "self_hosted", "cloud"];
@@ -1467,6 +1470,7 @@ impl Default for Settings {
             terminal: TerminalSettings::default(),
             mcp_gateway: McpGatewaySettings::default(),
             security_profiles: crate::os_sandbox::SecurityProfilesSettings::default(),
+            dual_model_loadouts: crate::structured_chat::sidekick::DualModelLoadoutSettings::default(),
         }
     }
 }
@@ -1513,6 +1517,7 @@ impl std::fmt::Debug for Settings {
             .field("terminal", &self.terminal)
             .field("mcp_gateway", &self.mcp_gateway)
             .field("security_profiles", &self.security_profiles)
+            .field("dual_model_loadouts", &self.dual_model_loadouts)
             .finish()
     }
 }

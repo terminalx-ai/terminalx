@@ -324,11 +324,13 @@ pub mod skills;
 mod skill_install;
 pub mod skills_sync;
 pub mod design_context;
+pub mod semantic_review;
 pub mod structured_chat;
 pub mod swarm_board;
 pub mod swarm_host;
 pub mod terminal_host;
 pub mod voice_duplex;
+pub mod verify_pr;
 mod store;
 #[cfg(test)]
 mod test_log;
@@ -1185,6 +1187,9 @@ pub fn run() {
             commands::automation_delete,
             commands::automation_precheck_try,
             commands::automation_run_now,
+            commands::automation_list_pending_reviews,
+            commands::automation_approve_pending_review,
+            commands::automation_reject_pending_review,
             commands::bot_list,
             commands::bot_get,
             commands::bot_templates,
@@ -1800,6 +1805,11 @@ pub fn run() {
             commands::structured_chat_discover_models,
             commands::prewarm_claude_standby,
             commands::cancel_claude_prewarm,
+            structured_chat::sidekick::sidekick_get_settings,
+            structured_chat::sidekick::sidekick_set_settings,
+            structured_chat::sidekick::sidekick_plan_delegation,
+            structured_chat::sidekick::sidekick_run_delegation,
+            structured_chat::sidekick::sidekick_stats,
             commands::antigravity_sign_in_start,
             commands::antigravity_sign_in_complete,
             commands::antigravity_sign_in_cancel,
@@ -1882,6 +1892,17 @@ pub fn run() {
             commands::project_memory_list,
             commands::project_memory_upsert,
             commands::project_memory_delete,
+            verify_pr::verify_pr_suggest_plan,
+            verify_pr::verify_pr_start,
+            verify_pr::verify_pr_status,
+            verify_pr::verify_pr_list_runs,
+            verify_pr::verify_pr_cancel,
+            verify_pr::verify_pr_render_report,
+            verify_pr::verify_pr_publish_comment,
+            semantic_review::semantic_review_analyze_diff,
+            semantic_review::semantic_review_build_ai_prompt,
+            semantic_review::semantic_review_parse_ai_findings,
+            semantic_review::semantic_review_build_autofix_prompt,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -2112,7 +2133,23 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_propose_addition"
             | "mcp_gateway_decide_addition"
             | "set_security_profiles_settings"
+            | "sidekick_set_settings"
+            | "sidekick_run_delegation"
+            | "automation_list_pending_reviews"
+            | "automation_approve_pending_review"
+            | "automation_reject_pending_review"
             | "skills_lock_sync"
+            | "verify_pr_suggest_plan"
+            | "verify_pr_start"
+            | "verify_pr_status"
+            | "verify_pr_list_runs"
+            | "verify_pr_cancel"
+            | "verify_pr_render_report"
+            | "verify_pr_publish_comment"
+            | "semantic_review_analyze_diff"
+            | "semantic_review_build_ai_prompt"
+            | "semantic_review_parse_ai_findings"
+            | "semantic_review_build_autofix_prompt"
     )
 }
 
@@ -2196,7 +2233,19 @@ mod navigation_guard_tests {
             "mcp_gateway_propose_addition",
             "mcp_gateway_decide_addition",
             "set_security_profiles_settings",
+            "sidekick_set_settings",
+            "sidekick_run_delegation",
+            "automation_list_pending_reviews",
+            "automation_approve_pending_review",
+            "automation_reject_pending_review",
             "skills_lock_sync",
+            "verify_pr_suggest_plan",
+            "verify_pr_start",
+            "verify_pr_status",
+            "verify_pr_list_runs",
+            "verify_pr_cancel",
+            "verify_pr_render_report",
+            "verify_pr_publish_comment",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }

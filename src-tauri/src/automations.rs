@@ -61,6 +61,7 @@ impl AutomationHost for RuntimeHost {
 use crate::store::{automations as automation_store, index};
 
 pub(crate) mod sources;
+pub use sources::PendingReviewEvent;
 pub use sources::{AutomationEventSource, AutomationEventTrigger, SourceMatch};
 
 /// What a Linear issue or pull request source would wake on now (PRO-485).

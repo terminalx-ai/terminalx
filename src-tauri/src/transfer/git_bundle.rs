@@ -15,6 +15,9 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use sha2::{Digest, Sha256};
 
+use super::fingerprint::{
+    compute_working_tree_fingerprint, verify_target_not_clobbered, WorkingTreeFingerprint,
+};
 use super::{
     normalize_sha256, sanitize_project_name, validate_transfer_id, TransferKind,
     MAX_TRANSFER_BUNDLE_BYTES,
@@ -61,6 +64,7 @@ pub struct PackedWorkspace {
     pub has_uncommitted: bool,
     pub total_bytes: u64,
     pub sha256: String,
+    pub source_tree_fingerprint: Option<WorkingTreeFingerprint>,
 }
 
 /// Parameters for `apply_workspace`.
@@ -77,6 +81,8 @@ pub struct ApplyWorkspaceOptions {
     pub remote_url: Option<String>,
     pub expected_sha256: String,
     pub create_worktree: bool,
+    pub expected_target_fingerprint: Option<String>,
+    pub force_overwrite: bool,
 }
 
 /// Output of `apply_workspace`.
@@ -637,6 +643,7 @@ fn pack_git_bundle(
         return Err(TransferLimitExceeded.into());
     }
     let sha256 = sha256_file(&bundle_path)?;
+    let source_tree_fingerprint = compute_working_tree_fingerprint(cwd).ok();
 
     Ok(PackedWorkspace {
         _temp_dir: temp_dir,
@@ -650,6 +657,7 @@ fn pack_git_bundle(
         has_uncommitted,
         total_bytes,
         sha256,
+        source_tree_fingerprint,
     })
 }
 
@@ -761,6 +769,7 @@ fn pack_folder_archive(
         return Err(TransferLimitExceeded.into());
     }
     let sha256 = sha256_file(&archive_path)?;
+    let source_tree_fingerprint = compute_working_tree_fingerprint(cwd).ok();
 
     Ok(PackedWorkspace {
         _temp_dir: temp_dir,
@@ -774,6 +783,7 @@ fn pack_folder_archive(
         has_uncommitted: false,
         total_bytes,
         sha256,
+        source_tree_fingerprint,
     })
 }
 
@@ -1230,30 +1240,29 @@ fn apply_git_bundle(
     }
 
     // Applying directly into an existing repository without creating a worktree:
-    // refuse if there are uncommitted changes so we never overwrite local work.
-    let status = run_git(&repo_root, &["status", "--porcelain"])?;
-    ensure!(
-        status.trim().is_empty(),
-        "Destination repository has uncommitted changes. Transfer into a new worktree instead."
-    );
+    // verify the live working-tree fingerprint against `expected_target_fingerprint`
+    // (failing closed with `AntiClobberConflict` whenever dirty or stale, even
+    // when `force_overwrite` is true).
+    let target_fp = verify_target_not_clobbered(
+        &repo_root,
+        opts.expected_target_fingerprint.as_deref(),
+        opts.force_overwrite,
+    )?;
+    let checkout_force = target_fp.dirty || opts.force_overwrite;
     if let Some(ref b) = branch {
-        run_git(
-            &repo_root,
-            &["-c", "core.hooksPath=/dev/null", "checkout", "-B", b, &snapshot],
-        )
-        .context("check out transferred branch snapshot")?;
+        let mut args = vec!["-c", "core.hooksPath=/dev/null", "checkout"];
+        if checkout_force {
+            args.push("-f");
+        }
+        args.extend(["-B", b.as_str(), snapshot.as_str()]);
+        run_git(&repo_root, &args).context("check out transferred branch snapshot")?;
     } else {
-        run_git(
-            &repo_root,
-            &[
-                "-c",
-                "core.hooksPath=/dev/null",
-                "checkout",
-                "--detach",
-                &snapshot,
-            ],
-        )
-        .context("check out detached transfer snapshot")?;
+        let mut args = vec!["-c", "core.hooksPath=/dev/null", "checkout"];
+        if checkout_force {
+            args.push("-f");
+        }
+        args.extend(["--detach", snapshot.as_str()]);
+        run_git(&repo_root, &args).context("check out detached transfer snapshot")?;
     }
     if snapshot != tip {
         run_git(&repo_root, &["reset", "--mixed", &tip])
@@ -1785,6 +1794,8 @@ mod tests {
                 remote_url: packed.remote_url.clone(),
                 expected_sha256: packed.sha256.clone(),
                 create_worktree: false,
+                expected_target_fingerprint: None,
+                force_overwrite: false,
             },
         )
         .unwrap();
@@ -1865,6 +1876,8 @@ mod tests {
                 remote_url: packed.remote_url.clone(),
                 expected_sha256: packed.sha256.clone(),
                 create_worktree: false,
+                expected_target_fingerprint: None,
+                force_overwrite: false,
             },
         )
         .unwrap();
@@ -1895,6 +1908,8 @@ mod tests {
                 remote_url: packed.remote_url.clone(),
                 expected_sha256: packed.sha256.clone(),
                 create_worktree: true,
+                expected_target_fingerprint: None,
+                force_overwrite: false,
             },
         )
         .unwrap();
@@ -1943,6 +1958,8 @@ mod tests {
                 remote_url: None,
                 expected_sha256: packed.sha256.clone(),
                 create_worktree: false,
+                expected_target_fingerprint: None,
+                force_overwrite: false,
             },
         )
         .unwrap();
@@ -1987,6 +2004,8 @@ mod tests {
                 remote_url: None,
                 expected_sha256: packed.sha256.clone(),
                 create_worktree: false,
+                expected_target_fingerprint: None,
+                force_overwrite: false,
             },
         )
         .unwrap();
@@ -2026,6 +2045,8 @@ mod tests {
                 remote_url: None,
                 expected_sha256: bad_sha,
                 create_worktree: false,
+                expected_target_fingerprint: None,
+                force_overwrite: false,
             },
         )
         .unwrap_err();
@@ -2068,6 +2089,8 @@ mod tests {
                     remote_url: None,
                     expected_sha256: evil_sha,
                     create_worktree: false,
+                    expected_target_fingerprint: None,
+                    force_overwrite: false,
                 },
             )
             .unwrap_err();
@@ -2107,6 +2130,134 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "Unpushed changes exceed the 50 MB transfer limit. Push your branch first, then transfer again."
+        );
+    }
+
+    #[test]
+    fn apply_git_bundle_enforces_tree_fingerprint_anti_clobber_guard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src-repo");
+        init_test_repo(&src, "main");
+        fs::write(src.join("app.txt"), "v1\n").unwrap();
+        run_git(&src, &["add", "."]).unwrap();
+        run_git(&src, &["commit", "-m", "v1"]).unwrap();
+
+        let target = tmp.path().join("target-repo");
+        run_git(tmp.path(), &["clone", src.to_str().unwrap(), target.to_str().unwrap()]).unwrap();
+        run_git(&target, &["config", "user.name", "Test"]).unwrap();
+        run_git(&target, &["config", "user.email", "test@example.com"]).unwrap();
+
+        // Advance source with a new commit + uncommitted change.
+        fs::write(src.join("app.txt"), "v2 from source\n").unwrap();
+        run_git(&src, &["add", "."]).unwrap();
+        run_git(&src, &["commit", "-m", "v2"]).unwrap();
+
+        let packed = pack_workspace(&src, None).unwrap();
+        assert!(packed.source_tree_fingerprint.is_some());
+
+        // Make target dirty with unrelated local work.
+        fs::write(target.join("app.txt"), "unrelated local edit\n").unwrap();
+        fs::write(target.join("wip.txt"), "local untracked\n").unwrap();
+        let target_fp = compute_working_tree_fingerprint(&target).unwrap();
+
+        // 1. Applying without matching expected_target_fingerprint fails closed with AntiClobberConflict.
+        let err = apply_workspace(
+            &packed.payload_path,
+            &ApplyWorkspaceOptions {
+                transfer_id: "tx-clobber-1".into(),
+                kind: packed.kind,
+                project_name: packed.project_name.clone(),
+                destination_parent: tmp.path().to_path_buf(),
+                target_project_path: Some(target.clone()),
+                branch: packed.branch.clone(),
+                tip: packed.tip.clone(),
+                snapshot: packed.snapshot.clone(),
+                remote_url: packed.remote_url.clone(),
+                expected_sha256: packed.sha256.clone(),
+                create_worktree: false,
+                expected_target_fingerprint: None,
+                force_overwrite: false,
+            },
+        )
+        .unwrap_err();
+        let conflict = err
+            .downcast_ref::<super::super::AntiClobberConflict>()
+            .expect("must fail closed with AntiClobberConflict");
+        assert!(conflict.conflicting_paths.contains(&"app.txt".to_string()));
+        assert!(conflict.conflicting_paths.contains(&"wip.txt".to_string()));
+        // Local edit must remain completely untouched.
+        assert_eq!(fs::read_to_string(target.join("app.txt")).unwrap(), "unrelated local edit\n");
+
+        // 1b. Force overwrite with missing or stale expected_target_fingerprint MUST also fail closed.
+        let force_missing_err = apply_workspace(
+            &packed.payload_path,
+            &ApplyWorkspaceOptions {
+                transfer_id: "tx-clobber-force-missing".into(),
+                kind: packed.kind,
+                project_name: packed.project_name.clone(),
+                destination_parent: tmp.path().to_path_buf(),
+                target_project_path: Some(target.clone()),
+                branch: packed.branch.clone(),
+                tip: packed.tip.clone(),
+                snapshot: packed.snapshot.clone(),
+                remote_url: packed.remote_url.clone(),
+                expected_sha256: packed.sha256.clone(),
+                create_worktree: false,
+                expected_target_fingerprint: None,
+                force_overwrite: true,
+            },
+        )
+        .unwrap_err();
+        assert!(force_missing_err.is::<super::super::AntiClobberConflict>());
+
+        let force_stale_err = apply_workspace(
+            &packed.payload_path,
+            &ApplyWorkspaceOptions {
+                transfer_id: "tx-clobber-force-stale".into(),
+                kind: packed.kind,
+                project_name: packed.project_name.clone(),
+                destination_parent: tmp.path().to_path_buf(),
+                target_project_path: Some(target.clone()),
+                branch: packed.branch.clone(),
+                tip: packed.tip.clone(),
+                snapshot: packed.snapshot.clone(),
+                remote_url: packed.remote_url.clone(),
+                expected_sha256: packed.sha256.clone(),
+                create_worktree: false,
+                expected_target_fingerprint: Some("0".repeat(64)),
+                force_overwrite: true,
+            },
+        )
+        .unwrap_err();
+        let stale_conflict = force_stale_err
+            .downcast_ref::<super::super::AntiClobberConflict>()
+            .expect("stale force overwrite must fail closed with refreshed AntiClobberConflict");
+        assert_eq!(stale_conflict.actual_fingerprint, target_fp.tree_digest);
+        assert_eq!(fs::read_to_string(target.join("app.txt")).unwrap(), "unrelated local edit\n");
+
+        // 2. Providing exact expected_target_fingerprint lets apply succeed.
+        let applied = apply_workspace(
+            &packed.payload_path,
+            &ApplyWorkspaceOptions {
+                transfer_id: "tx-clobber-2".into(),
+                kind: packed.kind,
+                project_name: packed.project_name.clone(),
+                destination_parent: tmp.path().to_path_buf(),
+                target_project_path: Some(target.clone()),
+                branch: packed.branch.clone(),
+                tip: packed.tip.clone(),
+                snapshot: packed.snapshot.clone(),
+                remote_url: packed.remote_url.clone(),
+                expected_sha256: packed.sha256.clone(),
+                create_worktree: false,
+                expected_target_fingerprint: Some(target_fp.tree_digest),
+                force_overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(PathBuf::from(&applied.worktree_path).join("app.txt")).unwrap(),
+            "v2 from source\n"
         );
     }
 }

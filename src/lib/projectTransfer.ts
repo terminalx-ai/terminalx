@@ -9,7 +9,7 @@ import type {
   WorkspaceRpcClient,
 } from "@terminalx/portable/workspace";
 import { openMachineDraft } from "@/components/session/MachineNewSession";
-import { agent, api } from "@/lib/api";
+import { agent, api, invoke } from "@/lib/api";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
 import { cloudConnectionInfo, connectedCloudClient } from "@/lib/cloudConnections";
 import { isArchived, machineRunning } from "@/lib/cloudLifecycle";
@@ -36,6 +36,147 @@ export type {
   TransferKind,
   TransferPackResult,
 };
+
+/** Deterministic cryptographic snapshot of a workspace working tree. */
+export interface WorkingTreeFingerprint {
+  headCommit?: string | null;
+  branch?: string | null;
+  dirty: boolean;
+  trackedDirtyCount: number;
+  untrackedCount: number;
+  dirtyPaths: string[];
+  treeDigest: string;
+}
+
+/** Structured fail-closed error returned when applying a transfer would clobber dirty target work. */
+export interface AntiClobberConflict {
+  code: "anti_clobber_conflict";
+  targetPath: string;
+  expectedFingerprint?: string | null;
+  actualFingerprint: string;
+  conflictingPaths: string[];
+  reason: string;
+}
+
+export type SessionArtifactKind = "claudeTranscript" | "codexRollout" | "hiddenCheckpoint";
+
+export interface SessionArtifactEntry {
+  kind: SessionArtifactKind;
+  relativePath: string;
+  entryDigest: string;
+  byteLen: number;
+  scrubbedSecretCount: number;
+}
+
+export interface SessionArtifactsManifest {
+  version: number;
+  sourceTreeFingerprint?: WorkingTreeFingerprint | null;
+  entries: SessionArtifactEntry[];
+}
+
+export interface FingerprintedTransferPackResult extends TransferPackResult {
+  sourceTreeFingerprint?: WorkingTreeFingerprint | null;
+  sessionArtifacts?: SessionArtifactsManifest | null;
+  sessionArtifactsArchiveB64?: string | null;
+}
+
+export interface FingerprintedTransferBeginApplyParams extends TransferBeginApplyParams {
+  targetProjectPath?: string;
+  sourceTreeFingerprint?: WorkingTreeFingerprint | null;
+  expectedTargetFingerprint?: string | null;
+  forceOverwrite?: boolean;
+  includeSessionArtifacts?: boolean;
+  sessionArtifacts?: SessionArtifactsManifest | null;
+  sessionArtifactsArchiveB64?: string | null;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function asAntiClobberConflict(candidate: unknown): AntiClobberConflict | null {
+  if (!candidate || typeof candidate !== "object") return null;
+  const obj = candidate as Record<string, unknown>;
+  if (
+    obj.code === "anti_clobber_conflict" &&
+    typeof obj.targetPath === "string" &&
+    typeof obj.actualFingerprint === "string" &&
+    isStringArray(obj.conflictingPaths) &&
+    typeof obj.reason === "string"
+  ) {
+    return {
+      code: "anti_clobber_conflict",
+      targetPath: obj.targetPath,
+      expectedFingerprint:
+        typeof obj.expectedFingerprint === "string" || obj.expectedFingerprint === null
+          ? obj.expectedFingerprint
+          : undefined,
+      actualFingerprint: obj.actualFingerprint,
+      conflictingPaths: obj.conflictingPaths,
+      reason: obj.reason,
+    };
+  }
+  return null;
+}
+
+/** Type guard checking whether an error or RPC data payload is a structured AntiClobberConflict. */
+export function isAntiClobberConflict(err: unknown): err is AntiClobberConflict {
+  return asAntiClobberConflict(err) !== null;
+}
+
+function parseAntiClobberFromString(raw: string): AntiClobberConflict | null {
+  if (!raw.includes("anti_clobber_conflict")) return null;
+  const trimmed = raw.trim();
+  const candidates: string[] = [];
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    candidates.push(trimmed);
+  }
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    const slice = raw.slice(start, end + 1);
+    if (!candidates.includes(slice)) candidates.push(slice);
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      const direct = asAntiClobberConflict(parsed);
+      if (direct) return direct;
+      if (parsed && typeof parsed === "object") {
+        const fromData = asAntiClobberConflict((parsed as Record<string, unknown>).data);
+        if (fromData) return fromData;
+      }
+    } catch {
+      // Ignore malformed JSON slices and continue checking candidates.
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a structured `AntiClobberConflict` from an error thrown by local Tauri IPC
+ * (including serialized `{ code, message, data }` JSON strings) or remote
+ * `WorkspaceRpcClient` (`err`, `err.data`, `err.cause`, or `err.message`).
+ */
+export function parseAntiClobberConflict(err: unknown): AntiClobberConflict | null {
+  if (typeof err === "string") {
+    return parseAntiClobberFromString(err);
+  }
+  const direct = asAntiClobberConflict(err);
+  if (direct) return direct;
+  if (err && typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    const fromData = asAntiClobberConflict(obj.data);
+    if (fromData) return fromData;
+    const fromCause = parseAntiClobberConflict(obj.cause);
+    if (fromCause) return fromCause;
+    if (typeof obj.message === "string") {
+      const fromMessage = parseAntiClobberFromString(obj.message);
+      if (fromMessage) return fromMessage;
+    }
+  }
+  return null;
+}
 
 export const DEFAULT_TRANSFER_CHUNK_SIZE = 262_144;
 
@@ -85,6 +226,8 @@ export type TransferDestination =
       destinationParent?: string;
       targetProjectPath?: string;
       createWorktree?: boolean;
+      expectedTargetFingerprint?: string | null;
+      forceOverwrite?: boolean;
     }
   | {
       kind: "machine";
@@ -93,6 +236,8 @@ export type TransferDestination =
       destinationParent?: string;
       targetProjectId?: string;
       createWorktree?: boolean;
+      expectedTargetFingerprint?: string | null;
+      forceOverwrite?: boolean;
       client: WorkspaceRpcClient;
     }
   | {
@@ -102,6 +247,8 @@ export type TransferDestination =
       workspaceName: string;
       destinationParent?: string;
       createWorktree?: boolean;
+      expectedTargetFingerprint?: string | null;
+      forceOverwrite?: boolean;
       client: WorkspaceRpcClient;
     };
 
@@ -109,6 +256,7 @@ export interface TransferProjectOptions {
   source: TransferSource;
   destination: TransferDestination;
   includeConversation?: boolean;
+  includeSessionArtifacts?: boolean;
   signal?: AbortSignal;
   onProgress?: (progress: TransferProgress) => void;
 }
@@ -123,6 +271,8 @@ export interface TransferOutcome {
   machineProject?: MachineProject;
   conversationCarried: boolean;
   continuationPrompt?: string;
+  sourceTreeFingerprint?: WorkingTreeFingerprint | null;
+  sessionArtifacts?: SessionArtifactsManifest | null;
 }
 
 export interface TransferTargetExistingProject {
@@ -266,7 +416,14 @@ async function cancelOnDestination(destination: TransferDestination, transferId:
  * workspaces, streaming chunks in bounded pieces with guaranteed temp-file cleanup.
  */
 export async function transferProject(opts: TransferProjectOptions): Promise<TransferOutcome> {
-  const { source, destination, includeConversation = false, signal, onProgress } = opts;
+  const {
+    source,
+    destination,
+    includeConversation = false,
+    includeSessionArtifacts = false,
+    signal,
+    onProgress,
+  } = opts;
   const emit = (progress: TransferProgress) => {
     onProgress?.(progress);
   };
@@ -280,15 +437,23 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
 
     // Step 1: Pack on source
     emit({ phase: "packing", message: "Packing workspace…" });
-    const pack: TransferPackResult = source.kind === "local"
-      ? await api.transferPackLocal(source.path)
+    const pack: FingerprintedTransferPackResult = source.kind === "local"
+      ? includeSessionArtifacts && typeof invoke === "function"
+        ? await invoke<FingerprintedTransferPackResult>("transfer_pack_local", {
+            path: source.path,
+            includeSessionArtifacts: true,
+            ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
+          })
+        : await api.transferPackLocal(source.path)
       : source.kind === "machine"
         ? await source.client.transferPack({
             ...(source.projectId !== undefined ? { projectId: source.projectId } : {}),
             ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
+            ...(includeSessionArtifacts ? { includeSessionArtifacts: true } : {}),
           })
         : await source.client.transferPack({
             ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
+            ...(includeSessionArtifacts ? { includeSessionArtifacts: true } : {}),
           });
 
     transferId = pack.transferId;
@@ -306,8 +471,27 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
       percent: 0,
     });
 
+    const fingerprintFields = {
+      ...(pack.sourceTreeFingerprint !== undefined
+        ? { sourceTreeFingerprint: pack.sourceTreeFingerprint }
+        : {}),
+      ...(includeSessionArtifacts ? { includeSessionArtifacts: true } : {}),
+      ...(includeSessionArtifacts && pack.sessionArtifacts !== undefined
+        ? { sessionArtifacts: pack.sessionArtifacts }
+        : {}),
+      ...(includeSessionArtifacts && pack.sessionArtifactsArchiveB64 !== undefined
+        ? { sessionArtifactsArchiveB64: pack.sessionArtifactsArchiveB64 }
+        : {}),
+      ...(destination.expectedTargetFingerprint !== undefined
+        ? { expectedTargetFingerprint: destination.expectedTargetFingerprint }
+        : {}),
+      ...(destination.forceOverwrite !== undefined
+        ? { forceOverwrite: destination.forceOverwrite }
+        : {}),
+    };
+
     if (destination.kind === "local") {
-      await api.transferBeginApplyLocal({
+      const localReq: FingerprintedTransferBeginApplyParams = {
         transferId: pack.transferId,
         kind: pack.kind,
         projectName,
@@ -319,9 +503,11 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
         remoteUrl: pack.remoteUrl,
         totalBytes: pack.totalBytes,
         sha256: pack.sha256,
-      });
+        ...fingerprintFields,
+      };
+      await api.transferBeginApplyLocal(localReq);
     } else {
-      await destination.client.transferBeginApply({
+      const remoteReq: FingerprintedTransferBeginApplyParams = {
         transferId: pack.transferId,
         kind: pack.kind,
         projectName,
@@ -335,7 +521,9 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
         remoteUrl: pack.remoteUrl,
         totalBytes: pack.totalBytes,
         sha256: pack.sha256,
-      });
+        ...fingerprintFields,
+      };
+      await destination.client.transferBeginApply(remoteReq);
     }
     destinationBegun = true;
 
@@ -401,6 +589,8 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
         destinationKind: "local",
         localProjectPath: applied.projectPath,
         conversationCarried: false,
+        ...(pack.sourceTreeFingerprint !== undefined ? { sourceTreeFingerprint: pack.sourceTreeFingerprint } : {}),
+        ...(includeSessionArtifacts && pack.sessionArtifacts !== undefined ? { sessionArtifacts: pack.sessionArtifacts } : {}),
       };
     } else {
       const applied = await destination.client.transferCommitApply(pack.transferId, destination.createWorktree);
@@ -413,6 +603,8 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
         destinationKind: destination.kind,
         machineProject: applied.project,
         conversationCarried: false,
+        ...(pack.sourceTreeFingerprint !== undefined ? { sourceTreeFingerprint: pack.sourceTreeFingerprint } : {}),
+        ...(includeSessionArtifacts && pack.sessionArtifacts !== undefined ? { sessionArtifacts: pack.sessionArtifacts } : {}),
       };
     }
 

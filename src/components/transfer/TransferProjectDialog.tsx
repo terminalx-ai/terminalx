@@ -5,11 +5,13 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Cloud,
+  Flame,
   FolderOpen,
   GitBranch,
   Monitor,
   Server,
   Settings,
+  ShieldAlert,
   SquareTerminal,
   X,
 } from "@/icons";
@@ -30,7 +32,9 @@ import { useMachineConnections } from "@/lib/machineConnections";
 import { ThisComputer } from "@/lib/platform";
 import {
   listTransferTargets,
+  parseAntiClobberConflict,
   transferProject,
+  type AntiClobberConflict,
   type TransferDestination,
   type TransferOutcome,
   type TransferProgress,
@@ -46,9 +50,21 @@ const DEFAULT_REMOTE_PARENT = "~/projects";
 type TransferViewState =
   | { phase: "idle" }
   | { phase: "running"; progress: TransferProgress }
-  | { phase: "cancelled" }
+  | { phase: "cancelled"; message?: string }
+  | { phase: "conflict"; conflict: AntiClobberConflict; target: TransferTarget; staleRetry?: boolean }
   | { phase: "error"; message: string }
   | { phase: "success"; outcome: TransferOutcome; targetName: string };
+
+function formatShortFingerprint(digest: string | null | undefined): string {
+  const trimmed = digest?.trim();
+  if (!trimmed) return "Clean tree expected";
+  if (trimmed.length <= 12) return trimmed;
+  return `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}`;
+}
+
+function extractAntiClobberConflict(error: unknown): AntiClobberConflict | null {
+  return parseAntiClobberConflict(error);
+}
 
 function isAbortError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -193,6 +209,9 @@ export function TransferProjectDialog({
   const [remoteParent, setRemoteParent] = useState<string>(DEFAULT_REMOTE_PARENT);
   const [createWorktree, setCreateWorktree] = useState(true);
   const [carryConversation, setCarryConversation] = useState(Boolean(source.sessionId));
+  const [includeSessionArtifacts, setIncludeSessionArtifacts] = useState(true);
+  const [forceDrawerOpen, setForceDrawerOpen] = useState(false);
+  const [forceAcknowledged, setForceAcknowledged] = useState(false);
   const [viewState, setViewState] = useState<TransferViewState>({ phase: "idle" });
   const [folderPickerError, setFolderPickerError] = useState<string | null>(null);
 
@@ -209,6 +228,9 @@ export function TransferProjectDialog({
   // Reset per-source defaults when source changes.
   useEffect(() => {
     setCarryConversation(Boolean(source.sessionId));
+    setIncludeSessionArtifacts(true);
+    setForceDrawerOpen(false);
+    setForceAcknowledged(false);
     setLocalParent(DEFAULT_LOCAL_PARENT);
     setLocalParentCustom(false);
     setRemoteParent(DEFAULT_REMOTE_PARENT);
@@ -236,7 +258,10 @@ export function TransferProjectDialog({
 
   const running = viewState.phase === "running";
   const succeeded = viewState.phase === "success";
-  const canStart = Boolean(selectedTarget?.available && selectedTarget.destination && !running && !succeeded);
+  const inConflict = viewState.phase === "conflict";
+  const canStart = Boolean(
+    selectedTarget?.available && selectedTarget.destination && !running && !succeeded && !inConflict,
+  );
 
   const handleClose = () => {
     if (closeTimerRef.current) {
@@ -277,9 +302,18 @@ export function TransferProjectDialog({
     }
   };
 
-  const buildDestination = (target: TransferTarget): TransferDestination | null => {
+  const buildDestination = (
+    target: TransferTarget,
+    overrides?: { forceOverwrite?: boolean; expectedTargetFingerprint?: string | null },
+  ): TransferDestination | null => {
     const base = target.destination;
     if (!base) return null;
+    const guardFields = {
+      ...(overrides?.forceOverwrite !== undefined ? { forceOverwrite: overrides.forceOverwrite } : {}),
+      ...(overrides?.expectedTargetFingerprint !== undefined
+        ? { expectedTargetFingerprint: overrides.expectedTargetFingerprint }
+        : {}),
+    };
     if (base.kind === "local") {
       const existingPath = target.existingProject?.path;
       const reuseExisting = Boolean(existingPath && !localParentCustom);
@@ -288,6 +322,7 @@ export function TransferProjectDialog({
         destinationParent: localParentCustom ? localParent : base.destinationParent,
         targetProjectPath: reuseExisting ? existingPath : undefined,
         createWorktree: reuseExisting ? createWorktree : false,
+        ...guardFields,
       };
     }
     if (base.kind === "machine") {
@@ -301,6 +336,7 @@ export function TransferProjectDialog({
           ? base.destinationParent
           : trimmedRemote || base.destinationParent,
         createWorktree: reuseExisting ? createWorktree : false,
+        ...guardFields,
       };
     }
     const trimmedRemote = remoteParent.trim();
@@ -308,26 +344,40 @@ export function TransferProjectDialog({
       ...base,
       destinationParent: trimmedRemote || base.destinationParent,
       createWorktree: Boolean(target.existingProject) ? createWorktree : false,
+      ...guardFields,
     };
   };
 
-  const runTransfer = async () => {
-    if (!selectedTarget || !selectedTarget.available) return;
-    const destination = buildDestination(selectedTarget);
+  const runTransfer = async (overrides?: {
+    target?: TransferTarget;
+    forceOverwrite?: boolean;
+    expectedTargetFingerprint?: string | null;
+  }) => {
+    const target = overrides?.target ?? selectedTarget;
+    if (!target || !target.available) return;
+    const destination = buildDestination(target, {
+      forceOverwrite: overrides?.forceOverwrite,
+      expectedTargetFingerprint: overrides?.expectedTargetFingerprint,
+    });
     if (!destination) return;
 
     const controller = new AbortController();
     abortRef.current = controller;
+    setForceDrawerOpen(false);
+    setForceAcknowledged(false);
     setViewState({
       phase: "running",
       progress: { phase: "packing", message: "Packing workspace…" },
     });
 
+    const includeConversation = Boolean(source.sessionId && carryConversation);
+
     try {
       const outcome = await transferProject({
         source,
         destination,
-        includeConversation: Boolean(source.sessionId && carryConversation),
+        includeConversation,
+        includeSessionArtifacts,
         signal: controller.signal,
         onProgress: (progress) => {
           if (controller.signal.aborted) return;
@@ -339,7 +389,7 @@ export function TransferProjectDialog({
         return;
       }
       abortRef.current = null;
-      setViewState({ phase: "success", outcome, targetName: selectedTarget.name });
+      setViewState({ phase: "success", outcome, targetName: target.name });
       onTransferred?.(outcome);
       closeTimerRef.current = setTimeout(() => {
         closeTimerRef.current = null;
@@ -351,8 +401,29 @@ export function TransferProjectDialog({
         setViewState({ phase: "cancelled" });
         return;
       }
+      const conflict = extractAntiClobberConflict(error);
+      if (conflict) {
+        setForceDrawerOpen(false);
+        setForceAcknowledged(false);
+        setViewState({
+          phase: "conflict",
+          conflict,
+          target,
+          staleRetry: Boolean(overrides?.forceOverwrite),
+        });
+        return;
+      }
       setViewState({ phase: "error", message: errorMessage(error) });
     }
+  };
+
+  const handleAbortConflict = () => {
+    setForceDrawerOpen(false);
+    setForceAcknowledged(false);
+    setViewState({
+      phase: "cancelled",
+      message: "Transfer aborted safely. Target host files remain untouched.",
+    });
   };
 
   if (sshDialogOpen) {
@@ -381,21 +452,41 @@ export function TransferProjectDialog({
   return (
     <Dialog open onOpenChange={(next) => !next && handleClose()}>
       <DialogContent
-        width="max-w-[540px]"
+        width={inConflict ? "max-w-[640px]" : "max-w-[540px]"}
         showClose={false}
         className="gap-0 overflow-hidden rounded-2xl p-0"
         data-testid="transfer-project-dialog"
       >
         <header className="flex items-start gap-3 border-b border-hairline px-5 py-4">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-raised text-muted-foreground">
-            <ArrowLeftRight className="size-4" aria-hidden />
+          <div
+            className={cn(
+              "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border",
+              inConflict
+                ? "border-warning/35 bg-warning/15 text-warning"
+                : "border-hairline bg-raised text-muted-foreground",
+            )}
+          >
+            {inConflict ? (
+              <ShieldAlert className="size-4" aria-hidden />
+            ) : (
+              <ArrowLeftRight className="size-4" aria-hidden />
+            )}
           </div>
           <div className="min-w-0 flex-1">
-            <DialogTitle className="text-sm font-semibold tracking-tight text-foreground">
-              Transfer to another machine
-            </DialogTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <DialogTitle className="text-sm font-semibold tracking-tight text-foreground">
+                {inConflict ? "Working Tree Fingerprint Mismatch" : "Transfer to another machine"}
+              </DialogTitle>
+              {inConflict && (
+                <span className="rounded-full bg-warning/15 px-2 py-0.5 text-3xs font-medium text-warning">
+                  Anti-Clobber Guard
+                </span>
+              )}
+            </div>
             <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              Moves your project with unpushed commits and uncommitted changes. Secrets and ignored files stay behind.
+              {inConflict
+                ? `Transferring ${source.projectName} paused. Target host has uncommitted edits that do not match the expected working-tree SHA-256 fingerprint.`
+                : "Moves your project with unpushed commits and uncommitted changes. Secrets and ignored files stay behind."}
             </DialogDescription>
           </div>
           <DialogClose asChild>
@@ -410,6 +501,214 @@ export function TransferProjectDialog({
           </DialogClose>
         </header>
 
+        {viewState.phase === "conflict" ? (
+          <div className="grid gap-4 px-5 py-4" data-testid="transfer-conflict-guard">
+            {viewState.staleRetry && (
+              <div
+                role="alert"
+                data-testid="transfer-conflict-stale-notice"
+                className="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-foreground"
+              >
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+                <div className="min-w-0 flex-1 leading-relaxed">
+                  Target host changed after your last review. Force overwrite was refused with a stale fingerprint — inspect the refreshed fingerprint and dirty files below before confirming again.
+                </div>
+              </div>
+            )}
+            {/* Side-by-side SHA-256 working-tree fingerprint comparison */}
+            <div className="grid grid-cols-1 items-center gap-3 sm:grid-cols-[1fr_auto_1fr]">
+              <div className="space-y-2 rounded-xl border border-card-edge bg-shell p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Source Snapshot
+                  </span>
+                  <span className="rounded-full bg-add/15 px-2 py-0.5 text-3xs font-medium text-add">
+                    Expected
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <SourceOriginIcon kind={source.kind} />
+                  <span className="truncate">{sourceOriginLabel(source)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1.5 font-mono text-2xs">
+                  <span className="text-3xs text-faint">SHA-256</span>
+                  <span
+                    className="font-medium text-foreground"
+                    title={viewState.conflict.expectedFingerprint ?? undefined}
+                    data-testid="conflict-source-fingerprint"
+                  >
+                    {formatShortFingerprint(viewState.conflict.expectedFingerprint)}
+                  </span>
+                </div>
+                <div className="truncate font-mono text-3xs text-faint">
+                  {source.projectName}
+                  {source.branch ? ` · ${source.branch}` : ""}
+                </div>
+              </div>
+
+              <div className="flex justify-center">
+                <div
+                  aria-label="Fingerprints do not match"
+                  className="flex size-7 items-center justify-center rounded-full border border-destructive/35 bg-destructive/15 font-mono text-xs font-semibold text-destructive"
+                >
+                  ≠
+                </div>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-warning/40 bg-shell p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Target Host
+                  </span>
+                  <span className="rounded-full bg-warning/15 px-2 py-0.5 text-3xs font-medium text-warning">
+                    {viewState.conflict.conflictingPaths.length}{" "}
+                    {viewState.conflict.conflictingPaths.length === 1 ? "dirty file" : "dirty files"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <TargetIcon kind={viewState.target.kind} />
+                  <span className="truncate">{viewState.target.name}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1.5 font-mono text-2xs">
+                  <span className="text-3xs text-faint">SHA-256</span>
+                  <span
+                    className="font-medium text-warning"
+                    title={viewState.conflict.actualFingerprint}
+                    data-testid="conflict-target-fingerprint"
+                  >
+                    {formatShortFingerprint(viewState.conflict.actualFingerprint)}
+                  </span>
+                </div>
+                <div
+                  className="truncate font-mono text-3xs text-faint"
+                  title={viewState.conflict.targetPath}
+                >
+                  {shortHomePath(viewState.conflict.targetPath)}
+                </div>
+              </div>
+            </div>
+
+            {/* Conflicting dirty paths list */}
+            <div
+              className="overflow-hidden rounded-xl border border-hairline bg-shell"
+              data-testid="conflict-dirty-paths"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 text-2xs">
+                <span className="font-medium text-foreground">
+                  Conflicting files on target host ({viewState.conflict.conflictingPaths.length})
+                </span>
+                <span className="text-3xs text-faint">Protected from silent overwrite</span>
+              </div>
+              {viewState.conflict.conflictingPaths.length > 0 ? (
+                <ul className="max-h-36 divide-y divide-hairline overflow-y-auto font-mono text-2xs scrollbar-thin">
+                  {viewState.conflict.conflictingPaths.map((dirtyPath) => (
+                    <li
+                      key={dirtyPath}
+                      className="flex items-center justify-between gap-2 px-3.5 py-1.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="w-3.5 shrink-0 text-center font-semibold text-warning">
+                          M
+                        </span>
+                        <span className="truncate text-foreground" title={dirtyPath}>
+                          {dirtyPath}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-3xs text-faint">uncommitted</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="px-3.5 py-2.5 text-xs text-muted-foreground">
+                  {viewState.conflict.reason}
+                </div>
+              )}
+            </div>
+
+            {/* Transcripts & Checkpoints checkbox */}
+            <label
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-hairline bg-raised px-3.5 py-2.5 text-xs select-none"
+              data-testid="transfer-include-session-artifacts"
+            >
+              <input
+                type="checkbox"
+                checked={includeSessionArtifacts}
+                onChange={(event) => setIncludeSessionArtifacts(event.target.checked)}
+                className="mt-0.5 size-3.5 rounded-sm accent-primary"
+              />
+              <span className="min-w-0">
+                <span className="font-medium text-foreground">
+                  Include Claude/Codex transcripts &amp; checkpoints
+                </span>
+                <span className="mt-0.5 block text-2xs text-muted-foreground">
+                  Bundles session transcripts and restore checkpoints with automatic secret scrubbing.
+                </span>
+              </span>
+            </label>
+
+            {/* Explicit Force Overwrite Safety Confirmation Drawer */}
+            {forceDrawerOpen && (
+              <div
+                className="space-y-2.5 rounded-xl border border-destructive/40 bg-destructive/10 p-3.5"
+                data-testid="transfer-force-confirm-box"
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-destructive">
+                  <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+                  Explicit Overwrite Confirmation Required
+                </div>
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground select-none">
+                  <input
+                    type="checkbox"
+                    checked={forceAcknowledged}
+                    onChange={(event) => setForceAcknowledged(event.target.checked)}
+                    data-testid="transfer-force-ack"
+                    className="mt-0.5 size-3.5 rounded-sm accent-destructive"
+                  />
+                  <span>
+                    I understand that{" "}
+                    {viewState.conflict.conflictingPaths.length > 0
+                      ? `${viewState.conflict.conflictingPaths.length} dirty ${viewState.conflict.conflictingPaths.length === 1 ? "file" : "files"}`
+                      : "uncommitted edits"}{" "}
+                    on {viewState.target.name} (
+                    <code className="font-mono text-2xs">
+                      {formatShortFingerprint(viewState.conflict.actualFingerprint)}
+                    </code>
+                    ) will be permanently replaced.
+                  </span>
+                </label>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setForceDrawerOpen(false);
+                      setForceAcknowledged(false);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="danger"
+                    disabled={!forceAcknowledged}
+                    data-testid="transfer-confirm-force"
+                    onClick={() =>
+                      void runTransfer({
+                        target: viewState.target,
+                        forceOverwrite: true,
+                        expectedTargetFingerprint: viewState.conflict.actualFingerprint,
+                      })
+                    }
+                  >
+                    Confirm Force Overwrite
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="grid gap-4 px-5 py-4">
           {/* Source pill */}
           <div className="flex flex-wrap items-center gap-2" data-testid="transfer-source-pill">
@@ -650,6 +949,29 @@ export function TransferProjectDialog({
                 </div>
               )}
 
+              <div className="border-t border-hairline pt-2.5">
+                <label
+                  className="flex cursor-pointer items-start gap-2 text-xs"
+                  data-testid="transfer-include-session-artifacts"
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeSessionArtifacts}
+                    disabled={running || succeeded}
+                    onChange={(event) => setIncludeSessionArtifacts(event.target.checked)}
+                    className="mt-0.5 size-3.5 rounded-sm accent-primary"
+                  />
+                  <span className="min-w-0">
+                    <span className="font-medium text-foreground">
+                      Include Claude/Codex transcripts &amp; checkpoints
+                    </span>
+                    <span className="mt-0.5 block text-2xs leading-relaxed text-muted-foreground">
+                      Bundles session transcripts and restore checkpoints with automatic secret scrubbing.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
               {source.sessionId && (
                 <div className="border-t border-hairline pt-2.5">
                   <label
@@ -715,7 +1037,7 @@ export function TransferProjectDialog({
               role="status"
               data-testid="transfer-cancelled"
             >
-              Transfer cancelled. No changes were applied on the destination.
+              {viewState.message ?? "Transfer cancelled. No changes were applied on the destination."}
             </div>
           )}
 
@@ -751,34 +1073,70 @@ export function TransferProjectDialog({
                     Conversation context carried into the new session.
                   </div>
                 )}
+                {viewState.outcome.sessionArtifacts && viewState.outcome.sessionArtifacts.entries.length > 0 && (
+                  <div className="mt-0.5 text-2xs text-muted-foreground">
+                    Bundled {viewState.outcome.sessionArtifacts.entries.length} transcript &amp; checkpoint{" "}
+                    {viewState.outcome.sessionArtifacts.entries.length === 1 ? "artifact" : "artifacts"}.
+                  </div>
+                )}
               </div>
             </div>
           )}
         </div>
+        )}
 
-        <footer className="flex items-center justify-end gap-2 border-t border-hairline px-5 py-3">
-          {running ? (
-            <Button type="button" variant="outline" size="sm" onClick={handleCancelTransfer}>
-              Cancel
-            </Button>
-          ) : succeeded ? (
-            <Button type="button" size="sm" onClick={handleClose}>
-              Done
-            </Button>
-          ) : (
+        <footer className="flex items-center justify-between gap-2 border-t border-hairline px-5 py-3">
+          {viewState.phase === "conflict" ? (
             <>
-              <Button type="button" variant="outline" size="sm" onClick={handleClose}>
-                Cancel
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                data-testid="transfer-force-trigger"
+                onClick={() => {
+                  setForceDrawerOpen((open) => !open);
+                  setForceAcknowledged(false);
+                }}
+              >
+                <Flame className="size-3.5" />
+                Force Overwrite
               </Button>
               <Button
                 type="button"
+                variant="default"
                 size="sm"
-                disabled={!canStart}
-                onClick={() => void runTransfer()}
+                data-testid="transfer-abort"
+                onClick={handleAbortConflict}
               >
-                {viewState.phase === "error" ? "Try again" : "Transfer project"}
+                Abort Transfer
               </Button>
             </>
+          ) : (
+            <div className="ml-auto flex items-center gap-2">
+              {running ? (
+                <Button type="button" variant="outline" size="sm" onClick={handleCancelTransfer}>
+                  Cancel
+                </Button>
+              ) : succeeded ? (
+                <Button type="button" size="sm" onClick={handleClose}>
+                  Done
+                </Button>
+              ) : (
+                <>
+                  <Button type="button" variant="outline" size="sm" onClick={handleClose}>
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canStart}
+                    onClick={() => void runTransfer()}
+                  >
+                    {viewState.phase === "error" ? "Try again" : "Transfer project"}
+                  </Button>
+                </>
+              )}
+            </div>
           )}
         </footer>
       </DialogContent>

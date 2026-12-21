@@ -898,11 +898,42 @@ export interface MachineProject {
 /** How a workspace was packed for bidirectional transfer (`transfer/1`). */
 export type TransferKind = "gitBundle" | "folderArchive";
 
+/** Deterministic cryptographic snapshot of a workspace working tree (`transfer/1`). */
+export interface TransferWorkingTreeFingerprint {
+  headCommit?: string | null;
+  branch?: string | null;
+  dirty: boolean;
+  trackedDirtyCount: number;
+  untrackedCount: number;
+  dirtyPaths: string[];
+  treeDigest: string;
+}
+
+/** Category of session artifact carried alongside a workspace transfer (`transfer/1`). */
+export type TransferSessionArtifactKind = "claudeTranscript" | "codexRollout" | "hiddenCheckpoint";
+
+/** Manifest entry describing one scrubbed session artifact (`transfer/1`). */
+export interface TransferSessionArtifactEntry {
+  kind: TransferSessionArtifactKind;
+  relativePath: string;
+  entryDigest: string;
+  byteLen: number;
+  scrubbedSecretCount: number;
+}
+
+/** Summary manifest of scrubbed session artifacts packaged with a transfer (`transfer/1`). */
+export interface TransferSessionArtifactsManifest {
+  version: number;
+  sourceTreeFingerprint?: TransferWorkingTreeFingerprint | null;
+  entries: TransferSessionArtifactEntry[];
+}
+
 /** `transfer.pack` request params (`transfer/1`). */
 export interface TransferPackParams {
   projectId?: string;
   sessionId?: string;
   path?: string;
+  includeSessionArtifacts?: boolean;
 }
 
 /** Metadata returned by `transfer.pack` (`transfer/1`) and local `transfer_pack_local`. */
@@ -918,6 +949,9 @@ export interface TransferPackResult {
   totalBytes: number;
   sha256: string;
   chunkSize: number;
+  sourceTreeFingerprint?: TransferWorkingTreeFingerprint | null;
+  sessionArtifacts?: TransferSessionArtifactsManifest | null;
+  sessionArtifactsArchiveB64?: string | null;
 }
 
 /** One chunk returned by `transfer.readChunk` (`transfer/1`) and local `transfer_read_local_chunk`. */
@@ -940,6 +974,12 @@ export interface TransferBeginApplyParams {
   remoteUrl?: string | null;
   totalBytes: number;
   sha256: string;
+  sourceTreeFingerprint?: TransferWorkingTreeFingerprint | null;
+  expectedTargetFingerprint?: string | null;
+  forceOverwrite?: boolean;
+  includeSessionArtifacts?: boolean;
+  sessionArtifacts?: TransferSessionArtifactsManifest | null;
+  sessionArtifactsArchiveB64?: string | null;
 }
 
 /** Result returned by `transfer.commitApply` (`transfer/1`). */
@@ -2290,6 +2330,7 @@ export class WorkspaceRpcClient {
     if (params.projectId !== undefined) payload.projectId = params.projectId;
     if (params.sessionId !== undefined) payload.sessionId = params.sessionId;
     if (params.path !== undefined) payload.path = params.path;
+    if (params.includeSessionArtifacts !== undefined) payload.includeSessionArtifacts = params.includeSessionArtifacts;
     return this.call<TransferPackResult>("transfer.pack", payload);
   }
 
@@ -2313,6 +2354,12 @@ export class WorkspaceRpcClient {
     if (params.tip !== undefined) payload.tip = params.tip;
     if (params.snapshot !== undefined) payload.snapshot = params.snapshot;
     if (params.remoteUrl !== undefined) payload.remoteUrl = params.remoteUrl;
+    if (params.sourceTreeFingerprint !== undefined) payload.sourceTreeFingerprint = params.sourceTreeFingerprint;
+    if (params.expectedTargetFingerprint !== undefined) payload.expectedTargetFingerprint = params.expectedTargetFingerprint;
+    if (params.forceOverwrite !== undefined) payload.forceOverwrite = params.forceOverwrite;
+    if (params.includeSessionArtifacts !== undefined) payload.includeSessionArtifacts = params.includeSessionArtifacts;
+    if (params.sessionArtifacts !== undefined) payload.sessionArtifacts = params.sessionArtifacts;
+    if (params.sessionArtifactsArchiveB64 !== undefined) payload.sessionArtifactsArchiveB64 = params.sessionArtifactsArchiveB64;
     return this.call<{ accepted: boolean }>("transfer.beginApply", payload);
   }
 

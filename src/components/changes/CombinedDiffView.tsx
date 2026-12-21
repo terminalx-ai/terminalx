@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, Layers, List, MessageSquare, RotateCcw, Rows2, X } from "@/icons";
+import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, Layers, List, MessageSquare, RotateCcw, Rows2, ShieldCheck, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { appendToDraftAndFocus } from "@/lib/drafts";
 import {
   buildSplitRows,
   createInlineDiffCommentStore,
@@ -24,6 +25,12 @@ import {
 import type { GitSource } from "@/lib/gitSource";
 import { dirName, fileName } from "@/lib/paths";
 import { useReducedMotion } from "@/lib/reducedMotion";
+import {
+  analyzeSemanticDiff,
+  type AutofixPayload,
+  type ReviewFinding,
+  type SemanticReviewReport,
+} from "@/lib/semanticReview";
 import { useViewedChanges } from "@/lib/viewedChanges";
 import type { ChangedFile } from "@/types/session";
 import {
@@ -39,6 +46,8 @@ import { STATUS_LETTER } from "./FileList";
 import { useCombinedDiffContents } from "./CombinedDiffContents";
 import { useCombinedDiffModel } from "./CombinedDiffModel";
 import { CombinedDiffViewport, CombinedDiffWindow, CombinedDiffLines, COMBINED_FILE_WINDOW_THRESHOLD, COMBINED_LINE_WINDOW_THRESHOLD } from "./CombinedDiffWindow";
+import { BugCatcherPanel } from "./BugCatcherPanel";
+import { SemanticModeToggle, SemanticReviewGuide, type SemanticViewMode } from "./SemanticReviewGuide";
 
 export type CombinedDiffLayoutMode = "unified" | "split";
 
@@ -80,7 +89,38 @@ export interface CombinedDiffViewProps {
   forceAgentEditsRail?: boolean;
   /** Optional callback to dismiss the narrow-viewport overlay Agent Edits rail (Escape, backdrop, or file pick). */
   onCloseAgentEditsRail?: () => void;
+  /** Optional precomputed semantic review report (skips lazy IPC when supplied). */
+  semanticReport?: SemanticReviewReport | null;
+  /** Optional local workspace path override for semantic diff analysis & autofix prompts. */
+  workspaceDir?: string | null;
+  /** Optional callback when 1-click Autofix in Session dispatches from Guide View or Bug Catcher. */
+  onAutofixFinding?: (payload: AutofixPayload, findings: readonly ReviewFinding[]) => void | Promise<void>;
   className?: string;
+}
+
+function buildUnifiedDiffFromModel(files: readonly CombinedDiffFile[]): string {
+  const chunks: string[] = [];
+  for (const file of files) {
+    if (file.isBinary || file.isTooLarge || file.hunks.length === 0) continue;
+    const oldPath = file.oldPath ?? file.path;
+    const headerOld = file.status === "added" ? "/dev/null" : `a/${oldPath}`;
+    const headerNew = file.status === "deleted" ? "/dev/null" : `b/${file.path}`;
+    chunks.push(`diff --git a/${oldPath} b/${file.path}`);
+    if (file.status === "added") chunks.push("new file mode 100644");
+    else if (file.status === "deleted") chunks.push("deleted file mode 100644");
+    else if (file.status === "renamed" && file.oldPath) {
+      chunks.push(`rename from ${file.oldPath}`, `rename to ${file.path}`);
+    }
+    chunks.push(`--- ${headerOld}`, `+++ ${headerNew}`);
+    for (const hunk of file.hunks) {
+      chunks.push(hunk.header);
+      for (const line of hunk.lines) {
+        const prefix = line.type === "add" ? "+" : line.type === "delete" ? "-" : " ";
+        chunks.push(`${prefix}${line.content}`);
+      }
+    }
+  }
+  return chunks.join("\n");
 }
 
 interface GapExpansionState {
@@ -174,6 +214,9 @@ export function CombinedDiffView({
   openFileAction,
   forceAgentEditsRail = false,
   onCloseAgentEditsRail,
+  semanticReport: externalSemanticReport,
+  workspaceDir,
+  onAutofixFinding,
   className,
 }: CombinedDiffViewProps) {
   const [localCommentStore] = useState<InlineDiffCommentStore>(() =>
@@ -183,6 +226,14 @@ export function CombinedDiffView({
   const reducedMotion = useReducedMotion();
 
   const [mode, setMode] = useState<CombinedDiffLayoutMode>(initialMode);
+  const [reviewViewMode, setReviewViewMode] = useState<SemanticViewMode>("flat");
+  const [bugCatcherOpen, setBugCatcherOpen] = useState(false);
+  const [loadedSemanticReport, setLoadedSemanticReport] = useState<SemanticReviewReport | null>(null);
+  const [semanticLoading, setSemanticLoading] = useState(false);
+  const [semanticError, setSemanticError] = useState<string | null>(null);
+  const [semanticRetrySeq, setSemanticRetrySeq] = useState(0);
+  const [dispatchedFindingIds, setDispatchedFindingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const lastAnalyzedKeyRef = useRef<string | null>(null);
   const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
   const [showFileJump, setShowFileJump] = useState(false);
   const { contents: loadedMap, loading: loadingContents } = useCombinedDiffContents(source, changedFiles, base, head, !preloadedFiles);
@@ -233,6 +284,73 @@ export function CombinedDiffView({
   }, [preloadedFiles, changedFiles, loadedMap]);
 
   const { model, rawFileLinesByPath } = useCombinedDiffModel(effectiveInputs, hideWhitespace);
+
+  const localWorkspaceDir = useMemo(() => {
+    if (workspaceDir) return workspaceDir;
+    if (source && !source.cloud && source.key.startsWith("local:")) {
+      return source.key.slice(6);
+    }
+    return null;
+  }, [workspaceDir, source]);
+
+  const semanticActivated = reviewViewMode === "guide" || bugCatcherOpen;
+  const effectiveSemanticReport = externalSemanticReport ?? loadedSemanticReport;
+
+  const semanticFingerprint = useMemo(() => {
+    if (!semanticActivated || externalSemanticReport !== undefined) return null;
+    const filesKey = model.files.map((f) => `${f.path}:${f.contentHash}`).join(",");
+    return `${localWorkspaceDir ?? ""}|${base ?? ""}|${head ?? ""}|${filesKey}|${semanticRetrySeq}`;
+  }, [semanticActivated, externalSemanticReport, model.files, localWorkspaceDir, base, head, semanticRetrySeq]);
+
+  // Lazily invoke semantic diff analysis ONLY after the user switches to Guide View or opens Bug Catcher.
+  useEffect(() => {
+    if (!semanticActivated || externalSemanticReport !== undefined || !semanticFingerprint) return;
+    if (lastAnalyzedKeyRef.current === semanticFingerprint && loadedSemanticReport) return;
+
+    let cancelled = false;
+    setSemanticLoading(true);
+    setSemanticError(null);
+
+    const request =
+      !preloadedFiles && localWorkspaceDir
+        ? analyzeSemanticDiff({
+            cwd: localWorkspaceDir,
+            baseRef: base ?? null,
+            headRef: head ?? null,
+          })
+        : analyzeSemanticDiff({
+            rawDiff: buildUnifiedDiffFromModel(model.files),
+            baseRef: base ?? null,
+            headRef: head ?? null,
+          });
+
+    void request
+      .then((report) => {
+        if (cancelled) return;
+        lastAnalyzedKeyRef.current = semanticFingerprint;
+        setLoadedSemanticReport(report);
+        setSemanticLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setSemanticError(err instanceof Error ? err.message : String(err));
+        setSemanticLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    semanticActivated,
+    externalSemanticReport,
+    semanticFingerprint,
+    loadedSemanticReport,
+    preloadedFiles,
+    localWorkspaceDir,
+    base,
+    head,
+    model.files,
+  ]);
 
   const hashList = useMemo(
     () => model.files.map((f) => ({ path: f.path, contentHash: f.contentHash })),
@@ -409,6 +527,72 @@ export function CombinedDiffView({
     void copyText(prompt).catch(() => {});
   };
 
+  const handleJumpToFilePath = useCallback(
+    (filePath: string) => {
+      setReviewViewMode("flat");
+      setReviewedFilter("all");
+      setCollapsed((prev) => (prev[filePath] ? { ...prev, [filePath]: false } : prev));
+      const idx = model.files.findIndex(
+        (file) => file.path === filePath || file.path.endsWith(`/${filePath}`),
+      );
+      if (idx < 0) return;
+      setActiveIndex(idx);
+      const target = model.files[idx];
+      if (!target) return;
+      // Wait a microtask/frame if transitioning from Guide View back to Flat Files so the section mounts.
+      window.requestAnimationFrame(() => {
+        const el = sectionRefs.current.get(target.anchorId);
+        el?.scrollIntoView?.({ block: "nearest" });
+      });
+    },
+    [model.files],
+  );
+
+  const canAutofixInSession = Boolean(onAutofixFinding || reviewTabId);
+
+  const handleAutofixDispatch = useCallback(
+    async (payload: AutofixPayload, targetFindings: readonly ReviewFinding[]) => {
+      if (!onAutofixFinding && !reviewTabId) {
+        return;
+      }
+      const includedIdSet = new Set(payload.findingIds);
+      const deliveredFindings = targetFindings.filter((f) => includedIdSet.has(f.id));
+      const deliveredIds = deliveredFindings.map((f) => f.id);
+      if (deliveredIds.length === 0) {
+        return;
+      }
+      if (onAutofixFinding) {
+        await onAutofixFinding(payload, deliveredFindings);
+      } else if (reviewTabId) {
+        appendToDraftAndFocus(reviewTabId, payload.prompt);
+      }
+      setDispatchedFindingIds((prev) => {
+        const next = new Set(prev);
+        for (const id of deliveredIds) next.add(id);
+        return next;
+      });
+      setSendNotice(
+        `Dispatched autofix for ${deliveredIds.length} ${deliveredIds.length === 1 ? "finding" : "findings"} to session.`,
+      );
+    },
+    [onAutofixFinding, reviewTabId],
+  );
+
+  const handleResetAutofix = useCallback((findingId: string) => {
+    setDispatchedFindingIds((prev) => {
+      if (!prev.has(findingId)) return prev;
+      const next = new Set(prev);
+      next.delete(findingId);
+      return next;
+    });
+  }, []);
+
+  const semanticFindings = effectiveSemanticReport?.staticFindings ?? [];
+  const remainingBugFindings = useMemo(
+    () => semanticFindings.filter((f) => !dispatchedFindingIds.has(f.id)).length,
+    [semanticFindings, dispatchedFindingIds],
+  );
+
   if (model.files.length === 0) {
     return (
       <div
@@ -476,7 +660,36 @@ export function CombinedDiffView({
           </div>
 
           <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
-            {reviewed.progress.totalCount > 0 && (
+            <SemanticModeToggle
+              value={reviewViewMode}
+              onChange={setReviewViewMode}
+            />
+
+            <Button
+              size="xs"
+              variant={bugCatcherOpen ? "secondary" : "ghost"}
+              data-testid="combined-bug-catcher-toggle"
+              aria-pressed={bugCatcherOpen}
+              title="Toggle Bug Catcher findings drawer"
+              onClick={() => setBugCatcherOpen((prev) => !prev)}
+              className={cn(
+                effectiveSemanticReport &&
+                  remainingBugFindings > 0 &&
+                  !bugCatcherOpen &&
+                  "border border-destructive/30 bg-destructive/12 text-destructive hover:bg-destructive/18",
+              )}
+            >
+              <ShieldCheck aria-hidden className="size-3" />
+              <span>
+                {effectiveSemanticReport
+                  ? remainingBugFindings > 0
+                    ? `Bug Catcher (${remainingBugFindings})`
+                    : "Bug Catcher"
+                  : "Bug Catcher"}
+              </span>
+            </Button>
+
+            {reviewViewMode === "flat" && reviewed.progress.totalCount > 0 && (
               <div
                 role="group"
                 aria-label="Filter reviewed files"
@@ -532,7 +745,7 @@ export function CombinedDiffView({
               </div>
             )}
 
-            {visibleFiles.length > 1 && (
+            {reviewViewMode === "flat" && visibleFiles.length > 1 && (
               <Button
                 size="xs"
                 variant={showFileJump ? "secondary" : "ghost"}
@@ -546,7 +759,7 @@ export function CombinedDiffView({
               </Button>
             )}
 
-            {visibleFiles.length > 1 && (
+            {reviewViewMode === "flat" && visibleFiles.length > 1 && (
               <Button
                 size="xs"
                 variant="ghost"
@@ -559,7 +772,8 @@ export function CombinedDiffView({
               </Button>
             )}
 
-            {reviewed.progress.totalCount > 0 &&
+            {reviewViewMode === "flat" &&
+              reviewed.progress.totalCount > 0 &&
               reviewed.progress.reviewedCount < reviewed.progress.totalCount && (
                 <Button
                   size="xs"
@@ -572,48 +786,51 @@ export function CombinedDiffView({
                 </Button>
               )}
 
-            {(reviewed.progress.reviewedCount > 0 || reviewed.progress.staleCount > 0) && (
-              <Button
-                size="xs"
-                variant="ghost"
-                data-testid="combined-reset-reviewed"
-                className="hidden @[560px]:inline-flex"
-                onClick={handleResetAllReviewed}
-              >
-                Reset
-              </Button>
-            )}
+            {reviewViewMode === "flat" &&
+              (reviewed.progress.reviewedCount > 0 || reviewed.progress.staleCount > 0) && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="combined-reset-reviewed"
+                  className="hidden @[560px]:inline-flex"
+                  onClick={handleResetAllReviewed}
+                >
+                  Reset
+                </Button>
+              )}
 
-            <Segmented<CombinedDiffLayoutMode>
-              aria-label="Combined diff layout"
-              value={mode}
-              onChange={setMode}
-              className="h-6 rounded-full border border-hairline text-2xs"
-              options={[
-                {
-                  value: "unified",
-                  "aria-label": "Unified",
-                  title: "Unified diff",
-                  label: (
-                    <span className="inline-flex items-center gap-1">
-                      <Rows2 aria-hidden className="size-3" />
-                      <span className="hidden @[440px]:inline">Unified</span>
-                    </span>
-                  ),
-                },
-                {
-                  value: "split",
-                  "aria-label": "Split",
-                  title: "Split diff",
-                  label: (
-                    <span className="inline-flex items-center gap-1">
-                      <Columns2 aria-hidden className="size-3" />
-                      <span className="hidden @[440px]:inline">Split</span>
-                    </span>
-                  ),
-                },
-              ]}
-            />
+            {reviewViewMode === "flat" && (
+              <Segmented<CombinedDiffLayoutMode>
+                aria-label="Combined diff layout"
+                value={mode}
+                onChange={setMode}
+                className="h-6 rounded-full border border-hairline text-2xs"
+                options={[
+                  {
+                    value: "unified",
+                    "aria-label": "Unified",
+                    title: "Unified diff",
+                    label: (
+                      <span className="inline-flex items-center gap-1">
+                        <Rows2 aria-hidden className="size-3" />
+                        <span className="hidden @[440px]:inline">Unified</span>
+                      </span>
+                    ),
+                  },
+                  {
+                    value: "split",
+                    "aria-label": "Split",
+                    title: "Split diff",
+                    label: (
+                      <span className="inline-flex items-center gap-1">
+                        <Columns2 aria-hidden className="size-3" />
+                        <span className="hidden @[440px]:inline">Split</span>
+                      </span>
+                    ),
+                  },
+                ]}
+              />
+            )}
           </div>
         </div>
 
@@ -639,7 +856,7 @@ export function CombinedDiffView({
         )}
 
         {/* On-demand collapsible file-jump strip */}
-        {showFileJump && visibleFiles.length > 1 && (
+        {reviewViewMode === "flat" && showFileJump && visibleFiles.length > 1 && (
           <nav
             aria-label="Changed files"
             data-testid="combined-diff-file-list"
@@ -707,8 +924,29 @@ export function CombinedDiffView({
         </div>
       )}
 
-      {/* Multi-file diff stream + optional right-hand Agent Edits rail */}
+      {/* Multi-file diff stream (Flat Files or Semantic Guide View) + optional right-hand rails */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {reviewViewMode === "guide" ? (
+          <SemanticReviewGuide
+            report={effectiveSemanticReport}
+            viewMode="guide"
+            hideModeToggle
+            loading={semanticLoading}
+            error={semanticError}
+            onRetry={() => {
+              lastAnalyzedKeyRef.current = null;
+              setSemanticRetrySeq((n) => n + 1);
+            }}
+            workspaceDir={localWorkspaceDir}
+            onJumpToFile={(filePath) => handleJumpToFilePath(filePath)}
+            dispatchedFindingIds={dispatchedFindingIds}
+            onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
+            onResetAutofix={handleResetAutofix}
+            onToggleBugCatcher={() => setBugCatcherOpen((prev) => !prev)}
+            bugCatcherOpen={bugCatcherOpen}
+            className="min-h-0 min-w-0 flex-1"
+          />
+        ) : (
         <div
           ref={viewportRef}
           data-testid="combined-diff-scroller"
@@ -795,6 +1033,26 @@ export function CombinedDiffView({
           )}
           </CombinedDiffViewport.Provider>
         </div>
+        )}
+
+        {bugCatcherOpen && (
+          <BugCatcherPanel
+            findings={semanticFindings}
+            workspaceDir={localWorkspaceDir}
+            dispatchedIds={dispatchedFindingIds}
+            loading={semanticLoading}
+            error={semanticError}
+            onRetry={() => {
+              lastAnalyzedKeyRef.current = null;
+              setSemanticRetrySeq((n) => n + 1);
+            }}
+            onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
+            onResetAutofix={handleResetAutofix}
+            onInspectFinding={(finding) => handleJumpToFilePath(finding.filePath)}
+            onClose={() => setBugCatcherOpen(false)}
+            className="w-80 shrink-0"
+          />
+        )}
 
         {showAgentEditsRail && visibleFiles.length > 0 && (
           <>

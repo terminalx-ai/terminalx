@@ -5,6 +5,8 @@ use std::sync::{Arc, OnceLock};
 
 use tauri::Emitter;
 
+use crate::remote::protocol::RpcError;
+
 use super::rpc::{expand_tilde_path, TransferStore};
 use super::{
     default_local_destination_parent, BeginApplyRequest, BeginApplyResponse,
@@ -17,18 +19,43 @@ fn local_store() -> &'static Arc<TransferStore> {
     STORE.get_or_init(|| Arc::new(TransferStore::new()))
 }
 
+/// Serialize structured [`RpcError`] payloads (`code`, `message`, `data` — including
+/// `AntiClobberConflict`) across local Tauri IPC instead of stripping them down to
+/// `err.message`. Plain errors without structured `data` return `err.message`.
+fn format_rpc_error(err: RpcError) -> String {
+    if let Some(data) = err.data {
+        serde_json::json!({
+            "code": err.code,
+            "message": err.message,
+            "data": data,
+        })
+        .to_string()
+    } else {
+        err.message
+    }
+}
+
 fn resolve_local_path(raw: &str) -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or_else(|| "Could not resolve home directory.".to_string())?;
-    expand_tilde_path(raw, &home).map_err(|e| e.message)
+    expand_tilde_path(raw, &home).map_err(format_rpc_error)
 }
 
 #[tauri::command]
-pub async fn transfer_pack_local(path: String) -> Result<TransferPackResult, String> {
+pub async fn transfer_pack_local(
+    path: String,
+    include_session_artifacts: Option<bool>,
+    session_id: Option<String>,
+) -> Result<TransferPackResult, String> {
     let resolved = resolve_local_path(&path)?;
     let store = local_store().clone();
-    tokio::task::spawn_blocking(move || store.pack(&resolved, None).map_err(|e| e.message))
-        .await
-        .map_err(|e| format!("Local transfer pack task failed: {e}"))?
+    let include_artifacts = include_session_artifacts.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        store
+            .pack_with_options(&resolved, None, include_artifacts, session_id.as_deref())
+            .map_err(format_rpc_error)
+    })
+    .await
+    .map_err(|e| format!("Local transfer pack task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -41,7 +68,7 @@ pub async fn transfer_read_local_chunk(
     tokio::task::spawn_blocking(move || {
         store
             .read_chunk(&transfer_id, offset as u64, length)
-            .map_err(|e| e.message)
+            .map_err(format_rpc_error)
     })
     .await
     .map_err(|e| format!("Local transfer read chunk task failed: {e}"))?
@@ -73,7 +100,7 @@ pub async fn transfer_begin_apply_local(
     tokio::task::spawn_blocking(move || {
         store
             .begin_apply(req, destination_parent, target_project_path)
-            .map_err(|e| e.message)
+            .map_err(format_rpc_error)
     })
     .await
     .map_err(|e| format!("Local transfer beginApply task failed: {e}"))?
@@ -89,7 +116,7 @@ pub async fn transfer_write_local_chunk(
     tokio::task::spawn_blocking(move || {
         store
             .write_chunk(&transfer_id, offset as u64, &data_b64)
-            .map_err(|e| e.message)
+            .map_err(format_rpc_error)
     })
     .await
     .map_err(|e| format!("Local transfer write chunk task failed: {e}"))?
@@ -106,7 +133,7 @@ pub async fn transfer_commit_apply_local(
     let applied = tokio::task::spawn_blocking(move || {
         let applied = store
             .commit_apply(&transfer_id, create_wt)
-            .map_err(|e| e.message)?;
+            .map_err(format_rpc_error)?;
         let project = crate::store::projects::add(&applied.project_path)
             .map_err(|e| format!("Register transferred project: {e:#}"))?;
         Ok::<_, String>(TransferCommitLocalResult {
@@ -128,7 +155,37 @@ pub async fn transfer_cancel_local(
     transfer_id: String,
 ) -> Result<CancelTransferResponse, String> {
     let store = local_store().clone();
-    tokio::task::spawn_blocking(move || store.cancel(&transfer_id).map_err(|e| e.message))
+    tokio::task::spawn_blocking(move || store.cancel(&transfer_id).map_err(format_rpc_error))
         .await
         .map_err(|e| format!("Local transfer cancel task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transfer::AntiClobberConflict;
+
+    #[test]
+    fn format_rpc_error_preserves_structured_anti_clobber_data() {
+        let conflict = AntiClobberConflict {
+            code: AntiClobberConflict::CODE.to_string(),
+            target_path: "/tmp/repo".to_string(),
+            expected_fingerprint: Some("a".repeat(64)),
+            actual_fingerprint: "b".repeat(64),
+            conflicting_paths: vec!["README.md".to_string()],
+            reason: "Dirty target checkout.".to_string(),
+        };
+        let rpc_err = RpcError::new(AntiClobberConflict::CODE, conflict.to_string())
+            .with_data(serde_json::to_value(&conflict).unwrap());
+        let formatted = format_rpc_error(rpc_err);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&formatted).expect("structured RpcError must serialize as JSON");
+        assert_eq!(parsed["code"], AntiClobberConflict::CODE);
+        assert_eq!(parsed["data"]["code"], AntiClobberConflict::CODE);
+        assert_eq!(parsed["data"]["actualFingerprint"], "b".repeat(64));
+        assert_eq!(parsed["data"]["conflictingPaths"][0], "README.md");
+
+        let plain = RpcError::new("too_large", "Payload exceeds limit.");
+        assert_eq!(format_rpc_error(plain), "Payload exceeds limit.");
+    }
 }
