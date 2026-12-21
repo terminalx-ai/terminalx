@@ -767,6 +767,7 @@ export function AppProvider({ children }: PropsWithChildren) {
         void syncPushLockScreenShow(settings.lockScreen.show);
         await syncCloudPushRegistration({
           session: targetSession,
+          settings,
           ...(tokenOverride ? { tokenOverride } : {}),
           onUnauthorized,
         });

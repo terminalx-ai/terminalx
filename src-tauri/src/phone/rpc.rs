@@ -205,9 +205,10 @@ struct RunApprovalNotice {
     run_id: String,
 }
 
-/// The notices a phone asked for (#990), held only by the subscription that
-/// asked: the Mac keeps nothing of a phone's choices. No filter sends every
-/// notice, as before there were filters.
+/// The notices a phone asked for (#990). Kept on the active subscription for
+/// live WebSocket delivery and persisted on the paired device entry (`devices.json`)
+/// so offline APNs/FCM cloud pushes respect the phone's choices too. No filter
+/// sends every notice, as before there were filters.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NotificationFilter {
@@ -241,6 +242,38 @@ enum SessionOverride {
 }
 
 impl NotificationFilter {
+    fn to_persisted(&self) -> crate::local_runtime::mobile::model::DeviceNotificationFilter {
+        use crate::local_runtime::mobile::model::{
+            DeviceNotificationFilter, DeviceNotificationSessionOverride,
+            DeviceNotificationSessionScope,
+        };
+        DeviceNotificationFilter {
+            kinds: self.kinds.clone(),
+            sessions: self.sessions.as_ref().map(|scope| match scope {
+                SessionScope::All => DeviceNotificationSessionScope::All,
+                SessionScope::Only { ids } => {
+                    DeviceNotificationSessionScope::Only { ids: ids.clone() }
+                }
+            }),
+            overrides: self
+                .overrides
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        match v {
+                            SessionOverride::NeedsMe => DeviceNotificationSessionOverride::NeedsMe,
+                            SessionOverride::Everything => {
+                                DeviceNotificationSessionOverride::Everything
+                            }
+                            SessionOverride::Mute => DeviceNotificationSessionOverride::Mute,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
     fn admits(&self, notification: &MobileNotification) -> bool {
         let session = notification.session_id.as_deref();
         match session.and_then(|id| self.overrides.get(id)) {
@@ -288,6 +321,7 @@ fn carries_on(payload: &Payload) -> bool {
 type ConnectionFilter = Arc<Mutex<Option<(String, NotificationFilter)>>>;
 
 struct MobileClient {
+    device_id: String,
     sender: mpsc::Sender<Value>,
     overflowed: Arc<std::sync::atomic::AtomicBool>,
     health_wake: Arc<tokio::sync::Notify>,
@@ -295,11 +329,12 @@ struct MobileClient {
     invalidations: Arc<super::Invalidations>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct NotificationBroadcast {
     live_clients: usize,
     admitted_clients: usize,
     overflowed_clients: usize,
+    live_device_ids: Vec<String>,
 }
 
 pub(crate) struct MobileRuntime {
@@ -337,9 +372,14 @@ pub(crate) struct MobileRuntime {
     /// new session sees what the new-session view offers.
     codex_models: OnceLock<Arc<crate::harness::codex::models::Cache>>,
     /// Metadata-only APNs/FCM cloud push hook fired for published notifications
-    /// whenever no live client is attached or any attached client's filter admits it
-    /// (so backgrounded mobile sockets and sibling devices still receive pushes).
+    /// whenever no live client is attached, any attached client's filter admits it,
+    /// or an offline paired device wants it.
     cloud_push: OnceLock<Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>>,
+    /// Optional hook to check whether any paired device NOT currently connected
+    /// wants a notification (e.g. an offline iPad when a live iPhone muted it).
+    offline_push_targets: OnceLock<
+        Arc<dyn Fn(&[String], &super::cloud_push::CloudPushEvent) -> bool + Send + Sync>,
+    >,
     /// Host-side workspace transfer job manager (PRO-637): packs and streams
     /// host-to-host without ever sending raw bundles through the phone.
     transfers: Arc<super::phase2_fleet_transfer::TransferManager>,
@@ -376,6 +416,7 @@ impl MobileRuntime {
             send_ids: SendIds::new(),
             codex_models: OnceLock::new(),
             cloud_push: OnceLock::new(),
+            offline_push_targets: OnceLock::new(),
             transfers: Arc::new(super::phase2_fleet_transfer::TransferManager::new()),
             voice: Arc::new(super::phase4_stats_previews_voice::VoiceSessionManager::new()),
             visual_frames: Arc::new(super::phase4_stats_previews_voice::VisualFrameCache::new()),
@@ -429,6 +470,15 @@ impl MobileRuntime {
         sender: Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>,
     ) {
         let _ = self.cloud_push.set(sender);
+    }
+
+    pub(crate) fn attach_offline_push_targets(
+        &self,
+        checker: Arc<
+            dyn Fn(&[String], &super::cloud_push::CloudPushEvent) -> bool + Send + Sync,
+        >,
+    ) {
+        let _ = self.offline_push_targets.set(checker);
     }
 
     pub(crate) fn configure(self: &Arc<Self>, sink: Arc<dyn EventSink>) -> Result<()> {
@@ -548,11 +598,11 @@ impl MobileRuntime {
 
     #[cfg(test)]
     fn register_client(&self, id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
-        self.register_client_with_wake(id, outbound, overflowed, Arc::new(tokio::sync::Notify::new()), filter, invalidations);
+        self.register_client_with_wake(id, id, outbound, overflowed, Arc::new(tokio::sync::Notify::new()), filter, invalidations);
     }
 
-    fn register_client_with_wake(&self, id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, health_wake: Arc<tokio::sync::Notify>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
-        self.clients.lock().unwrap().insert(id.into(), MobileClient { sender: outbound, overflowed, health_wake, filter, invalidations });
+    fn register_client_with_wake(&self, id: &str, device_id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, health_wake: Arc<tokio::sync::Notify>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
+        self.clients.lock().unwrap().insert(id.into(), MobileClient { device_id: device_id.into(), sender: outbound, overflowed, health_wake, filter, invalidations });
     }
 
     fn unregister_client(&self, id: &str) {
@@ -599,10 +649,12 @@ impl MobileRuntime {
                 false
             }
         });
+        let live_device_ids: Vec<String> = clients.values().map(|c| c.device_id.clone()).collect();
         NotificationBroadcast {
             live_clients: clients.len(),
             admitted_clients,
             overflowed_clients,
+            live_device_ids,
         }
     }
 
@@ -935,42 +987,50 @@ impl MobileRuntime {
             sink.emit("mobile_notification", &notification);
         }
         let broadcast = self.broadcast_notification(&notification);
-        // Send APNs/FCM cloud push whenever no mobile client is connected OR at
-        // least one connected client's filter admits this notification. Why:
-        // - Backgrounded iOS clients keep their WebSocket open briefly/indefinitely
-        //   while suspended, so `live_clients > 0` does not mean a user saw it.
-        // - Users with multiple mobile devices (e.g. iPhone + iPad) need APNs
-        //   fan-out to reach every registered device, not just one open socket.
-        // - Only when live clients are connected and EVERY connected client's
-        //   filter explicitly muted this notice do we suppress cloud push.
-        if broadcast.live_clients == 0
-            || broadcast.admitted_clients > 0
-            || broadcast.overflowed_clients > 0
-        {
-            if let Some(cloud_push) = self.cloud_push.get() {
-                let kind = match notification.kind {
-                    NoticeKind::Approval | NoticeKind::RunApprovalGate => {
-                        super::cloud_push::CloudPushEventKind::Approval
-                    }
-                    NoticeKind::Question | NoticeKind::BotQuestion => {
-                        super::cloud_push::CloudPushEventKind::Question
-                    }
-                    NoticeKind::Finished => super::cloud_push::CloudPushEventKind::Finished,
-                    NoticeKind::Failed => super::cloud_push::CloudPushEventKind::Failed,
-                    NoticeKind::UsageLimit => super::cloud_push::CloudPushEventKind::UsageLimit,
-                    NoticeKind::PrChecksFailed => {
-                        super::cloud_push::CloudPushEventKind::PrChecksFailed
-                    }
-                    NoticeKind::PrMerged => super::cloud_push::CloudPushEventKind::PrMerged,
-                };
-                cloud_push(super::cloud_push::CloudPushEvent {
-                    kind,
-                    session_id: notification.session_id.clone(),
-                    tab_id: notification.tab_id.clone(),
-                    title: notification.title.clone(),
-                    body: notification.body.clone(),
-                    session_title: notification.session_title.clone(),
-                });
+        if let Some(cloud_push) = self.cloud_push.get() {
+            let kind = match notification.kind {
+                NoticeKind::Approval | NoticeKind::RunApprovalGate => {
+                    super::cloud_push::CloudPushEventKind::Approval
+                }
+                NoticeKind::Question | NoticeKind::BotQuestion => {
+                    super::cloud_push::CloudPushEventKind::Question
+                }
+                NoticeKind::Finished => super::cloud_push::CloudPushEventKind::Finished,
+                NoticeKind::Failed => super::cloud_push::CloudPushEventKind::Failed,
+                NoticeKind::UsageLimit => super::cloud_push::CloudPushEventKind::UsageLimit,
+                NoticeKind::PrChecksFailed => {
+                    super::cloud_push::CloudPushEventKind::PrChecksFailed
+                }
+                NoticeKind::PrMerged => super::cloud_push::CloudPushEventKind::PrMerged,
+            };
+            let push_event = super::cloud_push::CloudPushEvent {
+                kind,
+                notice_kind_name: notification.kind.name(),
+                needs_me: notification.kind.needs_me(),
+                global_scope: matches!(
+                    notification.kind,
+                    NoticeKind::BotQuestion | NoticeKind::RunApprovalGate
+                ),
+                session_id: notification.session_id.clone(),
+                tab_id: notification.tab_id.clone(),
+                title: notification.title.clone(),
+                body: notification.body.clone(),
+                session_title: notification.session_title.clone(),
+            };
+            // Send APNs/FCM cloud push whenever:
+            // - no mobile client is connected (`live_clients == 0`), OR
+            // - at least one connected client's filter admits this notification, OR
+            // - an offline paired device (e.g., an iPad while a live iPhone muted it) wants it.
+            // Short-circuit `offline_push_targets` so disk I/O never runs in the common case.
+            if broadcast.live_clients == 0
+                || broadcast.admitted_clients > 0
+                || broadcast.overflowed_clients > 0
+                || self
+                    .offline_push_targets
+                    .get()
+                    .is_some_and(|checker| checker(&broadcast.live_device_ids, &push_event))
+            {
+                cloud_push(push_event);
             }
         }
     }
@@ -1051,7 +1111,7 @@ impl MobileConnection {
         let health_wake = Arc::new(tokio::sync::Notify::new());
         let notification_filter = ConnectionFilter::default();
         let invalidations = Arc::new(super::Invalidations::default());
-        runtime.register_client_with_wake(&id, outbound.clone(), overflowed.clone(), health_wake.clone(), notification_filter.clone(), invalidations.clone());
+        runtime.register_client_with_wake(&id, &device.id, outbound.clone(), overflowed.clone(), health_wake.clone(), notification_filter.clone(), invalidations.clone());
         Ok(Self {
             id, device: device.clone(), owner, actor, overflowed, health_wake, notification_filter, invalidations,
             runtime,
@@ -1545,6 +1605,7 @@ pub(crate) fn dispatch(
             .as_ref()
             .context("app is unavailable")
             .and_then(|sink| parse_params(params).and_then(|params| subscribe_notifications(&**sink, device, connection, request_id(request), params))),
+        "notifications.setPreferences" => parse_params(params).and_then(|params| set_notification_preferences(device, connection, params)),
         // Session files and Git changes inspection (PRO-609): containment and
         // privacy rules are enforced by `WorkspaceFiles` and `WorkspaceGit`.
         "fs.list" | "fs.read" | "fs.stat" | "fs.search" | "fs.cancel" => dispatch_fs(connection, method, params),
@@ -3817,6 +3878,69 @@ struct SubscribeNotificationsParams {
     push_encryption: Option<PushEncryptionParams>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetNotificationPreferencesParams {
+    enabled: bool,
+    #[serde(default)]
+    filter: Option<NotificationFilter>,
+    #[serde(default)]
+    push_encryption: Option<PushEncryptionParams>,
+}
+
+fn persist_push_encryption(device: &DeviceEntry, push_encryption: Option<&PushEncryptionParams>) {
+    let Some(push_enc) = push_encryption else { return };
+    let relay_device_id = push_enc.relay_device_id.trim();
+    let public_key = push_enc.public_key.trim();
+    if super::cloud_push::is_safe_opaque_id(relay_device_id)
+        && super::cloud_push::decode_curve25519_public_key(public_key).is_some()
+    {
+        if let Err(err) =
+            super::registry::DeviceRegistry.set_push_encryption(&device.id, relay_device_id, public_key)
+        {
+            log::warn!("failed to save push encryption key for device: {err:#}");
+        }
+    }
+}
+
+fn set_notification_preferences(
+    device: &DeviceEntry,
+    connection: &Arc<MobileConnection>,
+    params: SetNotificationPreferencesParams,
+) -> Result<Value> {
+    persist_push_encryption(device, params.push_encryption.as_ref());
+    let persisted_filter = params.filter.as_ref().map(NotificationFilter::to_persisted);
+    if let Err(err) = super::registry::DeviceRegistry.set_notification_preferences(
+        &device.id,
+        params.enabled,
+        persisted_filter,
+    ) {
+        log::warn!("failed to save notification preferences for device: {err:#}");
+    }
+    // Keep live `notifications.event` broadcast filtering aligned with the preference:
+    // disabling notifications immediately mutes this connection's live notifications.
+    let mut slot = connection.notification_filter.lock().unwrap();
+    if !params.enabled {
+        *slot = Some((
+            "preferences-disabled".to_string(),
+            NotificationFilter {
+                kinds: Some(Vec::new()),
+                sessions: Some(SessionScope::All),
+                overrides: HashMap::new(),
+            },
+        ));
+    } else if let Some(filter) = params.filter {
+        let sub_id = slot
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| "preferences".to_string());
+        *slot = Some((sub_id, filter));
+    } else if slot.as_ref().is_some_and(|(id, _)| id == "preferences-disabled") {
+        *slot = None;
+    }
+    Ok(json!({ "ok": true }))
+}
+
 fn subscribe_notifications(
     sink: &dyn EventSink,
     device: &DeviceEntry,
@@ -3824,18 +3948,13 @@ fn subscribe_notifications(
     request_id: &str,
     params: SubscribeNotificationsParams,
 ) -> Result<Value> {
-    if let Some(push_enc) = params.push_encryption {
-        let relay_device_id = push_enc.relay_device_id.trim();
-        let public_key = push_enc.public_key.trim();
-        if super::cloud_push::is_safe_opaque_id(relay_device_id)
-            && super::cloud_push::decode_curve25519_public_key(public_key).is_some()
-        {
-            if let Err(err) =
-                super::registry::DeviceRegistry.set_push_encryption(&device.id, relay_device_id, public_key)
-            {
-                log::warn!("failed to save push encryption key for device: {err:#}");
-            }
-        }
+    persist_push_encryption(device, params.push_encryption.as_ref());
+    if let Err(err) = super::registry::DeviceRegistry.set_notification_preferences(
+        &device.id,
+        true,
+        params.filter.as_ref().map(NotificationFilter::to_persisted),
+    ) {
+        log::warn!("failed to save notification filter for device: {err:#}");
     }
     let subscription_id = Uuid::new_v4().to_string();
     let stream = Arc::downgrade(connection);
@@ -5146,6 +5265,8 @@ mod tests {
             connection: None,
             last_seen_transport: None,
             push_public_key: None,
+            notifications_enabled: None,
+            notification_filter: None,
         }
     }
 
@@ -8985,6 +9106,8 @@ mod tests {
             last_seen_at: None,
             last_seen_transport: None,
             push_public_key: None,
+            notifications_enabled: None,
+            notification_filter: None,
             revoked_at: None,
             connection: None,
         };
@@ -9330,5 +9453,41 @@ mod tests {
         assert_eq!(events[2].kind, super::super::cloud_push::CloudPushEventKind::Approval);
         assert_eq!(events[2].session_id.as_deref(), Some("sess-lead"));
         assert_eq!(events[2].tab_id.as_deref(), Some("tab-lead"));
+        drop(events);
+
+        // 5. When a live client rejects a notice, an offline paired device
+        //    (via `attach_offline_push_targets`) still triggers cloud push.
+        let offline_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let offline_calls = offline_calls.clone();
+            runtime.attach_offline_push_targets(Arc::new(move |live_ids, event| {
+                offline_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                live_ids == ["phone-1"] && event.notice_kind_name == "finished"
+            }));
+        }
+        let (tx2, mut rx2) = mpsc::channel(8);
+        runtime.register_client(
+            "phone-1",
+            tx2,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            filter,
+            Arc::new(super::super::Invalidations::default()),
+        );
+        let offline_notice = runtime.notification(
+            NoticeKind::Finished,
+            "Agent finished".into(),
+            "Offline iPad wants this".into(),
+            "sess-2",
+            "tab-2",
+            None,
+        );
+        runtime.publish(Some(sink.as_ref()), offline_notice);
+        assert!(rx2.try_recv().is_err(), "live phone-1 still does not receive filtered WS notice");
+        assert_eq!(offline_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            pushed.lock().unwrap().len(),
+            4,
+            "cloud push fires for offline sibling device even when live phone-1 filtered it"
+        );
     }
 }

@@ -22,6 +22,7 @@ import { PausableTimerMap } from "./toastHover";
 import { isMac } from "./shortcuts";
 import { completionSoundNotes, resolveCompletionSound, type CompletionSoundId } from "@/lib/completionSounds";
 import { bootDesktopNotifications, desktopNotificationsEnabled } from "@/lib/desktopNotifications";
+import { bootMobilePushNotifications } from "@/lib/mobilePushNotifications";
 import { clearNotificationsOff, notificationsOffHidden, showNotificationsOff } from "@/components/ui/NotificationsOffCard";
 import {
   DISMISSAL_STORAGE_KEY,
@@ -869,6 +870,7 @@ export function startNotifications() {
   subscribeFloating(publishPresence);
   // Each window hears each switch and decides for itself, as for a status change.
   void bootDesktopNotifications().catch(() => {});
+  void bootMobilePushNotifications().catch(() => {});
   void Promise.resolve().then(() => listen<AccountSwitchNotice>("account_switch", ({ payload }) => noteAccountSwitch(payload))).catch(() => {});
   void Promise.resolve().then(() => listen<AgentFailoverNotice>("agent_failover", ({ payload }) => noteAgentFailover(payload))).catch(() => {});
   void Promise.resolve().then(() => listen<DutyReportEvent>("bot_duty_report", ({ payload }) => noteDutyReport(payload))).catch(() => {});

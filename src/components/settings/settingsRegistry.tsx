@@ -1056,6 +1056,12 @@ export const SETTINGS_ROWS = [
     linkable: { enable: async () => { await setDesktopNotifications(true); } },
   }),
   defineSetting({
+    id: "notifications.mobilePush", section: "notifications", title: "Mobile push notifications",
+    description: "Choose which notifications this Mac may send to paired mobile devices over APNs/FCM push.",
+    searchTerms: ["notifications", "mobile", "push", "apns", "fcm", "iphone", "phone", "ios", "android"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mobilePush" },
+  }),
+  defineSetting({
     id: "general.mentionNotifications", section: "notifications", title: "Mention notifications",
     description: "When a teammate @mentions you in a shared session.",
     searchTerms: ["notifications", "general", "mention", "@"], scope: "user",

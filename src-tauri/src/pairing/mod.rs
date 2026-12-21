@@ -325,28 +325,58 @@ impl PairingManager {
                         break;
                     }
                     let Some(context) = manager.account.context() else { continue };
+                    // Respect this Mac's desktop mobile-push settings before doing
+                    // any work or hitting the push API / APNs.
+                    if !crate::store::settings::load().mobile_push.allows_kind(event.kind) {
+                        continue;
+                    }
                     // Prefer the in-memory host id (cached public key or live relay)
                     // so locked macOS Keychains never drop push notifications when the
                     // user steps away. Fall back to reading an existing Keychain key
                     // without ever creating one for an unpaired desktop.
                     let Some(relay_host_id) = manager.cached_relay_host_id() else { continue };
+                    let decision = manager
+                        .registry
+                        .evaluate_push_targets(Some(&context.user_id), &event);
+                    // Pass `excludeDeviceIds` to the server rather than short-circuiting
+                    // solely on local `devices.json`: other signed-in devices on the
+                    // account may not have paired with this Mac yet, and the server
+                    // suppresses APNs/FCM calls when all registered tokens are excluded.
+                    // Only allow the older-server unfiltered HTTP 400 fallback when at
+                    // least one local device admitted it (or none are paired locally).
+                    let allow_unfiltered_fallback =
+                        !decision.has_known_devices || decision.any_admitted;
+                    if !allow_unfiltered_fallback && decision.excluded_device_ids.is_empty() {
+                        continue;
+                    }
                     let host_label = PairingManager::host_name(&context.user_id);
-                    let recipients = manager.registry.push_recipients(Some(&context.user_id));
                     let payload = crate::phone::cloud_push::build_push_payload(
                         &relay_host_id,
                         Some(&host_label),
                         &event,
-                        &recipients,
+                        &decision.recipients,
+                        &decision.excluded_device_ids,
                     );
                     let api_base_url = crate::account::api_base_url();
                     let _ = crate::phone::cloud_push::send_push_notify_with_retry(
                         &api_base_url,
                         &context.access_token,
                         &payload,
+                        allow_unfiltered_fallback,
                         || manager.account.refresh_rejected(&context).map(|next| next.access_token),
                     );
                 }
             });
+        let offline_manager = Arc::downgrade(self);
+        self.phone.mobile.attach_offline_push_targets(Arc::new(move |live_device_ids, event| {
+            let Some(manager) = offline_manager.upgrade() else { return false };
+            let Some(context) = manager.account.context() else { return false };
+            manager.registry.has_offline_push_targets(
+                Some(&context.user_id),
+                live_device_ids,
+                event,
+            )
+        }));
         self.phone.mobile.attach_cloud_push(Arc::new(move |event| {
             let _ = push_tx.try_send(event);
         }));
@@ -515,6 +545,8 @@ impl PairingManager {
             connection: None,
             last_seen_transport: None,
             push_public_key: None,
+            notifications_enabled: None,
+            notification_filter: None,
         };
         if let Err(error) = self.registry.add(entry) {
             let _ = self.secrets.delete_device_token(&device_id);
@@ -1246,6 +1278,8 @@ impl PairingManager {
             connection: None,
             last_seen_transport: None,
             push_public_key: None,
+            notifications_enabled: None,
+            notification_filter: None,
         };
         if let Err(error) = self.registry.add(entry) {
             let _ = self.secrets.delete_device_token(&device_id);

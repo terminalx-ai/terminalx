@@ -144,6 +144,8 @@ interface Delivery {
   unsubscribe?: () => void;
   /** The filter subscribed with; null when the Mac takes none (older Mac: empty params). */
   filterKey?: string | null;
+  /** True once `notifications.setPreferences({ enabled: false })` was sent for this connection. */
+  disabledSynced?: boolean;
 }
 
 const notificationQueues = new Map<string, Promise<void>>();
@@ -283,9 +285,33 @@ async function reconcileNow(hostId: string, catchUp: boolean): Promise<boolean> 
   const settings = await loadNotificationSettings();
   void syncPushLockScreenShow(settings.lockScreen.show);
   if (!deliveryOn(settings, hostId) || (await notificationPermission()) !== "granted") {
-    if (current()) stop(hostId);
+    if (current()) {
+      stop(hostId);
+      if (!delivery.disabledSynced) {
+        const offered = await offeredFeatures(delivery.connection);
+        let pushEncryption: { relayDeviceId: string; publicKey: string } | null = null;
+        if (offered.pushEncryption === 1) {
+          const relayDeviceId = getPushEncryptionDeviceId();
+          if (relayDeviceId) {
+            const publicKey = await getOrCreatePushPublicKey();
+            if (publicKey) pushEncryption = { relayDeviceId, publicKey };
+          }
+        }
+        if (!current()) return false;
+        const result = await delivery.connection
+          .request("notifications.setPreferences", {
+            enabled: false,
+            ...(pushEncryption ? { pushEncryption } : {}),
+          })
+          .catch(() => null);
+        if (current() && result?.ok) {
+          delivery.disabledSynced = true;
+        }
+      }
+    }
     return false;
   }
+  delivery.disabledSynced = false;
   const offered = await offeredFeatures(delivery.connection);
   const filter = offered.notificationFilters === 1
     ? subscribeFilter(await loadNotificationSettings(), hostId, {

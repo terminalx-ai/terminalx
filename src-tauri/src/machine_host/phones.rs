@@ -312,6 +312,9 @@ impl Phones {
                     if phones.lifetime.window.available() {
                         continue;
                     }
+                    if !crate::store::settings::load().mobile_push.allows_kind(event.kind) {
+                        continue;
+                    }
                     let Some(relay_host_id) = phones
                         .relay
                         .lock()
@@ -337,21 +340,45 @@ impl Phones {
                         .unwrap()
                         .as_ref()
                         .map(|mirror| mirror.user_id.clone());
-                    let recipients = phones.registry.push_recipients(bound_user.as_deref());
+                    let decision = phones
+                        .registry
+                        .evaluate_push_targets(bound_user.as_deref(), &event);
+                    let allow_unfiltered_fallback =
+                        !decision.has_known_devices || decision.any_admitted;
+                    if !allow_unfiltered_fallback && decision.excluded_device_ids.is_empty() {
+                        continue;
+                    }
                     let payload = crate::phone::cloud_push::build_push_payload(
                         &relay_host_id,
                         host_label.as_deref(),
                         &event,
-                        &recipients,
+                        &decision.recipients,
+                        &decision.excluded_device_ids,
                     );
                     let _ = crate::phone::cloud_push::send_push_notify_with_retry(
                         &api_base_url,
                         &access_token,
                         &payload,
+                        allow_unfiltered_fallback,
                         || fresh_machine_access_token(&data_dir, &api_base_url, Some(&access_token)),
                     );
                 }
             });
+        let offline_phones = Arc::downgrade(&phones);
+        phones.host.mobile.attach_offline_push_targets(Arc::new(move |live_device_ids, event| {
+            let Some(phones) = offline_phones.upgrade() else { return false };
+            let bound_user = phones
+                .account
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|mirror| mirror.user_id.clone());
+            phones.registry.has_offline_push_targets(
+                bound_user.as_deref(),
+                live_device_ids,
+                event,
+            )
+        }));
         phones.host.mobile.attach_cloud_push(Arc::new(move |event| {
             let _ = push_tx.try_send(event);
         }));
@@ -722,6 +749,8 @@ impl Phones {
             connection: None,
             last_seen_transport: None,
             push_public_key: None,
+            notifications_enabled: None,
+            notification_filter: None,
         };
         let expires_at = relay.as_ref().map(|invite| invite.invite_expires_at)
             .unwrap_or(i64::MAX).min(now_ms() + OFFER_TTL_MS);

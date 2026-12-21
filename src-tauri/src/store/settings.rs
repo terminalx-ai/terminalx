@@ -30,6 +30,8 @@ pub struct Settings {
     /// Extra directories to search for agent binaries.
     pub extra_bin_dirs: Vec<String>,
     pub notifications: bool,
+    /// Which notifications this Mac is allowed to send as APNs/FCM mobile pushes.
+    pub mobile_push: MobilePushSettings,
     /// None means the reader has not answered the first-quit choice yet.
     /// The effective default keeps work running; stopping requires an explicit choice.
     pub quit_behavior: Option<QuitBehavior>,
@@ -99,6 +101,64 @@ pub struct Settings {
     /// Opt-in Lead + Sidekick dual-model loadout routing settings.
     /// Defaults to `enabled: false` for zero regression on existing sessions.
     pub dual_model_loadouts: crate::structured_chat::sidekick::DualModelLoadoutSettings,
+}
+
+/// Which notifications this Mac is allowed to push to mobile devices via APNs/FCM.
+/// Evaluated before calling `/v1/desktop/push/notify` so disabled kinds never leave
+/// this Mac or count against APNs rate limits.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MobilePushSettings {
+    /// Master switch for mobile push notifications from this Mac.
+    pub enabled: bool,
+    /// Agent asks a question (including bot questions).
+    pub question: bool,
+    /// Agent or orchestrator run needs approval.
+    pub approval: bool,
+    /// Agent finishes its turn.
+    pub finished: bool,
+    /// Agent fails or stops on an error.
+    pub failed: bool,
+    /// Agent reaches a usage limit.
+    pub usage_limit: bool,
+    /// Pull request checks fail.
+    pub pr_checks_failed: bool,
+    /// Pull request is merged.
+    pub pr_merged: bool,
+}
+
+impl Default for MobilePushSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            question: true,
+            approval: true,
+            finished: true,
+            failed: true,
+            usage_limit: false,
+            pr_checks_failed: true,
+            pr_merged: false,
+        }
+    }
+}
+
+impl MobilePushSettings {
+    pub(crate) fn allows_kind(&self, kind: crate::phone::cloud_push::CloudPushEventKind) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        use crate::phone::cloud_push::CloudPushEventKind;
+        match kind {
+            CloudPushEventKind::Approval => self.approval,
+            CloudPushEventKind::Question => self.question,
+            CloudPushEventKind::Finished => self.finished,
+            CloudPushEventKind::Failed => self.failed,
+            CloudPushEventKind::UsageLimit => self.usage_limit,
+            CloudPushEventKind::PrChecksFailed => self.pr_checks_failed,
+            CloudPushEventKind::PrMerged => self.pr_merged,
+            CloudPushEventKind::Alert => true,
+        }
+    }
 }
 
 pub const MCP_GATEWAY_MODES: [&str; 3] = ["local", "self_hosted", "cloud"];
@@ -1509,6 +1569,7 @@ impl Default for Settings {
             remove_workspace_behavior: DEFAULT_REMOVE_WORKSPACE_BEHAVIOR.into(),
             extra_bin_dirs: Vec::new(),
             notifications: true,
+            mobile_push: MobilePushSettings::default(),
             quit_behavior: None,
             linear_api_key: None,
             linear_viewer: None,
@@ -1557,6 +1618,7 @@ impl std::fmt::Debug for Settings {
             .field("remove_workspace_behavior", &self.remove_workspace_behavior)
             .field("extra_bin_dirs", &self.extra_bin_dirs)
             .field("notifications", &self.notifications)
+            .field("mobile_push", &self.mobile_push)
             .field("quit_behavior", &self.quit_behavior)
             .field("linear_api_key", &self.linear_api_key.as_ref().map(|_| "[REDACTED]"))
             .field("linear_viewer", &self.linear_viewer)

@@ -32,6 +32,7 @@ const MAX_TITLE_CHARS: usize = 160;
 const MAX_BODY_CHARS: usize = 360;
 const MAX_SESSION_TITLE_CHARS: usize = 120;
 const MAX_ENCRYPTED_RECIPIENTS: usize = 20;
+const MAX_EXCLUDED_DEVICES: usize = 50;
 const PUSH_E2EE_VERSION: u8 = 1;
 const PUSH_E2EE_INFO: &[u8] = b"terminalx-push-e2ee/v1";
 
@@ -67,6 +68,13 @@ pub(crate) enum CloudPushEventKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CloudPushEvent {
     pub(crate) kind: CloudPushEventKind,
+    /// Original mobile wire notice kind name (e.g. `"bot_question"`, `"run_approval_gate"`,
+    /// `"approval"`, `"finished"`) used when evaluating persisted per-device filters.
+    pub(crate) notice_kind_name: &'static str,
+    /// Whether this notice waits on the user (`needsMe` session override).
+    pub(crate) needs_me: bool,
+    /// Whether this notice is global (not scoped to a single session's `Only` filter).
+    pub(crate) global_scope: bool,
     pub(crate) session_id: Option<String>,
     pub(crate) tab_id: Option<String>,
     /// Rich notification title (encrypted per-device; never sent in plaintext).
@@ -103,6 +111,8 @@ pub(crate) struct CloudPushNotifyPayload {
     pub(crate) host_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) encrypted_payloads: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) exclude_device_ids: Option<Vec<String>>,
 }
 
 pub(crate) fn is_safe_opaque_id(value: &str) -> bool {
@@ -225,6 +235,7 @@ pub(crate) fn build_push_payload(
     host_label: Option<&str>,
     event: &CloudPushEvent,
     recipients: &[(String, String)],
+    excluded_device_ids: &[String],
 ) -> CloudPushNotifyPayload {
     let (session_id, routable_session) = match event.session_id.as_deref().map(str::trim) {
         Some(id) if is_safe_opaque_id(id) => (id.to_string(), true),
@@ -274,6 +285,16 @@ pub(crate) fn build_push_payload(
         None
     };
 
+    let mut exclude_list = Vec::new();
+    let mut seen_excluded = std::collections::HashSet::new();
+    for relay_device_id in excluded_device_ids.iter().take(MAX_EXCLUDED_DEVICES) {
+        let trimmed = relay_device_id.trim();
+        if is_safe_opaque_id(trimmed) && seen_excluded.insert(trimmed.to_string()) {
+            exclude_list.push(trimmed.to_string());
+        }
+    }
+    let exclude_device_ids = if exclude_list.is_empty() { None } else { Some(exclude_list) };
+
     CloudPushNotifyPayload {
         host_id: relay_host_id.to_string(),
         relay_host_id: relay_host_id.to_string(),
@@ -282,6 +303,7 @@ pub(crate) fn build_push_payload(
         pane_key,
         host_label: sanitized_host,
         encrypted_payloads,
+        exclude_device_ids,
     }
 }
 
@@ -340,19 +362,34 @@ pub(crate) fn send_push_notify(
 
 /// Sends a metadata-only push notification and retries once with a refreshed
 /// access token when the API rejects the current bearer token with HTTP 401.
+/// When `allow_unfiltered_fallback` is true and an older server rejects
+/// `excludeDeviceIds` with HTTP 400, retries once without `excludeDeviceIds`
+/// for zero-downtime rollout compatibility.
 pub(crate) fn send_push_notify_with_retry(
     api_base_url: &str,
     access_token: &str,
     payload: &CloudPushNotifyPayload,
+    allow_unfiltered_fallback: bool,
     refresh_token: impl FnOnce() -> Option<String>,
 ) -> CloudPushOutcome {
-    let outcome = send_push_notify(api_base_url, access_token, payload);
+    let mut active_token = access_token.to_string();
+    let mut outcome = send_push_notify(api_base_url, &active_token, payload);
     if outcome == CloudPushOutcome::Unauthorized {
         if let Some(refreshed) = refresh_token() {
-            if refreshed != access_token {
-                return send_push_notify(api_base_url, &refreshed, payload);
+            if refreshed != active_token {
+                active_token = refreshed;
+                outcome = send_push_notify(api_base_url, &active_token, payload);
             }
         }
+    }
+    if allow_unfiltered_fallback
+        && outcome == CloudPushOutcome::HttpStatus(400)
+        && payload.exclude_device_ids.is_some()
+    {
+        log::debug!("cloud push notify returned HTTP 400 with excludeDeviceIds; retrying without excludeDeviceIds for older server compatibility");
+        let mut fallback = payload.clone();
+        fallback.exclude_device_ids = None;
+        return send_push_notify(api_base_url, &active_token, &fallback);
     }
     outcome
 }
@@ -406,12 +443,16 @@ mod tests {
             Some("MacBook\nPro\t16"),
             &CloudPushEvent {
                 kind: CloudPushEventKind::Approval,
+                notice_kind_name: "approval",
+                needs_me: true,
+                global_scope: false,
                 session_id: Some("sess-42".into()),
                 tab_id: Some("tab-1".into()),
                 title: "Secret session needs approval".into(),
                 body: "Run: rm -rf /tmp/test".into(),
                 session_title: Some("Secret session".into()),
             },
+            &[],
             &[],
         );
         assert_eq!(payload.host_id, "host_1234567890ab");
@@ -421,6 +462,7 @@ mod tests {
         assert_eq!(payload.event_kind, CloudPushEventKind::Approval);
         assert_eq!(payload.host_label.as_deref(), Some("MacBook Pro 16"));
         assert!(payload.encrypted_payloads.is_none());
+        assert!(payload.exclude_device_ids.is_none());
         let serialized = serde_json::to_string(&payload).unwrap();
         assert!(!serialized.contains("Secret session"));
         assert!(!serialized.contains("rm -rf"));
@@ -432,12 +474,16 @@ mod tests {
             Some("   \n\t  "),
             &CloudPushEvent {
                 kind: CloudPushEventKind::Question,
+                notice_kind_name: "question",
+                needs_me: true,
+                global_scope: false,
                 session_id: Some("repo::/Users/alice/secret-project".into()),
                 tab_id: Some("tab-1".into()),
                 title: "Question".into(),
                 body: "Which branch?".into(),
                 session_title: None,
             },
+            &[],
             &[],
         );
         assert!(hashed.session_id.starts_with("sess_"));
@@ -455,6 +501,9 @@ mod tests {
             Some(&"é".repeat(60)),
             &CloudPushEvent {
                 kind: CloudPushEventKind::Finished,
+                notice_kind_name: "finished",
+                needs_me: false,
+                global_scope: false,
                 session_id: None,
                 tab_id: Some("tab-2".into()),
                 title: "Done".into(),
@@ -462,11 +511,13 @@ mod tests {
                 session_title: None,
             },
             &[],
+            &["dev-muted-1".into(), "dev-muted-1".into(), "../bad".into()],
         );
         assert_eq!(fallback.session_id, "desktop-session");
         assert!(fallback.pane_key.is_none());
         assert_eq!(fallback.event_kind, CloudPushEventKind::Finished);
         assert_eq!(fallback.host_label.as_deref().map(|s| s.chars().count()), Some(40));
+        assert_eq!(fallback.exclude_device_ids, Some(vec!["dev-muted-1".into()]));
     }
 
     #[test]
@@ -480,6 +531,9 @@ mod tests {
             Some("Paresh's MacBook Pro"),
             &CloudPushEvent {
                 kind: CloudPushEventKind::Finished,
+                notice_kind_name: "finished",
+                needs_me: false,
+                global_scope: false,
                 session_id: Some("sess-42".into()),
                 tab_id: Some("tab-1".into()),
                 title: "Fix Apple Push finished".into(),
@@ -487,6 +541,7 @@ mod tests {
                 session_title: Some("Fix Apple Push".into()),
             },
             &[("dev-ios-1".into(), pk_a_b64.clone())],
+            &[],
         );
 
         let serialized = serde_json::to_string(&payload).unwrap();
@@ -559,12 +614,16 @@ mod tests {
             Some("Work Mac"),
             &CloudPushEvent {
                 kind: CloudPushEventKind::Question,
+                notice_kind_name: "question",
+                needs_me: true,
+                global_scope: false,
                 session_id: Some("sess-99".into()),
                 tab_id: Some("tab-3".into()),
                 title: "Refactor needs your answer".into(),
                 body: "Deploy now?".into(),
                 session_title: Some("Refactor".into()),
             },
+            &[],
             &[],
         );
         let outcome = send_push_notify(&format!("http://{addr}"), "desktop-access-tok", &payload);
@@ -622,12 +681,16 @@ mod tests {
             None,
             &CloudPushEvent {
                 kind: CloudPushEventKind::Alert,
+                notice_kind_name: "alert",
+                needs_me: false,
+                global_scope: false,
                 session_id: Some("sess-1".into()),
                 tab_id: None,
                 title: "Alert".into(),
                 body: "Body".into(),
                 session_title: None,
             },
+            &[],
             &[],
         );
         assert_eq!(
@@ -643,5 +706,91 @@ mod tests {
             CloudPushOutcome::HttpStatus(503)
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn retries_without_exclude_device_ids_when_older_server_returns_400() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            for response in [
+                b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 42\r\n\r\n{\"error\":\"unexpected_push_payload_field\"}".as_slice(),
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n{\"sent\":1}".as_slice(),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_bytes = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req_bytes.extend_from_slice(&buf[..n]);
+                    if let Some(sep) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&req_bytes[..sep]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if req_bytes.len() >= sep + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
+                captured.push(String::from_utf8_lossy(&req_bytes).to_string());
+                stream.write_all(response).unwrap();
+            }
+            captured
+        });
+
+        let payload = build_push_payload(
+            "host_1234567890ab",
+            Some("Work Mac"),
+            &CloudPushEvent {
+                kind: CloudPushEventKind::Finished,
+                notice_kind_name: "finished",
+                needs_me: false,
+                global_scope: false,
+                session_id: Some("sess-1".into()),
+                tab_id: None,
+                title: "Done".into(),
+                body: "Body".into(),
+                session_title: None,
+            },
+            &[],
+            &["dev-excluded-1".into()],
+        );
+        let outcome = send_push_notify_with_retry(&format!("http://{addr}"), "tok", &payload, true, || None);
+        assert_eq!(outcome, CloudPushOutcome::Sent);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("\"excludeDeviceIds\":[\"dev-excluded-1\"]"));
+        assert!(!requests[1].contains("excludeDeviceIds"));
+    }
+
+    #[test]
+    fn mobile_push_settings_respects_master_and_per_kind_switches() {
+        let mut settings = crate::store::settings::MobilePushSettings::default();
+        assert!(settings.allows_kind(CloudPushEventKind::Approval));
+        assert!(settings.allows_kind(CloudPushEventKind::Question));
+        assert!(settings.allows_kind(CloudPushEventKind::Finished));
+        assert!(settings.allows_kind(CloudPushEventKind::Failed));
+        assert!(settings.allows_kind(CloudPushEventKind::PrChecksFailed));
+        assert!(!settings.allows_kind(CloudPushEventKind::UsageLimit));
+        assert!(!settings.allows_kind(CloudPushEventKind::PrMerged));
+
+        settings.finished = false;
+        assert!(!settings.allows_kind(CloudPushEventKind::Finished));
+        assert!(settings.allows_kind(CloudPushEventKind::Approval));
+
+        settings.enabled = false;
+        assert!(!settings.allows_kind(CloudPushEventKind::Approval));
+        assert!(!settings.allows_kind(CloudPushEventKind::Alert));
     }
 }

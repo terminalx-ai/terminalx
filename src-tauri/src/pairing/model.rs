@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 pub const CAPABILITY: &str = "account-bound-host-pairing.v1";
@@ -62,6 +63,72 @@ pub struct DeviceEntry {
     /// over E2EE RPC for encrypting rich push notification previews on-device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_public_key: Option<String>,
+    /// Whether push notifications from this Mac are enabled on this paired phone.
+    /// `None` means the phone has not reported a preference yet (defaults to enabled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications_enabled: Option<bool>,
+    /// Last notification filter synced by this paired phone over E2EE RPC, used
+    /// to suppress unwanted APNs/FCM cloud pushes while the phone is offline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_filter: Option<DeviceNotificationFilter>,
+}
+
+/// Persisted copy of a paired phone's notification filter (`devices.json`).
+/// Forward-compatible (no `deny_unknown_fields`) so newer phone fields never
+/// break older desktop builds reading `devices.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceNotificationFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<DeviceNotificationSessionScope>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub overrides: HashMap<String, DeviceNotificationSessionOverride>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "scope", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum DeviceNotificationSessionScope {
+    All,
+    Only { ids: Vec<String> },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceNotificationSessionOverride {
+    NeedsMe,
+    Everything,
+    Mute,
+}
+
+impl DeviceNotificationFilter {
+    pub fn admits(
+        &self,
+        kind_name: &str,
+        needs_me: bool,
+        global_scope: bool,
+        session_id: Option<&str>,
+    ) -> bool {
+        match session_id.and_then(|id| self.overrides.get(id)) {
+            Some(DeviceNotificationSessionOverride::Mute) => return false,
+            Some(DeviceNotificationSessionOverride::Everything) => return true,
+            Some(DeviceNotificationSessionOverride::NeedsMe) => return needs_me,
+            None => {}
+        }
+        let in_scope = match &self.sessions {
+            _ if global_scope => true,
+            None | Some(DeviceNotificationSessionScope::All) => true,
+            Some(DeviceNotificationSessionScope::Only { ids }) => {
+                session_id.is_some_and(|id| ids.iter().any(|only| only == id))
+            }
+        };
+        in_scope
+            && self
+                .kinds
+                .as_ref()
+                .is_none_or(|kinds| kinds.iter().any(|kind| kind == kind_name))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
