@@ -760,10 +760,11 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
             .output();
 
         // Check out the exact verified PR commit in detached HEAD mode.
+        // (`resolved_sha` is already strictly validated as 40-char ASCII hex.)
         let mut co_cmd = crate::git::git();
         co_cmd
             .current_dir(&worktree_dir)
-            .args(["checkout", "--detach", "--"])
+            .args(["checkout", "--detach"])
             .arg(&resolved_sha)
             .stdin(Stdio::null());
         let co_out = co_cmd

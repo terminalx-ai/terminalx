@@ -671,10 +671,10 @@ impl StructuredChatEngine {
         tab_id: &str,
         prompt: &'a str,
         entry: &Arc<StructuredSessionEntry>,
-    ) -> Cow<'a, str> {
+    ) -> anyhow::Result<Cow<'a, str>> {
         let settings = self.resolve_sidekick_settings();
         if !settings.enabled {
-            return Cow::Borrowed(prompt);
+            return Ok(Cow::Borrowed(prompt));
         }
         let task_kind = sidekick::infer_delegation_task_kind(prompt);
         let decision = sidekick::classify_delegation_task(task_kind, prompt, &settings);
@@ -682,7 +682,7 @@ impl StructuredChatEngine {
             let key = tab_key(session_id, tab_id);
             self.sidekick.record_lead_turn(Some(&key));
             sidekick::record_desktop_lead_turn(Some(&key));
-            return Cow::Borrowed(prompt);
+            return Ok(Cow::Borrowed(prompt));
         }
         let cwd = entry
             .config
@@ -718,20 +718,26 @@ impl StructuredChatEngine {
             cwd,
             &settings,
             options,
-            Some(cancel_flag),
+            Some(Arc::clone(&cancel_flag)),
         ) {
             Ok(outcome) => {
+                if cancel_flag.load(Ordering::SeqCst) || entry.stopped.load(Ordering::SeqCst) {
+                    anyhow::bail!("turn cancelled during sidekick prepass");
+                }
                 if let Some(delegation) = outcome.delegation {
-                    Cow::Owned(sidekick::format_lead_handoff_prompt(prompt, &delegation))
+                    Ok(Cow::Owned(sidekick::format_lead_handoff_prompt(prompt, &delegation)))
                 } else {
-                    Cow::Borrowed(prompt)
+                    Ok(Cow::Borrowed(prompt))
                 }
             }
             Err(_) => {
+                if cancel_flag.load(Ordering::SeqCst) || entry.stopped.load(Ordering::SeqCst) {
+                    anyhow::bail!("turn cancelled during sidekick prepass");
+                }
                 let key = tab_key(session_id, tab_id);
                 self.sidekick.record_lead_turn(Some(&key));
                 sidekick::record_desktop_lead_turn(Some(&key));
-                Cow::Borrowed(prompt)
+                Ok(Cow::Borrowed(prompt))
             }
         }
     }
@@ -1598,25 +1604,18 @@ impl StructuredChatEngine {
             .ok_or_else(|| anyhow::anyhow!("structured session '{key}' is not started"))?;
 
         let effective_prompt = if images.is_empty() {
-            self.maybe_run_sidekick_prepass(session_id, tab_id, prompt, &entry)
+            self.maybe_run_sidekick_prepass(session_id, tab_id, prompt, &entry)?
         } else {
             Cow::Borrowed(prompt)
         };
 
-        // Re-check session lifecycle after any blocking Sidekick prepass so a
-        // concurrent `stop_session` cannot cause a zombie Lead respawn.
-        if entry.stopped.load(Ordering::SeqCst)
-            || !self
-                .sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&key)
-        {
-            anyhow::bail!("structured session '{key}' was stopped");
-        }
-
         let driver = {
             let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+            // Serialize lifecycle check with `stop_session` under `entry.driver`
+            // so a concurrent stop can never race and allow a zombie Lead respawn.
+            if entry.stopped.load(Ordering::SeqCst) {
+                anyhow::bail!("structured session '{key}' was stopped");
+            }
             let needs_spawn = guard.as_ref().is_none_or(|d| !d.is_alive());
             if needs_spawn {
                 let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1847,7 +1846,6 @@ impl StructuredChatEngine {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
         if let Some(entry) = entry {
-            entry.stopped.store(true, Ordering::SeqCst);
             if let Some(cancel_flag) = entry
                 .active_sidekick_cancel
                 .lock()
@@ -1856,7 +1854,12 @@ impl StructuredChatEngine {
             {
                 cancel_flag.store(true, Ordering::SeqCst);
             }
-            if let Some(driver) = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let driver = {
+                let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+                entry.stopped.store(true, Ordering::SeqCst);
+                guard.take()
+            };
+            if let Some(driver) = driver {
                 driver.close()?;
             }
         }

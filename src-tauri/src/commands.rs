@@ -2838,10 +2838,16 @@ pub async fn automation_approve_pending_review(
     window: tauri::WebviewWindow,
     automation_id: String,
     review_id: String,
+    expected_version: String,
 ) -> CmdResult<crate::automations::PendingReviewEvent> {
     require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::automations::sources::approve_pending_review(&automation_id, &review_id).map_err(err)
+        crate::automations::sources::approve_pending_review_version(
+            &automation_id,
+            &review_id,
+            &expected_version,
+        )
+        .map_err(err)
     })
     .await
     .map_err(err)?

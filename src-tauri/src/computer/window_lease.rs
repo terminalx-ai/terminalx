@@ -194,6 +194,9 @@ fn select_window_from_list<'a>(windows_response: &'a Value, params: &Value) -> O
         }) {
             return Some(sub);
         }
+        // Explicit `windowTitle` matched no candidate: fail closed (return None)
+        // rather than falling back and pinning an unrelated window.
+        return None;
     }
 
     if let Some(target_index) = params.get("windowIndex").and_then(Value::as_u64) {

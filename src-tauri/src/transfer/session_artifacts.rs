@@ -151,20 +151,21 @@ fn assignment_secret_patterns() -> &'static [(Regex, bool)] {
         let key_group = r"[A-Z0-9_]*(?:API_KEY|APIKEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|AUTHORIZATION|COOKIE|CREDENTIAL|BEARER)";
         vec![
             // Embedded JSON double-quoted key/value snippet: "password": "value"
+            // Handles escaped characters (`\"`, `\\`) so embedded quotes cannot leak a secret suffix.
             (
-                Regex::new(&format!(r#"(?i)("{key_group}"\s*:\s*")([^"\r\n]+)(")"#))
+                Regex::new(&format!(r#"(?i)("{key_group}"\s*:\s*")((?:\\.|[^"\\\r\n])+)(")"#))
                     .expect("valid embedded json secret regex"),
                 true,
             ),
             // Escaped JSON key/value snippet inside stringified logs: \"password\":\"value\"
             (
-                Regex::new(&format!(r#"(?i)(\\"{key_group}\\"\s*:\s*\\")([^"\\\r\n]+)(\\")"#))
+                Regex::new(&format!(r#"(?i)(\\"{key_group}\\"\s*:\s*\\")((?:\\\\.|[^"\\\r\n])+)(\\")"#))
                     .expect("valid escaped json secret regex"),
                 true,
             ),
             // Double-quoted assignment: KEY="value" -> KEY="[REDACTED:secret]"
             (
-                Regex::new(&format!(r#"(?i)(\b{key_group}\s*[:=]\s*")([^"\r\n]+)(")"#))
+                Regex::new(&format!(r#"(?i)(\b{key_group}\s*[:=]\s*")((?:\\.|[^"\\\r\n])+)(")"#))
                     .expect("valid double-quoted assignment regex"),
                 true,
             ),
@@ -940,13 +941,34 @@ pub fn validate_session_artifacts_archive(
     );
 
     let mut seen_rel: BTreeSet<String> = BTreeSet::new();
+    let mut seen_dirs: BTreeSet<String> = BTreeSet::new();
     let mut total_bytes = 0u64;
     for (idx, item) in package.items.iter().enumerate() {
         let rel = validate_safe_artifact_rel_path(&item.entry.relative_path)?;
+        let rel_lower = rel.to_ascii_lowercase();
         ensure!(
-            seen_rel.insert(rel.to_ascii_lowercase()),
+            seen_rel.insert(rel_lower.clone()),
             "Duplicate or case-colliding session artifact path: {rel}"
         );
+        // Reject file-vs-directory path conflicts (e.g. `a` alongside `a/b`)
+        // before any workspace mutation occurs.
+        ensure!(
+            !seen_dirs.contains(&rel_lower),
+            "Session artifact path conflicts with an existing directory path: {rel}"
+        );
+        let mut prefix = String::new();
+        let parts: Vec<&str> = rel_lower.split('/').collect();
+        for dir_part in &parts[..parts.len().saturating_sub(1)] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(dir_part);
+            ensure!(
+                !seen_rel.contains(&prefix),
+                "Session artifact directory prefix conflicts with an existing file path: {rel}"
+            );
+            seen_dirs.insert(prefix.clone());
+        }
         ensure!(
             package.manifest.entries[idx] == item.entry,
             "Session artifact archive manifest entry mismatch at index {idx}."

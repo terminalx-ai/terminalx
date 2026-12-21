@@ -1731,12 +1731,40 @@ pub fn list_pending_reviews(automation_id: &str) -> Result<Vec<PendingReviewEven
 
 /// Explicitly approve one pending `ReviewBeforeSend` event so the next poll
 /// (or explicit start) is authorized to execute that exact event version.
+#[allow(dead_code)]
 pub fn approve_pending_review(automation_id: &str, review_id: &str) -> Result<PendingReviewEvent> {
+    let state = load_seen(automation_id)?.context("automation source record missing")?;
+    let expected_version = state
+        .pending_reviews
+        .get(review_id)
+        .with_context(|| format!("pending review '{review_id}' not found"))?
+        .version
+        .clone();
+    approve_pending_review_version(automation_id, review_id, &expected_version)
+}
+
+/// Explicitly approve one pending `ReviewBeforeSend` event ONLY if its current
+/// queued version strictly matches `expected_version` (preventing stale approval
+/// of a replacement event version).
+pub fn approve_pending_review_version(
+    automation_id: &str,
+    review_id: &str,
+    expected_version: &str,
+) -> Result<PendingReviewEvent> {
+    let expected_clean = expected_version.trim();
+    if expected_clean.is_empty() {
+        bail!("expected_version is required to approve a pending review");
+    }
     let mut state = load_seen(automation_id)?.context("automation source record missing")?;
     let entry = state
         .pending_reviews
         .get_mut(review_id)
         .with_context(|| format!("pending review '{review_id}' not found"))?;
+    if entry.version != expected_clean {
+        bail!(
+            "Pending review '{review_id}' version changed since inspection; refresh and re-approve."
+        );
+    }
     entry.approved = true;
     entry.approved_at = Some(stamp(Utc::now()));
     let updated = entry.clone();
