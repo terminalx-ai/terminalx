@@ -1,22 +1,39 @@
-//! Metadata-only cloud push notification emitter (`POST /v1/desktop/push/notify`).
+//! Metadata-only + E2EE cloud push notification emitter (`POST /v1/desktop/push/notify`).
 //!
-//! Privacy / E2EE invariant: never sends notification `title`, `body`,
+//! Privacy / E2EE invariant: never sends plaintext notification `title`, `body`,
 //! `session_title`, question text, or local filesystem paths to the SaaS API or
-//! APNs/FCM. Only opaque routing metadata (`hostId`, `relayHostId`, `sessionId`,
-//! optional `paneKey`, `eventKind`, and a sanitized short `hostLabel`) leaves
-//! the desktop.
+//! APNs/FCM. Plaintext routing metadata (`hostId`, `relayHostId`, `sessionId`,
+//! optional `paneKey`, granular `eventKind`, and sanitized short `hostLabel`)
+//! provides safe fallback banners; when paired devices have registered a
+//! Curve25519 push public key over the E2EE channel, desktop encrypts the rich
+//! notification preview per device using X25519 + HKDF-SHA256 + AES-256-GCM so
+//! only the recipient phone's Notification Service Extension can decrypt it.
 
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use serde::Serialize;
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::{engine::general_purpose, Engine as _};
+use hkdf::Hkdf;
+use rand_core::{OsRng, RngCore};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
+use zeroize::Zeroize;
 
 const PUSH_NOTIFY_PATH: &str = "/v1/desktop/push/notify";
 const PUSH_NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ID_LEN: usize = 128;
 const MAX_HOST_LABEL_LEN: usize = 40;
+const MAX_TITLE_CHARS: usize = 160;
+const MAX_BODY_CHARS: usize = 360;
+const MAX_SESSION_TITLE_CHARS: usize = 120;
+const MAX_ENCRYPTED_RECIPIENTS: usize = 20;
+const PUSH_E2EE_VERSION: u8 = 1;
+const PUSH_E2EE_INFO: &[u8] = b"terminalx-push-e2ee/v1";
 
 fn push_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -34,11 +51,16 @@ fn discard_response_body(response: ureq::Response) {
     let _ = std::io::copy(&mut response.into_reader().take(64 * 1024), &mut std::io::sink());
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum CloudPushEventKind {
     Approval,
     Question,
+    Finished,
+    Failed,
+    UsageLimit,
+    PrChecksFailed,
+    PrMerged,
     Alert,
 }
 
@@ -47,6 +69,25 @@ pub(crate) struct CloudPushEvent {
     pub(crate) kind: CloudPushEventKind,
     pub(crate) session_id: Option<String>,
     pub(crate) tab_id: Option<String>,
+    /// Rich notification title (encrypted per-device; never sent in plaintext).
+    pub(crate) title: String,
+    /// Rich notification body (encrypted per-device; never sent in plaintext).
+    pub(crate) body: String,
+    /// Optional session title (encrypted per-device; never sent in plaintext).
+    pub(crate) session_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EncryptedPushPlaintext {
+    pub(crate) v: u8,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) kind: CloudPushEventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) machine_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -60,15 +101,27 @@ pub(crate) struct CloudPushNotifyPayload {
     pub(crate) pane_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) host_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) encrypted_payloads: Option<BTreeMap<String, String>>,
 }
 
-fn is_safe_opaque_id(value: &str) -> bool {
+pub(crate) fn is_safe_opaque_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_ID_LEN
         && !value.contains("::")
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+}
+
+pub(crate) fn decode_curve25519_public_key(raw_b64: &str) -> Option<[u8; 32]> {
+    let bytes = general_purpose::STANDARD.decode(raw_b64.trim()).ok()?;
+    let key: [u8; 32] = bytes.try_into().ok()?;
+    // Reject all-zero low-order public key.
+    if key.iter().all(|&b| b == 0) {
+        return None;
+    }
+    Some(key)
 }
 
 fn hash_opaque_id(raw: &str) -> String {
@@ -82,8 +135,7 @@ fn hash_opaque_id(raw: &str) -> String {
     out
 }
 
-fn sanitize_host_label(raw: Option<&str>) -> Option<String> {
-    let raw = raw?;
+fn truncate_clean(raw: &str, max_chars: usize) -> String {
     let mut cleaned = String::new();
     let mut last_was_space = false;
     for ch in raw.chars() {
@@ -96,18 +148,83 @@ fn sanitize_host_label(raw: Option<&str>) -> Option<String> {
             cleaned.push(ch);
             last_was_space = false;
         }
-        if cleaned.chars().count() >= MAX_HOST_LABEL_LEN {
+        if cleaned.chars().count() >= max_chars {
             break;
         }
     }
-    let trimmed = cleaned.trim().to_string();
-    if trimmed.is_empty() { None } else { Some(trimmed) }
+    cleaned.trim().to_string()
+}
+
+fn sanitize_host_label(raw: Option<&str>) -> Option<String> {
+    let cleaned = truncate_clean(raw?, MAX_HOST_LABEL_LEN);
+    if cleaned.is_empty() { None } else { Some(cleaned) }
+}
+
+/// Encrypts `plaintext` for `recipient_public_key_b64` using ephemeral X25519 +
+/// HKDF-SHA256 + AES-256-GCM. Wire format (base64):
+/// `[version: 1 byte = 0x01] || [ephemeral_pub: 32 bytes] || [nonce: 12 bytes] || [ciphertext + 16-byte tag]`
+pub(crate) fn encrypt_push_envelope(
+    recipient_public_key_b64: &str,
+    plaintext: &EncryptedPushPlaintext,
+) -> Option<String> {
+    let recipient_bytes = decode_curve25519_public_key(recipient_public_key_b64)?;
+    let recipient_pk = X25519PublicKey::from(recipient_bytes);
+
+    let mut eph_secret_bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut eph_secret_bytes);
+    let eph_secret = StaticSecret::from(eph_secret_bytes);
+    eph_secret_bytes.zeroize();
+    let eph_pk = X25519PublicKey::from(&eph_secret);
+
+    let shared = eph_secret.diffie_hellman(&recipient_pk);
+    if !shared.was_contributory() {
+        return None;
+    }
+
+    let mut salt = [0u8; 64];
+    salt[..32].copy_from_slice(eph_pk.as_bytes());
+    salt[32..].copy_from_slice(recipient_pk.as_bytes());
+
+    let hk = Hkdf::<Sha256>::new(Some(&salt), shared.as_bytes());
+    let mut aes_key = [0u8; 32];
+    hk.expand(PUSH_E2EE_INFO, &mut aes_key).ok()?;
+
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+
+    let json_bytes = serde_json::to_vec(plaintext).ok()?;
+    let cipher = Aes256Gcm::new((&aes_key).into());
+    aes_key.zeroize();
+
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &json_bytes,
+                aad: PUSH_E2EE_INFO,
+            },
+        )
+        .ok()?;
+
+    let mut wire = Vec::with_capacity(1 + 32 + 12 + ciphertext.len());
+    wire.push(PUSH_E2EE_VERSION);
+    wire.extend_from_slice(eph_pk.as_bytes());
+    wire.extend_from_slice(&nonce_bytes);
+    wire.extend_from_slice(&ciphertext);
+
+    let encoded = general_purpose::STANDARD.encode(wire);
+    // Guard against APNs payload bloat (backend cap is 2048 chars).
+    if encoded.len() > 2048 {
+        return None;
+    }
+    Some(encoded)
 }
 
 pub(crate) fn build_push_payload(
     relay_host_id: &str,
     host_label: Option<&str>,
     event: &CloudPushEvent,
+    recipients: &[(String, String)],
 ) -> CloudPushNotifyPayload {
     let (session_id, routable_session) = match event.session_id.as_deref().map(str::trim) {
         Some(id) if is_safe_opaque_id(id) => (id.to_string(), true),
@@ -127,13 +244,44 @@ pub(crate) fn build_push_payload(
         None
     };
 
+    let sanitized_host = sanitize_host_label(host_label);
+    let encrypted_payloads = if !recipients.is_empty()
+        && (!event.title.trim().is_empty() || !event.body.trim().is_empty())
+    {
+        let plaintext = EncryptedPushPlaintext {
+            v: PUSH_E2EE_VERSION,
+            title: truncate_clean(&event.title, MAX_TITLE_CHARS),
+            body: truncate_clean(&event.body, MAX_BODY_CHARS),
+            kind: event.kind,
+            session_title: event
+                .session_title
+                .as_deref()
+                .map(|s| truncate_clean(s, MAX_SESSION_TITLE_CHARS))
+                .filter(|s| !s.is_empty()),
+            machine_name: sanitized_host.clone(),
+        };
+        let mut map = BTreeMap::new();
+        for (relay_device_id, push_pk) in recipients.iter().take(MAX_ENCRYPTED_RECIPIENTS) {
+            if !is_safe_opaque_id(relay_device_id) {
+                continue;
+            }
+            if let Some(envelope) = encrypt_push_envelope(push_pk, &plaintext) {
+                map.insert(relay_device_id.clone(), envelope);
+            }
+        }
+        if map.is_empty() { None } else { Some(map) }
+    } else {
+        None
+    };
+
     CloudPushNotifyPayload {
         host_id: relay_host_id.to_string(),
         relay_host_id: relay_host_id.to_string(),
         session_id,
         event_kind: event.kind,
         pane_key,
-        host_label: sanitize_host_label(host_label),
+        host_label: sanitized_host,
+        encrypted_payloads,
     }
 }
 
@@ -215,6 +363,42 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
+    fn decrypt_push_envelope(
+        recipient_secret: &[u8; 32],
+        envelope_b64: &str,
+    ) -> EncryptedPushPlaintext {
+        let wire = general_purpose::STANDARD.decode(envelope_b64).unwrap();
+        assert_eq!(wire[0], PUSH_E2EE_VERSION);
+        let eph_pk_bytes: [u8; 32] = wire[1..33].try_into().unwrap();
+        let nonce_bytes: [u8; 12] = wire[33..45].try_into().unwrap();
+        let ciphertext = &wire[45..];
+
+        let secret = StaticSecret::from(*recipient_secret);
+        let recipient_pk = X25519PublicKey::from(&secret);
+        let eph_pk = X25519PublicKey::from(eph_pk_bytes);
+        let shared = secret.diffie_hellman(&eph_pk);
+        assert!(shared.was_contributory());
+
+        let mut salt = [0u8; 64];
+        salt[..32].copy_from_slice(eph_pk.as_bytes());
+        salt[32..].copy_from_slice(recipient_pk.as_bytes());
+        let hk = Hkdf::<Sha256>::new(Some(&salt), shared.as_bytes());
+        let mut aes_key = [0u8; 32];
+        hk.expand(PUSH_E2EE_INFO, &mut aes_key).unwrap();
+
+        let cipher = Aes256Gcm::new((&aes_key).into());
+        let plaintext = cipher
+            .decrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: ciphertext,
+                    aad: PUSH_E2EE_INFO,
+                },
+            )
+            .unwrap();
+        serde_json::from_slice(&plaintext).unwrap()
+    }
+
     #[test]
     fn builds_metadata_only_payload_and_hashes_paths() {
         let payload = build_push_payload(
@@ -224,7 +408,11 @@ mod tests {
                 kind: CloudPushEventKind::Approval,
                 session_id: Some("sess-42".into()),
                 tab_id: Some("tab-1".into()),
+                title: "Secret session needs approval".into(),
+                body: "Run: rm -rf /tmp/test".into(),
+                session_title: Some("Secret session".into()),
             },
+            &[],
         );
         assert_eq!(payload.host_id, "host_1234567890ab");
         assert_eq!(payload.relay_host_id, "host_1234567890ab");
@@ -232,6 +420,10 @@ mod tests {
         assert_eq!(payload.pane_key.as_deref(), Some("tab-1"));
         assert_eq!(payload.event_kind, CloudPushEventKind::Approval);
         assert_eq!(payload.host_label.as_deref(), Some("MacBook Pro 16"));
+        assert!(payload.encrypted_payloads.is_none());
+        let serialized = serde_json::to_string(&payload).unwrap();
+        assert!(!serialized.contains("Secret session"));
+        assert!(!serialized.contains("rm -rf"));
 
         // Hashed session_id clears pane_key even when tab_id is opaque so mobile
         // falls back to `openHost` rather than routing to `/session/sess_...`.
@@ -242,7 +434,11 @@ mod tests {
                 kind: CloudPushEventKind::Question,
                 session_id: Some("repo::/Users/alice/secret-project".into()),
                 tab_id: Some("tab-1".into()),
+                title: "Question".into(),
+                body: "Which branch?".into(),
+                session_title: None,
             },
+            &[],
         );
         assert!(hashed.session_id.starts_with("sess_"));
         assert_eq!(hashed.session_id.len(), 29);
@@ -258,14 +454,67 @@ mod tests {
             "host_1234567890ab",
             Some(&"é".repeat(60)),
             &CloudPushEvent {
-                kind: CloudPushEventKind::Alert,
+                kind: CloudPushEventKind::Finished,
                 session_id: None,
                 tab_id: Some("tab-2".into()),
+                title: "Done".into(),
+                body: "All checks passed.".into(),
+                session_title: None,
             },
+            &[],
         );
         assert_eq!(fallback.session_id, "desktop-session");
         assert!(fallback.pane_key.is_none());
+        assert_eq!(fallback.event_kind, CloudPushEventKind::Finished);
         assert_eq!(fallback.host_label.as_deref().map(|s| s.chars().count()), Some(40));
+    }
+
+    #[test]
+    fn encrypts_rich_notification_preview_per_device_without_leaking_plaintext() {
+        let secret_a = [7u8; 32];
+        let pk_a = X25519PublicKey::from(&StaticSecret::from(secret_a));
+        let pk_a_b64 = general_purpose::STANDARD.encode(pk_a.as_bytes());
+
+        let payload = build_push_payload(
+            "host_1234567890ab",
+            Some("Paresh's MacBook Pro"),
+            &CloudPushEvent {
+                kind: CloudPushEventKind::Finished,
+                session_id: Some("sess-42".into()),
+                tab_id: Some("tab-1".into()),
+                title: "Fix Apple Push finished".into(),
+                body: "PR #435 deployed and verified on iPhone.".into(),
+                session_title: Some("Fix Apple Push".into()),
+            },
+            &[("dev-ios-1".into(), pk_a_b64.clone())],
+        );
+
+        let serialized = serde_json::to_string(&payload).unwrap();
+        assert!(!serialized.contains("Fix Apple Push"));
+        assert!(!serialized.contains("PR #435"));
+        assert!(serialized.contains("\"eventKind\":\"finished\""));
+
+        let envelopes = payload.encrypted_payloads.as_ref().unwrap();
+        let envelope = envelopes.get("dev-ios-1").unwrap();
+        let decrypted = decrypt_push_envelope(&secret_a, envelope);
+        assert_eq!(decrypted.v, 1);
+        assert_eq!(decrypted.title, "Fix Apple Push finished");
+        assert_eq!(decrypted.body, "PR #435 deployed and verified on iPhone.");
+        assert_eq!(decrypted.kind, CloudPushEventKind::Finished);
+        assert_eq!(decrypted.session_title.as_deref(), Some("Fix Apple Push"));
+        assert_eq!(decrypted.machine_name.as_deref(), Some("Paresh's MacBook Pro"));
+
+        // Cross-language golden vector encrypted by Apple CryptoKit (`PushCryptoCore.swift`)
+        // for `secret_a = [7u8; 32]`: proves byte-for-byte X25519 + HKDF-SHA256 + AES-256-GCM interop.
+        assert_eq!(pk_a_b64, "E75P6uryBMf9M1j8nAByGIHRdCeBKCJ+xnTzf3/pe20=");
+        let swift_vector = "AVfbSzWfI65eFG5OJRIFZwRyJQY0jBUMFHU9DJM9BNQhAwMDAwMDAwMDAwMDV9ZA/bFBAi8dD+iBXTCELKGEX5cNaddMuTJexAl6BQgTnBspAsTSTyCeayPQSiRr7Pa0OwEFOFw7qB9O0/NmGxh3B/JgrUOqkDabXUMDm2nIGWoavLGyMP9XhevlJ6nl9aYmL5o6B8UijIDLgjRDY0krmfT18AM48u93J5BkCRCzRJkMRsntlc1J5+lC4A==";
+        let cross_decrypted = decrypt_push_envelope(&secret_a, swift_vector);
+        assert_eq!(cross_decrypted.v, 1);
+        assert_eq!(cross_decrypted.title, "Build succeeded");
+        assert_eq!(cross_decrypted.body, "Ready for TestFlight");
+        assert_eq!(cross_decrypted.kind, CloudPushEventKind::Finished);
+        assert_eq!(cross_decrypted.session_title.as_deref(), Some("Release"));
+        assert_eq!(cross_decrypted.machine_name.as_deref(), Some("Mac"));
     }
 
     #[test]
@@ -312,7 +561,11 @@ mod tests {
                 kind: CloudPushEventKind::Question,
                 session_id: Some("sess-99".into()),
                 tab_id: Some("tab-3".into()),
+                title: "Refactor needs your answer".into(),
+                body: "Deploy now?".into(),
+                session_title: Some("Refactor".into()),
             },
+            &[],
         );
         let outcome = send_push_notify(&format!("http://{addr}"), "desktop-access-tok", &payload);
         assert_eq!(outcome, CloudPushOutcome::Sent);
@@ -371,7 +624,11 @@ mod tests {
                 kind: CloudPushEventKind::Alert,
                 session_id: Some("sess-1".into()),
                 tab_id: None,
+                title: "Alert".into(),
+                body: "Body".into(),
+                session_title: None,
             },
+            &[],
         );
         assert_eq!(
             send_push_notify(&format!("http://{addr}"), "tok", &payload),

@@ -335,6 +335,7 @@ mod tests {
             approved_at: None,
             connection: None,
             last_seen_transport: None,
+            push_public_key: None,
         };
         let file = DeviceFile { devices: vec![phone("paired", true, DeviceScope::Driver), phone("unused-code", false, DeviceScope::Driver), phone("invited", true, DeviceScope::Session)] };
         crate::store::write_json(&data.path().join("devices.json"), &file).unwrap();

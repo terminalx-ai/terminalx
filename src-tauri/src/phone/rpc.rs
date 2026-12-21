@@ -955,16 +955,21 @@ impl MobileRuntime {
                     NoticeKind::Question | NoticeKind::BotQuestion => {
                         super::cloud_push::CloudPushEventKind::Question
                     }
-                    NoticeKind::Finished
-                    | NoticeKind::Failed
-                    | NoticeKind::UsageLimit
-                    | NoticeKind::PrChecksFailed
-                    | NoticeKind::PrMerged => super::cloud_push::CloudPushEventKind::Alert,
+                    NoticeKind::Finished => super::cloud_push::CloudPushEventKind::Finished,
+                    NoticeKind::Failed => super::cloud_push::CloudPushEventKind::Failed,
+                    NoticeKind::UsageLimit => super::cloud_push::CloudPushEventKind::UsageLimit,
+                    NoticeKind::PrChecksFailed => {
+                        super::cloud_push::CloudPushEventKind::PrChecksFailed
+                    }
+                    NoticeKind::PrMerged => super::cloud_push::CloudPushEventKind::PrMerged,
                 };
                 cloud_push(super::cloud_push::CloudPushEvent {
                     kind,
                     session_id: notification.session_id.clone(),
                     tab_id: notification.tab_id.clone(),
+                    title: notification.title.clone(),
+                    body: notification.body.clone(),
+                    session_title: notification.session_title.clone(),
                 });
             }
         }
@@ -1539,7 +1544,7 @@ pub(crate) fn dispatch(
         "notifications.subscribe" => sink
             .as_ref()
             .context("app is unavailable")
-            .and_then(|sink| parse_params(params).and_then(|params| subscribe_notifications(&**sink, connection, request_id(request), params))),
+            .and_then(|sink| parse_params(params).and_then(|params| subscribe_notifications(&**sink, device, connection, request_id(request), params))),
         // Session files and Git changes inspection (PRO-609): containment and
         // privacy rules are enforced by `WorkspaceFiles` and `WorkspaceGit`.
         "fs.list" | "fs.read" | "fs.stat" | "fs.search" | "fs.cancel" => dispatch_fs(connection, method, params),
@@ -1896,7 +1901,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
     // `prefetchOpen`: it takes `open`, the conversations on the phone's screen, and sends none of them (#1337).
     // `prefetchTargets`: `sync.prefetchTargets` names the conversations a
     // prefetch would send, so the phone names its checkpoints for those (#1339).
-    let mut named = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
+    let mut named = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
     // `sendIds`: `session.send` and `chat.post` take a `clientMessageId` (#675).
     // `sessionControls`: stop, interrupt, recovery, settings and continuing in
     // a new tab, as the desktop offers them.
@@ -3795,20 +3800,43 @@ fn missed_notifications(manager: &PhoneHost, params: MissedNotificationsParams) 
     })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PushEncryptionParams {
+    relay_device_id: String,
+    public_key: String,
+}
+
 /// Empty, as every phone before filters sends it: every notice.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SubscribeNotificationsParams {
     #[serde(default)]
     filter: Option<NotificationFilter>,
+    #[serde(default)]
+    push_encryption: Option<PushEncryptionParams>,
 }
 
 fn subscribe_notifications(
     sink: &dyn EventSink,
+    device: &DeviceEntry,
     connection: &Arc<MobileConnection>,
     request_id: &str,
     params: SubscribeNotificationsParams,
 ) -> Result<Value> {
+    if let Some(push_enc) = params.push_encryption {
+        let relay_device_id = push_enc.relay_device_id.trim();
+        let public_key = push_enc.public_key.trim();
+        if super::cloud_push::is_safe_opaque_id(relay_device_id)
+            && super::cloud_push::decode_curve25519_public_key(public_key).is_some()
+        {
+            if let Err(err) =
+                super::registry::DeviceRegistry.set_push_encryption(&device.id, relay_device_id, public_key)
+            {
+                log::warn!("failed to save push encryption key for device: {err:#}");
+            }
+        }
+    }
     let subscription_id = Uuid::new_v4().to_string();
     let stream = Arc::downgrade(connection);
     let response_id = request_id.to_string();
@@ -5117,6 +5145,7 @@ mod tests {
             approved_at: None,
             connection: None,
             last_seen_transport: None,
+            push_public_key: None,
         }
     }
 
@@ -6032,7 +6061,7 @@ mod tests {
     /// #730: the phone is told what the runtime its connection reaches can
     /// serve, not what this app could serve through a runtime of its own build.
     fn a_phone_is_offered_only_what_the_attached_runtime_serves() {
-        let released = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1 });
+        let released = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1 });
         let mut every = released.clone();
         every["closeTab"] = json!(1);
         every["layeredConfiguration"] = json!(1);
@@ -8955,6 +8984,7 @@ mod tests {
             approved_at: Some(Utc::now().to_rfc3339()),
             last_seen_at: None,
             last_seen_transport: None,
+            push_public_key: None,
             revoked_at: None,
             connection: None,
         };

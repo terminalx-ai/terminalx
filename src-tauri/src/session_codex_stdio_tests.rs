@@ -1804,11 +1804,8 @@ fn busy_fixture() {
         manager.stop("stdio-owner", "tab").unwrap();
         return;
     }
-    let opened = {
-        let rt = rt_arc.lock().unwrap();
-        assert!(rt.turn_started_at.is_some());
-        rt.last_activity
-    };
+    assert!(rt_arc.lock().unwrap().turn_started_at.is_some());
+    let opened = rt_arc.lock().unwrap().last_activity;
     std::thread::sleep(Duration::from_millis(300));
     release("hold-progress");
     wait("the command runs", &|events| count(events, &|payload| matches!(payload, Payload::ToolCallCompleted { .. })) == 1);

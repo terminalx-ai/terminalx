@@ -11,7 +11,12 @@ import type { AccessCodeAnswer, AccessCodeRequest } from "../auth/access-code";
 import { beginSignIn, finishSignIn, forgetStoredSession, readSession, redeemHeldAccessCode, refreshStoredSession, signOut as revokeCloudSession, type SignInResult } from "../auth/native";
 import { AUTH_CONFIG, isAuthCallbackUrl, REDEEM_NOT_REACHED, revokeSession, type AccessHold, type CloudSession } from "../auth/protocol";
 import { HostApi, isSessionSummary, type SessionSummary } from "../data/host-api";
-import { handleNotificationEvent, restoreLocalNotifications } from "../notifications/local";
+import {
+  handleNotificationEvent,
+  reconcileAllLocalNotifications,
+  restoreLocalNotifications,
+} from "../notifications/local";
+import { syncPushLockScreenShow } from "../../modules/tx-push-crypto";
 import { setLiveNotificationHosts } from "../notifications/live-hosts";
 import { discoverMachines, pairDiscoveredMachine, signOutPairing, type InstallationState } from "../pairing/account";
 import {
@@ -759,11 +764,13 @@ export function AppProvider({ children }: PropsWithChildren) {
         return refreshed?.accessToken ?? null;
       };
       if (settings.allow) {
+        void syncPushLockScreenShow(settings.lockScreen.show);
         await syncCloudPushRegistration({
           session: targetSession,
           ...(tokenOverride ? { tokenOverride } : {}),
           onUnauthorized,
         });
+        reconcileAllLocalNotifications();
       } else {
         await unregisterCloudPushRegistration({
           session: targetSession,
@@ -849,6 +856,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       .catch(() => undefined);
     return onNotificationSettingsChanged((settings) => {
       void syncLiveActivitiesForSettings(settings);
+      void syncPushLockScreenShow(settings.lockScreen.show);
     });
   }, []);
 

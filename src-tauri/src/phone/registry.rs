@@ -175,6 +175,51 @@ impl DeviceRegistry {
         })
     }
 
+    /// Saves the paired phone's `relayDeviceId` (`installation_id`) and
+    /// Curve25519 push decryption public key received over the E2EE channel.
+    pub fn set_push_encryption(
+        &self,
+        device_id: &str,
+        relay_device_id: &str,
+        push_public_key: &str,
+    ) -> Result<()> {
+        self.update(device_id, |device| {
+            device.installation_id = Some(relay_device_id.into());
+            device.push_public_key = Some(push_public_key.into());
+            Ok(())
+        })
+    }
+
+    /// Active paired devices with a registered E2EE push public key and
+    /// `relayDeviceId`, scoped to `user_id` (when given) plus explicit pairings.
+    pub fn push_recipients(&self, user_id: Option<&str>) -> Vec<(String, String)> {
+        let Ok(devices) = self.list() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for device in devices {
+            if device.scope == DeviceScope::Session {
+                continue;
+            }
+            if let (Some(uid), Some(bound)) = (user_id, device.bound_user_id.as_deref()) {
+                if bound != uid {
+                    continue;
+                }
+            }
+            let (Some(relay_device_id), Some(push_public_key)) = (
+                device.installation_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                device.push_public_key.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) else {
+                continue;
+            };
+            if seen.insert(relay_device_id.to_string()) {
+                out.push((relay_device_id.to_string(), push_public_key.to_string()));
+            }
+        }
+        out
+    }
+
     fn update(&self, device_id: &str, change: impl FnOnce(&mut DeviceEntry) -> Result<()>) -> Result<()> {
         rewrite(|file| {
             let device = file
@@ -267,6 +312,7 @@ mod tests {
             approved_at: None,
             connection: None,
             last_seen_transport: None,
+            push_public_key: None,
         }
     }
 
