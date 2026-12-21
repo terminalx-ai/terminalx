@@ -42,6 +42,28 @@ export interface BotAvatarSpec {
   src: string;
 }
 
+export interface BotAvatarSwatch {
+  hex: string;
+  label: string;
+}
+
+/** Curated tile background swatches for mascot avatars. */
+export const BOT_AVATAR_SWATCHES: readonly BotAvatarSwatch[] = [
+  { hex: "#b3dbf4", label: "Sky" },
+  { hex: "#ffffff", label: "White" },
+  { hex: "#c9b8e8", label: "Lavender" },
+  { hex: "#f4c4cf", label: "Pink" },
+  { hex: "#f8cfa8", label: "Peach" },
+  { hex: "#f6e3a1", label: "Butter" },
+  { hex: "#c5dfb5", label: "Sage" },
+  { hex: "#b5e3d8", label: "Mint" },
+  { hex: "#8fa3b8", label: "Slate" },
+  { hex: "#3a3f4b", label: "Graphite" },
+  { hex: "#1f2126", label: "Ink" },
+] as const;
+
+export const DEFAULT_BOT_AVATAR_COLOR = "#b3dbf4";
+
 /** Illustrated TerminalX bot mascot portraits. */
 export const BOT_AVATARS: readonly BotAvatarSpec[] = [
   { id: "mochi", label: "Mochi", bg: "#9DC9F3", src: mascotMochi },
@@ -77,13 +99,26 @@ const ROLE_DEFAULT_AVATAR: Record<string, BotAvatarId> = {
   watcher: "sprout",
 };
 
-const STORAGE_KEY = "terminalx.bot.avatars.v1";
+export interface BotAvatarConfig {
+  avatarId: BotAvatarId;
+  /** Optional custom tile background hex color for mascot portraits. */
+  color?: string | null;
+  /** Optional uploaded/pasted custom square image data URL. */
+  customImage?: string | null;
+}
+
+const LEGACY_STORAGE_KEY = "terminalx.bot.avatars.v1";
+const CONFIG_STORAGE_KEY = "terminalx.bot.avatarConfig.v1";
 const listeners = new Set<() => void>();
 
-function readMap(): Record<string, BotAvatarId> {
+function isValidAvatarId(value: unknown): value is BotAvatarId {
+  return typeof value === "string" && value in AVATAR_BY_ID;
+}
+
+function readLegacyMap(): Record<string, BotAvatarId> {
   try {
     if (typeof window === "undefined" || !window.localStorage) return {};
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? (parsed as Record<string, BotAvatarId>) : {};
@@ -92,7 +127,57 @@ function readMap(): Record<string, BotAvatarId> {
   }
 }
 
-let avatarMap: Record<string, BotAvatarId> = readMap();
+function readConfigMap(): Record<string, BotAvatarConfig> {
+  const legacy = readLegacyMap();
+  const merged: Record<string, BotAvatarConfig> = {};
+  for (const [id, avatarId] of Object.entries(legacy)) {
+    if (isValidAvatarId(avatarId)) {
+      merged[id] = { avatarId };
+    }
+  }
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return merged;
+    const raw = window.localStorage.getItem(CONFIG_STORAGE_KEY);
+    if (!raw) return merged;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      for (const [id, entry] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!entry || typeof entry !== "object") continue;
+        const record = entry as Partial<BotAvatarConfig>;
+        const avatarId = isValidAvatarId(record.avatarId) ? record.avatarId : merged[id]?.avatarId ?? "mochi";
+        merged[id] = {
+          avatarId,
+          color: typeof record.color === "string" && record.color.trim() ? record.color.trim() : null,
+          customImage: typeof record.customImage === "string" && record.customImage.startsWith("data:image/") ? record.customImage : null,
+        };
+      }
+    }
+  } catch {
+    // Ignore malformed config storage.
+  }
+  return merged;
+}
+
+let configMap: Record<string, BotAvatarConfig> = readConfigMap();
+
+function persistConfigMap(): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(configMap));
+      const legacy: Record<string, BotAvatarId> = {};
+      for (const [id, entry] of Object.entries(configMap)) {
+        legacy[id] = entry.avatarId;
+      }
+      window.localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(legacy));
+    }
+  } catch {
+    // Ignore storage quota / security errors.
+  }
+}
+
+function notify(): void {
+  for (const listener of [...listeners]) listener();
+}
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -102,15 +187,35 @@ function subscribe(listener: () => void) {
 }
 
 export function setBotAvatarId(botId: string, avatarId: BotAvatarId): void {
-  avatarMap = { ...avatarMap, [botId]: avatarId };
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(avatarMap));
-    }
-  } catch {
-    // Ignore storage errors in restricted environments.
-  }
-  for (const listener of [...listeners]) listener();
+  const prev = configMap[botId];
+  configMap = {
+    ...configMap,
+    [botId]: {
+      avatarId,
+      color: prev?.color ?? null,
+      customImage: null,
+    },
+  };
+  persistConfigMap();
+  notify();
+}
+
+export function setBotAvatarConfig(botId: string, config: BotAvatarConfig): void {
+  configMap = {
+    ...configMap,
+    [botId]: {
+      avatarId: isValidAvatarId(config.avatarId) ? config.avatarId : "mochi",
+      color: config.color && config.color.trim() ? config.color.trim() : null,
+      customImage: config.customImage && config.customImage.startsWith("data:image/") ? config.customImage : null,
+    },
+  };
+  persistConfigMap();
+  notify();
+}
+
+export function resetBotAvatarsForTests(): void {
+  configMap = readConfigMap();
+  notify();
 }
 
 export function defaultAvatarForRole(roleTemplateId?: string, seed?: string): BotAvatarId {
@@ -125,10 +230,23 @@ export function defaultAvatarForRole(roleTemplateId?: string, seed?: string): Bo
   return "mochi";
 }
 
+export function avatarSpecForId(avatarId: BotAvatarId): BotAvatarSpec {
+  return AVATAR_BY_ID[avatarId] ?? BOT_AVATARS[0]!;
+}
+
+export function resolveBotAvatarBg(avatarId: BotAvatarId, color?: string | null): string {
+  if (color && color.trim()) return color.trim();
+  return avatarSpecForId(avatarId).bg;
+}
+
+export function useBotAvatarConfig(botId?: string, roleTemplateId?: string): BotAvatarConfig {
+  const map = useSyncExternalStore(subscribe, () => configMap, () => configMap);
+  if (botId && map[botId]) return map[botId]!;
+  return { avatarId: defaultAvatarForRole(roleTemplateId, botId), color: null, customImage: null };
+}
+
 export function useBotAvatarId(botId?: string, roleTemplateId?: string): BotAvatarId {
-  const map = useSyncExternalStore(subscribe, () => avatarMap, () => avatarMap);
-  if (botId && map[botId] && AVATAR_BY_ID[map[botId]!]) return map[botId]!;
-  return defaultAvatarForRole(roleTemplateId, botId);
+  return useBotAvatarConfig(botId, roleTemplateId).avatarId;
 }
 
 const SIZES = {
@@ -137,10 +255,13 @@ const SIZES = {
   md: "size-10 rounded-xl",
   lg: "size-12 rounded-2xl",
   xl: "size-[72px] rounded-2xl",
+  "2xl": "size-28 rounded-xl",
 } as const;
 
 export function BotMascotAvatar({
   avatarId,
+  color,
+  customImage,
   botId,
   roleTemplateId,
   size = "md",
@@ -148,20 +269,25 @@ export function BotMascotAvatar({
   className,
 }: {
   avatarId?: BotAvatarId;
+  color?: string | null;
+  customImage?: string | null;
   botId?: string;
   roleTemplateId?: string;
   size?: keyof typeof SIZES;
   paused?: boolean;
   className?: string;
 }) {
-  const resolved = useBotAvatarId(botId, roleTemplateId);
-  const id = avatarId && AVATAR_BY_ID[avatarId] ? avatarId : resolved;
+  const stored = useBotAvatarConfig(botId, roleTemplateId);
+  const id = avatarId && AVATAR_BY_ID[avatarId] ? avatarId : stored.avatarId;
   const spec = AVATAR_BY_ID[id] ?? BOT_AVATARS[0]!;
+  const resolvedCustom = customImage !== undefined ? customImage : (avatarId ? null : stored.customImage);
+  const resolvedColor = color !== undefined ? color : (avatarId ? null : stored.color);
+  const bg = resolvedCustom ? "transparent" : resolveBotAvatarBg(id, resolvedColor);
 
   return (
     <span
       aria-hidden
-      style={{ backgroundColor: spec.bg }}
+      style={{ backgroundColor: bg }}
       className={cn(
         "relative inline-flex shrink-0 items-center justify-center overflow-hidden shadow-xs ring-1 ring-inset ring-black/10",
         SIZES[size],
@@ -169,10 +295,10 @@ export function BotMascotAvatar({
         className,
       )}
       data-testid="bot-mascot-avatar"
-      data-avatar={id}
+      data-avatar={resolvedCustom ? "custom" : id}
     >
       <img
-        src={spec.src}
+        src={resolvedCustom || spec.src}
         alt=""
         decoding="async"
         draggable={false}

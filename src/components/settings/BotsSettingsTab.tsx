@@ -117,6 +117,7 @@ export function BotsSettingsTab({
   onOpenRoleMemory,
   onOpenSetup,
   onManageHosts,
+  onManageProjects,
   onOpenMcp,
 }: {
   selectedBotId?: string | null;
@@ -125,6 +126,7 @@ export function BotsSettingsTab({
   onOpenRoleMemory?: (botId: string) => void;
   onOpenSetup?: (botId: string) => void;
   onManageHosts?: () => void;
+  onManageProjects?: (projectPath?: string | null) => void;
   onOpenMcp?: () => void;
 }) {
   const experimentalSettings = useExperimentalSettings();
@@ -1103,6 +1105,7 @@ export function BotsSettingsTab({
           openSelectedBot(created.id);
         }}
         onManageHosts={onManageHosts}
+        onManageProjects={onManageProjects}
       />
     </div>
   );
