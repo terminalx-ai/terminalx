@@ -669,6 +669,30 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.profiles" }, layout: "content", hideDescription: true,
   }),
   defineSetting({
+    id: "mcp.externalServer", section: "mcp", title: "Enable External MCP Server",
+    description: "Run a local loopback Streamable HTTP + OAuth 2.1 MCP server (127.0.0.1) so ChatGPT, Grok, Groq API, Muse, Cursor, or Claude Desktop can connect. Off by default.",
+    searchTerms: ["mcp", "external", "server", "http", "oauth", "chatgpt", "grok", "groq", "muse", "cursor", "claude", "tunnel", "pin"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.enabled" },
+  }),
+  defineSetting({
+    id: "mcp.externalReadOnly", section: "mcp", title: "Read-only mode",
+    description: "Restrict external MCP clients to read-only tools and resources (inspect projects, sessions, diffs, and terminals without modifying state). On by default.",
+    searchTerms: ["mcp", "external", "read-only", "readonly", "write", "security", "policy"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.readOnly" },
+  }),
+  defineSetting({
+    id: "mcp.externalAllowMachines", section: "mcp", title: "Allow paired remote machines",
+    description: "Allow authorized external MCP clients to operate paired remote machines. Off by default to prevent cross-machine lateral access; also requires the mcp:machines OAuth scope.",
+    searchTerms: ["mcp", "external", "machines", "paired", "remote", "cross-machine", "security"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.allowPairedMachines" },
+  }),
+  defineSetting({
+    id: "mcp.externalAllowCloud", section: "mcp", title: "Allow Cloud workspaces",
+    description: "Allow authorized external MCP clients to access Cloud workspaces. Off by default; also requires the mcp:cloud OAuth scope.",
+    searchTerms: ["mcp", "external", "cloud", "workspaces", "remote", "security"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.allowCloud" },
+  }),
+  defineSetting({
     id: "mcp.gatewayEnabled", section: "mcp", title: "Enable Executor MCP Gateway",
     description: "Opt in to injecting an external MCP gateway (such as executor.sh) alongside TerminalX's built-in MCP tools for new Claude Code, Codex, and ACP sessions. Off by default.",
     searchTerms: ["mcp", "gateway", "executor", "executor.sh", "enable", "opt-in", "tools"], scope: "user",

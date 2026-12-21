@@ -255,7 +255,11 @@ mod mcp;
 pub mod mcp_gateway;
 pub mod mcp_full;
 pub mod mcp_http;
+pub mod mcp_oauth;
+pub mod mcp_policy;
 pub mod mcp_server;
+#[cfg(feature = "desktop")]
+pub mod external_mcp;
 mod merged_cleanup;
 mod models;
 mod names;
@@ -392,6 +396,8 @@ pub struct AppState {
     pub structured_chat: Arc<structured_chat::StructuredChatEngine>,
     /// Centralized shared loopback MCP gateway (Phase 2).
     pub mcp_gateway: Arc<mcp_gateway::LoopbackMcpGateway>,
+    /// Opt-in External MCP HTTP + OAuth 2.1 server manager.
+    pub external_mcp: Arc<external_mcp::ExternalMcpManager>,
     manager: std::sync::Mutex<Option<session::SessionManager>>,
     runtime: std::sync::Mutex<Option<Arc<local_runtime::desktop::Desktop>>>,
     runtime_error: std::sync::Mutex<String>,
@@ -558,6 +564,7 @@ pub fn run() {
             secret_handle_store.clone(),
         )),
         mcp_gateway: Arc::new(mcp_gateway::LoopbackMcpGateway::new()),
+        external_mcp: Arc::new(external_mcp::ExternalMcpManager::new()),
         manager: std::sync::Mutex::new(None),
         runtime: std::sync::Mutex::new(None),
         runtime_error: std::sync::Mutex::new("The background runtime is not attached.".into()),
@@ -778,6 +785,17 @@ pub fn run() {
             floating::install(app.handle());
             store::settings::file::install(app.handle())?;
             let state = app.state::<AppState>();
+            {
+                let external_mcp = state.external_mcp.clone();
+                let initial_external_mcp = store::settings::load_arc().external_mcp.clone();
+                if initial_external_mcp.enabled {
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = external_mcp.sync_from_settings(&initial_external_mcp).await {
+                            log::warn!("auto-start external MCP server: {error:#}");
+                        }
+                    });
+                }
+            }
             state.runtime_supervisor.start(app.handle())?;
             // Attach to (or spawn) the local runtime asynchronously off `.setup()`
             // so the desktop window paints immediately in its connecting state (P-21).
@@ -1886,6 +1904,16 @@ pub fn run() {
             mcp_gateway::mcp_gateway_propose_addition,
             mcp_gateway::mcp_gateway_list_pending_additions,
             mcp_gateway::mcp_gateway_decide_addition,
+            external_mcp::external_mcp_status,
+            external_mcp::external_mcp_update_settings,
+            external_mcp::external_mcp_generate_consent_pin,
+            external_mcp::external_mcp_rotate_token,
+            external_mcp::external_mcp_revoke_client,
+            external_mcp::external_mcp_revoke_all_clients,
+            external_mcp::external_mcp_clear_audit,
+            external_mcp::external_mcp_tunnel_start,
+            external_mcp::external_mcp_tunnel_stop,
+            external_mcp::external_mcp_client_config,
             skills_sync::skills_lock_status,
             skills_sync::skills_lock_sync,
             design_context::project_context_files,
@@ -1967,6 +1995,7 @@ pub fn run() {
                         state.computer.shutdown();
                         state.browser.shutdown();
                         state.simulator.shutdown_all_streams();
+                        state.external_mcp.shutdown();
                     }
                 }
             }
@@ -2010,6 +2039,7 @@ pub fn run() {
                 state.simulator.shutdown_all_streams();
                 state.structured_chat.shutdown_all();
                 state.mcp_gateway.shutdown();
+                state.external_mcp.shutdown();
             }
         });
 }
@@ -2132,6 +2162,16 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_revoke_session_token"
             | "mcp_gateway_propose_addition"
             | "mcp_gateway_decide_addition"
+            | "external_mcp_status"
+            | "external_mcp_update_settings"
+            | "external_mcp_generate_consent_pin"
+            | "external_mcp_rotate_token"
+            | "external_mcp_revoke_client"
+            | "external_mcp_revoke_all_clients"
+            | "external_mcp_clear_audit"
+            | "external_mcp_tunnel_start"
+            | "external_mcp_tunnel_stop"
+            | "external_mcp_client_config"
             | "set_security_profiles_settings"
             | "sidekick_set_settings"
             | "sidekick_run_delegation"
@@ -2232,6 +2272,16 @@ mod navigation_guard_tests {
             "mcp_gateway_revoke_session_token",
             "mcp_gateway_propose_addition",
             "mcp_gateway_decide_addition",
+            "external_mcp_status",
+            "external_mcp_update_settings",
+            "external_mcp_generate_consent_pin",
+            "external_mcp_rotate_token",
+            "external_mcp_revoke_client",
+            "external_mcp_revoke_all_clients",
+            "external_mcp_clear_audit",
+            "external_mcp_tunnel_start",
+            "external_mcp_tunnel_stop",
+            "external_mcp_client_config",
             "set_security_profiles_settings",
             "sidekick_set_settings",
             "sidekick_run_delegation",
