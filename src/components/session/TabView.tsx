@@ -81,7 +81,7 @@ import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
 import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
-import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
+import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
@@ -94,6 +94,7 @@ import { RemoteHandoffDialog, type RemoteHandoffPurpose } from "./RemoteHandoffD
 import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
 import type { EditMessageRequest, ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
+import { ModelSelectionDialog } from "@/components/models/ModelSelectionDialog";
 import { ContinueOnDeviceDialog } from "./ContinueOnDeviceDialog";
 import { useFencedTab, type HandoffSource } from "@/lib/crossDeviceHandoff";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
@@ -575,6 +576,10 @@ export function TabView({
     if (recovery === "context_limit") {
       const canCompact = !readOnly && backend.caps.write && !gate?.blocked;
       return isContextLimitError(lastTurnFailure.text, lastTurnFailure.detail) && (canCompact || canRetryInNewChat);
+    }
+    if (recovery === "invalid_request") {
+      const canCompact = !readOnly && backend.caps.write && !gate?.blocked;
+      return isInvalidRequestError(lastTurnFailure.text, lastTurnFailure.detail) && (canCompact || canRetryInNewChat || canRetryInChat);
     }
     if (recovery === "failed") {
       return canRetryInChat || canRetryInNewChat;
@@ -1953,6 +1958,7 @@ export function TabView({
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
         onRetry={(model) => void retry(model)} onStop={() => stop("banner")} onSendContinue={() => void sendContinue()} onResend={backend.resendUnsent && !gate?.blocked ? () => void resend() : undefined}
+        onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
         onOpenTerminal={placement === "composer" && ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         signInPending={loginPending === loginIncident && !loginIncident.cancelled}
         signInDisabledReason={signInBlockedReason}
@@ -2486,6 +2492,7 @@ export function TabView({
             onCancelSideQuestion: canAskSideQuestion ? cancelActiveSideQuestion : undefined,
             onDraftChange,
             onSend: send,
+            onContinueInNewChat: continueElsewhere,
             sentAfter,
             history,
             hasConversation: transcript.turns.length > 0,
@@ -2857,6 +2864,18 @@ export function TabView({
         open
         source={deviceHandoffSource}
         onClose={() => setDeviceHandoffOpen(false)}
+        renderModelSelector={({ value, onChange, disabled }) => (
+          <ModelSelectionDialog
+            value={value}
+            onChange={onChange}
+            label="Target agent and model"
+            placeholder="Keep current agent & model"
+            inheritLabel="Keep current"
+            allowInherit
+            disabled={disabled}
+            testId="handoff-model-selection-dialog"
+          />
+        )}
       />
     )}
     {continueOpen && <ContinuationDialog session={session} source={tab}

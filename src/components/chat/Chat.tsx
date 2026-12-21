@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, type Transcript, type Turn } from "@/lib/transcript";
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
-import { SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
+import { countConsecutiveInvalidRequestFailures, SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 export type { EditMessageRequest };
 import { parseTurnAnchorHash, TurnLinkContext, type EditablePromptFile } from "./MessageActions";
@@ -966,6 +966,7 @@ export const Chat = memo(function Chat({
               <TurnBlock
                 key={t.key}
                 turn={t}
+                consecutiveInvalidRequestCount={isLast ? countConsecutiveInvalidRequestFailures(turns) : undefined}
                 swarmBoardId={rawTurn === boardTurn ? streamingBoard ?? board?.id : null}
                 liveSteps={isLast && t.live ? liveSteps : undefined}
                 cwd={cwd}
