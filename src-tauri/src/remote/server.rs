@@ -6749,6 +6749,7 @@ impl WorkspaceRpc {
 
     fn session_configure(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
         let settings = crate::cloud_agents::Settings::from_json(&params).map_err(|error| RpcError::invalid(error.to_string()))?;
         if let Some(model) = &settings.model {
             crate::harness::claude::models::validate(&tab.harness, model).map_err(|error| RpcError::invalid(error.to_string()))?;

@@ -310,9 +310,12 @@ async function stopActiveSourceTurn(source: HandoffSource): Promise<void> {
 export function scrubHandoffPromptText(text: string): string {
   return text
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "[REDACTED_SECRET]")
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|lin_api_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+      "[REDACTED_SECRET]",
+    )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "Bearer [REDACTED_TOKEN]")
-    .replace(/\bBasic\s+[A-Za-z0-9+/=]{12,}/gi, "Basic [REDACTED_TOKEN]")
+    .replace(/\bBasic\s+[A-Za-z0-9+/=]{4,}/gi, "Basic [REDACTED_TOKEN]")
     // Escaped JSON key-value pairs inside serialized strings: \"password\": \"...\"
     .replace(
       /(\\"[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|authorization|credential)[A-Za-z0-9_.-]*\\"\s*:\s*)\\"(?:[^"\\]|\\.)*\\"/gi,
@@ -384,7 +387,22 @@ async function callBackendHandoffFence(
   }
 }
 
+const DEFINITIVE_PRE_LAUNCH_RPC_CODES = new Set([
+  "capability_not_granted",
+  "not_found",
+  "invalid_params",
+  "invalid_arguments",
+  "forbidden",
+  "method_not_found",
+  "unsupported",
+  "unauthorized",
+]);
+
 function isDefinitivePreLaunchRejection(err: unknown): boolean {
+  if (err && typeof err === "object" && "code" in err) {
+    const code = String((err as { code?: unknown }).code ?? "").toLowerCase();
+    if (DEFINITIVE_PRE_LAUNCH_RPC_CODES.has(code)) return true;
+  }
   const msg = String(err instanceof Error ? err.message : err).toLowerCase();
   return (
     msg.includes("capability_not_granted") ||

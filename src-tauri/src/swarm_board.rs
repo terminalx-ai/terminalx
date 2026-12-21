@@ -3652,6 +3652,62 @@ impl SwarmManager {
     /// Read board messages visible to `name` after `since` (with optional `limit`),
     /// returning visible messages, current `head`, and roster, while monotonically advancing
     /// `member.last_read_seq` through `head`.
+    /// Peek scoped unread board messages for `name` up to `through` WITHOUT advancing
+    /// `last_read_seq` (used by remote wake delivery before dispatch succeeds).
+    pub fn peek_for_member(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        since: u64,
+        through: u64,
+        limit: usize,
+    ) -> Result<Vec<SwarmBoardMessage>> {
+        let handle = normalize_handle(name);
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let active_channels = inst.active_channels.clone();
+        let member = inst
+            .plan
+            .members
+            .iter()
+            .find(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+        let messages = inst
+            .messages_after(since)
+            .iter()
+            .filter(|m| m.seq <= through && member_sees_message(member, m, &active_channels))
+            .take(limit)
+            .cloned()
+            .collect();
+        Ok(messages)
+    }
+
+    /// Advance a member's persisted `last_read_seq` monotonically through `seq` after
+    /// confirmed remote delivery.
+    pub fn advance_read_cursor(&self, swarm_id: &str, name: &str, seq: u64) -> Result<()> {
+        let handle = normalize_handle(name);
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let member = inst
+            .plan
+            .members
+            .iter_mut()
+            .find(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+        if seq > member.last_read_seq {
+            let now = Utc::now().to_rfc3339();
+            member.last_read_seq = seq;
+            member.last_active_at = Some(now.clone());
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+        }
+        Ok(())
+    }
+
     pub fn read_for_member(
         &self,
         swarm_id: &str,

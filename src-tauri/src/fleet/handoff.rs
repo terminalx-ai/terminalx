@@ -97,6 +97,7 @@ pub struct SessionAlreadyFenced {
 pub struct SessionFenceRegistry {
     fences: Mutex<HashMap<(String, String), SessionFence>>,
     storage_path: Option<PathBuf>,
+    load_error: Option<String>,
 }
 
 impl SessionFenceRegistry {
@@ -111,24 +112,56 @@ impl SessionFenceRegistry {
     pub fn open_default() -> Self {
         match crate::store::root() {
             Ok(home) => Self::open_at(home.join("handoff-fences.json")),
-            Err(_) => Self::new(),
+            Err(err) => Self {
+                fences: Mutex::new(HashMap::new()),
+                storage_path: None,
+                load_error: Some(format!("failed to resolve handoff fence store root: {err:#}")),
+            },
         }
     }
 
     /// Persistent fence registry backed by an explicit file path.
+    /// Fails closed if an existing fence registry file cannot be read or parsed.
     pub fn open_at(path: PathBuf) -> Self {
-        let initial: Vec<SessionFence> = crate::store::read_json(&path)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let mut map = HashMap::with_capacity(initial.len());
-        for fence in initial {
-            map.insert((fence.session_id.clone(), fence.tab_id.clone()), fence);
+        if !path.exists() {
+            return Self {
+                fences: Mutex::new(HashMap::new()),
+                storage_path: Some(path),
+                load_error: None,
+            };
         }
-        Self {
-            fences: Mutex::new(map),
-            storage_path: Some(path),
+        match crate::store::read_json::<Vec<SessionFence>>(&path) {
+            Ok(Some(initial)) => {
+                let mut map = HashMap::with_capacity(initial.len());
+                for fence in initial {
+                    map.insert((fence.session_id.clone(), fence.tab_id.clone()), fence);
+                }
+                Self {
+                    fences: Mutex::new(map),
+                    storage_path: Some(path),
+                    load_error: None,
+                }
+            }
+            Ok(None) => Self {
+                fences: Mutex::new(HashMap::new()),
+                storage_path: Some(path),
+                load_error: None,
+            },
+            Err(err) => Self {
+                fences: Mutex::new(HashMap::new()),
+                storage_path: Some(path),
+                load_error: Some(format!(
+                    "handoff fence registry could not be restored (failing closed to prevent duplicate edits): {err:#}"
+                )),
+            },
         }
+    }
+
+    fn check_healthy(&self) -> Result<()> {
+        if let Some(ref err) = self.load_error {
+            anyhow::bail!("{err}");
+        }
+        Ok(())
     }
 
     fn persist_locked(&self, guard: &HashMap<(String, String), SessionFence>) -> Result<()> {
@@ -153,6 +186,7 @@ impl SessionFenceRegistry {
         target_token: &str,
         now_ms: u64,
     ) -> Result<SessionFence> {
+        self.check_healthy()?;
         let key = (session_id.to_string(), tab_id.to_string());
         let mut guard = self.fences.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = guard.get(&key) {
@@ -247,8 +281,9 @@ impl SessionFenceRegistry {
             .contains_key(&key)
     }
 
-    /// Guard helper that blocks new prompts or edits on a fenced source tab.
+    /// Guard helper that blocks new prompts or edits on a fenced source tab (or corrupted fence store).
     pub fn ensure_writable(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        self.check_healthy()?;
         let key = (session_id.to_string(), tab_id.to_string());
         let guard = self.fences.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = guard.get(&key) {

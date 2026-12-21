@@ -412,9 +412,11 @@ describe("continueSessionOnDevice", () => {
   it("redacts sensitive credentials from continuation prompts and aborts if source stop fails", async () => {
     const { scrubHandoffPromptText } = await import("./crossDeviceHandoff");
     const fakeBearer = ["tok", "test", "abcdef1234567890"].join("_");
-    const fakeBasic = ["dXNlcjpwYXNz", "d29yZDEyMzQ="].join("");
+    const fakeBasic = ["YTpi"].join("");
     const fakeOpenAi = ["sk", "proj", "a".repeat(28)].join("-");
     const fakeGh = ["ghp", "b".repeat(36)].join("_");
+    const fakeGhFine = ["github", "pat", "c".repeat(24)].join("_");
+    const fakeLinear = ["lin", "api", "d".repeat(24)].join("_");
     const fakeAws = ["aws", "secret", "xyz987654321"].join("_");
     const fakeJsonSecret = ["pw", "secret", "value999"].join("_");
     const sample = [
@@ -423,6 +425,8 @@ describe("continueSessionOnDevice", () => {
       `OPENAI_API_KEY=${fakeOpenAi}`,
       `AWS_SECRET_ACCESS_KEY=${fakeAws}`,
       `GH_TOKEN=${fakeGh}`,
+      `FINE_PAT=${fakeGhFine}`,
+      `LINEAR=${fakeLinear}`,
       `{"api_key": "${fakeJsonSecret}", "password": "${fakeJsonSecret}", "access_token": "${fakeJsonSecret}", "safe": "ok"}`,
       `{\\"password\\": \\"${fakeJsonSecret}\\"}`,
       "Safe line: keep this context.",
@@ -433,6 +437,8 @@ describe("continueSessionOnDevice", () => {
     expect(scrubbed).not.toContain(fakeOpenAi);
     expect(scrubbed).not.toContain(fakeAws);
     expect(scrubbed).not.toContain(fakeGh);
+    expect(scrubbed).not.toContain(fakeGhFine);
+    expect(scrubbed).not.toContain(fakeLinear);
     expect(scrubbed).not.toContain(fakeJsonSecret);
     expect(scrubbed).toContain('"safe": "ok"');
     expect(scrubbed).toContain("[REDACTED]");

@@ -162,6 +162,7 @@ async function resolveMachineProjectId(
           p.path === projectHint,
       );
       if (matched) return matched.projectId;
+      throw new Error(`Requested project '${projectHint}' was not found on this machine.`);
     }
     if (cwdHint) {
       const matched = projects.find((p) => cwdHint === p.path || cwdHint.startsWith(`${p.path}/`));
@@ -171,7 +172,7 @@ async function resolveMachineProjectId(
       return projects[0]!.projectId;
     }
   }
-  return projectHint;
+  return undefined;
 }
 
 async function handleFleetRpc(params: Params): Promise<unknown> {
@@ -202,7 +203,7 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     const useWorktree =
       typeof rpcParams.useWorktree === "boolean"
         ? rpcParams.useWorktree
-        : workspaceMode === "branch" || workspaceMode === "share";
+        : workspaceMode === "branch";
     const title =
       typeof rpcParams.title === "string" && rpcParams.title.trim()
         ? rpcParams.title.trim()

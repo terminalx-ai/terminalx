@@ -533,12 +533,16 @@ impl SwarmHost {
                 Duration::from_secs(20),
             )
             .map_err(|e| anyhow!("{}", e.message))?;
+            let cloud_allowed = crate::cloud_control::enabled();
             let remotes: Vec<crate::fleet::FleetHostCandidate> = reply
                 .as_array()
                 .map(|items| {
                     items
                         .iter()
-                        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                        .filter_map(|item| {
+                            serde_json::from_value::<crate::fleet::FleetHostCandidate>(item.clone()).ok()
+                        })
+                        .filter(|c| cloud_allowed || c.kind != crate::fleet::FleetHostKind::CloudVm)
                         .collect()
                 })
                 .unwrap_or_default();
@@ -546,7 +550,14 @@ impl SwarmHost {
         });
         let rpc_sink = sessions.sink().clone();
         transport.set_remote_rpc_handler(move |target_token, method, params| {
-            let timeout = if method == "session.create" {
+            if (target_token.starts_with("cloud:") || method.starts_with("cloud."))
+                && !crate::cloud_control::enabled()
+            {
+                bail!(
+                    "Cloud workspace control is disabled in Settings; enable it before dispatching swarm workers to cloud workspaces."
+                );
+            }
+            let timeout = if method == "session.create" || method.ends_with(".sessions.create") {
                 Duration::from_secs(120)
             } else {
                 Duration::from_secs(45)
@@ -994,6 +1005,28 @@ impl SwarmHost {
                         ) {
                             let _ = self.driver.cancel_turn(sid, &new_tab_id);
                             return Err(bind_err);
+                        }
+                        // Resume the worker on the replacement tab and reconcile lifecycle on send failure
+                        // so an active worker is never stranded in `Working` after a provider switch.
+                        let brief = member.brief.clone().unwrap_or_default();
+                        let resume_prompt = if brief.trim().is_empty() {
+                            format!(
+                                "You are continuing as '@{}' in swarm '{}' after switching provider. Call `read_board` and resume your assigned work.",
+                                member.name, swarm_id
+                            )
+                        } else {
+                            format!(
+                                "You are continuing as '@{}' in swarm '{}' after switching provider. Call `read_board` and resume your assigned work: {}",
+                                member.name, swarm_id, brief
+                            )
+                        };
+                        if let Err(send_err) = self.driver.send_prompt(sid, &new_tab_id, resume_prompt) {
+                            let _ = self.manager.on_turn_finished(
+                                swarm_id,
+                                &member.name,
+                                SwarmTurnOutcome::Failed(format!("provider switch resume failed: {send_err:#}")),
+                            );
+                            return Err(send_err);
                         }
                         if let Some(ref m) = next_model {
                             confirmed_model = Some(m.clone());
@@ -1699,11 +1732,13 @@ impl SwarmHost {
                 .remove(&wake.member)
                 .or_else(|| self.manager.member_machine_target(swarm_id, &wake.member))
                 .unwrap_or_default();
+            let mut remote_delivered_seq: Option<u64> = None;
             let dispatch_result = if target.kind.is_local() {
                 self.driver.send_prompt(sid, tid, wake_prompt(wake.through))
             } else if let Some(ref d) = dispatcher {
-                // Remote workers do not share the coordinator's local board store, so embed
-                // their scoped unread board messages directly in the delivered wake prompt.
+                // Remote workers do not share the coordinator's local board store, so peek
+                // their scoped unread messages WITHOUT advancing `last_read_seq`; commit the
+                // delivered range only after dispatch succeeds.
                 let since_seq = self
                     .manager
                     .get_swarm_snapshot(swarm_id)
@@ -1711,19 +1746,18 @@ impl SwarmHost {
                     .and_then(|s| s.workers.into_iter().find(|m| m.name == wake.member))
                     .map(|m| m.last_read_seq)
                     .unwrap_or(0);
-                let remote_prompt = match self.manager.read_for_member(swarm_id, &wake.member, since_seq, Some(20)) {
-                    Ok(board) if !board.messages.is_empty() => {
+                let remote_prompt = match self.manager.peek_for_member(swarm_id, &wake.member, since_seq, wake.through, 20) {
+                    Ok(messages) if !messages.is_empty() => {
+                        remote_delivered_seq = messages.last().map(|m| m.seq);
                         let mut lines = vec![format!(
                             "Swarm wake through sequence {} ({} new board message(s) for @{}):",
                             wake.through,
-                            board.messages.len(),
+                            messages.len(),
                             wake.member
                         )];
-                        for msg in &board.messages {
-                            if msg.seq <= wake.through {
-                                let body: String = msg.text.trim().chars().take(1200).collect();
-                                lines.push(format!("#{} @{}: {}", msg.seq, msg.sender, body));
-                            }
+                        for msg in &messages {
+                            let body: String = msg.text.trim().chars().take(1200).collect();
+                            lines.push(format!("#{} @{}: {}", msg.seq, msg.sender, body));
                         }
                         lines.push("Continue your assigned work and conclude with [done] or [blocked] when reporting back.".to_string());
                         lines.join("\n")
@@ -1739,6 +1773,9 @@ impl SwarmHost {
             };
             match dispatch_result {
                 Ok(()) => {
+                    if let Some(delivered_seq) = remote_delivered_seq {
+                        let _ = self.manager.advance_read_cursor(swarm_id, &wake.member, delivered_seq);
+                    }
                     if let Err(err) = self.manager.ack_wake(swarm_id, &wake, true) {
                         log::warn!(
                             "swarm ack_wake(true) failed for '@{}' in '{swarm_id}': {err:#}",
