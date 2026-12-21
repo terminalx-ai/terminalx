@@ -1471,6 +1471,8 @@ fn reap_adopted_pid(pid: u32) -> Option<i32> {
         if rc == raw_pid {
             return if libc::WIFEXITED(status) {
                 Some(libc::WEXITSTATUS(status))
+            } else if libc::WIFSIGNALED(status) {
+                Some(128 + libc::WTERMSIG(status))
             } else {
                 None
             };
@@ -1497,6 +1499,8 @@ fn try_reap_adopted_pid(pid: u32) -> Option<Option<i32>> {
         if rc == raw_pid {
             return Some(if libc::WIFEXITED(status) {
                 Some(libc::WEXITSTATUS(status))
+            } else if libc::WIFSIGNALED(status) {
+                Some(128 + libc::WTERMSIG(status))
             } else {
                 None
             });
@@ -1505,6 +1509,33 @@ fn try_reap_adopted_pid(pid: u32) -> Option<Option<i32>> {
             continue;
         }
         return Some(None);
+    }
+}
+
+/// Extract an exit code from a process `ExitStatus`, mapping Unix termination
+/// signals (including SIGKILL / OOM kill) to the conventional `128 + signal`.
+fn exit_status_code(status: std::process::ExitStatus) -> Option<i32> {
+    if let Some(code) = status.code() {
+        return Some(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return Some(128 + sig);
+        }
+    }
+    None
+}
+
+/// Resolve the exit code reported to `on_exit`: app-initiated retirement reports
+/// `None` (no provider error), while an unretired exit with no OS code still
+/// reports a non-zero sentinel so any open turn ends as failed instead of hanging.
+pub(crate) fn resolved_exit_code(retired: bool, raw_code: Option<i32>) -> Option<i32> {
+    if retired {
+        None
+    } else {
+        raw_code.or(Some(-1))
     }
 }
 
@@ -1552,7 +1583,7 @@ impl ChildOwner {
 
     fn wait_code(&mut self) -> Option<i32> {
         match self {
-            Self::Spawned(child) => child.wait().ok().and_then(|s| s.code()),
+            Self::Spawned(child) => child.wait().ok().and_then(exit_status_code),
             #[cfg(unix)]
             Self::Adopted {
                 pid,
@@ -2135,12 +2166,13 @@ impl StdioChild {
                         .lock()
                         .ok()
                         .and_then(|mut c| c.wait_code());
-                    // Closed by the app: reported like a signal exit, with no code.
-                    let exit_code = if retired_for_exit.load(Ordering::SeqCst) {
-                        None
-                    } else {
-                        raw_code
-                    };
+                    // Closed by the app: reported with no code so `on_exit` does not
+                    // treat it as a provider failure. Any unretired exit (including a
+                    // signal kill such as SIGKILL / OOM kill) reports a non-zero code.
+                    let exit_code = resolved_exit_code(
+                        retired_for_exit.load(Ordering::SeqCst),
+                        raw_code,
+                    );
                     let stderr_text = {
                         let tail = tail_for_exit.lock().unwrap_or_else(|e| e.into_inner());
                         String::from_utf8_lossy(&tail).trim().to_string()
@@ -2309,12 +2341,13 @@ impl StdioChild {
                     .lock()
                     .ok()
                     .and_then(|mut c| c.wait_code());
-                // Closed by the app: reported like a signal exit, with no code.
-                let exit_code = if retired_for_exit.load(Ordering::SeqCst) {
-                    None
-                } else {
-                    raw_code
-                };
+                // Closed by the app: reported with no code so `on_exit` does not
+                // treat it as a provider failure. Any unretired exit (including a
+                // signal kill such as SIGKILL / OOM kill) reports a non-zero code.
+                let exit_code = resolved_exit_code(
+                    retired_for_exit.load(Ordering::SeqCst),
+                    raw_code,
+                );
                 let stderr_text = {
                     let tail = tail_for_exit.lock().unwrap_or_else(|e| e.into_inner());
                     String::from_utf8_lossy(&tail).trim().to_string()

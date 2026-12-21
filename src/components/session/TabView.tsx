@@ -1751,6 +1751,21 @@ export function TabView({
           });
       };
 
+  const signInOpening = inlineSignIn?.incident === loginIncident && !loginIncident.cancelled && inlineSignIn.phase === "starting";
+  const signInBlockedReason = signInAgent
+    ? localSignInBlockedReason({
+        readOnly,
+        worktreeRemoved: session.worktreeRemoved,
+        canWrite: backend.caps.write,
+        readOnlyReason: backend.readOnlyReason,
+        gateBlocked: gate?.blocked ?? null,
+        pendingAsks: transcript.pendingAsks.length,
+        continueOpen,
+        continuationOpen,
+        recovering,
+        signInOpening,
+      })
+    : null;
   const loginAllowed = useRef(false);
   loginAllowed.current = local && !readOnly && !session.worktreeRemoved && backend.caps.write && !backend.readOnlyReason && !gate?.blocked && !transcript.pendingAsks.length && !continueOpen && !continuationOpen;
   const loginCurrent = (incident: typeof loginIncident) => currentLogin.current === incident && !incident.cancelled && !incident.paused && loginAllowed.current;
@@ -1913,6 +1928,7 @@ export function TabView({
         onRetry={(model) => void retry(model)} onStop={() => stop("banner")} onSendContinue={() => void sendContinue()} onResend={backend.resendUnsent && !gate?.blocked ? () => void resend() : undefined}
         onOpenTerminal={placement === "composer" && ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         signInPending={loginPending === loginIncident && !loginIncident.cancelled}
+        signInDisabledReason={signInBlockedReason}
         inlineSignIn={inlineSignInView}
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
         onContinue={continueElsewhere} orgLimit={orgLimit} />
@@ -2251,7 +2267,7 @@ export function TabView({
       firstMessage={local && !readOnly && log.firstMessage && <FirstMessage message={log.firstMessage} session={session} agent={agentLabel} setup={setup} />}
       onReset={canReset ? handleReset : undefined}
       onRetryInNewChat={onRetryInNewChat}
-      signIn={signInAgent ? { label: "Sign in again", onSignIn: () => void requestSignIn() } : cloudSignIn}
+      signIn={signInAgent ? { label: "Sign in again", onSignIn: () => void requestSignIn(), disabledReason: signInBlockedReason ?? undefined } : cloudSignIn}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
       heldReplacedSeqs={heldReplacedSeqs}
@@ -2793,4 +2809,32 @@ function TabDraftComposer({ tabId, canSteer, onSteer, heldTray, composerProps }:
       />
     </>
   );
+}
+
+/**
+ * Why a local "Sign in" / "Sign in again" action cannot start right now.
+ * Mirrors the guards in `requestSignIn` so the button is disabled with a clear
+ * explanation instead of acting as a silent no-op.
+ */
+export function localSignInBlockedReason(input: {
+  readOnly: boolean;
+  worktreeRemoved?: boolean;
+  canWrite: boolean;
+  readOnlyReason?: string | null;
+  gateBlocked?: string | null;
+  pendingAsks: number;
+  continueOpen: boolean;
+  continuationOpen: boolean;
+  recovering: boolean;
+  signInOpening: boolean;
+}): string | null {
+  if (input.worktreeRemoved) return "This session’s worktree was removed.";
+  if (input.readOnlyReason) return input.readOnlyReason;
+  if (input.readOnly || !input.canWrite) return "This session is read-only.";
+  if (input.gateBlocked) return input.gateBlocked;
+  if (input.pendingAsks > 0) return "Answer the pending request first.";
+  if (input.continueOpen || input.continuationOpen) return "Finish or close the open dialog first.";
+  if (input.signInOpening) return "Sign-in is already opening.";
+  if (input.recovering) return "Another recovery action is in progress.";
+  return null;
 }

@@ -36,6 +36,16 @@ describe("session recovery UI smoke", () => {
     rerender(<RecoveryBanner {...props()} kind="signed_out" />);
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    // When local sign-in is blocked (e.g. worktree removed or gate), Sign in is disabled and says why.
+    const blockedClick = vi.fn();
+    rerender(<RecoveryBanner {...props()} kind="signed_out" onSignIn={blockedClick} signInDisabledReason="This session’s worktree was removed." />);
+    const blockedWrap = screen.getByTestId("recovery-sign-in-unavailable");
+    expect(blockedWrap.getAttribute("title")).toBe("This session’s worktree was removed.");
+    const disabledBtn = blockedWrap.querySelector("button") as HTMLButtonElement;
+    expect(disabledBtn.disabled).toBe(true);
+    expect(screen.getByTestId("recovery-sign-in-note").textContent).toBe("This session’s worktree was removed.");
+    fireEvent.click(disabledBtn);
+    expect(blockedClick).not.toHaveBeenCalled();
   });
 
   it("offers a prompt the agent never received back, in place of a retry (#663)", () => {

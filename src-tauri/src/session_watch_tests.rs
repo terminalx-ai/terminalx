@@ -2168,9 +2168,24 @@ fn what_a_real_pane_draws_is_what_holds_the_warning_back() {
     let sent = Mutex::new(sent);
     sink.listen("pty_data", Box::new(move |_| { let _ = sent.lock().unwrap().send(()); }));
     assert_eq!(rig.manager.terminals.last_output(&rig.pane), None, "no pane yet");
-    let spec = pty::PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("sh -c 'echo working; read line'"), env: &[] };
+    #[cfg(windows)]
+    let command = Some("cmd /C \"echo working & ping -n 60 127.0.0.1 >nul\"");
+    #[cfg(not(windows))]
+    let command = Some("sh -c 'echo working; read line'");
+    let spec = pty::PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command, env: &[] };
     rig.manager.terminals.spawn(sink, &rig.pane, spec).unwrap();
-    drawn.recv_timeout(Duration::from_secs(300)).expect("the pane never drew");
+    // Wait until the real shell actually draws semantic text ("working"), not
+    // merely initial terminal setup escape sequences (Windows ConPTY emits
+    // control sequences before the child's stdout arrives).
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "the pane never drew semantic output");
+        drawn.recv_timeout(remaining).expect("the pane never drew");
+        if rig.manager.terminals.screen(&rig.pane, |s| s.contents().contains("working")).unwrap_or(false) {
+            break;
+        }
+    }
     // Stamped before the event was sent, and after the turn's last event:
     // the pane did not exist until then.
     let drew = rig.manager.terminals.last_output(&rig.pane).expect("a pane that has drawn says when");
@@ -5093,7 +5108,7 @@ fn a_structured_agent_refused_its_sign_in_is_ended_so_the_next_prompt_starts_sig
         let mut rt = rig.rt.lock().unwrap();
         rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
         rt.open_turn();
-        rt.turn_started_at = Some(std::time::Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
     }
     let streamed = Mutex::new(String::new());
     let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
@@ -5150,7 +5165,7 @@ fn a_structured_turn_ended_by_a_stop_signal_is_stopped_once_not_failed() {
     let open = |rig: &Rig, ago: Duration| {
         let mut rt = rig.rt.lock().unwrap();
         rt.open_turn();
-        rt.turn_started_at = Some(std::time::Instant::now().checked_sub(ago).unwrap());
+        rt.turn_started_at = Some(ActiveInstant::now().checked_sub(ago).unwrap());
     };
 
     // The runtime stopping the agent mid-turn (SIGTERM or SIGINT): one
@@ -5630,6 +5645,25 @@ fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
 
     entry.automation = None;
     assert!(project_override(&entry).is_none(), "ordinary chats keep their existing settings");
+}
+
+#[test]
+fn active_instant_excludes_sleep_and_advances_monotonically() {
+    let start = ActiveInstant::now();
+    std::thread::sleep(Duration::from_millis(15));
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_millis(10), "active clock should advance: {elapsed:?}");
+    let backdated = start.checked_sub(Duration::from_secs(5));
+    assert!(backdated.is_some());
+    assert!(start.saturating_duration_since(backdated.unwrap()) >= Duration::from_secs(5));
+    #[cfg(windows)]
+    {
+        // Unbiased interrupt ticks exclude OS sleep: a 3-second active span
+        // (30_000_000 x 100ns ticks) reports 3s regardless of wall-clock sleep.
+        let t0 = ActiveInstant::from_ticks_100ns(1_000_000_000);
+        let t1 = ActiveInstant::from_ticks_100ns(1_030_000_000);
+        assert_eq!(t1.saturating_duration_since(t0), Duration::from_secs(3));
+    }
 }
 
 #[test]

@@ -301,6 +301,7 @@ export function VncView({
     let gone = false;
     let channel: RawChannel | undefined;
     let sizeObserver: ResizeObserver | null = null;
+    let canvasObserver: MutationObserver | null = null;
     const measureCanvas = () => {
       if (gone) return;
       const canvas = target.querySelector("canvas");
@@ -318,7 +319,16 @@ export function VncView({
           sizeObserver = new ResizeObserver(() => measureCanvas());
           sizeObserver.observe(target);
         }
+        if (typeof MutationObserver === "function" && !canvasObserver) {
+          const canvas = target.querySelector("canvas");
+          if (canvas) {
+            canvasObserver = new MutationObserver(() => measureCanvas());
+            canvasObserver.observe(canvas, { attributes: true, attributeFilter: ["width", "height"] });
+          }
+        }
       } else {
+        canvasObserver?.disconnect();
+        canvasObserver = null;
         reportFocus.current?.(false);
         reportSize.current?.(null);
       }
@@ -370,6 +380,8 @@ export function VncView({
       gone = true;
       sizeObserver?.disconnect();
       sizeObserver = null;
+      canvasObserver?.disconnect();
+      canvasObserver = null;
       if (rfb.current && controlRef.current) releaseModifierKeys(rfb.current);
       rfb.current?.disconnect();
       channel?.close();
@@ -390,7 +402,7 @@ export function VncView({
       releaseModifierKeys(client);
     }
     client.viewOnly = !control;
-    client.resizeSession = Boolean(openChannel && control && resizeSession);
+    client.resizeSession = Boolean(control && resizeSession);
     if (control && state === "connected") {
       if (!isTypingElsewhere(host.current)) client.focus();
     } else if (!control) {

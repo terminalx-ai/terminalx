@@ -21,6 +21,107 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// Monotonic clock for turn durations that excludes OS suspend/sleep time on
+/// Windows (`QueryUnbiasedInterruptTime`), matching Linux `CLOCK_MONOTONIC` and
+/// macOS `mach_absolute_time` (which already pause during OS sleep).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ActiveInstant {
+    #[cfg(windows)]
+    ticks_100ns: u64,
+    #[cfg(not(windows))]
+    inner: Instant,
+}
+
+impl ActiveInstant {
+    pub fn now() -> Self {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
+            }
+            let mut ticks_100ns: u64 = 0;
+            // SAFETY: `QueryUnbiasedInterruptTime` writes one `u64` to the valid
+            // out-pointer; available on all Windows 7+ systems.
+            let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks_100ns) };
+            debug_assert_ne!(ok, 0, "QueryUnbiasedInterruptTime failed");
+            Self { ticks_100ns }
+        }
+        #[cfg(not(windows))]
+        {
+            Self { inner: Instant::now() }
+        }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        Self::now().saturating_duration_since(*self)
+    }
+
+    pub fn saturating_duration_since(&self, earlier: Self) -> Duration {
+        #[cfg(windows)]
+        {
+            let diff_100ns = self.ticks_100ns.saturating_sub(earlier.ticks_100ns);
+            Duration::from_nanos(diff_100ns.saturating_mul(100))
+        }
+        #[cfg(not(windows))]
+        {
+            self.inner.saturating_duration_since(earlier.inner)
+        }
+    }
+
+    pub fn checked_sub(&self, duration: Duration) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let sub_100ns = u64::try_from(duration.as_nanos() / 100).ok()?;
+            self.ticks_100ns.checked_sub(sub_100ns).map(|ticks_100ns| Self { ticks_100ns })
+        }
+        #[cfg(not(windows))]
+        {
+            self.inner.checked_sub(duration).map(|inner| Self { inner })
+        }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn from_ticks_100ns(ticks_100ns: u64) -> Self {
+        Self { ticks_100ns }
+    }
+}
+
+impl std::ops::Sub<Duration> for ActiveInstant {
+    type Output = Self;
+
+    fn sub(self, rhs: Duration) -> Self::Output {
+        self.checked_sub(rhs).expect("overflow when subtracting duration from ActiveInstant")
+    }
+}
+
+/// Format `value` as a single-line TOML basic string (`"..."`) suitable for use
+/// as a TOML table key. Unlike `toml::Value::String`'s `Display`, which emits a
+/// multiline literal string (`'''...'''`) when a Windows path contains both `\`
+/// and `'` (invalid as a TOML key), a basic string is always valid as a key.
+fn toml_basic_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{08}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c == '\u{7F}' => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 use anyhow::{anyhow, bail, Context, Result};
 #[path = "session_compaction.rs"]
 #[allow(dead_code)] // Admission is intentionally not connected to a producer yet.
@@ -1405,7 +1506,7 @@ pub struct TabRuntime {
     /// A compact boundary observed during this command, not proof a model turn ended.
     compact_completed: bool,
     compact_boundary_at: Option<chrono::DateTime<chrono::FixedOffset>>,
-    pub turn_started_at: Option<Instant>,
+    pub turn_started_at: Option<ActiveInstant>,
     turn_usage: crate::harness::metrics::CompletedUsage,
     /// The open turn is a slash command's, with no work seen yet. The CLI
     /// runs `/help` or `/model` by itself and no `Stop` closes it, so the
@@ -1529,7 +1630,7 @@ pub(crate) enum McpQuestionOutcome {
 struct PtyCompletion {
     result: Result<Option<String>, RecoveryKind>,
     generation: u64,
-    started_at: Option<Instant>,
+    started_at: Option<ActiveInstant>,
     finished: chrono::DateTime<chrono::Utc>,
 }
 
@@ -1626,7 +1727,7 @@ impl TabRuntime {
         self.open_turn();
         if fresh {
             if was_open { self.turn_generation = self.turn_generation.saturating_add(1); }
-            self.turn_started_at = Some(Instant::now());
+            self.turn_started_at = Some(ActiveInstant::now());
             self.turn_by_command = command;
             self.compact_completed = false;
             self.compact_boundary_at = None;
@@ -3054,7 +3155,7 @@ impl SessionManager {
             // Scope the restriction to this launch. A dotted -c key would split
             // worktree paths such as .raccoon/worktrees into multiple TOML keys.
             let cwd = crate::paths::canonicalize(tab_cwd).unwrap_or_else(|_| PathBuf::from(tab_cwd));
-            let key = toml::Value::String(cwd.to_string_lossy().into_owned());
+            let key = toml_basic_string(&cwd.to_string_lossy());
             extra_args.push("-c".into());
             extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
         }
@@ -3468,7 +3569,7 @@ impl SessionManager {
                 }
                 if !rt.turn_open {
                     rt.open_turn();
-                    rt.turn_started_at = Some(Instant::now());
+                    rt.turn_started_at = Some(ActiveInstant::now());
                 }
                 if matches!(rt.status, TabStatus::Completed | TabStatus::Idle) && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
@@ -3489,7 +3590,7 @@ impl SessionManager {
             {
                 if !rt.turn_open {
                     rt.open_turn();
-                    rt.turn_started_at = Some(Instant::now());
+                    rt.turn_started_at = Some(ActiveInstant::now());
                 }
                 if matches!(rt.status, TabStatus::Completed | TabStatus::Idle) && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
@@ -4124,7 +4225,7 @@ impl SessionManager {
         );
         if !steering_mid_turn {
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
         }
         drop(rt);
 
@@ -7400,7 +7501,7 @@ impl SessionManager {
             recovery::diagnose_send(&rt.diagnostics_path(), event.seq, "delivered", serde_json::json!({ "since_sent_ms": 0 }));
         }
         rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(&mut rt, TabStatus::InProgress);
         Ok(SendOutcome { queued: false, events, in_input: false })
     }
@@ -8195,7 +8296,7 @@ impl SessionManager {
             None,
         );
         rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
         Some(next)
     }
@@ -13486,7 +13587,7 @@ impl SessionManager {
                         if frame.event == "PostToolUse" && rt.recovery.is_some() { return HookReply::default(); }
                         rt.open_turn();
                         rt.turn_opener = Some(("hook", if frame.event == "PreToolUse" { "pre_tool_use" } else { "post_tool_use" }));
-                        rt.turn_started_at = Some(Instant::now());
+                        rt.turn_started_at = Some(ActiveInstant::now());
                     }
                     // A tool running is work: the turn is not a bare command's.
                     rt.turn_by_command = false;
@@ -14852,7 +14953,7 @@ impl SessionManager {
             self.apply_actions(rt, actions);
             if sent {
                 rt.open_turn();
-                rt.turn_started_at = Some(Instant::now());
+                rt.turn_started_at = Some(ActiveInstant::now());
                 self.set_status(rt, TabStatus::InProgress);
                 return true;
             }
@@ -16360,7 +16461,7 @@ impl SessionManager {
                 continue;
             }
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
             self.set_status(&mut rt, TabStatus::InProgress);
             let _ = Attempt::Applied;
             return;
