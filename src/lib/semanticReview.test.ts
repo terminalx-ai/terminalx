@@ -1,0 +1,311 @@
+import { describe, expect, it, vi } from "vitest";
+
+const invokeMock = vi.fn(async (..._args: unknown[]) => ({}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+import {
+  analyzeSemanticDiff,
+  buildClientAutofixPrompt,
+  buildSemanticAutofixPrompt,
+  buildSemanticReviewAiPrompt,
+  computeRefactorPercentage,
+  countFindingsBySeverity,
+  filterFindingsBySeverity,
+  findingsForGroup,
+  groupFindingsByFile,
+  isPureRefactorGroup,
+  mergeReviewFindings,
+  parseClientAiFindings,
+  parseSemanticReviewAiFindings,
+  sortGroupsByImpact,
+  type ReviewFinding,
+  type SemanticHunkGroup,
+  type SemanticReviewReport,
+} from "./semanticReview";
+
+function makeFinding(overrides: Partial<ReviewFinding> = {}): ReviewFinding {
+  return {
+    id: "fnd-1",
+    severity: "warning",
+    category: "errorHandling",
+    filePath: "src/worker.rs",
+    startLine: 20,
+    endLine: 22,
+    title: "Unchecked unwrap call",
+    explanation: "May panic on malformed input.",
+    suggestedFix: "Propagate error with `?`.",
+    confidence: 0.85,
+    harnessUsed: "static-analyzer",
+    modelUsed: "deterministic-v1",
+    ...overrides,
+  };
+}
+
+function makeGroup(overrides: Partial<SemanticHunkGroup> = {}): SemanticHunkGroup {
+  return {
+    id: "grp-1",
+    title: "Module Changes",
+    summary: "Summary",
+    kind: "moduleDomain",
+    impact: "medium",
+    impactReasons: ["Logic edit"],
+    sharedSymbols: [],
+    filePaths: ["src/worker.rs"],
+    hunks: [
+      {
+        hunkId: "hunk-0-0-abcd",
+        filePath: "src/worker.rs",
+        role: "implementation",
+        oldStart: 15,
+        newStart: 15,
+        additions: 12,
+        deletions: 2,
+        classification: "logicEdit",
+      },
+    ],
+    additions: 12,
+    deletions: 2,
+    pureMoveLineCount: 0,
+    logicChangedLineCount: 14,
+    findingCount: 1,
+    criticalFindingCount: 0,
+    ...overrides,
+  };
+}
+
+describe("semanticReview IPC wrappers", () => {
+  it("forwards semantic_review_analyze_diff arguments cleanly", async () => {
+    invokeMock.mockClear();
+    await analyzeSemanticDiff({ cwd: "/repo", baseRef: "main", headRef: "HEAD" });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_analyze_diff", {
+      cwd: "/repo",
+      baseRef: "main",
+      headRef: "HEAD",
+      rawDiff: null,
+    });
+  });
+
+  it("forwards BYO-harness prompt, parse, and autofix commands", async () => {
+    invokeMock.mockClear();
+    const report: SemanticReviewReport = {
+      version: 1,
+      files: [],
+      groups: [makeGroup()],
+      moveDetection: {
+        blocks: [],
+        hunkAnnotations: [],
+        fileSummaries: [],
+        pureMoveLineCount: 0,
+        editedMoveLineCount: 0,
+        copiedLineCount: 0,
+        logicChangedLineCount: 14,
+        refactorRatio: 0,
+      },
+      staticFindings: [makeFinding()],
+      summary: {
+        totalFiles: 1,
+        totalHunks: 1,
+        totalGroups: 1,
+        totalAdditions: 12,
+        totalDeletions: 2,
+        pureMoveLineCount: 0,
+        editedMoveLineCount: 0,
+        copiedLineCount: 0,
+        logicChangedLineCount: 14,
+        refactorRatio: 0,
+        criticalFindingCount: 0,
+        warningFindingCount: 1,
+        infoFindingCount: 0,
+        highImpactGroupCount: 0,
+      },
+    };
+
+    await buildSemanticReviewAiPrompt({
+      report,
+      harness: "claude",
+      model: "claude-sonnet",
+      focusGroupId: "grp-1",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_build_ai_prompt", {
+      report,
+      harness: "claude",
+      model: "claude-sonnet",
+      focusGroupId: "grp-1",
+    });
+
+    invokeMock.mockClear();
+    await parseSemanticReviewAiFindings({
+      rawOutput: '{"findings":[]}',
+      harness: "codex",
+      model: "gpt-5",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_parse_ai_findings", {
+      rawOutput: '{"findings":[]}',
+      harness: "codex",
+      model: "gpt-5",
+    });
+
+    invokeMock.mockClear();
+    const findings = [makeFinding()];
+    await buildSemanticAutofixPrompt({ findings, workspaceDir: "/repo" });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_build_autofix_prompt", {
+      findings,
+      workspaceDir: "/repo",
+    });
+  });
+});
+
+describe("semanticReview pure client helpers", () => {
+  it("filters, counts, merges, and groups findings by severity and file", () => {
+    const fCritical = makeFinding({
+      id: "fnd-c",
+      severity: "critical",
+      category: "security",
+      filePath: "src/auth.rs",
+      startLine: 10,
+      endLine: 12,
+      title: "Unsigned token accepted",
+    });
+    const fWarn = makeFinding({ id: "fnd-w", severity: "warning" });
+    const fInfo = makeFinding({ id: "fnd-i", severity: "info", title: "FIXME marker" });
+
+    const counts = countFindingsBySeverity([fWarn, fCritical, fInfo]);
+    expect(counts).toEqual({ critical: 1, warning: 1, info: 1, total: 3 });
+
+    const urgent = filterFindingsBySeverity([fInfo, fWarn, fCritical], ["critical", "warning"]);
+    expect(urgent.map((f) => f.id)).toEqual(["fnd-c", "fnd-w"]);
+
+    const grouped = groupFindingsByFile([fWarn, fCritical]);
+    expect([...grouped.keys()]).toEqual(["src/auth.rs", "src/worker.rs"]);
+
+    // Deduplicates identical findings when merging static + AI passes.
+    const dup = makeFinding({ id: "fnd-w-ai", harnessUsed: "gemini" });
+    const merged = mergeReviewFindings([fWarn, fCritical], [dup, fInfo]);
+    expect(merged.map((f) => f.severity)).toEqual(["critical", "warning", "info"]);
+  });
+
+  it("orders semantic groups by impact and identifies pure refactor groups", () => {
+    const lowMove = makeGroup({
+      id: "grp-move",
+      kind: "refactorMove",
+      impact: "low",
+      pureMoveLineCount: 40,
+      logicChangedLineCount: 0,
+      findingCount: 0,
+      criticalFindingCount: 0,
+    });
+    const highSec = makeGroup({
+      id: "grp-sec",
+      impact: "high",
+      criticalFindingCount: 1,
+      findingCount: 2,
+      logicChangedLineCount: 30,
+    });
+    const medFeature = makeGroup({
+      id: "grp-feat",
+      impact: "medium",
+      findingCount: 0,
+      logicChangedLineCount: 25,
+    });
+
+    const sorted = sortGroupsByImpact([lowMove, medFeature, highSec]);
+    expect(sorted.map((g) => g.id)).toEqual(["grp-sec", "grp-feat", "grp-move"]);
+    expect(isPureRefactorGroup(lowMove)).toBe(true);
+    expect(isPureRefactorGroup(medFeature)).toBe(false);
+    expect(computeRefactorPercentage({ refactorRatio: 0.746 })).toBe(75);
+  });
+
+  it("selects findings scoped to a group and builds surgical client autofix prompts", () => {
+    const fInGroup = makeFinding({ filePath: "src/worker.rs", startLine: 20, endLine: 22 });
+    const fOther = makeFinding({ id: "fnd-other", filePath: "src/other.rs", startLine: 5, endLine: 5 });
+    const report: SemanticReviewReport = {
+      version: 1,
+      files: [],
+      groups: [makeGroup({ id: "grp-worker" })],
+      moveDetection: {
+        blocks: [],
+        hunkAnnotations: [],
+        fileSummaries: [],
+        pureMoveLineCount: 0,
+        editedMoveLineCount: 0,
+        copiedLineCount: 0,
+        logicChangedLineCount: 14,
+        refactorRatio: 0,
+      },
+      staticFindings: [fInGroup, fOther],
+      summary: {
+        totalFiles: 1,
+        totalHunks: 1,
+        totalGroups: 1,
+        totalAdditions: 12,
+        totalDeletions: 2,
+        pureMoveLineCount: 0,
+        editedMoveLineCount: 0,
+        copiedLineCount: 0,
+        logicChangedLineCount: 14,
+        refactorRatio: 0,
+        criticalFindingCount: 0,
+        warningFindingCount: 2,
+        infoFindingCount: 0,
+        highImpactGroupCount: 0,
+      },
+    };
+
+    const scoped = findingsForGroup(report, "grp-worker");
+    expect(scoped).toHaveLength(1);
+    expect(scoped[0].id).toBe(fInGroup.id);
+
+    const payload = buildClientAutofixPrompt(scoped, "/workspace/app");
+    expect(payload.findingCount).toBe(1);
+    expect(payload.targetFiles).toEqual(["src/worker.rs"]);
+    expect(payload.prompt).toContain("Workspace: /workspace/app");
+    expect(payload.prompt).toContain("`src/worker.rs:L20-L22`");
+    expect(() => buildClientAutofixPrompt([])).toThrow();
+  });
+
+  it("parses fenced AI JSON findings cleanly and discards malformed entries", () => {
+    const raw = [
+      "Review complete:",
+      "```json",
+      JSON.stringify({
+        findings: [
+          {
+            severity: "critical",
+            category: "resource_leak",
+            filePath: "src/pool.rs",
+            startLine: 88,
+            endLine: 94,
+            title: "File descriptor leaked on early return",
+            explanation: "Early return bypasses handle close.",
+            suggestedFix: "Wrap handle in RAII guard.",
+            confidence: 0.91,
+          },
+          {
+            severity: "bogus",
+            category: "security",
+            filePath: "src/pool.rs",
+            startLine: 10,
+            title: "Invalid",
+            explanation: "Should be dropped.",
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    const parsed = parseClientAiFindings(raw, "opencode", "qwen3-coder");
+    expect(parsed.findings).toHaveLength(1);
+    expect(parsed.discardedCount).toBe(1);
+    expect(parsed.findings[0]).toMatchObject({
+      severity: "critical",
+      category: "resourceLeak",
+      filePath: "src/pool.rs",
+      startLine: 88,
+      endLine: 94,
+      harnessUsed: "opencode",
+      modelUsed: "qwen3-coder",
+    });
+  });
+});

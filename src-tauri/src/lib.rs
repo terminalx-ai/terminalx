@@ -324,6 +324,7 @@ pub mod skills;
 mod skill_install;
 pub mod skills_sync;
 pub mod design_context;
+pub mod semantic_review;
 pub mod structured_chat;
 pub mod swarm_board;
 pub mod swarm_host;
@@ -1894,6 +1895,10 @@ pub fn run() {
             verify_pr::verify_pr_cancel,
             verify_pr::verify_pr_render_report,
             verify_pr::verify_pr_publish_comment,
+            semantic_review::semantic_review_analyze_diff,
+            semantic_review::semantic_review_build_ai_prompt,
+            semantic_review::semantic_review_parse_ai_findings,
+            semantic_review::semantic_review_build_autofix_prompt,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -2129,6 +2134,10 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "verify_pr_start"
             | "verify_pr_cancel"
             | "verify_pr_publish_comment"
+            | "semantic_review_analyze_diff"
+            | "semantic_review_build_ai_prompt"
+            | "semantic_review_parse_ai_findings"
+            | "semantic_review_build_autofix_prompt"
     )
 }
 
