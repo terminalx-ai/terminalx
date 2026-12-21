@@ -274,6 +274,7 @@ fn supervise(machine_id: &str, public_key_b64: String, port: u16) -> (MachineSup
             label: "Compat MacBook".into(),
             platform: "macos".into(),
             relay: None,
+            ssh: None,
         }),
     });
     let (events, client) = tokio::sync::mpsc::unbounded_channel();

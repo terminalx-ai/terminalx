@@ -18,7 +18,9 @@ use super::profile::{
 use super::seatbelt::{
     generate_sbpl, probe_seatbelt_at, validate_and_quote_sbpl_path, SeatbeltProfileFile,
 };
-use super::{wrap_std_command, wrap_tokio_command, SandboxLaunchContext};
+#[cfg(target_os = "macos")]
+use super::wrap_tokio_command;
+use super::{wrap_std_command, SandboxLaunchContext};
 
 #[test]
 fn builtin_presets_have_expected_defaults_and_validate_cleanly() {

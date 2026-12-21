@@ -2185,6 +2185,7 @@ async fn the_machine_supervisor_gets_relay_access_reconnects_through_the_relay_a
             label: "Test MacBook".into(),
             platform: "macos".into(),
             relay: None,
+            ssh: None,
         }),
         saved: Mutex::new(Vec::new()),
         dropped: Mutex::new(0),

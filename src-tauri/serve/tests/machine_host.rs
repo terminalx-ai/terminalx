@@ -244,6 +244,7 @@ async fn the_machine_supervisor_connects_directly_survives_a_restart_and_ends_in
             label: "Test MacBook".into(),
             platform: "macos".into(),
             relay: None,
+            ssh: None,
         }),
         described: std::sync::Mutex::new(Vec::new()),
     });

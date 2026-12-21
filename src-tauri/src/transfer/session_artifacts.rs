@@ -626,7 +626,7 @@ pub fn discover_session_artifact_sources(
 
 fn read_regular_file_no_follow(path: &Path) -> Result<String> {
     #[cfg(unix)]
-    let mut file = {
+    let file = {
         use std::os::unix::fs::OpenOptionsExt;
         fs::OpenOptions::new()
             .read(true)
@@ -635,7 +635,7 @@ fn read_regular_file_no_follow(path: &Path) -> Result<String> {
             .with_context(|| format!("open session artifact {}", path.display()))?
     };
     #[cfg(not(unix))]
-    let mut file = File::open(path)
+    let file = File::open(path)
         .with_context(|| format!("open session artifact {}", path.display()))?;
 
     let meta = file
