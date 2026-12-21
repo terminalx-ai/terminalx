@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { FolderGit2, FolderOpen, FolderPlus } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import {
   openLocalProject,
   projectStart,
   startFailure,
+  type CloneProgress,
 } from "@/lib/projectStart";
 import type { Project } from "@/types/session";
 
@@ -59,12 +60,36 @@ export function AddProjectDialog({
   const [projectName, setProjectName] = useState("");
   const [projectsDir, setProjectsDir] = useState<string | null>(prefs.projectsDir);
   const [busy, setBusy] = useState(false);
+  const [cloningId, setCloningId] = useState<string | null>(null);
+  const [cloneProgress, setCloneProgress] = useState<CloneProgress | null>(null);
+  const [canceledNotice, setCanceledNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cloningRef = useRef<string | null>(null);
+  const aliveRef = useRef(true);
+
+  const cancelActiveClone = () => {
+    const active = cloningRef.current;
+    if (active) {
+      void projectStart.cancelClone(active).catch(() => {});
+    }
+  };
 
   useEffect(() => {
-    if (!open) return;
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      cancelActiveClone();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      cancelActiveClone();
+      return;
+    }
     setMode(initialMode);
     setError(null);
+    setCanceledNotice(false);
     if (projectsDir) return;
     let live = true;
     void projectStart
@@ -109,6 +134,7 @@ export function AddProjectDialog({
     if (busy) return;
     setBusy(true);
     setError(null);
+    setCanceledNotice(false);
     try {
       if (mode === "local") {
         const trimmed = localPath.trim();
@@ -132,9 +158,30 @@ export function AddProjectDialog({
           setBusy(false);
           return;
         }
-        const outcome = await projectStart.clone(newCloneId(), source, projectsDir);
-        const project = await attachProject(outcome.path);
-        finish(project);
+        const id = newCloneId();
+        cloningRef.current = id;
+        setCloningId(id);
+        setCloneProgress(null);
+        const stopProgress = await projectStart.onCloneProgress?.(id, (progress) => {
+          if (aliveRef.current && cloningRef.current === id) {
+            setCloneProgress(progress);
+          }
+        }) ?? (() => {});
+        try {
+          const outcome = await projectStart.clone(id, source, projectsDir);
+          if (!aliveRef.current || cloningRef.current !== id) return;
+          const project = await attachProject(outcome.path);
+          finish(project);
+        } finally {
+          stopProgress();
+          if (cloningRef.current === id) {
+            cloningRef.current = null;
+          }
+          if (aliveRef.current) {
+            setCloningId(null);
+            setCloneProgress(null);
+          }
+        }
         return;
       }
       const name = projectName.trim();
@@ -146,9 +193,15 @@ export function AddProjectDialog({
       const project = await attachProject(createdPath);
       finish(project);
     } catch (cause) {
-      setError(startFailure(cause).message);
+      if (!aliveRef.current) return;
+      const failure = startFailure(cause);
+      if (failure.code === "canceled") {
+        setCanceledNotice(true);
+      } else {
+        setError(failure.message);
+      }
     } finally {
-      setBusy(false);
+      if (aliveRef.current) setBusy(false);
     }
   };
 
@@ -160,8 +213,21 @@ export function AddProjectDialog({
         ? repoUrl.trim().length > 0 && !!projectsDir
         : projectName.trim().length > 0 && !!projectsDir);
 
+  const handleDialogOpenChange = (next: boolean) => {
+    if (!next) {
+      if (cloningRef.current) {
+        cancelActiveClone();
+        onOpenChange(false);
+        return;
+      }
+      if (!busy) onOpenChange(false);
+      return;
+    }
+    if (!busy) onOpenChange(next);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent
         width="max-w-[32rem]"
         overlayClassName="bg-black/55 backdrop-blur-[2px]"
@@ -252,6 +318,36 @@ export function AddProjectDialog({
                 disabled={busy}
                 onChoose={() => void chooseDir()}
               />
+              {cloningId && (
+                <div className="flex flex-col gap-1.5" data-testid="add-project-clone-progress">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+                    <ProcessingMark tone="current" decorative className="size-3.5" />
+                    <span className="min-w-0 flex-1 truncate">{cloneProgress?.stage ?? "Connecting"}…</span>
+                    {cloneProgress?.percent !== null && cloneProgress?.percent !== undefined && (
+                      <span className="tabular-nums">{cloneProgress.percent}%</span>
+                    )}
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label="Clone progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={cloneProgress?.percent ?? undefined}
+                    aria-valuetext={cloneProgress ? (cloneProgress.percent !== null ? `${cloneProgress.stage} ${cloneProgress.percent}%` : cloneProgress.stage) : "Connecting"}
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-well"
+                  >
+                    <div
+                      className="h-full rounded-full bg-primary transition-[width] duration-150"
+                      style={{ width: `${cloneProgress?.percent ?? 15}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {canceledNotice && !cloningId && (
+                <div role="status" className="rounded-xl bg-well px-4 py-2.5 text-xs text-muted-foreground">
+                  Clone canceled. Nothing was added.
+                </div>
+              )}
             </TabsContent>
 
             <TabsContent value="create" className="flex flex-col gap-4">
@@ -274,6 +370,36 @@ export function AddProjectDialog({
                 disabled={busy}
                 onChoose={() => void chooseDir()}
               />
+              {cloningId && (
+                <div className="flex flex-col gap-1.5" data-testid="add-project-clone-progress">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+                    <ProcessingMark tone="current" decorative className="size-3.5" />
+                    <span className="min-w-0 flex-1 truncate">{cloneProgress?.stage ?? "Connecting"}…</span>
+                    {cloneProgress?.percent !== null && cloneProgress?.percent !== undefined && (
+                      <span className="tabular-nums">{cloneProgress.percent}%</span>
+                    )}
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label="Clone progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={cloneProgress?.percent ?? undefined}
+                    aria-valuetext={cloneProgress ? (cloneProgress.percent !== null ? `${cloneProgress.stage} ${cloneProgress.percent}%` : cloneProgress.stage) : "Connecting"}
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-well"
+                  >
+                    <div
+                      className="h-full rounded-full bg-primary transition-[width] duration-150"
+                      style={{ width: `${cloneProgress?.percent ?? 15}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {canceledNotice && !cloningId && (
+                <div role="status" className="rounded-xl bg-well px-4 py-2.5 text-xs text-muted-foreground">
+                  Clone canceled. Nothing was added.
+                </div>
+              )}
             </TabsContent>
 
             {error && (
@@ -286,23 +412,36 @@ export function AddProjectDialog({
             )}
 
             <DialogFooter className="mt-1 gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="default"
-                disabled={busy}
-                onClick={() => onOpenChange(false)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" variant="default" size="default" disabled={!canSubmit}>
-                {busy && <ProcessingMark tone="current" decorative className="size-3.5" />}
-                {mode === "local"
-                  ? "Add project"
-                  : mode === "clone"
-                    ? "Clone & open"
-                    : "Create project"}
-              </Button>
+              {cloningId ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="default"
+                  onClick={cancelActiveClone}
+                >
+                  Cancel clone
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="default"
+                    disabled={busy}
+                    onClick={() => onOpenChange(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="default" size="default" disabled={!canSubmit}>
+                    {busy && <ProcessingMark tone="current" decorative className="size-3.5" />}
+                    {mode === "local"
+                      ? "Add project"
+                      : mode === "clone"
+                        ? "Clone & open"
+                        : "Create project"}
+                  </Button>
+                </>
+              )}
             </DialogFooter>
           </form>
         </Tabs>

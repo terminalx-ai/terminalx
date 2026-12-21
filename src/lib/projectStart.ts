@@ -40,6 +40,8 @@ export interface CloneOutcome {
   path: string;
   /** The repository was already cloned there; nothing was fetched. */
   existing: boolean;
+  /** Git LFS smudge downloads were skipped during clone, leaving pointer files. */
+  lfsSkipped?: boolean;
 }
 
 export interface StartDefaults {

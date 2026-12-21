@@ -921,7 +921,13 @@ impl Checkout for GitCheckout {
             std::fs::remove_dir_all(&staging).map_err(CloneError::io)?;
         }
         let staging_arg = staging.to_string_lossy().into_owned();
-        let mut args = vec!["-c", LOW_SPEED_LIMIT, "-c", LOW_SPEED_TIME, "clone", "--quiet"];
+        let mut args: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
+        args.extend([
+            "-c", "core.hooksPath=/dev/null",
+            "-c", LOW_SPEED_LIMIT,
+            "-c", LOW_SPEED_TIME,
+            "clone", "--template=", "--quiet",
+        ]);
         if let Some(base) = repository.base_ref.as_deref() {
             args.extend(["--branch", base]);
         }

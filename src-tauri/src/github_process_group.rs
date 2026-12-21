@@ -10,6 +10,8 @@ pub(super) struct Child(std::process::Child);
 impl Child {
     pub(super) fn new(child: std::process::Child) -> Self { Self(child) }
 
+    pub(super) fn pid(&self) -> u32 { self.0.id() }
+
     pub(super) fn exited(&self) -> io::Result<bool> { exited(self.0.id()) }
 
     fn signal(&self, signal: i32) -> io::Result<()> {

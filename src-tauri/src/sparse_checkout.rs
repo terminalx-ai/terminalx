@@ -5,9 +5,7 @@
 //! its working tree; narrows a new worktree to the chosen folders; and writes
 //! the note an agent launched in a sparse workspace is given.
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -64,17 +62,13 @@ fn git(cwd: &Path) -> std::process::Command {
 
 fn output(cwd: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {
     let mut command = git(cwd);
-    command.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = command.spawn().with_context(|| format!("git {}", args.join(" ")))?;
-    // Written from its own thread: a batch answer larger than the pipe
-    // buffer would otherwise block git while it waits for us to read.
-    let writer = input.map(|input| {
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        std::thread::spawn(move || { let _ = stdin.write_all(&input); })
-    });
-    let out = child.wait_with_output()?;
-    if let Some(writer) = writer { let _ = writer.join(); }
+    command.args(args);
+    let _permit = crate::git_limiter::acquire_current();
+    let out = match input {
+        Some(bytes) => crate::git::capture_input_within(command, bytes, crate::git::LOCAL_COMMAND_TIMEOUT),
+        None => crate::git::capture_within(command, crate::git::LOCAL_COMMAND_TIMEOUT),
+    }
+    .with_context(|| format!("git {}", args.join(" ")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let err = err.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
@@ -304,9 +298,16 @@ pub(crate) fn populate(worktree: &Path, folders: &[String], hooks: bool) -> Resu
     // `--stdin` C-unquotes a line that starts with a quote; quoting every
     // folder keeps any name (no backslash or control character: `valid()`) as it is.
     let input: String = folders.iter().map(|folder| format!("\"{}\"\n", folder.replace('"', "\\\""))).collect();
-    output(worktree, &["sparse-checkout", "set", "--cone", "--stdin"], Some(input.into_bytes()))?;
-    let checkout: &[&str] = if hooks { &["checkout", "-q"] } else { &["-c", "core.hooksPath=/dev/null", "checkout", "-q"] };
-    output(worktree, checkout, None)?;
+    let mut sparse_args: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
+    sparse_args.extend(["sparse-checkout", "set", "--cone", "--stdin"]);
+    output(worktree, &sparse_args, Some(input.into_bytes()))?;
+    let run_hooks = hooks && !crate::git::is_only_git_lfs_hook(worktree, "post-checkout");
+    let mut checkout: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
+    if !run_hooks {
+        checkout.extend(["-c", "core.hooksPath=/dev/null"]);
+    }
+    checkout.extend(["checkout", "-q"]);
+    output(worktree, &checkout, None)?;
     Ok(())
 }
 

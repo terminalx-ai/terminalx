@@ -15,7 +15,11 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::cloud_agents::launch::{clone_failure_category, CLONE_BUDGET, LOW_SPEED_LIMIT, LOW_SPEED_TIME};
-use crate::git::RunError;
+use crate::git::{ReportingError, RunError};
+
+/// How long a `--progress` clone may produce zero output before it is treated
+/// as stalled and killed (e.g. a hung hook, filter, or dead socket).
+const CLONE_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Where a clone lands until it is complete, next to its final directory.
 const STAGING_PREFIX: &str = ".terminalx-clone-";
@@ -314,6 +318,10 @@ pub struct CloneOutcome {
     pub path: String,
     /// The repository was already cloned there; nothing was fetched.
     pub existing: bool,
+    /// The repository tracks Git LFS files in `.gitattributes`; smudge
+    /// downloads were skipped during clone so pointer files were left in place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lfs_skipped: bool,
 }
 
 /// `Receiving objects:  45% (123/456), 1.2 MiB` as a stage and a percentage.
@@ -403,7 +411,7 @@ fn transport(source: &Source) -> (String, Vec<String>) {
 /// a clone of the same repository is returned as it is, for the caller to
 /// offer opening; any other directory in the way is never touched.
 pub fn clone_repository(id: &str, source: &str, parent: &str, on_progress: impl Fn(CloneProgress) + Send + 'static) -> Result<CloneOutcome, Failure> {
-    clone_within(id, source, parent, CLONE_BUDGET, on_progress)
+    clone_within_stall(id, source, parent, CLONE_BUDGET, Some(CLONE_STALL_TIMEOUT), on_progress)
 }
 
 /// The desktop command's real blocking boundary; capture before the queue.
@@ -413,7 +421,19 @@ pub(crate) async fn clone_queued(id: String, source: String, parent: String, on_
         .await.map_err(|error| Failure::new(FAILED, error.to_string()))?
 }
 
+#[cfg(test)]
 fn clone_within(id: &str, source: &str, parent: &str, within: Duration, on_progress: impl Fn(CloneProgress) + Send + 'static) -> Result<CloneOutcome, Failure> {
+    clone_within_stall(id, source, parent, within, Some(CLONE_STALL_TIMEOUT), on_progress)
+}
+
+fn clone_within_stall(
+    id: &str,
+    source: &str,
+    parent: &str,
+    within: Duration,
+    stall_timeout: Option<Duration>,
+    on_progress: impl Fn(CloneProgress) + Send + 'static,
+) -> Result<CloneOutcome, Failure> {
     let _request = crate::github_process::scope();
     let source = parse_source(source)?;
     let parent = resolve_parent(parent)?;
@@ -422,7 +442,7 @@ fn clone_within(id: &str, source: &str, parent: &str, within: Duration, on_progr
     if path.join(".git").exists() {
         let origin = crate::git::remote_url(&path).unwrap_or_default();
         if same_repository(&origin, &source.url) {
-            return Ok(CloneOutcome { path: shown, existing: true });
+            return Ok(CloneOutcome { path: shown, existing: true, lfs_skipped: false });
         }
         return Err(Failure::new(DESTINATION_EXISTS, format!("{shown} already holds a different repository. Choose another folder.")));
     }
@@ -439,25 +459,42 @@ fn clone_within(id: &str, source: &str, parent: &str, within: Duration, on_progr
     let canceled = clones().lock().unwrap().entry(id.to_string()).or_default().clone();
     let (url, config) = transport(&source);
     let staging_arg = staging.to_string_lossy().into_owned();
-    let mut args = vec!["-c", LOW_SPEED_LIMIT, "-c", LOW_SPEED_TIME];
+    // Skip global template hooks and Git LFS smudge downloads during clone so
+    // an LFS repo (or broken global post-checkout hook) cannot hang the clone.
+    let mut args = vec!["-c", "core.hooksPath=/dev/null", "-c", LOW_SPEED_LIMIT, "-c", LOW_SPEED_TIME];
     for entry in &config {
         args.extend(["-c", entry.as_str()]);
     }
-    args.extend(["clone", "--progress", "--", &url, &staging_arg]);
+    args.extend(["clone", "--template=", "--progress", "--", &url, &staging_arg]);
     let progress_id = id.to_string();
-    let cloned = crate::git::run_within_reporting(&parent, &args, within, &|| canceled.load(Ordering::SeqCst), move |line| {
-        if let Some((stage, percent)) = parse_progress(line) {
-            on_progress(CloneProgress { id: progress_id.clone(), stage, percent });
-        }
-    });
+    let cloned = crate::git::run_within_reporting_stalled(
+        &parent,
+        &args,
+        within,
+        stall_timeout,
+        &|| canceled.load(Ordering::SeqCst),
+        move |line| {
+            if let Some((stage, percent)) = parse_progress(line) {
+                on_progress(CloneProgress { id: progress_id.clone(), stage, percent });
+            }
+        },
+    );
     clones().lock().unwrap().remove(id);
 
     let finished = match cloned {
         Ok(()) => Ok(()),
-        Err(RunError::Stopped) => Err(Failure::new(CANCELED, "The clone was canceled.")),
-        Err(RunError::TimedOut) => Err(Failure::new(TIMED_OUT, format!("The clone was not finished after {} minutes and was stopped.", within.as_secs() / 60))),
-        Err(RunError::Failed(stderr)) => Err(clone_failure(&source, &stderr)),
-        Err(RunError::Spawn(error)) => Err(Failure::new(FAILED, format!("Git could not be started: {error}"))),
+        Err(ReportingError::Run(RunError::Stopped)) => Err(Failure::new(CANCELED, "The clone was canceled.")),
+        Err(ReportingError::Run(RunError::TimedOut)) => Err(Failure::new(TIMED_OUT, format!("The clone was not finished after {} minutes and was stopped.", within.as_secs() / 60))),
+        Err(ReportingError::Stalled { after, detail }) => {
+            let secs = after.as_secs();
+            let message = match detail {
+                Some(running) => format!("The clone stalled with no progress for {secs} seconds (running: {running}) and was stopped. Check your connection and try again."),
+                None => format!("The clone stalled with no progress for {secs} seconds and was stopped. Check your connection and try again."),
+            };
+            Err(Failure::new(TIMED_OUT, message))
+        }
+        Err(ReportingError::Run(RunError::Failed(stderr))) => Err(clone_failure(&source, &stderr)),
+        Err(ReportingError::Run(RunError::Spawn(error))) => Err(Failure::new(FAILED, format!("Git could not be started: {error}"))),
     }
     .and_then(|()| {
         if path.exists() {
@@ -471,7 +508,8 @@ fn clone_within(id: &str, source: &str, parent: &str, within: Duration, on_progr
         remove_made_dirs(&parent, made.as_deref());
         return Err(failure);
     }
-    Ok(CloneOutcome { path: shown, existing: false })
+    let lfs_skipped = crate::git::repo_uses_git_lfs(&path);
+    Ok(CloneOutcome { path: shown, existing: false, lfs_skipped })
 }
 
 // ------------------------------------------------------------- quick start
@@ -1010,5 +1048,47 @@ mod tests {
         assert_eq!(default_projects_dir(home.path()), home.path().join("Projects"));
         std::fs::create_dir_all(home.path().join("code")).unwrap();
         assert_eq!(default_projects_dir(home.path()).file_name().unwrap().to_string_lossy().to_lowercase(), "code");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_skips_lfs_smudge_and_reports_lfs_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = remote_with_commit(dir.path());
+        let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
+        std::fs::create_dir_all(remote.join("hosted_docs/assets/videos")).unwrap();
+        std::fs::write(remote.join(".gitattributes"), "hosted_docs/assets/videos/*.mp4 filter=lfs diff=lfs merge=lfs -text\n").unwrap();
+        std::fs::write(remote.join("hosted_docs/assets/videos/demo.mp4"), pointer).unwrap();
+        crate::git::run(&remote, &["add", "."]).unwrap();
+        crate::git::run(
+            &remote,
+            &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "add lfs video"],
+        )
+        .unwrap();
+
+        let parent = dir.path().join("projects");
+        let outcome = clone_repository("lfs-clone", &file_url(&remote), &parent.to_string_lossy(), |_| {}).unwrap();
+        assert!(!outcome.existing);
+        assert!(outcome.lfs_skipped, "expected lfs_skipped=true for repo with filter=lfs");
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&outcome.path).join("hosted_docs/assets/videos/demo.mp4")).unwrap(),
+            pointer
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_transfer_is_stopped_with_stall_diagnostics() {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "sleep 10"]);
+        let err = crate::github_process::output_stalled_for_test(
+            command,
+            Duration::from_secs(30),
+            Duration::from_millis(120),
+        )
+        .unwrap_err();
+        let stalled = err.downcast_ref::<crate::github_process::Stalled>().expect("expected Stalled error");
+        assert_eq!(stalled.after, Duration::from_millis(120));
+        assert!(stalled.to_string().contains("stalled with no progress"), "{stalled}");
     }
 }
