@@ -465,7 +465,7 @@ pub fn provider_unavailable_message() -> String {
 /// The app-wide entry point. Lazily starts a provider on first use and tears
 /// it down on shutdown so no helper outlives the app.
 pub struct ComputerService {
-    resource_dir: Mutex<Option<PathBuf>>,
+    resource_dir: Arc<Mutex<Option<PathBuf>>>,
     app_identifier: Mutex<Option<String>>,
     provider: Mutex<Option<Box<dyn ComputerProvider>>>,
     resolved: ResolvedCache,
@@ -476,14 +476,18 @@ pub struct ComputerService {
 
 impl ComputerService {
     pub fn new(resource_dir: Option<PathBuf>) -> Self {
+        let resource_dir = Arc::new(Mutex::new(resource_dir));
+        let indicator = Arc::new(indicator::TargetWindowIndicator::opt_in_for_resource_dir(
+            resource_dir.clone(),
+        ));
         Self {
-            resource_dir: Mutex::new(resource_dir),
+            resource_dir,
             app_identifier: Mutex::new(None),
             provider: Mutex::new(None),
             resolved: Arc::new(Mutex::new(None)),
             lease_config: window_lease::LeaseConfig::default(),
             hid_gate: Arc::new(hid_gate::HidTypingGate::system_default()),
-            indicator: Arc::new(indicator::TargetWindowIndicator::opt_in_default()),
+            indicator,
         }
     }
 
@@ -505,7 +509,7 @@ impl ComputerService {
         indicator: Arc<indicator::TargetWindowIndicator>,
     ) -> Self {
         Self {
-            resource_dir: Mutex::new(None),
+            resource_dir: Arc::new(Mutex::new(None)),
             app_identifier: Mutex::new(None),
             provider: Mutex::new(Some(provider)),
             resolved: Arc::new(Mutex::new(None)),
@@ -661,9 +665,12 @@ impl ComputerService {
                     let mut action_params = params;
                     validation::validate_action_params(action, &action_params)?;
                     password_guard::check_pre_read_params(&action_params)?;
+                    let mut resolved_windows_response: Option<Value> = None;
                     let (window_key, resolved_window_id) =
                         window_lease::resolve_window_target(&action_params, |app_name| {
-                            provider.list_windows(json!({ "app": app_name })).ok()
+                            let resp = provider.list_windows(json!({ "app": app_name })).ok();
+                            resolved_windows_response = resp.clone();
+                            resp
                         });
                     // Pin the resolved native windowId onto outgoing action params so
                     // window reordering while waiting on the lease or HID gate cannot
@@ -692,10 +699,14 @@ impl ComputerService {
                     // waiting on the mutex, window lease, or HID quiet gate is
                     // never crossed.
                     check_confirmation_gate()?;
-                    let _indicator_guard = self.indicator.activate(
-                        window_key,
-                        indicator::WindowBounds::from_params(&action_params),
-                    );
+                    let indicator_bounds = indicator::WindowBounds::from_params(&action_params)
+                        .or_else(|| {
+                            bounds_from_windows_response(
+                                resolved_windows_response.as_ref(),
+                                resolved_window_id,
+                            )
+                        });
+                    let _indicator_guard = self.indicator.activate(window_key, indicator_bounds);
                     provider.action(action, action_params).map(|mut result| {
                         password_guard::sanitize_snapshot(&mut result);
                         normalize_action_result(&mut result);
@@ -802,6 +813,20 @@ pub async fn computer_reset_permissions(
         computer.shutdown();
         Ok(result)
     }).await
+}
+
+/// Extract screen bounds for `resolved_window_id` from an already-fetched
+/// `listWindows` payload without issuing any additional provider RPC.
+fn bounds_from_windows_response(
+    response: Option<&Value>,
+    resolved_window_id: Option<u64>,
+) -> Option<indicator::WindowBounds> {
+    let target_id = resolved_window_id?;
+    let windows = response?.get("windows")?.as_array()?;
+    let entry = windows
+        .iter()
+        .find(|w| w.get("id").and_then(Value::as_u64) == Some(target_id))?;
+    indicator::WindowBounds::from_window_entry(entry)
 }
 
 /// Every action must say how it was verified. A helper that reports the
@@ -1371,5 +1396,49 @@ mod tests {
             .unwrap();
         assert_eq!(ok_other["action"]["path"], "accessibility");
         drop(held);
+    }
+
+    #[test]
+    fn bounds_from_windows_response_extracts_matching_window_bounds() {
+        let resp = json!({
+            "windows": [
+                { "id": 100, "x": 10, "y": 20, "width": 800, "height": 600 },
+                { "id": 200, "x": 30, "y": 40, "width": 0, "height": 500 }
+            ]
+        });
+        assert_eq!(
+            bounds_from_windows_response(Some(&resp), Some(100)),
+            Some(indicator::WindowBounds {
+                x: 10.0,
+                y: 20.0,
+                width: 800.0,
+                height: 600.0,
+            })
+        );
+        assert_eq!(bounds_from_windows_response(Some(&resp), Some(200)), None);
+        assert_eq!(bounds_from_windows_response(Some(&resp), Some(999)), None);
+        assert_eq!(bounds_from_windows_response(None, Some(100)), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn service_indicator_detects_bundled_helper_executable_in_resource_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let resources = tempfile::tempdir().unwrap();
+        let exec = resources
+            .path()
+            .join(HELPER_APP_NAME)
+            .join("Contents/MacOS")
+            .join(HELPER_EXECUTABLE_NAME);
+        std::fs::create_dir_all(exec.parent().unwrap()).unwrap();
+        std::fs::write(&exec, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let service = ComputerService::new(Some(resources.path().to_path_buf()));
+        assert_eq!(
+            service.indicator().target_window_indicator_available(),
+            macos_native::is_macos_14_or_newer()
+        );
     }
 }

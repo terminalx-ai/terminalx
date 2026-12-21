@@ -71,6 +71,67 @@ pub fn is_macos_14_or_newer() -> bool {
     }
 }
 
+/// True when `path` exists, is a regular file, and has execute permission on Unix.
+pub fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Resolve the native macOS computer-use helper binary when running on macOS 14+
+/// and the helper executable is actually present and executable on disk.
+///
+/// Returns `None` on non-macOS platforms, on macOS < 14, or when no executable
+/// helper binary exists.
+pub fn resolve_helper_executable(resource_dir: Option<&std::path::Path>) -> Option<PathBuf> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = resource_dir;
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if !is_macos_14_or_newer() {
+            return None;
+        }
+        if let Some(exec) = super::helper_app_path(resource_dir)
+            .and_then(|app| super::helper_executable_in(&app))
+            .filter(|path| is_executable_file(path))
+        {
+            return Some(exec);
+        }
+        if let Some(raw_override) = std::env::var_os(super::HELPER_APP_PATH_ENV) {
+            let override_path = PathBuf::from(raw_override);
+            if is_executable_file(&override_path) {
+                return Some(override_path);
+            }
+        }
+        if cfg!(debug_assertions) {
+            let build_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../native/computer-use-macos/.build");
+            for profile in ["release-dev", "release", "debug"] {
+                let candidate = build_dir.join(profile).join(super::HELPER_EXECUTABLE_NAME);
+                if is_executable_file(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn darwin_release_major() -> Option<u32> {
     let mut info: libc::utsname = unsafe { std::mem::zeroed() };
@@ -1298,6 +1359,45 @@ PY
         let error = provider.list_apps().unwrap_err();
         assert!(error.message.contains("swapped"), "{}", error.message);
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn is_executable_file_requires_regular_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_executable_file(dir.path()));
+        assert!(!is_executable_file(&dir.path().join("missing")));
+
+        let file = dir.path().join("helper");
+        std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&file));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&file));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn resolve_helper_executable_finds_bundled_executable_in_resource_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let resources = tempfile::tempdir().unwrap();
+        let exec = resources
+            .path()
+            .join(super::super::HELPER_APP_NAME)
+            .join("Contents/MacOS")
+            .join(super::super::HELPER_EXECUTABLE_NAME);
+        std::fs::create_dir_all(exec.parent().unwrap()).unwrap();
+        std::fs::write(&exec, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        if is_macos_14_or_newer() {
+            assert_eq!(resolve_helper_executable(Some(resources.path())), Some(exec));
+        } else {
+            assert_eq!(resolve_helper_executable(Some(resources.path())), None);
+        }
     }
 
 }

@@ -5042,6 +5042,10 @@ if arguments.first == "--agent" {
     MainActor.assumeIsolated {
         runAgent(socketPath: arguments[1], token: token)
     }
+} else if arguments.first == "show-indicator" || arguments.first == "--show-indicator" {
+    MainActor.assumeIsolated {
+        runTargetIndicatorOverlay(arguments: Array(arguments.dropFirst()))
+    }
 } else if arguments.first == "--permissions" {
     MainActor.assumeIsolated {
         runPermissionCheck()
