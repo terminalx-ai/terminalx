@@ -123,7 +123,7 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 /// runtime that serves every project of its machine, so it is not in this
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
-    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
+    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
     "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
 ];
 
@@ -507,6 +507,7 @@ pub const METHODS: &[Method] = &[
     // PRO-487: where the machine listens and whether it answers public
     // callers. It opens or closes ports there, so it is the manager's.
     method("machine.setListen", "machine/9", Manage, false, Served),
+    method("session.handoffFence", "handoff/1", Manage, true, Served),
     // Live multi-agent swarm boards (`swarm/1`).
     method("swarm.list", "swarm/1", Participate, false, Served),
     method("swarm.getSnapshot", "swarm/1", Participate, false, Served),
@@ -529,7 +530,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "pty/1" | "pty/2" => &["pty."],
         "fs/1" => &["fs."],
         "git/1" | GIT_PR_TARGET => &["git."],
-        "session/1" | "session/2" | "session/3" | "session/4" | "session-repository/1" | "session-base/1" => &["session."],
+        "session/1" | "session/2" | "session/3" | "session/4" | "session-repository/1" | "session-base/1" | "session-cwd/1" => &["session."],
         // `agents/1` describes the runtime's agents: `runtime.agents`.
         "agents/1" => &["runtime.agents"],
         ANTIGRAVITY_LOGIN => &["antigravity."],

@@ -220,6 +220,18 @@ pub trait SwarmRemoteDispatcher: Send + Sync {
 
     fn is_remote_busy(&self, target: &SwarmMachineTarget, session_id: &str, tab_id: &str) -> bool;
 
+    /// Update model and/or effort on an existing remote worker tab without recreating it.
+    fn configure_remote_tab(
+        &self,
+        _target: &SwarmMachineTarget,
+        _session_id: &str,
+        _tab_id: &str,
+        _model: Option<&str>,
+        _effort: Option<&str>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     fn resolve_auto_target(&self, required_agent: Option<&str>) -> Result<SwarmMachineTarget> {
         let _ = required_agent;
         Ok(SwarmMachineTarget::default())
@@ -521,8 +533,15 @@ impl SwarmHost {
                 Duration::from_secs(20),
             )
             .map_err(|e| anyhow!("{}", e.message))?;
-            let remotes: Vec<crate::fleet::FleetHostCandidate> =
-                serde_json::from_value(reply).unwrap_or_default();
+            let remotes: Vec<crate::fleet::FleetHostCandidate> = reply
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
             Ok(remotes)
         });
         let rpc_sink = sessions.sink().clone();
@@ -864,47 +883,128 @@ impl SwarmHost {
 
         let mut confirmed_model: Option<String> = None;
         if let Some(member) = existing.as_ref() {
-            if member.is_live() && member.machine_target.kind.is_local() {
-                if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
-                    if let Ok(meta) = self.driver.tab_meta(sid, tid) {
-                        let switching_agent = next_agent.as_deref().is_some_and(|target| {
-                            member
-                                .agent
-                                .as_deref()
-                                .is_some_and(|prev| !prev.eq_ignore_ascii_case(target))
-                        });
+            if member.is_live() {
+                if !member.machine_target.kind.is_local() {
+                    let Some(dispatcher) = self.remote_dispatcher() else {
+                        bail!(
+                            "cannot switch model/provider for remote worker '@{handle}': no remote dispatcher is configured"
+                        );
+                    };
+                    if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
+                        let current_harness = member.agent.as_deref().unwrap_or("");
+                        let switching_agent = next_agent
+                            .as_deref()
+                            .is_some_and(|target| !current_harness.eq_ignore_ascii_case(target));
                         if switching_agent {
                             let target_harness = next_agent.clone().unwrap_or_default();
-                            let _ = self.driver.cancel_turn(sid, tid);
-                            let transport = resolve_worker_transport(
-                                &target_harness,
-                                meta.permission_mode.as_deref(),
-                                member.agent.as_deref(),
-                                Some(meta.transport),
-                            );
-                            let new_tab_id = self.driver.create_worker_tab(&SpawnWorkerTabRequest {
-                                session_id: sid.to_string(),
+                            dispatcher.cancel_remote_turn(&member.machine_target, sid, tid)?;
+                            let brief = member.brief.clone().unwrap_or_default();
+                            let remote_req = RemoteWorkerSpawnRequest {
+                                swarm_id: swarm_id.to_string(),
                                 worker_name: member.name.clone(),
-                                harness: target_harness.clone(),
-                                agent: Some(target_harness),
-                                transport,
+                                role: member.role.clone(),
+                                harness: target_harness,
                                 model: next_model.clone().unwrap_or_default(),
                                 effort: next_effort.clone(),
-                                permission_mode: meta.permission_mode,
-                                worktree_path: member.worktree_path.clone(),
-                            })?;
-                            let _ = self.manager.bind_member_tab(swarm_id, &member.name, sid, new_tab_id)?;
+                                workspace_mode: member.workspace_mode,
+                                brief: brief.clone(),
+                                initial_prompt: format!(
+                                    "You are continuing as '@{}' in swarm '{}' after switching provider. Resume your assigned work: {}",
+                                    member.name, swarm_id, brief
+                                ),
+                                machine_target: member.machine_target.clone(),
+                                project: None,
+                                cwd: member.worktree_path.clone(),
+                                base_ref: None,
+                            };
+                            let binding = dispatcher.spawn_remote_worker(&remote_req)?;
+                            if let Err(bind_err) = self.manager.bind_remote_worker_if_member_id(
+                                swarm_id,
+                                &member.name,
+                                &member.id,
+                                binding.session_id.clone(),
+                                binding.tab_id.clone(),
+                                binding.machine_target.clone(),
+                                binding.worktree_path,
+                            ) {
+                                let _ = dispatcher.cancel_remote_turn(
+                                    &binding.machine_target,
+                                    &binding.session_id,
+                                    &binding.tab_id,
+                                );
+                                return Err(bind_err);
+                            }
                             if let Some(ref m) = next_model {
                                 confirmed_model = Some(m.clone());
                             }
                         } else {
+                            dispatcher.configure_remote_tab(
+                                &member.machine_target,
+                                sid,
+                                tid,
+                                next_model.as_deref(),
+                                next_effort.as_deref(),
+                            )?;
                             if let Some(ref m) = next_model {
-                                self.driver.set_tab_model(sid, tid, m)?;
                                 confirmed_model = Some(m.clone());
                             }
-                            if next_effort.is_some() {
-                                self.driver.set_tab_effort(sid, tid, next_effort.as_deref())?;
-                            }
+                        }
+                    }
+                } else if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
+                    let meta = self.driver.tab_meta(sid, tid)?;
+                    let current_harness = member
+                        .agent
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(meta.harness.as_str());
+                    let switching_agent = next_agent
+                        .as_deref()
+                        .is_some_and(|target| !current_harness.eq_ignore_ascii_case(target));
+                    if switching_agent {
+                        let target_harness = next_agent.clone().unwrap_or_default();
+                        let stopped = self.driver.stop_and_wait(sid, tid, WORKER_EXIT_WAIT)?;
+                        if !stopped {
+                            bail!(
+                                "worker '@{handle}' did not stop before provider switch; aborting to avoid concurrent agents on the same workspace"
+                            );
+                        }
+                        let transport = resolve_worker_transport(
+                            &target_harness,
+                            meta.permission_mode.as_deref(),
+                            Some(current_harness),
+                            Some(meta.transport),
+                        );
+                        let new_tab_id = self.driver.create_worker_tab(&SpawnWorkerTabRequest {
+                            session_id: sid.to_string(),
+                            worker_name: member.name.clone(),
+                            harness: target_harness.clone(),
+                            agent: Some(target_harness),
+                            transport,
+                            model: next_model.clone().unwrap_or_default(),
+                            effort: next_effort.clone(),
+                            permission_mode: meta.permission_mode,
+                            worktree_path: member.worktree_path.clone(),
+                        })?;
+                        if let Err(bind_err) = self.manager.bind_member_tab_if_member_id(
+                            swarm_id,
+                            &member.name,
+                            &member.id,
+                            sid,
+                            new_tab_id.clone(),
+                        ) {
+                            let _ = self.driver.cancel_turn(sid, &new_tab_id);
+                            return Err(bind_err);
+                        }
+                        if let Some(ref m) = next_model {
+                            confirmed_model = Some(m.clone());
+                        }
+                    } else {
+                        if let Some(ref m) = next_model {
+                            self.driver.set_tab_model(sid, tid, m)?;
+                            confirmed_model = Some(m.clone());
+                        }
+                        if next_effort.is_some() {
+                            self.driver.set_tab_effort(sid, tid, next_effort.as_deref())?;
                         }
                     }
                 }
@@ -1354,7 +1454,12 @@ impl SwarmHost {
                 Ok(member) => spawned.push(member),
                 Err(err) => {
                     for prior in &spawned {
-                        let _ = self.kill_worker(swarm_id, &prior.name);
+                        let _ = self.manager.kill_worker_if_member_id_then(
+                            swarm_id,
+                            &prior.name,
+                            &prior.id,
+                            |member| self.stop_worker(member),
+                        );
                     }
                     return Err(err);
                 }
@@ -1594,11 +1699,38 @@ impl SwarmHost {
                 .remove(&wake.member)
                 .or_else(|| self.manager.member_machine_target(swarm_id, &wake.member))
                 .unwrap_or_default();
-            let prompt = wake_prompt(wake.through);
             let dispatch_result = if target.kind.is_local() {
-                self.driver.send_prompt(sid, tid, prompt)
+                self.driver.send_prompt(sid, tid, wake_prompt(wake.through))
             } else if let Some(ref d) = dispatcher {
-                d.send_remote_prompt(&target, sid, tid, prompt)
+                // Remote workers do not share the coordinator's local board store, so embed
+                // their scoped unread board messages directly in the delivered wake prompt.
+                let since_seq = self
+                    .manager
+                    .get_swarm_snapshot(swarm_id)
+                    .ok()
+                    .and_then(|s| s.workers.into_iter().find(|m| m.name == wake.member))
+                    .map(|m| m.last_read_seq)
+                    .unwrap_or(0);
+                let remote_prompt = match self.manager.read_for_member(swarm_id, &wake.member, since_seq, Some(20)) {
+                    Ok(board) if !board.messages.is_empty() => {
+                        let mut lines = vec![format!(
+                            "Swarm wake through sequence {} ({} new board message(s) for @{}):",
+                            wake.through,
+                            board.messages.len(),
+                            wake.member
+                        )];
+                        for msg in &board.messages {
+                            if msg.seq <= wake.through {
+                                let body: String = msg.text.trim().chars().take(1200).collect();
+                                lines.push(format!("#{} @{}: {}", msg.seq, msg.sender, body));
+                            }
+                        }
+                        lines.push("Continue your assigned work and conclude with [done] or [blocked] when reporting back.".to_string());
+                        lines.join("\n")
+                    }
+                    _ => wake_prompt(wake.through),
+                };
+                d.send_remote_prompt(&target, sid, tid, remote_prompt)
             } else {
                 Err(anyhow!(
                     "cannot wake remote worker '@{}': no remote dispatcher is configured",

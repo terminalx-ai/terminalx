@@ -1231,6 +1231,9 @@ export function NewSessionView({
           );
           req = {
             ...req,
+            ...(parsedSwarm.coordinatorAgent?.trim() ? { agent: parsedSwarm.coordinatorAgent.trim() } : {}),
+            ...(parsedSwarm.coordinatorModel?.trim() ? { model: parsedSwarm.coordinatorModel.trim() } : {}),
+            ...(parsedSwarm.coordinatorEffort?.trim() ? { effort: parsedSwarm.coordinatorEffort.trim() } : {}),
             prompt: bootstrapped.prompt,
             title: bootstrapped.title,
           };
@@ -1463,10 +1466,14 @@ export function NewSessionView({
         dropOptimisticTabLog(optId, optTabId);
         optimisticHost.rollback(optId, { text: promptText, error, images, files, projectPath: null, quick, modal, quickCwd: chosenQuickCwd });
       };
+      const chatAgent = parsedSwarm?.coordinatorAgent?.trim() || harness.id;
+      const chatModel = parsedSwarm?.coordinatorModel?.trim() || modelId;
+      const chatEffort = parsedSwarm?.coordinatorEffort?.trim() || effort;
+      const chatHarnessObj = harnesses.find((h) => h.id === chatAgent) ?? harness;
       let s: SessionEntry;
       try {
-        const checked = await readiness.refreshAgent(harness.id);
-        const blocked = checked && readinessBlock(harness.name, checked);
+        const checked = await readiness.refreshAgent(chatAgent);
+        const blocked = checked && readinessBlock(chatHarnessObj.name, checked);
         if (blocked) {
           rollBack(blocked);
           return;
@@ -1475,7 +1482,7 @@ export function NewSessionView({
           title,
           cwd: chosenQuickCwd,
           ...(sectionId ? { sectionId } : {}),
-          tab: { harness: harness.id, model: modelId, effort, permissionMode: mode },
+          tab: { harness: chatAgent, model: chatModel, effort: chatEffort, permissionMode: mode },
           ...onAccount,
         });
       } catch (e) {
@@ -1526,10 +1533,14 @@ export function NewSessionView({
     setBusy(true);
     setError(null);
     try {
-      const checked = await readiness.refreshAgent(harness.id);
-      const blocked = checked && readinessBlock(harness.name, checked);
+      const chatAgent = parsedSwarm?.coordinatorAgent?.trim() || harness.id;
+      const chatModel = parsedSwarm?.coordinatorModel?.trim() || modelId;
+      const chatEffort = parsedSwarm?.coordinatorEffort?.trim() || effort;
+      const chatHarnessObj = harnesses.find((h) => h.id === chatAgent) ?? harness;
+      const checked = await readiness.refreshAgent(chatAgent);
+      const blocked = checked && readinessBlock(chatHarnessObj.name, checked);
       if (blocked) { setError(blocked); return; }
-      const s = await (quick ? createQuickChat : createChat)({ title, cwd: chosenQuickCwd, ...(sectionId ? { sectionId } : {}), tab: { harness: harness.id, model: modelId, effort, permissionMode: mode }, ...onAccount });
+      const s = await (quick ? createQuickChat : createChat)({ title, cwd: chosenQuickCwd, ...(sectionId ? { sectionId } : {}), tab: { harness: chatAgent, model: chatModel, effort: chatEffort, permissionMode: mode }, ...onAccount });
       const tabId = s.tabs[0].id;
       const finalPrompt = parsedSwarm
         ? (
@@ -1776,8 +1787,12 @@ export function NewSessionView({
     setBusy(true);
     setError(null);
     try {
-      const checked = await readiness.refreshAgent(harness.id);
-      const blocked = checked && readinessBlock(harness.name, checked);
+      const launchAgent = parsedSwarm?.coordinatorAgent?.trim() || harness.id;
+      const launchModel = parsedSwarm?.coordinatorModel?.trim() || modelId;
+      const launchEffort = parsedSwarm?.coordinatorEffort?.trim() || effort;
+      const launchHarnessObj = harnesses.find((h) => h.id === launchAgent) ?? harness;
+      const checked = await readiness.refreshAgent(launchAgent);
+      const blocked = checked && readinessBlock(launchHarnessObj.name, checked);
       if (blocked) { setError(blocked); return; }
       const s = await api.createSession({
         ...(sectionId ? { sectionId } : {}),
@@ -1790,7 +1805,7 @@ export function NewSessionView({
         ...(pickedPr ? { checkoutPr: pickedPr.number } : {}),
         baseRef: !chosenPresetCwd && useWorktree ? chosenBaseRef : null,
         cwd: chosenPresetCwd,
-        tab: { harness: harness.id, model: modelId, effort, permissionMode: mode },
+        tab: { harness: launchAgent, model: launchModel, effort: launchEffort, permissionMode: mode },
         ...onAccount,
         // Any run it leads waits for the person's Approve, whatever the project's setting.
         ...(orchestrate ? { orchestrate: true } : {}),

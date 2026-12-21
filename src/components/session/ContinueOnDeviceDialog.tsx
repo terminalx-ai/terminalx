@@ -463,6 +463,11 @@ export function ContinueOnDeviceDialog({
     forceOverwrite?: boolean;
     expectedTargetFingerprint?: string | null;
   }) => {
+    if (overrides?.forceOverwrite) {
+      // Ownership of the pending conflict fence transfers immediately to this retry attempt
+      // so unmount cleanup cannot unfence a retry that already progressed to launch.
+      pendingConflictRef.current = null;
+    }
     const controller = new AbortController();
     abortRef.current = controller;
     setPhaseState({

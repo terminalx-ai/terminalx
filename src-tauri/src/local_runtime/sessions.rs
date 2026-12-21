@@ -703,6 +703,14 @@ impl Sessions {
         Ok(removed.as_bool().unwrap_or(false))
     }
 
+    pub fn fleet_control_reply(&self, id: &str, result: &Value) -> Result<()> {
+        let _: Value = self.quick(
+            "runtime.session.fleetControlReply",
+            json!({ "id": id, "result": result }),
+        )?;
+        Ok(())
+    }
+
     pub fn to_terminal(&self, session: &str, tab: &str, transition_id: Option<uuid::Uuid>) -> Result<bool> {
         // Older local runtimes returned null for a completed handoff.
         let ready: Option<bool> = self.tab("toTerminal", session, tab, json!({"transitionId":transition_id,"deferUntilIdle":true}))?;

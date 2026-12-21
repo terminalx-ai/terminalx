@@ -4378,7 +4378,7 @@ impl SessionManager {
             test_screens: Arc::default(),
             resume_fallback_tried: Arc::default(),
             swarm_host: Arc::new(std::sync::OnceLock::new()),
-            handoff_fences: Arc::new(crate::fleet::SessionFenceRegistry::new()),
+            handoff_fences: Arc::new(crate::fleet::SessionFenceRegistry::open_default()),
         };
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,

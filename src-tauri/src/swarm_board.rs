@@ -2709,6 +2709,45 @@ impl SwarmManager {
         Ok(updated)
     }
 
+    /// Rebind a local member's `(session_id, tab_id)` ONLY if the live slot still matches
+    /// `expected_member_id`, preventing provider-switch races against concurrent replacement.
+    pub fn bind_member_tab_if_member_id(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        expected_member_id: &str,
+        session_id: impl Into<String>,
+        tab_id: impl Into<String>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let session_id = session_id.into().trim().to_string();
+        let tab_id = tab_id.into().trim().to_string();
+        if session_id.is_empty() || tab_id.is_empty() {
+            bail!("session_id and tab_id cannot be empty");
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let member = inst
+            .plan
+            .members
+            .iter_mut()
+            .find(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+        if member.id != expected_member_id || !member.is_live() {
+            bail!("member '@{handle}' was replaced or killed before tab rebind completed");
+        }
+        member.session_id = Some(session_id);
+        member.tab_id = Some(tab_id);
+        member.last_active_at = Some(now.clone());
+        let updated = member.clone();
+        inst.plan.updated_at = now;
+        inst.persist_state_files()?;
+        Ok(updated)
+    }
+
     /// Bind a remote worker's `(session_id, tab_id, machine_target, worktree_path)` on the roster.
     pub fn bind_remote_worker(
         &self,
@@ -4784,6 +4823,70 @@ impl SwarmManager {
             }
         })
         .map(|killed| killed.member)
+    }
+
+    /// Permanently kill a worker ONLY if the current slot still matches `expected_member_id`,
+    /// running `stop` and worktree cleanup cleanly without ever touching a replacement worker.
+    pub fn kill_worker_if_member_id_then(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        expected_member_id: &str,
+        stop: impl FnOnce(&SwarmMember) -> std::result::Result<(), String>,
+    ) -> Result<Option<KilledWorker>> {
+        let handle = normalize_handle(name);
+        if handle == "coordinator" {
+            bail!("cannot kill the swarm coordinator");
+        }
+        let now = Utc::now().to_rfc3339();
+        let (member, root_dir, worktrees_dir, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let root_dir = inst.plan.root_dir.clone();
+            let worktrees_dir = inst.worktrees_dir();
+            let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle) else {
+                return Ok(None);
+            };
+            if member.id != expected_member_id || !member.is_live() {
+                return Ok(None);
+            }
+            member.mark_killed();
+            member.last_active_at = Some(now.clone());
+            let updated = member.clone();
+            inst.pending.remove(&handle);
+            inst.leased.remove(&handle);
+            inst.refresh_host_busy_flag();
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
+            (updated, root_dir, worktrees_dir, inst.tx.clone())
+        };
+        let kept_worktree = match stop(&member) {
+            Ok(()) => {
+                remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
+                None
+            }
+            Err(why) => {
+                let kept = own_workspace(&member, &worktrees_dir).map(str::to_owned);
+                if let Some(path) = &kept {
+                    log::warn!("worker '@{handle}' of swarm '{swarm_id}' may still run ({why}): its worktree {path} was kept");
+                }
+                kept
+            }
+        };
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::MemberKilled {
+                swarm_id: swarm_id.to_string(),
+                name: member.name.clone(),
+            },
+        );
+        Ok(Some(KilledWorker {
+            member,
+            kept_worktree,
+        }))
     }
 
     /// Permanently kill a worker ONLY if the current slot still matches `expected_member_id`,

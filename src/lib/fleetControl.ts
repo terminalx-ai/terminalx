@@ -1,10 +1,9 @@
 /**
- * Desktop Fleet Control Bridge (`fleet_control_request` -> `cloud_control_reply`).
+ * Desktop Fleet Control Bridge (`fleet_control_request` -> `fleet_control_reply`).
  *
  * Bridges the detached Rust runtime's `ProductionHostRpcTransport` (used by
  * `FleetSwarmRelay` & `SwarmHost`) to the desktop window's authenticated
- * `WorkspaceRpcClient` connections for paired machines and Cloud VMs, mirroring
- * `machineControl.ts` and `cloudControl.ts`.
+ * `WorkspaceRpcClient` connections for paired machines and Cloud VMs.
  */
 
 import { listen } from "@tauri-apps/api/event";
@@ -79,45 +78,100 @@ function attachRemoteTurnCompletionRelay(
   const key = `${targetToken}\0${sessionId}\0${tabId}`;
   activeTabSubscriptions.get(key)?.();
   let lastSummary = "";
+  const relayedTurnSeqs = new Set<number>();
+
   void client
-    .subscribeSession(
-      sessionId,
-      tabId,
-      (rawEvent) => {
-        const ev = rawEvent as { payload?: { type?: string; text?: string; status?: string; error?: string } } | null;
-        const payload = ev?.payload;
-        if (!payload || typeof payload !== "object") return;
-        if (payload.type === "assistant_text" && typeof payload.text === "string" && payload.text.trim()) {
-          lastSummary = payload.text.trim().slice(0, 400);
-        } else if (payload.type === "turn_finished") {
-          const failed = payload.status === "error";
-          void invoke("swarm_remote_turn_completed", {
-            sessionId,
-            tabId,
-            summary: lastSummary || null,
-            failed,
-            error: failed && typeof payload.error === "string" ? payload.error : null,
-          }).catch(() => undefined);
+    .subscribeSession(sessionId, tabId, (rawEvent) => {
+      const ev = rawEvent as {
+        seq?: number;
+        payload?: {
+          type?: string;
+          text?: string;
+          status?: string;
+          detail?: string;
+          error?: string;
+        };
+      } | null;
+      const payload = ev?.payload;
+      if (!payload || typeof payload !== "object") return;
+      if (payload.type === "assistant_text" && typeof payload.text === "string" && payload.text.trim()) {
+        lastSummary = payload.text.trim().slice(0, 400);
+        return;
+      }
+      if (payload.type === "error" && typeof payload.text === "string" && payload.text.trim()) {
+        lastSummary = payload.text.trim().slice(0, 400);
+        return;
+      }
+      if (payload.type === "turn_completed") {
+        const seq = typeof ev?.seq === "number" ? ev.seq : -1;
+        if (seq >= 0) {
+          if (relayedTurnSeqs.has(seq)) return;
+          relayedTurnSeqs.add(seq);
         }
-      },
-      {
-        onStatus: (change) => {
-          if (change.status === "idle" || change.status === "completed") {
-            void invoke("swarm_remote_turn_completed", {
-              sessionId,
-              tabId,
-              summary: lastSummary || null,
-              failed: false,
-              error: null,
-            }).catch(() => undefined);
-          }
-        },
-      },
-    )
+        const status = typeof payload.status === "string" ? payload.status : "ok";
+        const failed = status !== "ok";
+        const detail =
+          typeof payload.detail === "string" && payload.detail.trim()
+            ? payload.detail.trim()
+            : typeof payload.error === "string" && payload.error.trim()
+              ? payload.error.trim()
+              : failed
+                ? `Remote turn ended with status '${status}'.`
+                : null;
+        void invoke("swarm_remote_turn_completed", {
+          sessionId,
+          tabId,
+          summary: lastSummary || null,
+          failed,
+          error: detail,
+        }).catch(() => undefined);
+      }
+    })
     .then((detach) => {
       activeTabSubscriptions.set(key, detach);
     })
     .catch(() => undefined);
+}
+
+async function resolveMachineProjectId(
+  client: WorkspaceRpcClient,
+  rpcParams: Params,
+): Promise<string | undefined> {
+  const explicitId =
+    typeof rpcParams.projectId === "string" && rpcParams.projectId.trim()
+      ? rpcParams.projectId.trim()
+      : undefined;
+  if (explicitId) return explicitId;
+
+  const projectHint =
+    typeof rpcParams.project === "string" && rpcParams.project.trim()
+      ? rpcParams.project.trim()
+      : undefined;
+  const cwdHint =
+    typeof rpcParams.cwd === "string" && rpcParams.cwd.trim()
+      ? rpcParams.cwd.trim()
+      : undefined;
+
+  if (typeof client.machineProjects === "function") {
+    const projects = await client.machineProjects().catch(() => []);
+    if (projectHint) {
+      const matched = projects.find(
+        (p) =>
+          p.projectId === projectHint ||
+          p.name.toLowerCase() === projectHint.toLowerCase() ||
+          p.path === projectHint,
+      );
+      if (matched) return matched.projectId;
+    }
+    if (cwdHint) {
+      const matched = projects.find((p) => cwdHint === p.path || cwdHint.startsWith(`${p.path}/`));
+      if (matched) return matched.projectId;
+    }
+    if (projects.length === 1) {
+      return projects[0]!.projectId;
+    }
+  }
+  return projectHint;
 }
 
 async function handleFleetRpc(params: Params): Promise<unknown> {
@@ -131,24 +185,42 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     throw new Error("targetToken and method are required for fleet RPC.");
   }
 
-  const { client } = resolveTargetClient(targetToken);
+  const { client, kind } = resolveTargetClient(targetToken);
 
   if (method === "lifecycle.resources") {
     const res = await runtimeResources(client);
     return res ?? {};
   }
 
-  if (method === "session.create") {
+  if (
+    method === "machine.sessions.create" ||
+    method === "cloud.sessions.create" ||
+    method === "session.create"
+  ) {
+    const projectId = kind === "machine" ? await resolveMachineProjectId(client, rpcParams) : undefined;
+    const workspaceMode = typeof rpcParams.workspaceMode === "string" ? rpcParams.workspaceMode : "";
+    const useWorktree =
+      typeof rpcParams.useWorktree === "boolean"
+        ? rpcParams.useWorktree
+        : workspaceMode === "branch" || workspaceMode === "share";
+    const title =
+      typeof rpcParams.title === "string" && rpcParams.title.trim()
+        ? rpcParams.title.trim()
+        : typeof rpcParams.workerName === "string" && rpcParams.workerName.trim()
+          ? `@${rpcParams.workerName.trim()}`
+          : undefined;
     const created = await client.createAgentTab({
       agent: String(rpcParams.agent ?? "claude"),
       ...(typeof rpcParams.model === "string" && rpcParams.model ? { model: rpcParams.model } : {}),
       ...(typeof rpcParams.effort === "string" && rpcParams.effort ? { effort: rpcParams.effort } : {}),
-      ...(typeof rpcParams.title === "string" && rpcParams.title ? { title: rpcParams.title } : {}),
+      ...(title ? { title } : {}),
       ...(typeof rpcParams.prompt === "string" && rpcParams.prompt ? { prompt: rpcParams.prompt } : {}),
-      useWorktree: Boolean(rpcParams.useWorktree),
-      ...(typeof rpcParams.projectId === "string" && rpcParams.projectId ? { projectId: rpcParams.projectId } : {}),
+      useWorktree,
+      ...(projectId ? { projectId } : {}),
       ...(typeof rpcParams.baseRef === "string" && rpcParams.baseRef ? { baseRef: rpcParams.baseRef } : {}),
-      ...(typeof rpcParams.cwd === "string" && rpcParams.cwd ? { cwd: rpcParams.cwd } : {}),
+      ...(typeof rpcParams.cwd === "string" && rpcParams.cwd && client.hasCapability("session-cwd/1")
+        ? { cwd: rpcParams.cwd }
+        : {}),
     });
     if (created.startError) {
       throw new Error(String(created.startError));
@@ -163,15 +235,15 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     };
   }
 
-  if (method === "session.send") {
+  if (method === "machine.send" || method === "cloud.send" || method === "session.send") {
     const sessionId = String(rpcParams.sessionId ?? "");
     const tabId = String(rpcParams.tabId ?? "");
-    const text = String(rpcParams.text ?? rpcParams.prompt ?? "");
+    const text = String(rpcParams.prompt ?? rpcParams.text ?? "");
     const requestId = `fleet-${crypto.randomUUID().replace(/-/g, "")}`;
     return client.mutate("session.send", { sessionId, tabId, text }, requestId);
   }
 
-  if (method === "session.close") {
+  if (method === "machine.stop" || method === "cloud.stop" || method === "session.close") {
     const sessionId = String(rpcParams.sessionId ?? "");
     const tabId = typeof rpcParams.tabId === "string" ? rpcParams.tabId : undefined;
     const key = tabId ? `${targetToken}\0${sessionId}\0${tabId}` : null;
@@ -182,7 +254,18 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     return client.closeAgentTab(sessionId, tabId, Boolean(rpcParams.remove));
   }
 
-  if (method === "session.get") {
+  if (method === "session.configure") {
+    const sessionId = String(rpcParams.sessionId ?? "");
+    const tabId = String(rpcParams.tabId ?? "");
+    return client.configureAgentTab({
+      sessionId,
+      tabId,
+      ...(typeof rpcParams.model === "string" && rpcParams.model ? { model: rpcParams.model } : {}),
+      ...(typeof rpcParams.effort === "string" && rpcParams.effort ? { effort: rpcParams.effort } : {}),
+    });
+  }
+
+  if (method === "machine.tabs.status" || method === "cloud.tabs.status" || method === "session.get") {
     const sessionId = String(rpcParams.sessionId ?? "");
     const tabId = String(rpcParams.tabId ?? "");
     const tabs = await client.listAgentTabs();
@@ -215,14 +298,14 @@ export async function answerFleetControl(
           label: c.label,
           online: c.online,
           route: c.route,
-          cores: c.cores ?? null,
-          cpuUsage: c.cpuUsage ?? null,
-          memTotalBytes: c.memTotalBytes ?? null,
-          memAvailableBytes: c.memAvailableBytes ?? null,
+          ...(typeof c.cores === "number" ? { cores: c.cores } : {}),
+          ...(typeof c.cpuUsage === "number" ? { cpuUsage: c.cpuUsage } : {}),
+          ...(typeof c.memTotalBytes === "number" ? { memTotalBytes: c.memTotalBytes } : {}),
+          ...(typeof c.memAvailableBytes === "number" ? { memAvailableBytes: c.memAvailableBytes } : {}),
           activeTurns: c.activeTurns,
           availableAgents: c.availableAgents,
-          observedAtMs: c.observedAtMs ?? null,
-          weight: c.weight ?? 1.0,
+          ...(typeof c.observedAtMs === "number" ? { observedAtMs: c.observedAtMs } : {}),
+          weight: typeof c.weight === "number" ? c.weight : 1.0,
         }));
       return { ok: true, result: remoteCandidates };
     }
@@ -252,7 +335,7 @@ export function bootFleetControl(): Promise<void> {
       await listen<FleetControlRequest>(FLEET_CONTROL_REQUEST_EVENT, (event) => {
         const { id, action, params } = event.payload;
         void answerFleetControl(action, params ?? {}).then((result) =>
-          invoke("cloud_control_reply", { id, result }).catch(() => undefined),
+          invoke("fleet_control_reply", { id, result }).catch(() => undefined),
         );
       });
     } catch {

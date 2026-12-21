@@ -1897,6 +1897,7 @@ pub fn run() {
             transfer::commands::transfer_commit_apply_local,
             transfer::commands::transfer_cancel_local,
             commands::fleet_placement_preview,
+            commands::fleet_control_reply,
             commands::sessions_handoff_fence,
             commands::sessions_handoff_device,
             swarm_board::commands::swarm_remote_turn_completed,
@@ -2163,6 +2164,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "transfer_write_local_chunk"
             | "transfer_commit_apply_local"
             | "transfer_cancel_local"
+            | "fleet_control_reply"
             | "sessions_handoff_fence"
             | "sessions_handoff_device"
             | "swarm_remote_turn_completed"
@@ -2277,6 +2279,7 @@ mod navigation_guard_tests {
             "transfer_write_local_chunk",
             "transfer_commit_apply_local",
             "transfer_cancel_local",
+            "fleet_control_reply",
             "sessions_handoff_fence",
             "sessions_handoff_device",
             "swarm_remote_turn_completed",

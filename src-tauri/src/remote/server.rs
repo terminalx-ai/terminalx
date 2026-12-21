@@ -2244,6 +2244,7 @@ impl WorkspaceRpc {
                 | "session.create.repository"
                 | "session.addTab"
                 | "session.handoff"
+                | "session.handoffFence"
                 | "session.toTerminal"
                 | "pty.create"
                 | "pty.write"
@@ -2374,6 +2375,9 @@ impl WorkspaceRpc {
                 if params.get("baseRef").is_some_and(|base| !base.is_null()) && !peer.granted("session-base/1") {
                     return Err(RpcError::new("capability_not_granted", "Choosing the branch a session starts from was not negotiated."));
                 }
+                if params.get("cwd").is_some_and(|dir| !dir.is_null()) && !peer.granted("session-cwd/1") {
+                    return Err(RpcError::new("capability_not_granted", "Launching a session in an explicit transferred checkout was not negotiated."));
+                }
                 // On a machine, refused here without `machine/1` or a project.
                 if self.is_machine() {
                     self.project(peer, &params)?;
@@ -2402,6 +2406,7 @@ impl WorkspaceRpc {
             "session.fork" => self.session_fork(peer, params),
             "session.handoff" => self.session_handoff(peer, params),
             "session.handoffContext" => self.session_handoff_context(peer, params),
+            "session.handoffFence" => self.session_handoff_fence(peer, params),
             "session.subscribe" => self.session_subscribe(peer, params),
             "transfer.preview" | "transfer.open" | "transfer.read" | "transfer.close" => self.workspace_transfer(peer, method, &params),
             "transfer.pack"
@@ -4730,7 +4735,9 @@ impl WorkspaceRpc {
                 .create_swarm_with_options(title, goal, root_dir, coordinator_model.clone(), session_id, tab_id)
                 .map_err(Self::swarm_error)?,
         };
-        if coordinator_agent.is_some() || coordinator_effort.is_some() {
+        if (coordinator_agent.is_some() || coordinator_effort.is_some())
+            && visible_session.is_none()
+        {
             host.manager()
                 .switch_model_with_options(
                     &snap.swarm_id,
@@ -4954,7 +4961,13 @@ impl WorkspaceRpc {
     fn swarm_switch_model(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
         let name = required_str(&params, "name")?;
-        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let handle = crate::swarm_board::normalize_handle(name);
+        if let Some(member) = snap.workers.iter().find(|m| m.name == handle) {
+            if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
+                self.check_tab_lease_for_setting(peer, sid, tid)?;
+            }
+        }
         let model = params
             .get("model")
             .and_then(Value::as_str)
@@ -6765,6 +6778,52 @@ impl WorkspaceRpc {
                 Err(RpcError::forbidden("changing agent settings needs a signed-in person"))
             }
             None => Ok(()),
+        }
+    }
+
+    /// `handoff/1`: authoritative source-tab handoff fencing on this remote runtime.
+    fn session_handoff_fence(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        let op = required_str(&params, "op")?;
+        let handoff_id = required_str(&params, "handoffId")?;
+        let manager = self.manager()?;
+        match op {
+            "tryFence" => {
+                let target_host_id = params
+                    .get("targetHostId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("remote");
+                let now_ms = crate::cloud_agents::now_ms();
+                let _admission = crate::issue_pipeline::admission::lock_for(&tab.session_id, &tab.tab_id);
+                manager
+                    .handoff_fences()
+                    .try_fence(&tab.session_id, &tab.tab_id, handoff_id, target_host_id, now_ms)
+                    .map_err(|e| RpcError::new("conflict", format!("{e:#}")))?;
+                Ok(json!({ "ok": true }))
+            }
+            "markHandedOff" => {
+                manager
+                    .handoff_fences()
+                    .mark_handed_off(&tab.session_id, &tab.tab_id, handoff_id)
+                    .map_err(|e| RpcError::invalid(format!("{e:#}")))?;
+                Ok(json!({ "ok": true }))
+            }
+            "markIndeterminate" => {
+                manager
+                    .handoff_fences()
+                    .mark_indeterminate(&tab.session_id, &tab.tab_id, handoff_id);
+                Ok(json!({ "ok": true }))
+            }
+            "unfence" => {
+                let removed = manager
+                    .handoff_fences()
+                    .unfence(&tab.session_id, &tab.tab_id, handoff_id);
+                Ok(json!({ "removed": removed }))
+            }
+            other => Err(RpcError::invalid(format!("unsupported handoffFence op '{other}'"))),
         }
     }
 

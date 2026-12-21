@@ -91,15 +91,57 @@ pub struct SessionAlreadyFenced {
     pub state: FenceState,
 }
 
-/// Thread-safe registry fencing source `(session_id, tab_id)` pairs during and after handoff.
+/// Thread-safe registry fencing source `(session_id, tab_id)` pairs during and after handoff,
+/// with optional atomic disk persistence so fences survive runtime restarts.
 #[derive(Default, Debug)]
 pub struct SessionFenceRegistry {
     fences: Mutex<HashMap<(String, String), SessionFence>>,
+    storage_path: Option<PathBuf>,
 }
 
 impl SessionFenceRegistry {
+    /// In-memory fence registry (for isolated unit tests).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Persistent fence registry backed by `$TERMINALX_HOME/handoff-fences.json`,
+    /// restoring any persisted `InProgress`, `HandedOff`, or `Indeterminate` fences
+    /// before admitting sends after a runtime restart.
+    pub fn open_default() -> Self {
+        match crate::store::root() {
+            Ok(home) => Self::open_at(home.join("handoff-fences.json")),
+            Err(_) => Self::new(),
+        }
+    }
+
+    /// Persistent fence registry backed by an explicit file path.
+    pub fn open_at(path: PathBuf) -> Self {
+        let initial: Vec<SessionFence> = crate::store::read_json(&path)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let mut map = HashMap::with_capacity(initial.len());
+        for fence in initial {
+            map.insert((fence.session_id.clone(), fence.tab_id.clone()), fence);
+        }
+        Self {
+            fences: Mutex::new(map),
+            storage_path: Some(path),
+        }
+    }
+
+    fn persist_locked(&self, guard: &HashMap<(String, String), SessionFence>) -> Result<()> {
+        let Some(ref path) = self.storage_path else {
+            return Ok(());
+        };
+        let mut list: Vec<&SessionFence> = guard.values().collect();
+        list.sort_by(|a, b| {
+            a.session_id
+                .cmp(&b.session_id)
+                .then_with(|| a.tab_id.cmp(&b.tab_id))
+        });
+        crate::store::write_json(path, &list)
     }
 
     /// Atomically fence `(session_id, tab_id)` for `handoff_id`, failing closed if already fenced.
@@ -129,7 +171,11 @@ impl SessionFenceRegistry {
             fenced_at_ms: now_ms,
             state: FenceState::InProgress,
         };
-        guard.insert(key, fence.clone());
+        guard.insert(key.clone(), fence.clone());
+        if let Err(err) = self.persist_locked(&guard) {
+            guard.remove(&key);
+            return Err(err);
+        }
         Ok(fence)
     }
 
@@ -137,14 +183,24 @@ impl SessionFenceRegistry {
     pub fn mark_handed_off(&self, session_id: &str, tab_id: &str, handoff_id: &str) -> Result<()> {
         let key = (session_id.to_string(), tab_id.to_string());
         let mut guard = self.fences.lock().unwrap_or_else(|e| e.into_inner());
-        let fence = guard
-            .get_mut(&key)
-            .ok_or_else(|| anyhow::anyhow!("no active fence for handoff '{handoff_id}'"))?;
-        ensure!(
-            fence.handoff_id == handoff_id,
-            "fence ownership mismatch for handoff '{handoff_id}'"
-        );
-        fence.state = FenceState::HandedOff;
+        let prev_state = {
+            let fence = guard
+                .get_mut(&key)
+                .ok_or_else(|| anyhow::anyhow!("no active fence for handoff '{handoff_id}'"))?;
+            ensure!(
+                fence.handoff_id == handoff_id,
+                "fence ownership mismatch for handoff '{handoff_id}'"
+            );
+            let prev = fence.state;
+            fence.state = FenceState::HandedOff;
+            prev
+        };
+        if let Err(err) = self.persist_locked(&guard) {
+            if let Some(fence) = guard.get_mut(&key) {
+                fence.state = prev_state;
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -152,10 +208,18 @@ impl SessionFenceRegistry {
     pub fn mark_indeterminate(&self, session_id: &str, tab_id: &str, handoff_id: &str) {
         let key = (session_id.to_string(), tab_id.to_string());
         let mut guard = self.fences.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(fence) = guard.get_mut(&key) {
+        let changed = if let Some(fence) = guard.get_mut(&key) {
             if fence.handoff_id == handoff_id {
                 fence.state = FenceState::Indeterminate;
+                true
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if changed {
+            let _ = self.persist_locked(&guard);
         }
     }
 
@@ -168,6 +232,7 @@ impl SessionFenceRegistry {
             .is_some_and(|existing| existing.handoff_id == handoff_id)
         {
             guard.remove(&key);
+            let _ = self.persist_locked(&guard);
             return true;
         }
         false

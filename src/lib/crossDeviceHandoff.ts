@@ -274,39 +274,51 @@ function checkAborted(signal?: AbortSignal): void {
 async function stopActiveSourceTurn(source: HandoffSource): Promise<void> {
   if (source.stopSourceTab) {
     await source.stopSourceTab();
-    return;
-  }
-  if (source.kind === "local") {
+  } else if (source.kind === "local") {
     await agent.stop(source.sessionId, source.tabId);
     return;
-  }
-  if (typeof source.client.closeAgentTab === "function") {
+  } else if (typeof source.client.closeAgentTab === "function") {
     await source.client.closeAgentTab(source.sessionId, source.tabId, false);
   }
-  // Confirm remote tab is no longer actively running before transferring its workspace.
+
+  if (source.kind === "local") return;
+
+  // For remote machine/cloud sources, confirm the tab is no longer actively executing
+  // before transferring workspace state; fail closed on query errors or timeout.
   if (typeof source.client.listAgentTabs === "function") {
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline) {
-      const tabs = await source.client.listAgentTabs().catch(() => null);
-      if (!Array.isArray(tabs)) break;
+    const deadline = Date.now() + 6_000;
+    while (true) {
+      const tabs = await source.client.listAgentTabs();
+      if (!Array.isArray(tabs)) {
+        throw new Error("Could not verify that the remote source tab stopped before transfer.");
+      }
       const current = tabs.find((t) => t.tabId === source.tabId && t.sessionId === source.sessionId);
-      if (!current || current.status !== "in_progress") break;
+      if (!current || current.status !== "in_progress") return;
+      if (Date.now() >= deadline) {
+        throw new Error("Remote source tab is still running after stop request; aborting handoff to prevent concurrent edits.");
+      }
       await new Promise((r) => setTimeout(r, 150));
     }
   }
 }
 
 /**
- * Scrub credentials (PEM keys, provider tokens, Bearer headers, and both JSON
- * structured fields and unquoted key/value assignments) before sending
- * continuation prompts across devices or providers.
+ * Scrub credentials (PEM keys, provider tokens, Bearer/Basic headers, AWS keys,
+ * and both JSON/escaped-JSON structured fields and unquoted key/value assignments)
+ * before sending continuation prompts or session titles across devices or providers.
  */
 export function scrubHandoffPromptText(text: string): string {
   return text
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "[REDACTED_SECRET]")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "[REDACTED_SECRET]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "Bearer [REDACTED_TOKEN]")
-    // JSON / structured quoted key-value pairs: "api_key": "...", "password": "...", "access_token": "..."
+    .replace(/\bBasic\s+[A-Za-z0-9+/=]{12,}/gi, "Basic [REDACTED_TOKEN]")
+    // Escaped JSON key-value pairs inside serialized strings: \"password\": \"...\"
+    .replace(
+      /(\\"[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|authorization|credential)[A-Za-z0-9_.-]*\\"\s*:\s*)\\"(?:[^"\\]|\\.)*\\"/gi,
+      '$1\\"[REDACTED]\\"',
+    )
+    // JSON / structured double-quoted key-value pairs: "api_key": "...", "password": "...", "access_token": "..."
     .replace(
       /("(?:[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|authorization|credential))[A-Za-z0-9_.-]*"\s*:\s*)"(?:[^"\\]|\\.)*"/gi,
       '$1"[REDACTED]"',
@@ -316,9 +328,9 @@ export function scrubHandoffPromptText(text: string): string {
       /('(?:[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|authorization|credential))[A-Za-z0-9_.-]*'\s*:\s*)'(?:[^'\\]|\\.)*'/gi,
       "$1'[REDACTED]'",
     )
-    // Unquoted / env-style key=value or key: value assignments
+    // Unquoted / env-style key=value or key: value assignments (including AWS_SECRET_ACCESS_KEY=...)
     .replace(
-      /(\b[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|credential)\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)/gi,
+      /(\b[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|credential)[A-Za-z0-9_.-]*\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)/gi,
       "$1[REDACTED]",
     );
 }
@@ -328,20 +340,63 @@ async function callBackendHandoffFence(
   op: "tryFence" | "markHandedOff" | "markIndeterminate" | "unfence",
   handoffId: string,
   targetHostId?: string,
-): Promise<void> {
-  if (source.kind !== "local" || typeof invoke !== "function") return;
+): Promise<boolean> {
+  if (source.kind === "local") {
+    if (typeof invoke !== "function") return false;
+    try {
+      await invoke("sessions_handoff_fence", {
+        sessionId: source.sessionId,
+        tabId: source.tabId,
+        op,
+        handoffId,
+        ...(targetHostId ? { targetHostId } : {}),
+      });
+      return true;
+    } catch (err) {
+      if (isCommandUnavailableError(err)) return false;
+      if (op === "tryFence") throw err;
+      return false;
+    }
+  }
+
+  // Remote machine / Cloud VM source: acquire authoritative fence on the source runtime.
+  if (typeof source.client.handoffFence !== "function") return false;
   try {
-    await invoke("sessions_handoff_fence", {
+    await source.client.handoffFence({
       sessionId: source.sessionId,
       tabId: source.tabId,
       op,
       handoffId,
       ...(targetHostId ? { targetHostId } : {}),
     });
+    return true;
   } catch (err) {
-    if (isCommandUnavailableError(err)) return;
+    const msg = String(err instanceof Error ? err.message : err).toLowerCase();
+    if (
+      msg.includes("method_not_found") ||
+      msg.includes("capability_not_granted") ||
+      isCommandUnavailableError(err)
+    ) {
+      return false;
+    }
     if (op === "tryFence") throw err;
+    return false;
   }
+}
+
+function isDefinitivePreLaunchRejection(err: unknown): boolean {
+  const msg = String(err instanceof Error ? err.message : err).toLowerCase();
+  return (
+    msg.includes("capability_not_granted") ||
+    msg.includes("not_found") ||
+    msg.includes("invalid_params") ||
+    msg.includes("forbidden") ||
+    msg.includes("not available") ||
+    msg.includes("not connected") ||
+    msg.includes("does not expose") ||
+    msg.includes("update required") ||
+    msg.includes("wrong checkout")
+  );
 }
 
 interface BackendHandoffResponse {
@@ -474,7 +529,7 @@ async function launchDestinationSession(params: {
     effectiveEffort,
     prompt,
   } = params;
-  const title = source.title?.trim() || outcome.projectName;
+  const title = scrubHandoffPromptText(source.title?.trim() || outcome.projectName);
   const mode = source.permissionMode || "default";
 
   if (destination.kind === "local") {
@@ -518,15 +573,19 @@ async function launchDestinationSession(params: {
       throw new Error("Destination machine does not expose remote session creation for this project.");
     }
     const launchInTransferredCheckout = Boolean(outcome.worktreePath);
+    const supportsExplicitCwd =
+      typeof destination.client.hasCapability !== "function" ||
+      destination.client.hasCapability("session-cwd/1");
+    const deferPromptForCwdCheck = launchInTransferredCheckout && !supportsExplicitCwd;
     const created = await destination.client.createAgentTab({
       agent: effectiveAgent,
       ...(effectiveModel ? { model: effectiveModel } : {}),
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
       mode,
       title,
-      ...(prompt ? { prompt } : {}),
+      ...(prompt && !deferPromptForCwdCheck ? { prompt } : {}),
       useWorktree: launchInTransferredCheckout ? false : !outcome.hasUncommitted,
-      ...(launchInTransferredCheckout ? { cwd: outcome.worktreePath } : {}),
+      ...(launchInTransferredCheckout && supportsExplicitCwd ? { cwd: outcome.worktreePath } : {}),
       ...(outcome.branch ? { baseRef: outcome.branch } : {}),
       projectId,
     });
@@ -535,6 +594,22 @@ async function launchDestinationSession(params: {
     }
     if (!created?.sessionId) {
       throw new Error("Destination machine did not return a created session ID.");
+    }
+    if (deferPromptForCwdCheck) {
+      const actualCwd = (created.session as { cwd?: string } | undefined)?.cwd;
+      if (actualCwd && actualCwd !== outcome.worktreePath) {
+        throw new Error(
+          `Destination runtime does not support explicit checkout routing (update required); refusing to send continuation prompt in wrong checkout (${actualCwd}).`,
+        );
+      }
+      if (prompt && created.tabId && typeof destination.client.mutate === "function") {
+        const requestId = `handoff-${crypto.randomUUID().replace(/-/g, "")}`;
+        await destination.client.mutate("session.send", {
+          sessionId: created.sessionId,
+          tabId: created.tabId,
+          text: prompt,
+        }, requestId);
+      }
     }
     const key = machineSessionKey(destination.machineId, projectId, created.sessionId);
     selectCloudSession(key);
@@ -551,15 +626,19 @@ async function launchDestinationSession(params: {
   const cloudItem = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
   const repoIdentity = cloudItem?.workspace.repositories?.[0]?.identity ?? undefined;
   const launchInTransferredCheckout = Boolean(outcome.worktreePath);
+  const supportsExplicitCwd =
+    typeof destination.client.hasCapability !== "function" ||
+    destination.client.hasCapability("session-cwd/1");
+  const deferPromptForCwdCheck = launchInTransferredCheckout && !supportsExplicitCwd;
   const created = await destination.client.createAgentTab({
     agent: effectiveAgent,
     ...(effectiveModel ? { model: effectiveModel } : {}),
     ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     mode,
     title,
-    ...(prompt ? { prompt } : {}),
+    ...(prompt && !deferPromptForCwdCheck ? { prompt } : {}),
     useWorktree: launchInTransferredCheckout ? false : !outcome.hasUncommitted,
-    ...(launchInTransferredCheckout ? { cwd: outcome.worktreePath } : {}),
+    ...(launchInTransferredCheckout && supportsExplicitCwd ? { cwd: outcome.worktreePath } : {}),
     ...(outcome.branch ? { baseRef: outcome.branch } : {}),
     ...(repoIdentity ? { repositoryIdentity: repoIdentity } : {}),
   } as Parameters<typeof destination.client.createAgentTab>[0]);
@@ -568,6 +647,22 @@ async function launchDestinationSession(params: {
   }
   if (!created?.sessionId) {
     throw new Error("Destination Cloud VM did not return a created session ID.");
+  }
+  if (deferPromptForCwdCheck) {
+    const actualCwd = (created.session as { cwd?: string } | undefined)?.cwd;
+    if (actualCwd && actualCwd !== outcome.worktreePath) {
+      throw new Error(
+        `Destination Cloud VM runtime does not support explicit checkout routing (update required); refusing to send continuation prompt in wrong checkout (${actualCwd}).`,
+      );
+    }
+    if (prompt && created.tabId && typeof destination.client.mutate === "function") {
+      const requestId = `handoff-${crypto.randomUUID().replace(/-/g, "")}`;
+      await destination.client.mutate("session.send", {
+        sessionId: created.sessionId,
+        tabId: created.tabId,
+        text: prompt,
+      }, requestId);
+    }
   }
   const key = cloudSessionKey(destination.orgId, destination.workspaceId, created.sessionId);
   selectCloudSession(key);
@@ -648,12 +743,11 @@ export async function continueSessionOnDevice(
       // Re-entry after an explicit anti-clobber conflict confirmation reuses the pending conflict fence.
       fenceOpId = fencedTabs.get(source.tabId);
       ownsFence = Boolean(fenceOpId);
-      backendFenceAcquired = Boolean(fenceOpId && source.kind === "local");
+      backendFenceAcquired = Boolean(fenceOpId);
     } else {
       fenceOpId = tryAcquireSourceTabFence(source.tabId);
       ownsFence = true;
-      await callBackendHandoffFence(source, "tryFence", fenceOpId, opts.target);
-      backendFenceAcquired = source.kind === "local";
+      backendFenceAcquired = await callBackendHandoffFence(source, "tryFence", fenceOpId, opts.target);
     }
     await stopActiveSourceTurn(source);
     checkAborted(signal);
@@ -897,8 +991,10 @@ export async function continueSessionOnDevice(
         prompt,
       });
     } catch (launchErr) {
-      if (backendFenceAcquired && fenceOpId) {
-        await callBackendHandoffFence(source, "markIndeterminate", fenceOpId);
+      if (!isDefinitivePreLaunchRejection(launchErr)) {
+        if (backendFenceAcquired && fenceOpId) {
+          await callBackendHandoffFence(source, "markIndeterminate", fenceOpId);
+        }
         keepFenced = true;
       }
       throw launchErr;

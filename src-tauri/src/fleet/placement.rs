@@ -32,6 +32,21 @@ fn default_weight() -> f64 {
     1.0
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_null_default_weight<'de, D>(deserializer: D) -> std::result::Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or_else(default_weight))
+}
+
 /// Network transport route class connecting this coordinator to a fleet host.
 ///
 /// Ordered from lowest latency / highest locality (`Loopback`) to highest
@@ -118,22 +133,22 @@ pub struct FleetHostCandidate {
     pub online: bool,
     #[serde(default)]
     pub route: FleetRouteKind,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cores: u32,
     /// Busy CPU fraction in `[0.0, 1.0]`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cpu_usage: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub mem_total_bytes: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub mem_available_bytes: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub active_turns: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub available_agents: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_at_ms: Option<u64>,
-    #[serde(default = "default_weight")]
+    #[serde(default = "default_weight", deserialize_with = "deserialize_null_default_weight")]
     pub weight: f64,
 }
 

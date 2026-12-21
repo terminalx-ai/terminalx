@@ -10708,6 +10708,24 @@ pub async fn fleet_placement_preview(
     .map_err(err)?
 }
 
+/// Forward desktop fleet control bridge answers to both the local desktop process
+/// and the detached runtime owning `SwarmHost` (`fleet_control_request`).
+#[tauri::command]
+pub async fn fleet_control_reply(
+    state: State<'_, AppState>,
+    id: String,
+    result: serde_json::Value,
+) -> CmdResult<()> {
+    crate::cloud_control::reply(&id, result.clone());
+    if let Ok(sessions) = state.sessions() {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = sessions.fleet_control_reply(&id, &result);
+        })
+        .await;
+    }
+    Ok(())
+}
+
 /// Authoritative backend runtime fencing for cross-device handoffs (including remote transfers).
 #[tauri::command]
 pub async fn sessions_handoff_fence(
@@ -10925,9 +10943,32 @@ pub async fn sessions_handoff_device(
                 return Err(err(add_err));
             }
         };
-        if let Err(send_err) = sessions.send_confirmed(&entry.id, &added.id, continuation_prompt.clone()) {
+        let send_outcome = match sessions.send_confirmed(&entry.id, &added.id, continuation_prompt.clone()) {
+            Ok(outcome) => outcome,
+            Err(send_err) => {
+                let _ = sessions.mark_handoff_indeterminate(&entry.id, &active_tab.id, &handoff_id);
+                return Err(err(send_err));
+            }
+        };
+        if send_outcome.in_input {
+            // The continuation prompt sits in the destination CLI's input waiting for Enter:
+            // keep the source fenced as Indeterminate rather than falsely reporting completed.
             let _ = sessions.mark_handoff_indeterminate(&entry.id, &active_tab.id, &handoff_id);
-            return Err(err(send_err));
+            return Ok(serde_json::json!({
+                "handoffId": handoff_id,
+                "status": "awaiting_confirmation",
+                "inInput": true,
+                "target": "local",
+                "sessionId": entry.id,
+                "tabId": added.id,
+                "destinationSessionId": entry.id,
+                "destinationTabId": added.id,
+                "targetProjectPath": effective_cwd,
+                "worktreePath": effective_cwd,
+                "branch": entry.branch,
+                "continuationPrompt": continuation_prompt,
+                "message": "Continuation prompt placed in destination input; press Enter there to finish handoff.",
+            }));
         }
         sessions
             .mark_handoff_complete(&entry.id, &active_tab.id, &handoff_id)

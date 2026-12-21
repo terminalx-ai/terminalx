@@ -1097,6 +1097,28 @@ impl crate::swarm_host::SwarmRemoteDispatcher for FleetSwarmRelay {
         FleetSwarmRelay::is_remote_busy(self, target, session_id, tab_id)
     }
 
+    fn configure_remote_tab(
+        &self,
+        target: &SwarmMachineTarget,
+        session_id: &str,
+        tab_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<()> {
+        let (target_token, _) = Self::classify_remote_target(target)?;
+        let _ = self.transport.rpc_call(
+            &target_token,
+            "session.configure",
+            json!({
+                "sessionId": session_id,
+                "tabId": tab_id,
+                "model": model,
+                "effort": effort,
+            }),
+        )?;
+        Ok(())
+    }
+
     fn resolve_auto_target(&self, required_agent: Option<&str>) -> Result<SwarmMachineTarget> {
         FleetSwarmRelay::resolve_auto_target(self, required_agent)
     }

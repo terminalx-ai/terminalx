@@ -92,7 +92,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -164,6 +164,7 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.fork": "checkpoints/1",
   "session.handoff": "handoff/1",
   "session.handoffContext": "handoff/1",
+  "session.handoffFence": "handoff/1",
   "runtime.agents": "agents/1",
   "antigravity.status": "antigravity-login/1",
   "antigravity.start": "antigravity-login/1",
@@ -251,6 +252,7 @@ export const MUTATING_METHODS = new Set([
   "session.reset",
   "session.fork",
   "session.handoff",
+  "session.handoffFence",
   "bots.answer",
   "bots.import",
   "bots.remove",
@@ -1941,6 +1943,7 @@ export class WorkspaceRpcClient {
   }): Promise<{ sessionId: string; tabId: string; tab?: AgentTabInfo; session?: RuntimeSession; pipeline?: RuntimeIssuePipeline | null; pipelineNote?: string | null; startError?: string | null }> {
     if (params.repository && !this.hasCapability("session-repository/1")) throw new Error("cloud_repository_session_runtime_update_required");
     if (params.baseRef && !this.hasCapability("session-base/1")) throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot start a session from another branch.", "session.create");
+    if (params.cwd && !this.hasCapability("session-cwd/1")) throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot start a session in an explicit transferred checkout.", "session.create");
     const { clientRequestId, ...rest } = params;
     const defined = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined && value !== null && value !== ""));
     return this.mutate("session.create", defined, clientRequestId);
@@ -2068,6 +2071,20 @@ export class WorkspaceRpcClient {
   /** What a tab's conversation hands on (`handoff/1`): its context read on the runtime, with the runtime's own transcript path. */
   handoffContext(sessionId: string, tabId: string): Promise<import("./continuation").ContinuationContext> {
     return this.call("session.handoffContext", { sessionId, tabId });
+  }
+
+  /** Authoritative source-tab handoff fencing on this runtime (`handoff/1`). */
+  handoffFence(
+    params: {
+      sessionId: string;
+      tabId: string;
+      op: "tryFence" | "markHandedOff" | "markIndeterminate" | "unfence";
+      handoffId: string;
+      targetHostId?: string;
+    },
+    clientRequestId?: string,
+  ): Promise<{ ok?: boolean; removed?: boolean }> {
+    return this.mutate("session.handoffFence", { ...params }, clientRequestId);
   }
 
   /** A machine's projects (`machine/1`). */

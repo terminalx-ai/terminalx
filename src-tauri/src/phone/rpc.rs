@@ -8781,6 +8781,24 @@ mod tests {
         let _home = store::temp_home();
         let (host, conn_d, driver, manager, sink, _rx) = real_phone_fixture(DeviceScope::Driver);
 
+        // Seed the coordinator session/tab in the index so live model switching validates against it.
+        let coord_session: SessionEntry = serde_json::from_value(json!({
+            "id": "sess-swarm-1",
+            "projectPath": "/Users/secret/private-workspace",
+            "cwd": "/Users/secret/private-workspace",
+            "title": "Phase 3 Swarm",
+            "created": "2026-01-01T00:00:00Z",
+            "modified": "2026-01-01T00:00:00Z",
+            "tabs": [{
+                "id": "tab-coord-1",
+                "harness": "claude",
+                "model": "claude-opus-4-6",
+                "created": "2026-01-01T00:00:00Z"
+            }]
+        }))
+        .unwrap();
+        index::save(&[coord_session]).unwrap();
+
         // Create a swarm via SwarmHost and bind it to a session.
         let swarm_host = manager.swarm_host();
         let snap = swarm_host
