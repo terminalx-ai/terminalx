@@ -2384,3 +2384,39 @@ describe("chat-only chips", () => {
   });
 });
 
+describe("composer textarea scrollbar gating", () => {
+  it("keeps overflowY hidden while content fits within MAX_HEIGHT and switches to auto only when overflowing", () => {
+    let measuredScrollHeight = 31;
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "scrollHeight");
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", {
+      configurable: true,
+      get: () => measuredScrollHeight,
+    });
+    try {
+      const { rerender } = render(
+        <Composer tab={tab} busy={false} draft="short line" onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />,
+      );
+      const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect(box.style.height).toBe("31px");
+      expect(box.style.overflowY).toBe("hidden");
+
+      measuredScrollHeight = 320;
+      rerender(
+        <Composer tab={tab} busy={false} draft={"line\n".repeat(15)} onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />,
+      );
+      expect(box.style.height).toBe("240px");
+      expect(box.style.overflowY).toBe("auto");
+
+      measuredScrollHeight = 54;
+      rerender(
+        <Composer tab={tab} busy={false} draft={"line 1\nline 2"} onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />,
+      );
+      expect(box.style.height).toBe("54px");
+      expect(box.style.overflowY).toBe("hidden");
+    } finally {
+      if (scrollHeightDesc) Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", scrollHeightDesc);
+      else delete (HTMLTextAreaElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+    }
+  });
+});
+

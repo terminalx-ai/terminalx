@@ -568,21 +568,60 @@ describe("a turn's order and its failure", () => {
       ],
     }) as unknown as Turn;
 
-  it("lists the intro, then the steps, inside the opened fold, and the answer after it", () => {
+  it("keeps normal agent messages outside the opened fold while listing steps in order inside it", () => {
     setPrefs({ foldToolCalls: true });
     const { container } = render(<TurnBlock turn={ordered()} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByText("I'll read the card list first.")).toBeDefined();
+    expect(screen.getByText("Done, all pass.")).toBeDefined();
     fireEvent.click(screen.getByTestId("turn-fold"));
     const body = screen.getByTestId("turn-fold-body");
     const groupToggle = within(body).getByTestId("activity-group-toggle");
     expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(groupToggle);
     const inside = body.textContent ?? "";
-    expect(inside.indexOf("I'll read the card list first.")).toBeLessThan(inside.indexOf("Read"));
-    expect(inside.indexOf("Thought for 9s")).toBeLessThan(inside.indexOf("Ran"));
+    expect(inside).not.toContain("I'll read the card list first.");
     expect(inside).not.toContain("Done, all pass.");
-    const all = container.textContent ?? "";
+    expect(inside.indexOf("Read")).toBeLessThan(inside.indexOf("Thought for 9s"));
+    expect(inside.indexOf("Thought for 9s")).toBeLessThan(inside.indexOf("Ran"));
     expect(inside).toContain("tests");
+    const all = container.textContent ?? "";
+    expect(all.indexOf("I'll read the card list first.")).toBeLessThan(all.indexOf("tests"));
     expect(all.indexOf("tests")).toBeLessThan(all.indexOf("Done, all pass."));
+  });
+
+  it("keeps normal agent progress messages outside the Working container when expanded mid-turn", () => {
+    setPrefs({ foldToolCalls: true });
+    const liveWithProgress: Turn = {
+      ...turn([]),
+      live: true,
+      toolCount: 2,
+      work: [
+        { kind: "tool", key: "c1", call: { callId: "c1", name: "Bash", toolType: "shell", input: { command: "pnpm lint" }, seq: 2, result: { text: "ok", isError: false, exitCode: 0 } } },
+        { kind: "text", key: "t1", seq: 3, text: "Implemented fixes for all 10 findings. Running tests now." },
+        { kind: "tool", key: "c2", call: { callId: "c2", name: "Bash", toolType: "shell", input: { command: "cargo test", description: "integrated Rust test suite" }, seq: 4 } },
+      ],
+    } as unknown as Turn;
+
+    const { container } = render(
+      <TurnBlock turn={liveWithProgress} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 8_000} />,
+    );
+
+    // Collapsed: normal progress message renders outside below Working.
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText("Implemented fixes for all 10 findings. Running tests now.")).toBeDefined();
+
+    // Expanded: only tools appear inside turn-fold-body; the normal message stays outside below it.
+    fireEvent.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    const body = screen.getByTestId("turn-fold-body");
+    expect(body.textContent).not.toContain("Implemented fixes for all 10 findings.");
+    const groupToggle = within(body).getByTestId("activity-group-toggle");
+    fireEvent.click(groupToggle);
+    expect(body.textContent).toContain("integrated Rust test suite");
+    expect(screen.getByText("Implemented fixes for all 10 findings. Running tests now.")).toBeDefined();
+    const all = container.textContent ?? "";
+    expect(all.indexOf("integrated Rust test suite")).toBeLessThan(all.indexOf("Implemented fixes for all 10 findings."));
   });
 
   it("puts the way to sign in on a signed-out turn's card, before Retry", () => {

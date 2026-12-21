@@ -257,6 +257,45 @@ describe("Mobile RunningStepsBox, ComposerStepsPanel, TurnActivityFold, and Read
     expect(byId("activity-step-output")?.textContent).toContain("M src/styles/app.css");
   });
 
+  it("keeps normal agent progress messages outside activity_fold on mobile when tools continue after text", () => {
+    const liveWithTextBetweenTools: Turn = {
+      key: "turn-mid-text",
+      seq: 15,
+      ts: "2026-12-13T10:00:00.000Z",
+      work: [
+        {
+          kind: "tool",
+          key: "k1",
+          call: makeCall({ callId: "c1", name: "Bash", toolType: "shell", input: { command: "pnpm lint" }, result: { text: "ok", isError: false } }),
+        },
+        {
+          kind: "text",
+          key: "t1",
+          seq: 16,
+          text: "Implemented fixes for all 10 findings. Running tests now.",
+        },
+        {
+          kind: "tool",
+          key: "k2",
+          call: makeCall({ callId: "c2", name: "Bash", toolType: "shell", input: { command: "cargo test" } }),
+        },
+      ],
+      toolCount: 2,
+      editedFiles: 0,
+      live: true,
+    };
+
+    const rows = richTurnRows(liveWithTextBetweenTools);
+    const foldRow = rows.find((row) => row.kind === "activity_fold");
+    expect(foldRow?.kind).toBe("activity_fold");
+    if (foldRow?.kind === "activity_fold") {
+      expect(foldRow.items.every((item) => item.kind !== "text")).toBe(true);
+      expect(foldRow.items).toHaveLength(2);
+    }
+    const markdownRows = rows.filter((row) => row.kind === "markdown");
+    expect(markdownRows.length).toBeGreaterThan(0);
+  });
+
   it("renders completed Worked for Xs header with steps summary pill", async () => {
     const doneTurn: Turn = {
       key: "turn-done",

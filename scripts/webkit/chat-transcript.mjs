@@ -151,7 +151,7 @@ try {
     assert.match(await chat.getByTestId('tool-exit').first().innerText(), /^exit 0 · 1\.0s$/);
     await page.screenshot({ path: join(shots, `${theme}-folded.png`), fullPage: false });
 
-    // Opened: the intro sentence first, then the steps in order; targets plain, chevrons beside the text.
+    // Opened: normal intro stays outside above the fold, steps read in order inside, and the answer stays after the fold.
     await fold.click();
     const body = chat.getByTestId('turn-fold-body').first();
     for (const toggle of await body.getByTestId('activity-group-toggle').all()) {
@@ -159,7 +159,10 @@ try {
     }
     const order = await body.innerText();
     const at = (s) => { const i = order.indexOf(s); assert.ok(i >= 0, `${s} in the fold`); return i; };
-    assert.ok(at("I'll read the card list") < at('Read') && at('Read') < at('Searched') && at('Searched') < at('Thought for 9s') && at('Thought for 9s') < at('Edited') && at('Edited') < at('Ran'), order);
+    assert.ok(!order.includes("I'll read the card list"), 'intro prose stays outside the fold');
+    assert.ok(at('Read') < at('Searched') && at('Searched') < at('Thought for 9s') && at('Thought for 9s') < at('Edited') && at('Edited') < at('Ran'), order);
+    const fullTurnText = await chat.innerText();
+    assert.ok(fullTurnText.indexOf("I'll read the card list") < fullTurnText.indexOf('Read'), 'intro stays above the steps');
     assert.match(order, /AskCards\.tsx\s*· 301 lines/);
     assert.match(order, /Searched\s*\/tool_use_id\/\s*in src-tauri\/src\s*6 matches in 3 files/);
     assert.ok(!order.includes('Done. Permission cards'), 'the answer stays after the fold');

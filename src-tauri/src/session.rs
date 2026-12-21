@@ -207,9 +207,15 @@ fn computer_launch(
     Ok((guest.env, crate::container_vm::VmLaunch { args: guest.args, note: None }))
 }
 
+struct StructuredLaunchInputs {
+    env: std::collections::BTreeMap<String, String>,
+    extra_args: Vec<String>,
+    system_prompt_append: Option<String>,
+}
+
 // Apply only to agent conversations. Title generation and other one-shot
 // helpers must not start planning or call a tool to announce their work.
-const STEP_GUIDANCE: &str = "For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
+const STEP_GUIDANCE: &str = "When starting a non-trivial task, briefly confirm what you understood and how you plan to execute it in one or two concise sentences before diving into long tool runs, and share brief progress updates at key milestones so the user knows you are not stuck (skip for trivial one-step requests). For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
 
 /// The one appended prompt a terminal launch of `tab` gives its agent: the
 /// workspace's prompts, the desktop tools' note, a sparse checkout's folders
@@ -2641,7 +2647,7 @@ impl SessionManager {
         tab_id: &str,
         cwd: &str,
         permission_mode: &str,
-    ) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
+    ) -> StructuredLaunchInputs {
         let launch_key = format!("{session_id}/{tab_id}");
         self.build_structured_stdio_env_and_args_inner(
             provider,
@@ -2659,7 +2665,7 @@ impl SessionManager {
         launch_key: &str,
         cwd: &str,
         permission_mode: &str,
-    ) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
+    ) -> StructuredLaunchInputs {
         use crate::structured_chat::provider::ProviderKind;
 
         let mut env: std::collections::BTreeMap<String, String> =
@@ -2711,10 +2717,14 @@ impl SessionManager {
             extra_args.extend(codex_stdio::shell_words(&cloud_cfg.args));
         }
         let design_note = crate::design_context::agent_note(Path::new(cwd));
-        extra_args.extend(crate::cloud_config::prompt_argv(
-            provider.as_str(),
-            &[cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE), design_note.as_deref()],
-        ));
+        let prompt_notes = [cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE), design_note.as_deref()];
+        let cli_prompt_args = crate::cloud_config::prompt_argv(provider.as_str(), &prompt_notes);
+        let system_prompt_append = if cli_prompt_args.is_empty() {
+            crate::bots::chat::join_notes(&prompt_notes)
+        } else {
+            extra_args.extend(cli_prompt_args);
+            None
+        };
         if *provider == ProviderKind::Claude && !crate::harness::claude::trust::is_trusted(cwd) {
             extra_args.push("--setting-sources".to_string());
             extra_args.push("user".to_string());
@@ -2767,7 +2777,11 @@ impl SessionManager {
             }
         }
 
-        (env, extra_args)
+        StructuredLaunchInputs {
+            env,
+            extra_args,
+            system_prompt_append,
+        }
     }
 
     /// Build a [`crate::structured_chat::provider::StructuredSessionConfig`] for
@@ -2792,7 +2806,11 @@ impl SessionManager {
             log::warn!("prepare the Claude Code config for {}: {err:#}", cwd);
         }
         let permission_mode = index::permission_mode_or_default(permission_mode.as_deref());
-        let (mut env, mut extra_args) = self.build_structured_stdio_env_and_args_inner(
+        let StructuredLaunchInputs {
+            mut env,
+            mut extra_args,
+            system_prompt_append,
+        } = self.build_structured_stdio_env_and_args_inner(
             &provider,
             None,
             "prewarm/standby",
@@ -2899,7 +2917,7 @@ impl SessionManager {
             api_key: None,
             gcp_project: None,
             gcp_location: None,
-            system_prompt_append: None,
+            system_prompt_append,
             mcp_servers: Vec::new(),
         }
     }
@@ -3112,7 +3130,11 @@ impl SessionManager {
             }
         }
         let permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
-        let (mut env, mut extra_args) = self.build_structured_stdio_env_and_args(
+        let StructuredLaunchInputs {
+            mut env,
+            mut extra_args,
+            system_prompt_append,
+        } = self.build_structured_stdio_env_and_args(
             &provider,
             &session_id,
             &tab_id,
@@ -3403,7 +3425,7 @@ impl SessionManager {
             api_key,
             gcp_project,
             gcp_location,
-            system_prompt_append: None,
+            system_prompt_append,
             mcp_servers,
         };
         ((provider, session_key, config, on_event), minted_provider_session_id)
