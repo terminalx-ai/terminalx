@@ -231,12 +231,10 @@ describe("new session in a cloud project", () => {
     expect(modelConnection.targets).toHaveBeenLastCalledWith({ orgId: "org-a", workspaceId: "ws-1" });
     mouseClick(button);
     const top = await screen.findByRole("menu");
-    // The models are one level in.
-    fireEvent.keyDown(within(top).getByRole("menuitem", { name: /^Model/ }), { key: "ArrowRight" });
-    const menu = (await screen.findAllByRole("menu")).at(-1)!;
-    expect(within(menu).getByRole("menuitemradio", { name: "Opus 4.6" })).toBeTruthy();
-    expect(within(menu).queryByRole("menuitemradio", { name: "Opus 5" })).toBeNull();
-    fireEvent.keyDown(menu, { key: "Escape" });
+    // The models are rendered inline in the middle pane.
+    const modelPane = within(top).getByTestId("model-picker-model");
+    expect(within(modelPane).getByRole("menuitemradio", { name: "Opus 4.6" })).toBeTruthy();
+    expect(within(modelPane).queryByRole("menuitemradio", { name: "Opus 5" })).toBeNull();
     fireEvent.keyDown(top, { key: "Escape" });
     act(() => runtime.emit({ state: "suspended" }));
     flow.planCloudStart.mockReturnValue({ kind: "wake", node });
@@ -610,7 +608,7 @@ describe("the composer's pickers", () => {
 
   it("project, and agent with model, each open on a real mouse click, and permissions live inside the + popover", async () => {
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
-    for (const [name, label] of [[/acme\/api/, "Acme cloud"], [/^Opus/, "Agent"], [/^Opus/, "Model"]] as const) {
+    for (const [name, label] of [[/acme\/api/, "Acme cloud"], [/^Opus/, "Favourites"], [/^Opus/, "Star a model to pin it here"]] as const) {
       mouseClick(picker(name));
       const menu = await screen.findByRole("menu");
       expect(within(menu).getByText(label)).toBeTruthy();

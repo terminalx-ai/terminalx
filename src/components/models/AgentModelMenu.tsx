@@ -88,8 +88,6 @@ export interface AgentModelMenuProps {
   defaultModelLabel?: string;
   /** The Effort list's "" choice text, when a place says what it comes to. */
   defaultEffortLabel?: string;
-  /** What the Effort row says, when a place words it itself. */
-  effortRowValue?: string;
   /** Show the Effort row even when the model names no efforts (its "" choice still says what it comes to). */
   alwaysShowEffort?: boolean;
   /** Accessible names of the Model and Effort lists. */
@@ -411,7 +409,7 @@ export function AgentModelMenu({
     [visibleAgents],
   );
   const railInstalled = context === "running"
-    ? (installedAgents.length > 0 ? installedAgents : agents)
+    ? (installedAgents.length > 0 ? installedAgents : visibleAgents)
     : installedAgents;
   const railUninstalled = context === "running" ? [] : uninstalledAgents;
 
@@ -603,78 +601,50 @@ export function AgentModelMenu({
           {showFavourites && (
             <>
               <div data-picker-section="favourites" data-testid="model-picker-favourites" className="px-0.5 pb-1">
-                {favourites.length === 0 ? (
-                  <div className="flex items-center gap-1.5 px-1.5 py-0.5">
-                    <span className="text-2xs font-medium text-muted-foreground">Favourites</span>
-                    <span aria-hidden className="text-2xs text-faint">·</span>
-                    <span className="min-w-0 flex-1 truncate text-2xs text-faint" data-testid="model-picker-favourites-empty">
-                      Star a model to pin it here
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!canAddCurrent}
-                      aria-label="Add current model to favourites"
-                      title="Add current model to favourites"
-                      data-testid="favourite-menu-add"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        handleAddCurrent();
-                      }}
-                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
-                    >
-                      <Plus aria-hidden className="size-3" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Edit favourites"
-                      title="Edit favourites"
-                      data-testid="favourite-menu-edit"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        handleEditFavourites();
-                      }}
-                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                    >
-                      <Pencil aria-hidden className="size-3" />
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center gap-1 px-1.5 pb-0.5">
-                      <span className="flex-1 text-2xs font-medium text-muted-foreground">Favourites</span>
-                      <button
-                        type="button"
-                        disabled={!canAddCurrent}
-                        aria-label="Add current model to favourites"
-                        title="Add current model to favourites"
-                        data-testid="favourite-menu-add"
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          handleAddCurrent();
-                        }}
-                        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
-                      >
-                        <Plus aria-hidden className="size-3" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Edit favourites"
-                        title="Edit favourites"
-                        data-testid="favourite-menu-edit"
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          handleEditFavourites();
-                        }}
-                        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                      >
-                        <Pencil aria-hidden className="size-3" />
-                      </button>
-                    </div>
-                    <div className="max-h-28 space-y-0.5 overflow-y-auto overscroll-contain scrollbar-thin">
+                <div className={cn("flex items-center px-1.5", favourites.length === 0 ? "gap-1.5 py-0.5" : "gap-1 pb-0.5")}>
+                  <span className={cn("text-2xs font-medium text-muted-foreground", favourites.length > 0 && "flex-1")}>
+                    Favourites
+                  </span>
+                  {favourites.length === 0 && (
+                    <>
+                      <span aria-hidden className="text-2xs text-faint">·</span>
+                      <span className="min-w-0 flex-1 truncate text-2xs text-faint" data-testid="model-picker-favourites-empty">
+                        Star a model to pin it here
+                      </span>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!canAddCurrent}
+                    aria-label="Add current model to favourites"
+                    title="Add current model to favourites"
+                    data-testid="favourite-menu-add"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      handleAddCurrent();
+                    }}
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
+                  >
+                    <Plus aria-hidden className="size-3" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Edit favourites"
+                    title="Edit favourites"
+                    data-testid="favourite-menu-edit"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      handleEditFavourites();
+                    }}
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                  >
+                    <Pencil aria-hidden className="size-3" />
+                  </button>
+                </div>
+                {favourites.length > 0 && (
+                  <div className="max-h-28 space-y-0.5 overflow-y-auto overscroll-contain scrollbar-thin">
                       {favourites.map((fav, index) => {
                         const matchedChoice = choiceByKey.get(favouriteKey(fav));
                         const favLabel = matchedChoice?.label ?? fav.label ?? prettyModelId(fav.model);
@@ -769,7 +739,6 @@ export function AgentModelMenu({
                         );
                       })}
                     </div>
-                  </>
                 )}
               </div>
               <DropdownMenuSeparator className="my-1" />
@@ -977,6 +946,7 @@ export function AgentModelMenu({
                   <div data-picker-section="fast" className="mt-auto">
                     <FastModeMenuRow
                       compact
+                      showDivider={showEffortSection}
                       harness={currentProvider}
                       modelId={current.model}
                       modelLabel={currentModelLabel}

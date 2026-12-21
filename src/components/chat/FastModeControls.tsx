@@ -28,6 +28,7 @@ export function FastModeMenuRow({
   requested,
   disabled = false,
   compact = false,
+  showDivider = true,
   onToggle,
 }: {
   harness: string;
@@ -37,6 +38,7 @@ export function FastModeMenuRow({
   requested?: boolean | null;
   disabled?: boolean;
   compact?: boolean;
+  showDivider?: boolean;
   onToggle: (next: boolean) => void;
 }) {
   const keysOf = useShortcutKeycaps();
@@ -50,7 +52,7 @@ export function FastModeMenuRow({
   if (compact) {
     return (
       <>
-        <div className="my-1.5 h-px bg-hairline" />
+        {showDivider && <div className="my-1.5 h-px bg-hairline" data-testid="fast-mode-divider" />}
         <DropdownMenuItem
           disabled={disabled || !supported}
           onSelect={(e) => {

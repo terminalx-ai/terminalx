@@ -284,4 +284,26 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     fireEvent.change(screen.getByTestId("model-picker-search"), { target: { value: "Custom" } });
     expect(screen.getByTestId("model-picker-no-match")).toBeTruthy();
   });
+
+  it("keeps rail filtering intact when running-context agents are all unavailable and omits Fast divider when no efforts exist", () => {
+    renderMenu({
+      context: "running",
+      efforts: [],
+      fastSupported: true,
+      agents: [
+        { id: "claude", name: "Claude Code", state: "missing" as const, available: false },
+        { id: "codex", name: "Codex", state: "missing" as const, available: false },
+        { id: "opencode", name: "OpenCode", state: "missing" as const, available: false },
+      ],
+    });
+
+    const rail = screen.getByTestId("model-picker-agent");
+    expect(within(rail).getByTestId("model-picker-agent-claude")).toBeTruthy();
+    expect(within(rail).getByTestId("model-picker-agent-codex")).toBeTruthy();
+    expect(within(rail).queryByTestId("model-picker-agent-opencode")).toBeNull();
+
+    expect(screen.queryByTestId("model-picker-effort")).toBeNull();
+    expect(screen.getByTestId("model-picker-fast-mode")).toBeTruthy();
+    expect(screen.queryByTestId("fast-mode-divider")).toBeNull();
+  });
 });
