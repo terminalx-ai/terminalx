@@ -32,7 +32,7 @@ import { OnyxSelect } from "@/components/ui/select";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
-import type { ShortcutId } from "@/lib/shortcuts";
+import { keycaps, type ShortcutId } from "@/lib/shortcuts";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { ChangesPanel } from "@/components/changes/ChangesPanel";
 import type { InlineDiffComment } from "@/lib/diffReview";
@@ -162,12 +162,22 @@ function readSidebarWidth(): number {
   return Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : 200;
 }
 
-export function panelBounds(viewportWidth = typeof window === "undefined" ? 0 : window.innerWidth, sidebarWidth = readSidebarWidth()) {
+export function panelBounds(
+  viewportWidth = typeof window === "undefined" ? 0 : window.innerWidth,
+  sidebarWidth = readSidebarWidth(),
+  { maximized = false }: { maximized?: boolean } = {},
+) {
   if (viewportWidth <= 0) return { min: PANEL_MIN, max: PANEL_MAX };
+  // Maximized, the panel takes the whole workspace beside the sidebar: no split cap, no chat strip kept.
+  if (maximized) return { min: PANEL_MIN, max: Math.max(PANEL_MIN, Math.round(viewportWidth - sidebarWidth)) };
   const available = Math.round(viewportWidth - MIN_MAIN_WIDTH - sidebarWidth);
   const min = available < PANEL_MIN ? Math.max(PANEL_MIN_NARROW, Math.min(PANEL_MIN, available)) : PANEL_MIN;
   const max = Math.max(min, Math.min(PANEL_MAX, available));
   return { min, max };
+}
+
+function maximizedPanelWidth() {
+  return panelBounds(undefined, undefined, { maximized: true }).max;
 }
 
 export function clampPanelWidth(width: number, viewportWidth?: number, sidebarWidth?: number) {
@@ -536,6 +546,28 @@ export const RightPanel = memo(function RightPanel({
   const [swarmWorkers, setSwarmWorkers] = useState<SwarmWorker[]>([]);
   const [selectedDiffRequest, setSelectedDiffRequest] = useState<{ path: string; seq: number } | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
+  const [tabOverflow, setTabOverflow] = useState({ start: false, end: false });
+  const updateTabOverflow = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const start = el.scrollLeft > 1;
+    const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setTabOverflow((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  }, []);
+  useEffect(() => {
+    const el = tabListRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    // The strip's own size changes with the panel; its content changes as tabs open, close or relabel.
+    const resize = new ResizeObserver(updateTabOverflow);
+    resize.observe(el);
+    const mutation = new MutationObserver(updateTabOverflow);
+    mutation.observe(el, { childList: true, subtree: true, characterData: true });
+    updateTabOverflow();
+    return () => {
+      resize.disconnect();
+      mutation.disconnect();
+    };
+  }, [updateTabOverflow]);
 
   const [choice, setChoice] = useState<{ sessionId: string | undefined; tab: PanelTab | null }>(() => ({
     sessionId,
@@ -1241,14 +1273,37 @@ export const RightPanel = memo(function RightPanel({
   });
 
   const [viewportTick, setViewportTick] = useState(0);
+  // True only while Maximize/Restore animates the width; drags and window resizes stay instant.
+  const [widthMotion, setWidthMotion] = useState(false);
+  const toggleMaximized = useCallback(() => {
+    setWidthMotion(true);
+    setMaximized((prev) => !prev);
+  }, []);
+  useEffect(() => {
+    if (!widthMotion) return;
+    // Fallback for when no transitionend fires (reduced motion, hidden window, unchanged width).
+    const timer = window.setTimeout(() => setWidthMotion(false), 400);
+    return () => window.clearTimeout(timer);
+  }, [widthMotion, maximized]);
+  const onHeaderKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key !== "Escape" || !maximized || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleMaximized();
+    },
+    [maximized, toggleMaximized],
+  );
   const bounds = panelBounds();
   const clampedPanelWidth = clampPanelWidth(prefs.panelWidth);
-  const effectivePanelWidth = maximized ? bounds.max : clampedPanelWidth;
+  const effectivePanelWidth = maximized ? maximizedPanelWidth() : clampedPanelWidth;
   void viewportTick;
 
   const onDown = useCallback(
     (e: React.PointerEvent) => {
-      const startW = maximized ? panelBounds().max : clampPanelWidth(prefs.panelWidth);
+      const startW = maximized ? maximizedPanelWidth() : clampPanelWidth(prefs.panelWidth);
+      // Leaving maximized by drag first eases down to the split cap instead of snapping there.
+      if (maximized) setWidthMotion(true);
       dragging.current = { x: e.clientX, w: startW };
       setIsResizing(true);
       if (typeof (e.target as HTMLElement).setPointerCapture === "function") {
@@ -1281,7 +1336,7 @@ export const RightPanel = memo(function RightPanel({
     if (!dragging.current) return;
     dragging.current = null;
     setIsResizing(false);
-    const targetW = maximized ? panelBounds().max : clampPanelWidth(prefs.panelWidth);
+    const targetW = maximized ? maximizedPanelWidth() : clampPanelWidth(prefs.panelWidth);
     document.documentElement.style.setProperty("--panel-w", `${targetW}px`);
   }, [prefs.panelWidth, maximized]);
   const onResizeKeyDown = useCallback(
@@ -1297,6 +1352,7 @@ export const RightPanel = memo(function RightPanel({
       else if (e.key === "Enter") next = clampPanelWidth(PANEL_DEFAULT);
       if (next === null) return;
       e.preventDefault();
+      if (maximized) setWidthMotion(true);
       setMaximized(false);
       document.documentElement.style.setProperty("--panel-w", `${next}px`);
       setPrefs({ panelWidth: next });
@@ -1578,21 +1634,39 @@ export const RightPanel = memo(function RightPanel({
 
   useEffect(() => {
     const sync = () => {
-      const targetW = maximized ? panelBounds().max : clampPanelWidth(prefs.panelWidth);
+      const targetW = maximized ? maximizedPanelWidth() : clampPanelWidth(prefs.panelWidth);
       document.documentElement.style.setProperty("--panel-w", `${targetW}px`);
       setViewportTick((n) => n + 1);
     };
-    const targetW = maximized ? panelBounds().max : clampPanelWidth(prefs.panelWidth);
+    const targetW = maximized ? maximizedPanelWidth() : clampPanelWidth(prefs.panelWidth);
     document.documentElement.style.setProperty("--panel-w", `${targetW}px`);
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
   }, [prefs.panelWidth, maximized]);
 
+  const openTabCount =
+    visibleOpenCoreTabs.length +
+    openPanelFiles.length +
+    visibleOpenTerminals.length +
+    openHubTabs.length +
+    openSubagents.length +
+    openBackgroundTasks.length;
+
   return (
     <aside
       data-right-panel=""
       data-maximized={maximized ? "true" : "false"}
-      className="relative flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline bg-background"
+      data-width-motion={widthMotion ? "true" : undefined}
+      onTransitionEnd={(e) => {
+        if (e.target === e.currentTarget && e.propertyName === "width") setWidthMotion(false);
+      }}
+      className={cn(
+        // The divider is an inset shadow on an overlay, so it never adds a pixel of layout and paints above the sheets.
+        "relative flex h-full w-(--panel-w) shrink-0 flex-col bg-background",
+        "after:pointer-events-none after:absolute after:inset-y-0 after:left-0 after:z-10 after:w-px after:shadow-[inset_1px_0_0_var(--hairline)]",
+        widthMotion &&
+          "overflow-x-clip transition-[width] duration-(--duration-panel) ease-(--ease-out-soft) motion-reduce:transition-none",
+      )}
     >
       {/* Calm hairline + centered accent rail resize handle matching SplitPaneTree */}
       <div
@@ -1610,6 +1684,7 @@ export const RightPanel = memo(function RightPanel({
         onPointerCancel={onCancel}
         onKeyDown={onResizeKeyDown}
         onDoubleClick={() => {
+          if (maximized) setWidthMotion(true);
           setMaximized(false);
           setPrefs({ panelWidth: clampPanelWidth(PANEL_DEFAULT) });
         }}
@@ -1636,10 +1711,13 @@ export const RightPanel = memo(function RightPanel({
         />
       </div>
 
-      {/* Top tab strip aligned flush with the main header row */}
+      {/* Top tab strip aligned flush with the main header row. It keeps the panel's target width while the
+          width animates, so labels never squeeze; Escape inside it restores a maximized panel. */}
       <div
         data-tauri-drag-region="deep"
-        className="flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline bg-background px-1.5"
+        data-testid="right-panel-header"
+        onKeyDown={onHeaderKeyDown}
+        className="flex h-(--titlebar-h) min-w-(--panel-w) shrink-0 items-center gap-1 border-b border-hairline bg-background pl-1.5 pr-2"
       >
         <div
           ref={tabListRef}
@@ -1647,7 +1725,18 @@ export const RightPanel = memo(function RightPanel({
           aria-label="Panel views"
           aria-orientation="horizontal"
           onKeyDown={onTabListKeyDown}
-          className="scrollbar-none flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5"
+          onScroll={updateTabOverflow}
+          data-overflow-start={tabOverflow.start || undefined}
+          data-overflow-end={tabOverflow.end || undefined}
+          className={cn(
+            "scrollbar-none flex h-full min-w-0 items-center gap-1 overflow-x-auto px-0.5",
+            // Fade the clipped edge(s) when the strip overflows.
+            tabOverflow.start && tabOverflow.end
+              ? "[mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]"
+              : tabOverflow.start
+                ? "[mask-image:linear-gradient(to_right,transparent,black_16px)]"
+                : tabOverflow.end && "[mask-image:linear-gradient(to_left,transparent,black_16px)]",
+          )}
         >
           {(() => {
             const totalOpenTabs =
@@ -1691,7 +1780,7 @@ export const RightPanel = memo(function RightPanel({
                       }
                     }}
                     className={cn(
-                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                       active
                         ? "bg-veil-strong text-foreground"
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -1709,7 +1798,7 @@ export const RightPanel = memo(function RightPanel({
                         onClick={() => openCoreTab(id)}
                         aria-selected={active}
                         tabIndex={tabStop ? 0 : -1}
-                        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"
                       >
                         <Icon aria-hidden className="size-3.5 shrink-0" />
                         <span>{tabLabel}</span>
@@ -1753,7 +1842,7 @@ export const RightPanel = memo(function RightPanel({
                       aria-label={`Close ${tabLabel} tab`}
                       onClick={() => closeCoreTab(id)}
                       className={cn(
-                        "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                        "grid size-5 shrink-0 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
                         active
                           ? "opacity-75 hover:opacity-100"
                           : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
@@ -1790,7 +1879,7 @@ export const RightPanel = memo(function RightPanel({
                       if (event.button === 1) void closePanelFileTab(entry.id);
                     }}
                     className={cn(
-                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                       active
                         ? "bg-veil-strong text-foreground"
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -1805,7 +1894,7 @@ export const RightPanel = memo(function RightPanel({
                         tabIndex={tabStop ? 0 : -1}
                         title={entry.rel}
                         onClick={() => setActiveAuxTab(key)}
-                        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"
                       >
                         <FileTypeIcon name={entry.name} isDir={false} size={14} className="shrink-0" />
                         <span className="max-w-32 truncate">{entry.name}</span>
@@ -1820,7 +1909,7 @@ export const RightPanel = memo(function RightPanel({
                       aria-label={`Close ${entry.name} tab`}
                       onClick={() => void closePanelFileTab(entry.id)}
                       className={cn(
-                        "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                        "grid size-5 shrink-0 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
                         active
                           ? "opacity-75 hover:opacity-100"
                           : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
@@ -1863,7 +1952,7 @@ export const RightPanel = memo(function RightPanel({
                       if (event.button === 1) closePanelTerminalTab(pane.id);
                     }}
                     className={cn(
-                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                       active
                         ? "bg-veil-strong text-foreground"
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -1877,7 +1966,7 @@ export const RightPanel = memo(function RightPanel({
                       tabIndex={tabStop ? 0 : -1}
                       title={label}
                       onClick={() => setActiveAuxTab(key)}
-                      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"
                     >
                       <SquareTerminal aria-hidden className="size-3.5 shrink-0" />
                       <span className="max-w-32 truncate">{label}</span>
@@ -1888,7 +1977,7 @@ export const RightPanel = memo(function RightPanel({
                       aria-label={`Close ${label} tab`}
                       onClick={() => closePanelTerminalTab(pane.id)}
                       className={cn(
-                        "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                        "grid size-5 shrink-0 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
                         active
                           ? "opacity-75 hover:opacity-100"
                           : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
@@ -1928,7 +2017,7 @@ export const RightPanel = memo(function RightPanel({
               <span
                 key={`hub-${hubId}`}
                 className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                   active
                     ? "bg-veil-strong text-foreground"
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -1941,7 +2030,7 @@ export const RightPanel = memo(function RightPanel({
                   aria-selected={active}
                   tabIndex={tabStop ? 0 : -1}
                   onClick={() => setActiveAuxTab(hubId)}
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"
                 >
                   <Icon aria-hidden className="size-3.5 shrink-0" />
                   <span>{meta.label}</span>
@@ -1952,7 +2041,7 @@ export const RightPanel = memo(function RightPanel({
                   aria-label={`Close ${meta.label} tab`}
                   onClick={() => closeHubTab(hubId)}
                   className={cn(
-                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "grid size-5 shrink-0 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
                     active
                       ? "opacity-75 hover:opacity-100"
                       : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
@@ -1979,7 +2068,7 @@ export const RightPanel = memo(function RightPanel({
               <span
                 key={key}
                 className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                   active
                     ? "bg-veil-strong text-foreground"
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -1993,7 +2082,7 @@ export const RightPanel = memo(function RightPanel({
                   tabIndex={tabStop ? 0 : -1}
                   title={`@${worker.name}`}
                   onClick={() => setActiveAuxTab(key)}
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"
                 >
                   {/* Busy turns; done is one dot; anything else (idle, held up by another worker, stopped) is neutral and still. */}
                   <StatusPinwheel
@@ -2009,7 +2098,7 @@ export const RightPanel = memo(function RightPanel({
                   aria-label={`Close @${worker.name} tab`}
                   onClick={() => closeSubagentTab(worker.name)}
                   className={cn(
-                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "grid size-5 shrink-0 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
                     active
                       ? "opacity-75 hover:opacity-100"
                       : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
@@ -2037,7 +2126,7 @@ export const RightPanel = memo(function RightPanel({
               <span
                 key={key}
                 className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-0.5 text-xs font-medium whitespace-nowrap transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-ring/50",
                   active
                     ? "bg-veil-strong text-foreground"
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2051,7 +2140,7 @@ export const RightPanel = memo(function RightPanel({
                   tabIndex={tabStop ? 0 : -1}
                   title={task.command ? `${task.label} — ${task.command}` : task.label}
                   onClick={() => setActiveAuxTab(key)}
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"
                 >
                   <StatusPinwheel
                     state={task.status === "running" ? "working" : task.status === "error" ? "failed" : "done"}
@@ -2066,7 +2155,7 @@ export const RightPanel = memo(function RightPanel({
                   aria-label={`Close ${task.label} tab`}
                   onClick={() => closeBackgroundTaskTab(task.id)}
                   className={cn(
-                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "grid size-5 shrink-0 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
                     active
                       ? "opacity-75 hover:opacity-100"
                       : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
@@ -2082,7 +2171,9 @@ export const RightPanel = memo(function RightPanel({
           })()}
         </div>
 
-        {/* Pinned + New Tab launcher button outside the scrollable tablist so it never scrolls out of sight */}
+        {/* + sits right after the last tab, outside the scrollable tablist so it never scrolls out of sight.
+            With no tab open the panel already shows the launcher, so a lone + would only repeat it. */}
+        {openTabCount > 0 && (
         <WithTooltip label="New tab">
           <Button
             variant="ghost"
@@ -2137,34 +2228,43 @@ export const RightPanel = memo(function RightPanel({
             <Plus />
           </Button>
         </WithTooltip>
+        )}
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        {/* Corner pair: [Maximize/Restore][Hide panel]. The toggle is always last and lines up with the
+            middle header's Show panel button (size-7, gap-0.5, pr-2). */}
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {targetLabel && (
             <span className="max-w-24 truncate px-1 font-mono text-2xs text-faint" title={targetLabel}>
               {targetLabel}
             </span>
           )}
 
-          <WithTooltip label={maximized ? "Restore panel width" : "Maximize panel"}>
+          <WithTooltip
+            label={maximized ? "Restore split view" : "Maximize panel"}
+            keys={maximized ? keycaps("escape") : undefined}
+          >
             <Button
               variant="ghost"
-              size="icon-xs"
+              size="icon-sm"
               data-testid="right-panel-maximize"
-              aria-label={maximized ? "Restore panel width" : "Maximize panel"}
+              aria-label={maximized ? "Restore split view" : "Maximize panel"}
               aria-pressed={maximized}
-              className="text-muted-foreground hover:text-foreground"
-              onClick={() => setMaximized((prev) => !prev)}
+              className={cn(
+                "text-muted-foreground hover:text-foreground",
+                maximized && "bg-veil-strong text-foreground",
+              )}
+              onClick={toggleMaximized}
             >
               {maximized ? <Minimize2 /> : <Maximize2 />}
             </Button>
           </WithTooltip>
 
-          <WithTooltip label="Close panel">
+          <WithTooltip label="Hide panel" shortcut="app.togglePanel">
             <Button
               variant="ghost"
-              size="icon-xs"
+              size="icon-sm"
               data-testid="right-panel-close"
-              aria-label="Close panel"
+              aria-label="Hide panel"
               className="text-muted-foreground hover:text-foreground"
               onClick={() => (onClose ? onClose() : setPrefs({ panelOpen: false }))}
             >
@@ -2179,7 +2279,10 @@ export const RightPanel = memo(function RightPanel({
       {/* Container-query body flush inside AppShell's single inset sheet */}
       <div
         data-right-panel-sheet=""
-        className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+        className={cn(
+          "@container flex min-h-0 min-w-(--panel-w) flex-1 flex-col overflow-hidden bg-background",
+          widthMotion && "animate-[fade-in_200ms_var(--ease-out-soft)_both] motion-reduce:animate-none",
+        )}
       >
         {repositories && (
           <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2 py-1">

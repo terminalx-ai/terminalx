@@ -168,7 +168,7 @@ const { rememberPanelTab, resetPanelTabs, showPanelFile, showPanelTab } = await 
 const { dropEditors, getEditors, isPanelEditor, isTabEditor, openPanelFile, setEditorDirty } = await import("@/lib/editors");
 const { answerConfirm, pendingConfirm } = await import("@/lib/confirm");
 const { dropSessionTerminals, getTerminalState, renameTerminal } = await import("@/lib/terminal");
-const { RightPanel, resetRightPanelDockInit } = await import("./RightPanel");
+const { PANEL_MAX, RightPanel, panelBounds, resetRightPanelDockInit } = await import("./RightPanel");
 const { getDraft, onDraftInjected, setDraft } = await import("@/lib/drafts");
 afterEach(() => {
   cleanup();
@@ -189,7 +189,8 @@ it("defaults to the + New Tab Hub with zero auto-opened tabs and inactive backgr
   render(<RightPanel cwd="/repo" isGit branch="main" computer browser terminals sessionId="s-default" />);
 
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
-  expect(screen.getByTestId("right-panel-new-tab").getAttribute("aria-pressed")).toBe("true");
+  // With zero tabs the launcher is already on screen, so no lone + repeats it.
+  expect(screen.queryByTestId("right-panel-new-tab")).toBeNull();
   const tablist = screen.getByRole("tablist", { name: "Panel views" });
   expect(within(tablist).queryAllByRole("tab")).toHaveLength(0);
   expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
@@ -200,10 +201,10 @@ it("defaults to the + New Tab Hub with zero auto-opened tabs and inactive backgr
   expect(gitPanelMounted).not.toHaveBeenCalled();
   expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: false, isGit: true }));
 
-  // Clicking + while already on the hub with zero open tabs stays on the hub.
-  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  // The hub stays up with zero open tabs, still without a + in the header.
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
   expect(within(tablist).queryAllByRole("tab")).toHaveLength(0);
+  expect(screen.queryByTestId("right-panel-new-tab")).toBeNull();
 
   // Picking Files from the Hub opens only Files and activates FileTree.
   fireEvent.click(screen.getByTestId("hub-open-files"));
@@ -213,9 +214,10 @@ it("defaults to the + New Tab Hub with zero auto-opened tabs and inactive backgr
   expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
   expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: true, isGit: true }));
 
-  // Clicking + from an open tab toggles the Hub; clicking + again returns to the open tab.
+  // Clicking + from an open tab toggles the Hub (+ shown pressed); clicking + again returns to the open tab.
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.getByTestId("right-panel-new-tab").getAttribute("aria-pressed")).toBe("true");
   expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: false }));
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   expect(screen.queryByTestId("right-panel-new-tab-hub")).toBeNull();
@@ -225,6 +227,7 @@ it("defaults to the + New Tab Hub with zero auto-opened tabs and inactive backgr
   fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
   expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByTestId("right-panel-new-tab")).toBeNull();
 });
 
 it("opens on the + Hub without mounting Git panels or resolving branch labels for non-git folders", () => {
@@ -406,8 +409,10 @@ it("shows the bottom dock whenever something unfolds it from a hidden state, kee
   view.rerender(<RightPanel {...props} dock={<div data-testid="machine-dock">Machine terminals</div>} />);
   expect(screen.getByTestId("machine-dock")).toBeTruthy();
 
-  // The + menu's switch hides it and saves that, and shows it again unfolded.
-  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  // The + menu's switch hides it and saves that, and shows it again unfolded. With no tab open the
+  // launcher is already on screen, so there is no + to click first.
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByTestId("right-panel-new-tab")).toBeNull();
   fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
   fireEvent.click(await screen.findByTestId("hub-toggle-legacy-dock"));
   expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: false, panelTerminalOpen: false });
@@ -552,8 +557,9 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
   fireEvent.click(maxBtn);
   expect(aside.getAttribute("data-maximized")).toBe("false");
 
-  // Open + New Tab launcher (compact horizontal strip + More overflow menu, no legacy "Side Panel Hub" heading)
-  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  // The + New Tab launcher is already open with no tab (compact horizontal strip + More overflow menu,
+  // no legacy "Side Panel Hub" heading), so the header shows no + yet.
+  expect(screen.queryByTestId("right-panel-new-tab")).toBeNull();
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
   expect(screen.queryByText("Side Panel Hub")).toBeNull();
   expect(screen.getByTestId("hub-search-input")).toBeTruthy();
@@ -609,7 +615,8 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
 it("pins + button outside scrollable tablist, clears maximized on resize, preserves Side Question state across tab switches, and scopes tabs per session", () => {
   const view = render(<RightPanel cwd="/repo" isGit branch="main" terminals browser sessionId="session-a" />);
 
-  // + New Tab button sits outside the scrollable tablist so it never scrolls off-screen.
+  // + New Tab button (shown once a tab is open) sits outside the scrollable tablist so it never scrolls off-screen.
+  fireEvent.click(screen.getByTestId("hub-open-files"));
   const tablist = screen.getByRole("tablist", { name: "Panel views" });
   const newTabBtn = screen.getByTestId("right-panel-new-tab");
   expect(tablist.contains(newTabBtn)).toBe(false);
@@ -626,7 +633,6 @@ it("pins + button outside scrollable tablist, clears maximized on resize, preser
   expect(aside.getAttribute("data-maximized")).toBe("false");
 
   // Side Question scratch notes survive switching to another tab and back.
-  fireEvent.click(screen.getByTestId("hub-open-files"));
   fireEvent.click(newTabBtn);
   fireEvent.click(screen.getByTestId("hub-open-side-question"));
   fireEvent.change(screen.getByTestId("side-question-input"), { target: { value: "Keep me alive" } });
@@ -742,8 +748,8 @@ it("resolves a persisted session swarm when opening + -> Swarm while activeSwarm
 
   render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-with-swarm" />);
 
-  // Open + -> Swarm while global activeSwarmId is still null.
-  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  // Open Swarm from the launcher (shown with no tab open) while global activeSwarmId is still null.
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
   fireEvent.click(screen.getByTestId("hub-open-swarm"));
 
   await waitFor(() => {
@@ -765,7 +771,8 @@ it("never auto-expands the legacy bottom dock on session load from stale panelTe
 
   // Once settled, an explicit + -> Show bottom terminal dock action still opens it cleanly.
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-stale-dock" renderDock={remoteDock} />);
-  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByTestId("right-panel-new-tab")).toBeNull();
   fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
   fireEvent.click(await screen.findByTestId("hub-toggle-legacy-dock"));
   expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: true, panelTerminalOpen: true });
@@ -1283,4 +1290,125 @@ it("exposes the Swarm hub entry and live tab on remote sessions when swarmRpcCli
       rpcClient: swarmRpc,
     }),
   );
+});
+
+it("hides the + launcher while no tabs are open and places it right after the last tab once one opens", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-plus" />);
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByTestId("right-panel-new-tab")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  const tablist = screen.getByRole("tablist", { name: "Panel views" });
+  const plus = screen.getByTestId("right-panel-new-tab");
+  expect(tablist.nextElementSibling).toBe(plus);
+
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
+  expect(screen.queryByTestId("right-panel-new-tab")).toBeNull();
+});
+
+it("ends the panel header with [Maximize][Hide panel], the toggle last, on the shared corner geometry", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-corner" />);
+  const bar = screen.getByTestId("right-panel-header");
+  expect(bar.className).toContain("pr-2");
+  const buttons = Array.from(bar.querySelectorAll("button")).filter(
+    (btn) => !btn.closest('[data-testid="window-controls"]'),
+  );
+  const close = screen.getByTestId("right-panel-close");
+  const max = screen.getByTestId("right-panel-maximize");
+  expect(buttons.at(-1)).toBe(close);
+  expect(buttons.at(-2)).toBe(max);
+  expect(close.getAttribute("aria-label")).toBe("Hide panel");
+  expect(screen.getAllByRole("button", { name: "Hide panel" })).toHaveLength(1);
+  for (const btn of [close, max]) expect(btn.className).toContain("size-7");
+  expect(close.parentElement).toBe(max.parentElement);
+  expect(close.parentElement!.className).toContain("gap-0.5");
+});
+
+it("maximizes to the viewport minus the sidebar with no split caps, and follows window resizes", () => {
+  const sidebar = document.createElement("div");
+  sidebar.setAttribute("data-sidebar", "");
+  document.body.appendChild(sidebar);
+  document.documentElement.style.setProperty("--sidebar-w", "248px");
+  const innerWidth = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+  try {
+    expect(panelBounds(1600, 248, { maximized: true }).max).toBe(1352);
+    expect(panelBounds(1600, 248).max).toBe(PANEL_MAX);
+
+    render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-max" />);
+    const panelW = () => document.documentElement.style.getPropertyValue("--panel-w");
+    expect(panelW()).toBe("360px");
+    const max = screen.getByTestId("right-panel-maximize");
+    fireEvent.click(max);
+    expect(panelW()).toBe("1352px");
+    // The width eases with the motion tokens while header and sheet keep the target width (no squeezed text).
+    const aside = document.querySelector<HTMLElement>("[data-right-panel]")!;
+    expect(aside.getAttribute("data-width-motion")).toBe("true");
+    expect(aside.className).toContain("duration-(--duration-panel)");
+    expect(aside.className).toContain("ease-(--ease-out-soft)");
+    expect(aside.className).not.toContain("border-l");
+    expect(screen.getByTestId("right-panel-header").className).toContain("min-w-(--panel-w)");
+    expect(document.querySelector("[data-right-panel-sheet]")!.className).toContain("min-w-(--panel-w)");
+    expect(max.getAttribute("aria-pressed")).toBe("true");
+    expect(max.getAttribute("aria-label")).toBe("Restore split view");
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1100 });
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(panelW()).toBe("852px");
+
+    fireEvent.click(max);
+    expect(panelW()).toBe("360px");
+    expect(max.getAttribute("aria-label")).toBe("Maximize panel");
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
+    sidebar.remove();
+    document.documentElement.style.removeProperty("--sidebar-w");
+  }
+});
+
+it("restores the split on Escape only while focus is inside the panel header", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-esc" />);
+  const aside = document.querySelector("[data-right-panel]")!;
+  const max = screen.getByTestId("right-panel-maximize");
+  fireEvent.click(max);
+  expect(aside.getAttribute("data-maximized")).toBe("true");
+
+  // Escape from the panel body (for example a search field) leaves the layout alone.
+  const search = screen.getByTestId("hub-search-input");
+  search.focus();
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(aside.getAttribute("data-maximized")).toBe("true");
+
+  max.focus();
+  fireEvent.keyDown(max, { key: "Escape" });
+  expect(aside.getAttribute("data-maximized")).toBe("false");
+
+  // Escape while already split does nothing.
+  fireEvent.keyDown(max, { key: "Escape" });
+  expect(aside.getAttribute("data-maximized")).toBe("false");
+});
+
+it("gives tabs a size-5 close target, rings the whole pill on keyboard focus, and fades the overflowing strip edge", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-pills" />);
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  const tab = screen.getByTestId("panel-core-tab-files");
+  const close = screen.getByTestId("panel-core-tab-close-files");
+  const pill = tab.closest(".group\\/tab")!;
+  expect(close.className).toContain("size-5");
+  expect(pill.className).toContain("has-[[role=tab]:focus-visible]:ring-2");
+  expect(tab.className).not.toContain("focus-visible:ring-2");
+
+  const tablist = screen.getByRole("tablist", { name: "Panel views" });
+  expect(tablist.hasAttribute("data-overflow-end")).toBe(false);
+  Object.defineProperty(tablist, "scrollWidth", { configurable: true, value: 600 });
+  Object.defineProperty(tablist, "clientWidth", { configurable: true, value: 200 });
+  fireEvent.scroll(tablist);
+  expect(tablist.getAttribute("data-overflow-end")).toBe("true");
+  expect(tablist.hasAttribute("data-overflow-start")).toBe(false);
+  Object.defineProperty(tablist, "scrollLeft", { configurable: true, value: 400 });
+  fireEvent.scroll(tablist);
+  expect(tablist.getAttribute("data-overflow-start")).toBe("true");
+  expect(tablist.hasAttribute("data-overflow-end")).toBe(false);
 });

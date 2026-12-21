@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Right Panel & Workbench Panes Onyx parity regression suite in real WebKit (Dark & Light):
+// Right Panel & Workbench Panes parity regression suite in real WebKit (Dark & Light):
 // - "Changes" tab label (zero duplicate "Review" tab pill beside "Review ▾" menu)
 // - 0px hover shift on FileList/ReviewFileList rows (invisible overlay at rest, click-through scrim)
 // - 0px hover shift on inactive WorkspaceTabStrip tabs
@@ -56,7 +56,7 @@ function setup({ mode, panelWidth }) {
 
   const session = {
     id: "s-rp",
-    title: "Right panel Onyx parity",
+    title: "Right panel parity",
     projectPath: "/repos/terminalx",
     cwd,
     worktreeName: "right-parity",
@@ -269,10 +269,10 @@ function setup({ mode, panelWidth }) {
     list_remote_dev_proxies: () => [],
     list_skills: () => [
       {
-        name: "onyx-design-audit",
-        description: "Verify semantic type scale and zero-shift hover geometry.",
-        dirPath: "/skills/onyx-design-audit",
-        skillFilePath: "/skills/onyx-design-audit/SKILL.md",
+        name: "ui-design-audit",
+        description: "Check the type scale and hover geometry for layout shifts.",
+        dirPath: "/skills/ui-design-audit",
+        skillFilePath: "/skills/ui-design-audit/SKILL.md",
         source: "plugin",
         sourceLabel: "Plugin",
         roots: ["/skills"],
@@ -333,10 +333,15 @@ try {
     });
 
     await sidebar(page);
-    await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel Onyx parity/ }).first().click();
+    await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel parity/ }).first().click();
     await page.locator("[data-right-panel]").waitFor();
 
     // 1. Verify vertical Overview Hub action list + live sections + default collapsed 40px bottom terminal dock (unclipped at 300px too!), then open Changes tab.
+    // With zero tabs open the launcher is already on screen, so the header shows no lone +.
+    const zeroTabPlus = await page.evaluate(() => ({
+      tabs: document.querySelectorAll('[data-right-panel] [role="tablist"] [role="tab"]').length,
+      plus: document.querySelectorAll('[data-testid="right-panel-new-tab"]').length,
+    }));
     if ((await page.getByTestId("hub-open-changes").count()) === 0) {
       await page.getByTestId("right-panel-new-tab").click();
     }
@@ -697,6 +702,8 @@ try {
         snapText.includes("Stabilize right panel hover geometry") && hasInsertBtn,
       "SplitPaneTree keeps sibling tabs visible in slim workspace tab strip":
         splitTabsCount >= 2,
+      "No lone + in the panel header while zero tabs are open":
+        zeroTabPlus.tabs > 0 || zeroTabPlus.plus === 0,
       "Artifacts tab shows Session | Team toggle when local + org coexist":
         hasSessionTeam,
       "Terminal opens first-class multi-tab right-panel terminals (#1829)":
@@ -712,7 +719,7 @@ try {
       "BrowserPanel StartPage surfaces live localhost port chip + routes artifact:// URL":
         livePortDetected && browserTabCount >= 1,
       "RightPanelPluginsTab shows inline installed skills/plugins/MCP with status pills":
-        pluginsInstalledText.includes("onyx-design-audit") &&
+        pluginsInstalledText.includes("ui-design-audit") &&
         pluginsInstalledText.includes("Installed") &&
         pluginsInstalledText.includes("github") &&
         hasCustomizationsBtn,
