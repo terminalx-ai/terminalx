@@ -192,7 +192,13 @@ fn claude_tolerant(records: &[Value], id: &str, anchor: Option<&ResetAnchor<'_>>
         return Ok(relaxed_matched[0]);
     }
     if next_user_matched.len() == 1 {
-        return Ok(next_user_matched[0]);
+        let cut = next_user_matched[0];
+        let has_retained_messages = records[..cut]
+            .iter()
+            .any(|r| matches!(r["type"].as_str(), Some("user" | "assistant")) && r["isSidechain"] != true);
+        if has_retained_messages {
+            return Ok(cut);
+        }
     }
     bail!("Cannot uniquely locate this turn boundary in the Claude transcript.")
 }
@@ -284,7 +290,16 @@ fn codex_tolerant(records: &[Value], id: &str, anchor: Option<&ResetAnchor<'_>>)
         return Ok(relaxed_matches[0]);
     }
     if next_user_cuts.len() == 1 {
-        return Ok(next_user_cuts[0]);
+        let cut = next_user_cuts[0];
+        let has_retained_messages = records[..cut].iter().any(|r| {
+            let kind = r["type"].as_str().unwrap_or("");
+            let pt = r["payload"]["type"].as_str().unwrap_or("");
+            (kind == "response_item" && pt == "message")
+                || (kind == "event_msg" && matches!(pt, "user_message" | "agent_message"))
+        });
+        if has_retained_messages {
+            return Ok(cut);
+        }
     }
     bail!("Cannot uniquely locate this turn boundary in the Codex rollout.")
 }

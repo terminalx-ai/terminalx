@@ -109,3 +109,31 @@ fn tolerant_reset_duplication_handles_unknown_records_and_next_user_boundary() {
     let cut_claude = duplicate_for_reset("claude", CLAUDE, CLAUDE_ID, NEW, Some(&ra_next)).unwrap();
     assert!(cut_claude.contains("pong") && !cut_claude.contains("Reply with exactly: second"));
 }
+
+#[test]
+fn tolerant_reset_refuses_startup_only_claude_transcript_missing_retained_turns() {
+    // Issue 5: a broken fork's native transcript starts with a SessionStart:startup
+    // record followed immediately by the user's first prompt in the fork, without
+    // any of the parent's turns. Matching `next_user_text` must NOT truncate to a
+    // startup-only file with zero messages.
+    let broken_fork_transcript = format!(
+        concat!(
+            "{{\"type\":\"system\",\"subtype\":\"hook_progress\",\"sessionId\":\"{id}\",\"parentUuid\":null,\"uuid\":\"u0\"}}\n",
+            "{{\"type\":\"user\",\"sessionId\":\"{id}\",\"uuid\":\"u1\",\"message\":{{\"role\":\"user\",\"content\":\"What did we discuss?\"}}}}\n",
+            "{{\"type\":\"assistant\",\"sessionId\":\"{id}\",\"uuid\":\"u2\",\"message\":{{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{{\"type\":\"text\",\"text\":\"This chat has only one prompt so far.\"}}]}}}}\n",
+        ),
+        id = CLAUDE_ID
+    );
+    let ra = ResetAnchor {
+        assistant: Some(Anchor {
+            timestamp: "2026-11-07T10:56:21.941Z",
+            text: "PARENT_TURN_ANSWER_NOT_IN_NATIVE_TRANSCRIPT",
+            message_id: None,
+        }),
+        next_user_text: Some("What did we discuss?"),
+    };
+    assert!(
+        duplicate_for_reset("claude", &broken_fork_transcript, CLAUDE_ID, NEW, Some(&ra)).is_err(),
+        "must refuse when cutting before next_user_text leaves zero conversation messages"
+    );
+}

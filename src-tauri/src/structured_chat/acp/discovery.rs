@@ -97,6 +97,7 @@ pub fn discover_acp_models(
         effort: None,
         permission_mode: Some("default".into()),
         provider_session_id: None,
+        fork_from: None,
         account_key: account_key.unwrap_or("local").to_string(),
         env: Default::default(),
         extra_args: Vec::new(),

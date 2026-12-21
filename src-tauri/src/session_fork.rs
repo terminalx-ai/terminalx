@@ -28,6 +28,45 @@ pub enum ForkInto {
 /// Error shown when the source checkout's HEAD is detached (PRO-236, screen 03.16).
 pub(crate) const DETACHED_HEAD_ERROR: &str = "Can't fork: HEAD is detached. Check out a branch in this worktree, then try again.";
 
+/// Notice shown in a forked tab when the parent agent conversation could not be
+/// loaded and the agent has to start fresh.
+pub(crate) const FORK_LOST_NOTICE: &str = "This fork could not load the original conversation; the agent starts fresh.";
+
+/// Duplicate a Codex tab's latest rollout under a new UUID so a fork resumes full context.
+fn duplicate_codex_latest_rollout(tab: &TabEntry) -> Option<(String, String)> {
+    let parent = tab.provider_session_id.as_deref()?;
+    let rollout = [
+        crate::agent_data::codex_account_home_of(tab),
+        crate::harness::codex::home::managed_root().ok(),
+        crate::harness::codex::home::native_root_if_made(),
+        crate::harness::codex::home::user_root(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|home| crate::harness::codex::home::find_rollout(&home, parent))?;
+    let source = std::fs::read_to_string(&rollout).ok()?;
+    let provider = uuid::Uuid::new_v4().to_string();
+    let native = crate::harness::reset::duplicate("codex", &source, parent, &provider, None)
+        .or_else(|_| crate::harness::reset::duplicate_for_reset("codex", &source, parent, &provider, None))
+        .ok()?;
+    Some((provider, native))
+}
+
+fn fork_lost_status_envelope(session_id: &str, tab_id: &str, harness: &str, next_seq: u64) -> serde_json::Value {
+    serde_json::json!({
+        "id": uuid::Uuid::now_v7().to_string(),
+        "sessionId": session_id,
+        "tabId": tab_id,
+        "harness": harness,
+        "seq": next_seq,
+        "ts": index::now(),
+        "payload": {
+            "type": "status",
+            "text": FORK_LOST_NOTICE,
+        }
+    })
+}
+
 /// Refuse to fork from a Git checkout whose HEAD is detached so the user gets a clear
 /// recovery instruction rather than an unnamed commit fork.
 pub(crate) fn ensure_not_detached_head(cwd: &Path) -> Result<(), String> {
@@ -88,7 +127,7 @@ pub(crate) fn forked_tab(tab: &TabEntry, now: &str) -> TabEntry {
     // Claude can fork a conversation; Codex starts a new thread over the copied log.
     new_tab.fork_from = if tab.harness == "claude" { tab.provider_session_id.clone() } else { None };
     new_tab.provider_session_id = None;
-    for key in ["resetLogId", "resetBackupId", "resetSeq", "resetTurn", "resetFilesRestored", "rewindContext", "forkedFromTitle", "forkedFromTurn", "forkedFromTabId"] {
+    for key in ["resetLogId", "resetBackupId", "resetSeq", "resetTurn", "resetFilesRestored", "rewindContext", "forkedFromTitle", "forkedFromTurn", "forkedFromTabId", "forkInheritedUuids"] {
         new_tab.unknown.remove(key);
     }
     // On the agent account the source tab ran on (#980), asked for, so
@@ -155,33 +194,26 @@ pub(crate) fn fork_into_tab_latest_contents(session_id: &str, tab_id: &str) -> R
     let mut new_tab = forked_tab(&tab, &index::now());
     record_fork_provenance(&src, &tab, &mut new_tab, None);
     // For Codex, duplicate the latest rollout under a new UUID when present so the new tab resumes full context.
-    if tab.harness == "codex" {
-        if let Some(parent) = tab.provider_session_id.as_deref() {
-            let rollout = [
-                crate::agent_data::codex_account_home_of(&tab),
-                crate::harness::codex::home::managed_root().ok(),
-                crate::harness::codex::home::native_root_if_made(),
-                crate::harness::codex::home::user_root(),
-            ]
-            .into_iter()
-            .flatten()
-            .find_map(|home| crate::harness::codex::home::find_rollout(&home, parent));
-            if let Some(path) = rollout {
-                if let Ok(source) = std::fs::read_to_string(&path) {
-                    let provider = uuid::Uuid::new_v4().to_string();
-                    if let Ok(native) = crate::harness::reset::duplicate("codex", &source, parent, &provider, None) {
-                        crate::session::write_forked_conversation("codex", &src.cwd, &provider, &native).map_err(err)?;
-                        new_tab.provider_session_id = Some(provider);
-                    }
-                }
-            }
+    let mut codex_fork_lost = false;
+    if tab.harness == "codex" && tab.provider_session_id.is_some() {
+        if let Some((provider, native)) = duplicate_codex_latest_rollout(&tab) {
+            crate::session::write_forked_conversation("codex", &src.cwd, &provider, &native).map_err(err)?;
+            new_tab.provider_session_id = Some(provider);
+        } else {
+            codex_fork_lost = true;
         }
     }
-    if let Ok(from) = store::log_path(&src.id, &tab.id) {
-        if let Ok(text) = std::fs::read_to_string(&from) {
-            let values: Vec<serde_json::Value> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
-            write_forked_log(session_id, &new_tab.id, values.into_iter())?;
-        }
+    let mut values: Vec<serde_json::Value> = store::log_path(&src.id, &tab.id)
+        .ok()
+        .and_then(|from| std::fs::read_to_string(&from).ok())
+        .map(|text| text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
+        .unwrap_or_default();
+    if codex_fork_lost {
+        let next_seq = values.iter().filter_map(|v| v["seq"].as_u64()).max().unwrap_or(0) + 1;
+        values.push(fork_lost_status_envelope(session_id, &new_tab.id, &new_tab.harness, next_seq));
+    }
+    if !values.is_empty() {
+        write_forked_log(session_id, &new_tab.id, values.into_iter())?;
     }
     let session = index::update_session(session_id, |session| {
         let at = session.tabs.iter().position(|t| t.id == tab_id).map_or(session.tabs.len(), |i| i + 1);
@@ -365,11 +397,6 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
             let mut scratch_copy = None;
             if let (Some(scratch), true) = (&scratch, in_scratch) {
                 scratch_copy = Some(copy_dir(Path::new(&src.cwd), Path::new(scratch)));
-                // The fork's CLI reopens the parent conversation from the new
-                // directory, and Claude Code looks for it under that directory's name.
-                if let (Some(parent), Some(projects)) = (new_tab.fork_from.as_deref(), crate::agent_data::claude_projects_root()) {
-                    allocation.rehome_claude(&projects, &src.cwd, scratch, parent).map_err(err)?;
-                }
             }
             let mut entry = SessionEntry {
                 id: id.clone(),
@@ -406,6 +433,31 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
             if at.is_some() && entry.worktree_name.is_none() {
                 note = Some(non_worktree_fork_note(scratch_copy.as_ref()));
             }
+            // When forking into a different directory (new worktree or quick-chat
+            // scratch folder), copy the parent Claude transcript into the fork cwd's
+            // project folder while keeping the source intact so `--resume <parent>`
+            // finds it on both PTY and structured stdio launches.
+            if conversation.is_none() && entry.cwd != src.cwd {
+                if let (Some(parent), Some(projects)) = (
+                    new_tab.fork_from.as_deref(),
+                    crate::agent_data::claude_projects_root_of(&new_tab)
+                        .or_else(crate::agent_data::claude_projects_root),
+                ) {
+                    allocation.rehome_claude(&projects, &src.cwd, &entry.cwd, parent).map_err(err)?;
+                }
+            }
+            // For Codex latest-state workspace forks, duplicate the parent rollout
+            // under a new UUID so the forked workspace resumes full context.
+            let mut codex_fork_lost = false;
+            if conversation.is_none() && tab.harness == "codex" && tab.provider_session_id.is_some() {
+                if let Some((provider, native)) = duplicate_codex_latest_rollout(&tab) {
+                    let native_dest = crate::session::fork_conversation_destination("codex", &entry.cwd, &provider).map_err(err)?;
+                    allocation.write(&native_dest, native.as_bytes()).map_err(err)?;
+                    entry.tabs[0].provider_session_id = Some(provider);
+                } else {
+                    codex_fork_lost = true;
+                }
+            }
             if let Some(conversation) = &conversation {
                 let native = crate::session::fork_conversation_destination(&conversation.harness, &entry.cwd, &conversation.provider).map_err(err)?;
                 let lines = conversation.events.iter().map(|event| serde_json::to_value(event).map_err(err)).collect::<Result<Vec<_>, String>>()?;
@@ -422,17 +474,23 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
             // Copy the log, re-stamping envelopes so the new tab owns them.
             if let (None, Ok(dir)) = (&conversation, store::sessions_dir()) {
                 let from = store::log_path(&src.id, &tab.id).map_err(err)?;
-                if let Ok(text) = std::fs::read_to_string(&from) {
+                let mut values: Vec<serde_json::Value> = std::fs::read_to_string(&from)
+                    .ok()
+                    .map(|text| text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
+                    .unwrap_or_default();
+                if codex_fork_lost {
+                    let next_seq = values.iter().filter_map(|v| v["seq"].as_u64()).max().unwrap_or(0) + 1;
+                    values.push(fork_lost_status_envelope(&id, &new_tab.id, &new_tab.harness, next_seq));
+                }
+                if !values.is_empty() {
                     let to_dir = dir.join(&id);
                     allocation.directory(&to_dir).map_err(err)?;
-                    let mut out = String::with_capacity(text.len());
-                    for line in text.lines() {
-                        if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) {
-                            v["sessionId"] = serde_json::Value::String(id.clone());
-                            v["tabId"] = serde_json::Value::String(new_tab.id.clone());
-                            out.push_str(&v.to_string());
-                            out.push('\n');
-                        }
+                    let mut out = String::new();
+                    for mut v in values {
+                        v["sessionId"] = serde_json::Value::String(id.clone());
+                        v["tabId"] = serde_json::Value::String(new_tab.id.clone());
+                        out.push_str(&v.to_string());
+                        out.push('\n');
                     }
                     allocation.write(&to_dir.join(format!("{}.jsonl", new_tab.id)), out.as_bytes()).map_err(err)?;
                 }
@@ -707,5 +765,110 @@ mod fork_notice_tests {
         assert!(err_turn.contains("HEAD is detached"), "{err_turn}");
         let err_ws = fork_session_contents(s, t, Some(3)).unwrap_err();
         assert!(err_ws.contains("HEAD is detached"), "{err_ws}");
+    }
+
+    #[test]
+    fn claude_worktree_fork_copies_parent_transcript_into_new_worktree_folder_and_keeps_source() {
+        let _home = store::temp_home();
+        let repo = store::root().unwrap().join("claude-wt-repo");
+        std::fs::create_dir(&repo).unwrap();
+        let repo = crate::paths::canonicalize(&repo).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "test@example.com"], &["config", "user.name", "Test"]] {
+            git::run(&repo, args).unwrap();
+        }
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git::run(&repo, &["add", "."]).unwrap();
+        git::run(&repo, &["commit", "-qm", "Initial"]).unwrap();
+
+        let (wt, _) = git::create_fork_worktree(&repo, "source-wt", Some("main")).unwrap();
+        let src_cwd = wt.path.clone();
+        let provider = "32610000-0000-4000-8000-000000000011";
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "id": "wt-claude-s", "kind": "project", "projectPath": repo, "cwd": src_cwd,
+            "worktreeName": wt.name, "branch": wt.branch, "title": "WT Claude",
+            "created": "now", "modified": "now",
+            "tabs": [{"id": "wt-claude-t", "harness": "claude", "transport": "structuredStdio", "providerSessionId": provider, "created": "now"}]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+
+        let projects = crate::agent_data::claude_projects_root().unwrap();
+        let src_transcript = crate::harness::claude::transcript::transcript_in(&projects, &src_cwd, provider);
+        std::fs::create_dir_all(src_transcript.parent().unwrap()).unwrap();
+        let fixture = include_str!("harness/fixtures/claude-reset.jsonl");
+        std::fs::write(&src_transcript, fixture).unwrap();
+
+        let (forked, _) = fork_session_contents("wt-claude-s", "wt-claude-t", None).unwrap();
+        assert_ne!(forked.cwd, src_cwd);
+        assert_eq!(forked.tabs[0].fork_from.as_deref(), Some(provider));
+        assert!(forked.tabs[0].provider_session_id.is_none());
+
+        // Issue 2: parent transcript must be copied into the new worktree's Claude folder, keeping source.
+        let dst_transcript = crate::harness::claude::transcript::transcript_in(&projects, &forked.cwd, provider);
+        assert!(dst_transcript.is_file(), "expected parent transcript copied to {}", dst_transcript.display());
+        assert_eq!(std::fs::read_to_string(&dst_transcript).unwrap(), fixture);
+        assert!(src_transcript.is_file(), "source parent transcript must be preserved");
+    }
+
+    #[test]
+    fn codex_new_workspace_latest_fork_duplicates_parent_rollout_with_new_id() {
+        let _home = store::temp_home();
+        let repo = store::root().unwrap().join("codex-wt-repo");
+        std::fs::create_dir(&repo).unwrap();
+        let repo = crate::paths::canonicalize(&repo).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "test@example.com"], &["config", "user.name", "Test"]] {
+            git::run(&repo, args).unwrap();
+        }
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git::run(&repo, &["add", "."]).unwrap();
+        git::run(&repo, &["commit", "-qm", "Initial"]).unwrap();
+
+        let (wt, _) = git::create_fork_worktree(&repo, "codex-src-wt", Some("main")).unwrap();
+        let src_cwd = wt.path.clone();
+        let codex_provider = "01a1b5a6-efed-7c52-a67d-a4c5c6f0466d";
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "id": "wt-codex-s", "kind": "project", "projectPath": repo, "cwd": src_cwd,
+            "worktreeName": wt.name, "branch": wt.branch, "title": "WT Codex",
+            "created": "now", "modified": "now",
+            "tabs": [{"id": "wt-codex-t", "harness": "codex", "transport": "structuredStdio", "providerSessionId": codex_provider, "created": "now"}]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+
+        let codex_native = crate::session::fork_conversation_destination("codex", &src_cwd, codex_provider).unwrap();
+        std::fs::create_dir_all(codex_native.parent().unwrap()).unwrap();
+        std::fs::write(&codex_native, include_str!("harness/fixtures/codex-reset.jsonl")).unwrap();
+
+        let (forked, _) = fork_session_contents("wt-codex-s", "wt-codex-t", None).unwrap();
+        assert_ne!(forked.cwd, src_cwd);
+        let new_id = forked.tabs[0]
+            .provider_session_id
+            .as_deref()
+            .expect("Codex new-workspace latest fork must duplicate rollout and set provider_session_id");
+        assert_ne!(new_id, codex_provider);
+        let managed = crate::harness::codex::home::managed_root().unwrap();
+        let forked_rollout = crate::harness::codex::home::find_rollout(&managed, new_id)
+            .expect("duplicated Codex rollout must exist on disk");
+        let text = std::fs::read_to_string(&forked_rollout).unwrap();
+        assert!(text.contains(new_id) && text.contains("FIRST_RESET_MARKER") && text.contains("LATER_RESET_SECRET"));
+        assert!(!text.contains(codex_provider));
+    }
+
+    #[test]
+    fn codex_latest_fork_with_missing_rollout_records_visible_fork_lost_notice() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("codex-missing");
+        std::fs::create_dir(&cwd).unwrap();
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "id": "codex-miss-s", "kind": "project", "projectPath": cwd, "cwd": cwd, "title": "Missing Rollout",
+            "created": "now", "modified": "now",
+            "tabs": [{"id": "codex-miss-t", "harness": "codex", "providerSessionId": "01a1b5a6-efed-7c52-a67d-a4c5c6f0466e", "created": "now"}]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+
+        let (forked, _) = fork_session_contents("codex-miss-s", "codex-miss-t", None).unwrap();
+        let log = std::fs::read_to_string(store::log_path(&forked.id, &forked.tabs[0].id).unwrap()).unwrap();
+        assert!(
+            log.contains("This fork could not load the original conversation; the agent starts fresh."),
+            "expected visible fork-lost notice in fork log, got: {log}"
+        );
     }
 }

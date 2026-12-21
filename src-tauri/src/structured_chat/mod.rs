@@ -597,7 +597,10 @@ impl StructuredChatEngine {
 
         match &config.provider {
             ProviderKind::Claude => {
-                if !has_injected_secrets && config.provider_session_id.is_none() {
+                if !has_injected_secrets
+                    && config.provider_session_id.is_none()
+                    && config.fork_from.is_none()
+                {
                     let prewarm_key = claude_prewarm_key_for_config(config);
                     if let Some(standby) = self.claude_prewarm.claim(&prewarm_key) {
                         let shared_dispatch = Arc::new(dispatch_event);
@@ -2555,6 +2558,7 @@ done
             effort: None,
             permission_mode: Some("default".into()),
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: Default::default(),
             extra_args: Vec::new(),
@@ -2664,6 +2668,7 @@ sleep 60
                 effort: None,
                 permission_mode: Some("default".into()),
                 provider_session_id: None,
+                fork_from: None,
                 account_key: "local".into(),
                 env,
                 extra_args: Vec::new(),
@@ -2786,6 +2791,7 @@ done
             effort: None,
             permission_mode: Some("manual".into()),
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: Default::default(),
             extra_args: Vec::new(),
@@ -2899,6 +2905,7 @@ done
             effort: None,
             permission_mode: None,
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: Default::default(),
             extra_args,
@@ -3063,6 +3070,7 @@ done
             effort: None,
             permission_mode: None,
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: std::collections::BTreeMap::new(),
             extra_args: Vec::new(),
@@ -3187,6 +3195,7 @@ done
             effort: None,
             permission_mode: None,
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: std::collections::BTreeMap::new(),
             extra_args: Vec::new(),
@@ -3293,6 +3302,7 @@ done
             effort: None,
             permission_mode: None,
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: std::collections::BTreeMap::new(),
             extra_args: Vec::new(),
@@ -3373,6 +3383,7 @@ done
             effort: None,
             permission_mode: None,
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: std::collections::BTreeMap::new(),
             extra_args: Vec::new(),

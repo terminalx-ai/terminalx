@@ -187,6 +187,27 @@ impl Transcripts for AgentHomes<'_> {
 }
 
 
+/// Record UUIDs inherited from a Claude fork's parent conversation so the fork
+/// does not double-count parent tokens/cost — both while `fork_from` is still
+/// set and after `fork_from` is cleared once the fork has its own transcript.
+fn inherited_fork_uuids(cwd: &str, tab: &TabEntry, id: &str, homes: &dyn Transcripts) -> HashSet<String> {
+    let mut skip = HashSet::new();
+    if tab.provider_session_id.as_deref() != Some(id) {
+        return skip;
+    }
+    if let Some(parent) = tab.fork_from.as_deref() {
+        if let Some(uuids) = homes.claude(cwd, parent).and_then(|path| stats::claude_uuids(&path).ok()) {
+            skip.extend(uuids);
+        }
+    }
+    if let Some(arr) = tab.unknown.get("forkInheritedUuids").and_then(Value::as_array) {
+        for uuid in arr.iter().filter_map(Value::as_str) {
+            skip.insert(uuid.to_string());
+        }
+    }
+    skip
+}
+
 /// Read a tab's usage from every conversation it holds or has held. `None`
 /// when none of them is an agent's whose usage can be read (a terminal, an
 /// agent without usage records), so such a tab carries nothing rather than
@@ -201,10 +222,7 @@ pub fn read_tab(cwd: &str, tab: &TabEntry, homes: &dyn Transcripts) -> Option<Ta
                 readable = true;
                 // A fork's file opens with its parent's records, uuids and
                 // all: the parent counts them.
-                let skip = match (tab.provider_session_id.as_deref() == Some(id), tab.fork_from.as_deref()) {
-                    (true, Some(parent)) => homes.claude(cwd, parent).and_then(|path| stats::claude_uuids(&path).ok()).unwrap_or_default(),
-                    _ => HashSet::new(),
-                };
+                let skip = inherited_fork_uuids(cwd, tab, id, homes);
                 for file in claude_files(&transcript) {
                     match stats::claude_requests(&file, &skip) {
                         Ok(requests) => add_requests(&mut models, requests),
@@ -242,10 +260,7 @@ pub fn spent_on_day(cwd: &str, tab: &TabEntry, homes: &dyn Transcripts, day: &st
         match harness {
             "claude" => {
                 let Some(transcript) = homes.claude(cwd, id) else { continue };
-                let skip = match (tab.provider_session_id.as_deref() == Some(id), tab.fork_from.as_deref()) {
-                    (true, Some(parent)) => homes.claude(cwd, parent).and_then(|path| stats::claude_uuids(&path).ok()).unwrap_or_default(),
-                    _ => HashSet::new(),
-                };
+                let skip = inherited_fork_uuids(cwd, tab, id, homes);
                 for file in claude_files(&transcript).into_iter().filter(|file| written_since(file)) {
                     match stats::claude_cost_on(&file, &skip, day) {
                         Ok(cost) => spent += cost,

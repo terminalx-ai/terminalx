@@ -380,7 +380,7 @@ fn plan_conversation_rewind(
     retained: &[AgentEvent],
     dropped: &[AgentEvent],
     new_provider_id: &str,
-) -> ConversationRewindPlan {
+) -> Result<ConversationRewindPlan> {
     // Capture the original native transcript if one exists so Undo reset can restore it.
     let (source_path, source_text) = if matches!(tab.harness.as_str(), "claude" | "codex") {
         match native_path(entry, tab).and_then(|path| Ok((read(&path)?, path))) {
@@ -392,40 +392,40 @@ fn plan_conversation_rewind(
     };
 
     if !has_conversation_turns(retained) {
-        return ConversationRewindPlan {
+        return Ok(ConversationRewindPlan {
             strategy: RewindStrategy::FreshSession,
             native: None,
             new_provider_id: None,
             rewind_context: None,
             source_path,
             source_text,
-        };
+        });
     }
 
     if matches!(tab.harness.as_str(), "claude" | "codex") {
         if let (Some(old_id), Some(src_text)) = (tab.provider_session_id.as_deref(), source_text.as_deref()) {
             let ra = anchor_for_retained(retained, dropped);
-            if let Ok(native) = duplicate_for_reset(&tab.harness, src_text, old_id, new_provider_id, Some(&ra)) {
-                return ConversationRewindPlan {
-                    strategy: RewindStrategy::NativeJsonl,
-                    native: Some(native),
-                    new_provider_id: Some(new_provider_id.to_string()),
-                    rewind_context: None,
-                    source_path,
-                    source_text,
-                };
-            }
+            let native = duplicate_for_reset(&tab.harness, src_text, old_id, new_provider_id, Some(&ra))
+                .with_context(|| "Cannot reset to this turn because it is not present in the agent's native transcript.")?;
+            return Ok(ConversationRewindPlan {
+                strategy: RewindStrategy::NativeJsonl,
+                native: Some(native),
+                new_provider_id: Some(new_provider_id.to_string()),
+                rewind_context: None,
+                source_path,
+                source_text,
+            });
         }
     }
 
-    ConversationRewindPlan {
+    Ok(ConversationRewindPlan {
         strategy: RewindStrategy::ContextHandoff,
         native: None,
         new_provider_id: None,
         rewind_context: build_rewind_context(retained),
         source_path,
         source_text,
-    }
+    })
 }
 
 /// A copy of a tab's conversation that ends at the turn `end_seq`, for a fork
@@ -501,7 +501,7 @@ impl SessionManager {
         let current_events = log_events(&current_text)?;
         let (retained, dropped) = slice_events_for_reset(&current_events, end_seq, boundary)?;
         let probe_provider = uuid::Uuid::new_v4().to_string();
-        let conv = plan_conversation_rewind(&entry, &tab, &retained, &dropped, &probe_provider);
+        let conv = plan_conversation_rewind(&entry, &tab, &retained, &dropped, &probe_provider)?;
         let checkpoint_seq = checkpoint_seq_for_boundary(&current_events, end_seq, boundary);
         let (can_revert_files, unavailable_reason, files, overlap, overlap_token) =
             match checkpoints::plan_reset_for_preview(session_id, tab_id, checkpoint_seq, boundary) {
@@ -588,7 +588,7 @@ impl SessionManager {
 
         let (conv_plan, log, retained, checkpoint_seq) = if let Some(seq) = end_seq {
             let (retained, dropped) = slice_events_for_reset(&current_events, seq, boundary)?;
-            let conv = plan_conversation_rewind(&entry, &tab, &retained, &dropped, &provider);
+            let conv = plan_conversation_rewind(&entry, &tab, &retained, &dropped, &provider)?;
             let mut log = String::new();
             for event in &retained {
                 log.push_str(&serde_json::to_string(event)?);
@@ -1286,6 +1286,59 @@ mod tests {
         assert!(!rt.lock().unwrap().turn_open);
         assert_eq!(index::get(s).unwrap().tabs[0].status, TabStatus::Idle);
         assert!(read(&store::log_path(s, t).unwrap()).unwrap().trim().is_empty());
+        m.closing();
+        m.terminals.kill_all();
+    }
+
+    #[test]
+    fn structured_stdio_reset_refuses_turn_absent_from_native_transcript() {
+        let _home = store::temp_home();
+        let cwd = init_git_checkout("broken-fork-reset");
+        let provider = "32610000-0000-4000-8000-000000000099";
+        let (s, t) = ("bf-s", "bf-t");
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": s, "projectPath": cwd, "cwd": cwd, "title": "Broken Fork",
+            "created": "now", "modified": "now",
+            "tabs": [{"id": t, "harness": "claude", "transport": "structuredStdio", "providerSessionId": provider, "created": "now"}]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+
+        // Native transcript only has startup + turn 2 (missing copied parent turn 1).
+        let native = native_path(&entry, &entry.tabs[0]).unwrap();
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        let native_body = format!(
+            concat!(
+                "{{\"type\":\"system\",\"subtype\":\"hook_progress\",\"sessionId\":\"{id}\",\"parentUuid\":null,\"uuid\":\"u0\"}}\n",
+                "{{\"type\":\"user\",\"sessionId\":\"{id}\",\"uuid\":\"u1\",\"message\":{{\"role\":\"user\",\"content\":\"Fork prompt\"}}}}\n",
+                "{{\"type\":\"assistant\",\"sessionId\":\"{id}\",\"uuid\":\"u2\",\"message\":{{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{{\"type\":\"text\",\"text\":\"Only one prompt.\"}}]}}}}\n",
+            ),
+            id = provider
+        );
+        std::fs::write(&native, native_body).unwrap();
+
+        let log = store::log_path(s, t).unwrap();
+        for (seq, payload) in [
+            (1, json!({"type":"user_message","text":"Parent prompt","images":[],"queued":false})),
+            (2, json!({"type":"assistant_text","text":"Parent answer not in native transcript"})),
+            (3, json!({"type":"turn_completed","status":"ok"})),
+            (4, json!({"type":"user_message","text":"Fork prompt","images":[],"queued":false})),
+            (5, json!({"type":"assistant_text","text":"Only one prompt."})),
+            (6, json!({"type":"turn_completed","status":"ok"})),
+        ] {
+            store::append_line(&log, &json!({"id":format!("e{seq}"),"sessionId":s,"tabId":t,"harness":"claude","seq":seq,"ts":"2026-11-07T10:56:21.941Z","payload":payload}).to_string()).unwrap();
+        }
+
+        let m = manager();
+        let preview_err = m.preview_reset_chat(s, t, 3, ResetBoundary::AfterTurn).unwrap_err();
+        assert!(
+            preview_err.to_string().contains("native transcript"),
+            "preview must refuse reset to turn absent from native transcript: {preview_err:#}"
+        );
+        let reset_err = m.reset_chat_with_boundary(s, t, Some(3), ResetBoundary::AfterTurn, false, None).unwrap_err();
+        assert!(
+            reset_err.to_string().contains("native transcript"),
+            "reset must refuse turn absent from native transcript: {reset_err:#}"
+        );
         m.closing();
         m.terminals.kill_all();
     }

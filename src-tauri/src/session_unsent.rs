@@ -47,6 +47,8 @@ pub(super) struct Said {
 pub(super) enum Restart {
     /// Its agent answered in it once, and its file has gone since.
     Lost,
+    /// A forked tab could not load its parent conversation; the agent starts fresh.
+    ForkLost,
     /// The CLI never took the prompt that briefs the tab: it is sent again.
     Resend(Sent),
     /// The CLI never took the reader's prompts. The last is offered again.
@@ -203,6 +205,9 @@ impl SessionManager {
             Restart::Lost => {
                 let text = format!("The previous {agent} conversation is no longer on this machine; starting a new one.");
                 self.publish(rt, Payload::Status { text, handoff: None }, None);
+            }
+            Restart::ForkLost => {
+                self.publish(rt, Payload::Status { text: crate::session_fork::FORK_LOST_NOTICE.to_string(), handoff: None }, None);
             }
             Restart::Resend(sent) => {
                 let text = format!("{agent} never received the context carried over from the earlier conversation; sending it again.");

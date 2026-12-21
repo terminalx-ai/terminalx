@@ -592,6 +592,7 @@ mod tests {
             effort: Some("high".into()),
             permission_mode: None,
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: BTreeMap::new(),
             extra_args: Vec::new(),

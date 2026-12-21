@@ -1398,6 +1398,7 @@ mod tests {
                 effort: None,
                 permission_mode: None,
                 provider_session_id: None,
+                fork_from: None,
                 account_key: "local".into(),
                 env,
                 extra_args: inj.extra_args.clone(),
