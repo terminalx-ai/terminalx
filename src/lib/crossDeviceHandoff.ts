@@ -1,0 +1,837 @@
+import { useSyncExternalStore } from "react";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import { continuationPrompt } from "@terminalx/portable/continuation";
+import { applyEvent } from "@/lib/agentEvents";
+import { agent, api, invoke } from "@/lib/api";
+import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
+import { setDraft } from "@/lib/drafts";
+import {
+  fetchFleetPlacementPreview,
+  type FleetPlacementPreview,
+} from "@/lib/fleetPlacement";
+import { ThisComputer } from "@/lib/platform";
+import {
+  listTransferTargets,
+  parseAntiClobberConflict,
+  transferProject,
+  type AntiClobberConflict,
+  type TransferDestination,
+  type TransferOutcome,
+  type TransferProgress,
+  type TransferSource,
+  type TransferTarget,
+} from "@/lib/projectTransfer";
+import {
+  openCloudWorkspace,
+  selectCloudSession,
+  selectSession,
+  startCloudSessionIn,
+  startMachineSessionIn,
+  startSessionIn,
+  upsertSession,
+} from "@/lib/sessions";
+import { selectSessionTab } from "@/lib/terminal";
+import {
+  cloudProjectKey,
+  cloudSessionKey,
+  cloudWorkspaceKey,
+  machineSessionKey,
+} from "@/types/target";
+
+export type HandoffPhase =
+  | "fencing"
+  | "resolving"
+  | "transferring"
+  | "launching"
+  | "done"
+  | "conflict";
+
+export type HandoffContextMode = "focused" | "full";
+
+export interface HandoffProgress {
+  phase: HandoffPhase;
+  message: string;
+  percent?: number;
+  resolvedTarget?: string;
+  resolvedLabel?: string;
+}
+
+interface HandoffSourceBase {
+  sessionId: string;
+  tabId: string;
+  projectName: string;
+  title?: string | null;
+  branch?: string | null;
+  currentAgent: string;
+  currentModel?: string | null;
+  currentEffort?: string | null;
+  permissionMode?: string | null;
+  /** Optional hook to stop the active source tab during fencing. */
+  stopSourceTab?: () => Promise<void>;
+}
+
+export type HandoffSource =
+  | (HandoffSourceBase & {
+      kind: "local";
+      path: string;
+    })
+  | (HandoffSourceBase & {
+      kind: "machine";
+      machineId: string;
+      machineName: string;
+      projectId?: string;
+      client: WorkspaceRpcClient;
+    })
+  | (HandoffSourceBase & {
+      kind: "cloud";
+      orgId: string;
+      workspaceId: string;
+      workspaceName: string;
+      client: WorkspaceRpcClient;
+    });
+
+export interface CrossDeviceHandoffOptions {
+  source: HandoffSource;
+  /** `"auto"` or explicit target token (`"local"`, `"machine:<id>"`, `"cloud:<org>:<ws>"`). */
+  target: "auto" | string;
+  /** Optional target provider/agent override. Null/undefined keeps the source's current agent. */
+  targetAgent?: string | null;
+  /** Optional target model override. Null/undefined keeps current model (or target agent default if switched). */
+  targetModel?: string | null;
+  /** Optional target effort override. */
+  targetEffort?: string | null;
+  /** `"focused"` (compact summary) or `"full"` (full scrubbed transcript + checkpoints). Defaults to `"focused"`. */
+  contextMode?: HandoffContextMode;
+  /** Explicit overwrite confirmation after an anti-clobber conflict. */
+  forceOverwrite?: boolean;
+  /** Fingerprint returned by the anti-clobber conflict, echoed back on overwrite retry. */
+  expectedTargetFingerprint?: string | null;
+  /** Pre-fetched placement preview to reuse when `target === "auto"`. */
+  placementPreview?: FleetPlacementPreview | null;
+  signal?: AbortSignal;
+  onProgress?: (progress: HandoffProgress) => void;
+}
+
+export type CrossDeviceHandoffResult =
+  | {
+      status: "completed";
+      targetToken: string;
+      targetLabel: string;
+      destinationKind: "local" | "machine" | "cloud";
+      sessionId: string | null;
+      tabId: string | null;
+      projectName: string;
+      worktreePath: string;
+      branch: string | null;
+      agent: string;
+      model: string | null;
+      effort: string | null;
+      fencedSourceTabId: string;
+      usedBackendCommand: boolean;
+      conversationCarried: boolean;
+      placementExplanation?: string;
+    }
+  | {
+      status: "conflict";
+      targetToken: string;
+      targetLabel: string;
+      conflict: AntiClobberConflict;
+      fencedSourceTabId: string;
+    };
+
+// ---- Source tab fencing store ----------------------------------------------
+
+const fencedTabs = new Set<string>();
+const fencedListeners = new Set<() => void>();
+
+function notifyFencedListeners(): void {
+  for (const listener of [...fencedListeners]) listener();
+}
+
+/** Marks a source tab as fenced so concurrent local/remote edits are blocked during handoff. */
+export function fenceSourceTab(tabId: string): void {
+  if (!tabId || fencedTabs.has(tabId)) return;
+  fencedTabs.add(tabId);
+  notifyFencedListeners();
+}
+
+/** Releases a previously fenced source tab (e.g. when a handoff or conflict prompt is cancelled). */
+export function unfenceSourceTab(tabId: string): void {
+  if (!tabId || !fencedTabs.delete(tabId)) return;
+  notifyFencedListeners();
+}
+
+/** Returns true while `tabId` is fenced for an active or pending cross-device handoff. */
+export function isSourceTabFenced(tabId: string): boolean {
+  return fencedTabs.has(tabId);
+}
+
+export function subscribeFencedTabs(listener: () => void): () => void {
+  fencedListeners.add(listener);
+  return () => {
+    fencedListeners.delete(listener);
+  };
+}
+
+export function useFencedTab(tabId: string): boolean {
+  return useSyncExternalStore(
+    subscribeFencedTabs,
+    () => fencedTabs.has(tabId),
+    () => fencedTabs.has(tabId),
+  );
+}
+
+/** Unfences the source tab when the user cancels out of an anti-clobber conflict prompt. */
+export function cancelCrossDeviceHandoffConflict(tabId: string): void {
+  unfenceSourceTab(tabId);
+}
+
+// ---- Helpers ---------------------------------------------------------------
+
+export function sourceTargetToken(source: HandoffSource): string {
+  if (source.kind === "local") return "local";
+  if (source.kind === "machine") return `machine:${source.machineId}`;
+  return `cloud:${source.orgId}:${source.workspaceId}`;
+}
+
+export function sourceOriginLabel(source: HandoffSource): string {
+  if (source.kind === "local") return ThisComputer;
+  if (source.kind === "machine") return source.machineName;
+  return source.workspaceName;
+}
+
+function toTransferSource(source: HandoffSource): TransferSource {
+  if (source.kind === "local") {
+    return {
+      kind: "local",
+      path: source.path,
+      projectName: source.projectName,
+      branch: source.branch,
+      sessionId: source.sessionId,
+      tabId: source.tabId,
+    };
+  }
+  if (source.kind === "machine") {
+    return {
+      kind: "machine",
+      machineId: source.machineId,
+      machineName: source.machineName,
+      projectId: source.projectId,
+      projectName: source.projectName,
+      branch: source.branch,
+      sessionId: source.sessionId,
+      tabId: source.tabId,
+      client: source.client,
+    };
+  }
+  return {
+    kind: "cloud",
+    orgId: source.orgId,
+    workspaceId: source.workspaceId,
+    workspaceName: source.workspaceName,
+    projectName: source.projectName,
+    branch: source.branch,
+    sessionId: source.sessionId,
+    tabId: source.tabId,
+    client: source.client,
+  };
+}
+
+function abortError(): Error {
+  const err = new Error("Handoff cancelled.");
+  err.name = "AbortError";
+  return err;
+}
+
+function checkAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError();
+}
+
+async function stopActiveSourceTurn(source: HandoffSource): Promise<void> {
+  if (source.stopSourceTab) {
+    await source.stopSourceTab().catch(() => undefined);
+    return;
+  }
+  if (source.kind === "local") {
+    await agent.stop(source.sessionId, source.tabId).catch(() => undefined);
+    return;
+  }
+  if (typeof source.client.closeAgentTab === "function") {
+    await source.client.closeAgentTab(source.sessionId, source.tabId, false).catch(() => undefined);
+  }
+}
+
+interface BackendHandoffResponse {
+  status?: "completed" | "conflict";
+  targetToken?: string;
+  targetLabel?: string;
+  destinationKind?: "local" | "machine" | "cloud";
+  sessionId?: string | null;
+  tabId?: string | null;
+  projectName?: string;
+  worktreePath?: string;
+  branch?: string | null;
+  agent?: string;
+  model?: string | null;
+  effort?: string | null;
+  machineId?: string;
+  projectId?: string;
+  orgId?: string;
+  workspaceId?: string;
+  conversationCarried?: boolean;
+  conflict?: AntiClobberConflict;
+}
+
+function isCommandUnavailableError(err: unknown): boolean {
+  const msg = String(err instanceof Error ? err.message : err).toLowerCase();
+  return (
+    msg.includes("unknown command") ||
+    msg.includes("command sessions_handoff_device not found") ||
+    msg.includes("not found") ||
+    msg.includes("unimplemented") ||
+    msg.includes("not supported") ||
+    msg.includes("__tauri__") ||
+    msg.includes("tauri") ||
+    msg.includes("not a function")
+  );
+}
+
+function inferDestinationKind(targetToken: string): "local" | "machine" | "cloud" {
+  if (targetToken === "local") return "local";
+  if (targetToken.startsWith("cloud:")) return "cloud";
+  return "machine";
+}
+
+function parseCloudToken(token: string): { orgId: string; workspaceId: string } | null {
+  if (!token.startsWith("cloud:")) return null;
+  const parts = token.slice("cloud:".length).split(":");
+  if (parts.length < 2 || !parts[0] || !parts[1]) return null;
+  return { orgId: parts[0], workspaceId: parts[1] };
+}
+
+function parseMachineToken(token: string): string | null {
+  if (!token.startsWith("machine:")) return null;
+  const id = token.slice("machine:".length);
+  return id || null;
+}
+
+function navigateToLaunchedSession(params: {
+  destinationKind: "local" | "machine" | "cloud";
+  targetToken: string;
+  sessionId: string | null;
+  tabId: string | null;
+  projectId?: string | null;
+}): void {
+  const { destinationKind, targetToken, sessionId, tabId, projectId } = params;
+  if (!sessionId) return;
+  if (destinationKind === "local") {
+    selectSession(sessionId);
+    if (tabId) selectSessionTab(sessionId, { kind: "agent", id: tabId });
+    return;
+  }
+  if (destinationKind === "machine") {
+    const machineId = parseMachineToken(targetToken);
+    if (machineId && projectId) {
+      const key = machineSessionKey(machineId, projectId, sessionId);
+      selectCloudSession(key);
+      if (tabId) selectSessionTab(key, { kind: "agent", id: tabId });
+    }
+    return;
+  }
+  const cloud = parseCloudToken(targetToken);
+  if (cloud) {
+    const key = cloudSessionKey(cloud.orgId, cloud.workspaceId, sessionId);
+    selectCloudSession(key);
+    if (tabId) selectSessionTab(key, { kind: "agent", id: tabId });
+  }
+}
+
+async function buildContinuationPromptForHandoff(
+  source: HandoffSource,
+  contextMode: HandoffContextMode,
+  outcome: TransferOutcome,
+): Promise<string | null> {
+  try {
+    const ctx =
+      source.kind === "local"
+        ? await agent.prepareContinuation(source.sessionId, source.tabId, contextMode === "focused")
+        : await source.client.prepareContinuation(source.sessionId, source.tabId);
+    const hasFull = Boolean(ctx.transcriptPath || ctx.conversation?.trim());
+    const effectiveMode: HandoffContextMode =
+      contextMode === "full" && hasFull ? "full" : "focused";
+    const built = continuationPrompt(ctx, effectiveMode);
+    if (built?.trim()) {
+      const header = outcome.hasUncommitted
+        ? `Continued from ${sourceOriginLabel(source)} with unpushed commits and uncommitted changes.`
+        : `Continued from ${sourceOriginLabel(source)} with synced workspace state.`;
+      return `${header}\n\n${built}`;
+    }
+  } catch {
+    // Fall back to the prompt captured by transferProject if available.
+  }
+  return outcome.continuationPrompt?.trim() || null;
+}
+
+async function launchDestinationSession(params: {
+  source: HandoffSource;
+  destination: TransferDestination;
+  outcome: TransferOutcome;
+  effectiveAgent: string;
+  effectiveModel: string | null;
+  effectiveEffort: string | null;
+  prompt: string | null;
+}): Promise<{ sessionId: string | null; tabId: string | null }> {
+  const {
+    source,
+    destination,
+    outcome,
+    effectiveAgent,
+    effectiveModel,
+    effectiveEffort,
+    prompt,
+  } = params;
+  const title = source.title?.trim() || outcome.projectName;
+  const mode = source.permissionMode || "default";
+
+  if (destination.kind === "local") {
+    const projectPath = outcome.localProjectPath;
+    if (projectPath) {
+      try {
+        const created = await api.createSession({
+          projectPath,
+          cwd: outcome.worktreePath,
+          title,
+          useWorktree: false,
+          onMain: true,
+          tab: {
+            harness: effectiveAgent,
+            model: effectiveModel ?? "",
+            effort: effectiveEffort,
+            permissionMode: mode,
+          },
+        });
+        if (created?.id) {
+          upsertSession(created);
+          selectSession(created.id);
+          const firstTab = created.tabs?.[0] ?? null;
+          if (firstTab?.id) {
+            selectSessionTab(created.id, { kind: "agent", id: firstTab.id });
+            if (prompt) {
+              try {
+                const sent = await agent.send(created.id, firstTab.id, prompt, undefined, true);
+                for (const ev of sent?.events ?? []) applyEvent(ev);
+              } catch {
+                setDraft(firstTab.id, prompt);
+              }
+            }
+          }
+          return { sessionId: created.id, tabId: firstTab?.id ?? null };
+        }
+      } catch {
+        // Fallback to opening the new-session composer pre-populated with the handoff prompt.
+      }
+      if (prompt) setDraft(`transfer:${projectPath}`, prompt);
+      startSessionIn(projectPath, outcome.worktreePath);
+    }
+    return { sessionId: null, tabId: null };
+  }
+
+  if (destination.kind === "machine") {
+    const projectId = outcome.machineProject?.projectId ?? destination.targetProjectId ?? null;
+    if (projectId && typeof destination.client.createAgentTab === "function") {
+      try {
+        const created = await destination.client.createAgentTab({
+          agent: effectiveAgent,
+          ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+          mode,
+          title,
+          ...(prompt ? { prompt } : {}),
+          useWorktree: !outcome.hasUncommitted,
+          projectId,
+        });
+        if (created?.sessionId) {
+          const key = machineSessionKey(destination.machineId, projectId, created.sessionId);
+          selectCloudSession(key);
+          if (created.tabId) {
+            selectSessionTab(key, { kind: "agent", id: created.tabId });
+          }
+          return { sessionId: created.sessionId, tabId: created.tabId ?? null };
+        }
+      } catch {
+        // Fall back to opening the machine new-session view.
+      }
+    }
+    startMachineSessionIn(destination.machineId, projectId, {
+      useWorktree: !outcome.hasUncommitted,
+    });
+    return { sessionId: null, tabId: null };
+  }
+
+  // Cloud destination
+  if (typeof destination.client.createAgentTab === "function") {
+    try {
+      const created = await destination.client.createAgentTab({
+        agent: effectiveAgent,
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+        mode,
+        title,
+        ...(prompt ? { prompt } : {}),
+        useWorktree: !outcome.hasUncommitted,
+      });
+      if (created?.sessionId) {
+        const key = cloudSessionKey(destination.orgId, destination.workspaceId, created.sessionId);
+        selectCloudSession(key);
+        if (created.tabId) {
+          selectSessionTab(key, { kind: "agent", id: created.tabId });
+        }
+        return { sessionId: created.sessionId, tabId: created.tabId ?? null };
+      }
+    } catch {
+      // Fall back to opening the cloud workspace composer.
+    }
+  }
+  const item = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
+  const repoIdentity = item?.workspace.repositories?.[0]?.identity ?? null;
+  if (repoIdentity) {
+    startCloudSessionIn(cloudProjectKey(destination.orgId, repoIdentity));
+  } else {
+    openCloudWorkspace(cloudWorkspaceKey(destination.orgId, destination.workspaceId));
+  }
+  return { sessionId: null, tabId: null };
+}
+
+function mapTransferProgress(
+  progress: TransferProgress,
+  resolvedTarget: string,
+  resolvedLabel: string,
+): HandoffProgress {
+  return {
+    phase: "transferring",
+    message: progress.message,
+    percent: progress.percent,
+    resolvedTarget,
+    resolvedLabel,
+  };
+}
+
+/**
+ * 1-click live session handoff across Local, Paired Machines, and Cloud VMs:
+ * 1. Fences the source tab (stops active turn & blocks concurrent edits).
+ * 2. Resolves `"auto"` via live fleet placement telemetry.
+ * 3. Uses backend `sessions_handoff_device` when available, or orchestrates
+ *    `transferProject` (with `includeSessionArtifacts: true`, `includeConversation: true`,
+ *    and anti-clobber conflict detection) + immediate destination live session launch.
+ */
+export async function continueSessionOnDevice(
+  opts: CrossDeviceHandoffOptions,
+): Promise<CrossDeviceHandoffResult> {
+  const {
+    source,
+    contextMode = "focused",
+    forceOverwrite = false,
+    expectedTargetFingerprint = null,
+    signal,
+    onProgress,
+  } = opts;
+
+  const emit = (progress: HandoffProgress) => {
+    onProgress?.(progress);
+  };
+
+  const switchedAgent = Boolean(opts.targetAgent && opts.targetAgent !== source.currentAgent);
+  const effectiveAgent = opts.targetAgent?.trim() || source.currentAgent;
+  const effectiveModel =
+    opts.targetModel !== undefined
+      ? opts.targetModel
+      : switchedAgent
+        ? null
+        : (source.currentModel ?? null);
+  const effectiveEffort =
+    opts.targetEffort !== undefined
+      ? opts.targetEffort
+      : switchedAgent
+        ? null
+        : (source.currentEffort ?? null);
+
+  let keepFenced = false;
+
+  try {
+    checkAborted(signal);
+
+    // Step 1: Fence source tab & stop active turn
+    emit({
+      phase: "fencing",
+      message: "Pausing source session and fencing edits…",
+      percent: 8,
+    });
+    fenceSourceTab(source.tabId);
+    await stopActiveSourceTurn(source);
+    checkAborted(signal);
+
+    // Step 2: Resolve target device ("auto" -> fleet placement scorer)
+    const ownToken = sourceTargetToken(source);
+    let resolvedTargetToken = opts.target;
+    let resolvedLabel = opts.target;
+    let placementExplanation: string | undefined;
+
+    if (opts.target === "auto") {
+      emit({
+        phase: "resolving",
+        message: "Selecting best available device…",
+        percent: 16,
+      });
+      const preview =
+        opts.placementPreview &&
+        opts.placementPreview.recommendedTarget &&
+        opts.placementPreview.recommendedTarget !== ownToken
+          ? opts.placementPreview
+          : await fetchFleetPlacementPreview({
+              requiredAgent: effectiveAgent,
+              excludeTargets: [ownToken],
+            });
+      checkAborted(signal);
+      if (!preview.recommendedTarget) {
+        throw new Error(preview.explanation || "No eligible device is available for handoff.");
+      }
+      resolvedTargetToken = preview.recommendedTarget;
+      const winner = preview.candidates.find(
+        (candidate) =>
+          candidate.targetToken === preview.recommendedTarget ||
+          candidate.hostId === preview.recommendedHostId,
+      );
+      resolvedLabel = winner?.label ?? resolvedTargetToken;
+      placementExplanation = preview.explanation;
+    }
+
+    const transferSource = toTransferSource(source);
+    const availableTargets = listTransferTargets(transferSource);
+    const matchedTarget: TransferTarget | undefined = availableTargets.find(
+      (candidate) => candidate.id === resolvedTargetToken,
+    );
+    if (matchedTarget) {
+      resolvedLabel = matchedTarget.name;
+    }
+
+    emit({
+      phase: "resolving",
+      message: `Preparing handoff to ${resolvedLabel}…`,
+      percent: 20,
+      resolvedTarget: resolvedTargetToken,
+      resolvedLabel,
+    });
+
+    // Step 3: Attempt backend single-command handoff if available
+    if (typeof invoke === "function") {
+      try {
+        const backendResult = await invoke<BackendHandoffResponse | null>(
+          "sessions_handoff_device",
+          {
+            sessionId: source.sessionId,
+            tabId: source.tabId,
+            sourceTarget: ownToken,
+            target: resolvedTargetToken,
+            targetAgent: effectiveAgent,
+            targetModel: effectiveModel,
+            targetEffort: effectiveEffort,
+            contextMode,
+            includeSessionArtifacts: true,
+            includeConversation: true,
+            forceOverwrite,
+            expectedTargetFingerprint,
+          },
+        );
+        checkAborted(signal);
+        if (backendResult && typeof backendResult === "object") {
+          if (backendResult.status === "conflict" && backendResult.conflict) {
+            keepFenced = true;
+            emit({
+              phase: "conflict",
+              message: backendResult.conflict.reason,
+              resolvedTarget: resolvedTargetToken,
+              resolvedLabel,
+            });
+            return {
+              status: "conflict",
+              targetToken: backendResult.targetToken ?? resolvedTargetToken,
+              targetLabel: backendResult.targetLabel ?? resolvedLabel,
+              conflict: backendResult.conflict,
+              fencedSourceTabId: source.tabId,
+            };
+          }
+          if (backendResult.status === "completed" || backendResult.sessionId || backendResult.worktreePath) {
+            const destinationKind =
+              backendResult.destinationKind ?? inferDestinationKind(resolvedTargetToken);
+            const finalTarget = backendResult.targetToken ?? resolvedTargetToken;
+            const finalLabel = backendResult.targetLabel ?? resolvedLabel;
+            navigateToLaunchedSession({
+              destinationKind,
+              targetToken: finalTarget,
+              sessionId: backendResult.sessionId ?? null,
+              tabId: backendResult.tabId ?? null,
+              projectId: backendResult.projectId ?? matchedTarget?.existingProject?.projectId ?? null,
+            });
+            keepFenced = true;
+            emit({
+              phase: "done",
+              message: `Continued session on ${finalLabel}`,
+              percent: 100,
+              resolvedTarget: finalTarget,
+              resolvedLabel: finalLabel,
+            });
+            return {
+              status: "completed",
+              targetToken: finalTarget,
+              targetLabel: finalLabel,
+              destinationKind,
+              sessionId: backendResult.sessionId ?? null,
+              tabId: backendResult.tabId ?? null,
+              projectName: backendResult.projectName ?? source.projectName,
+              worktreePath: backendResult.worktreePath ?? "",
+              branch: backendResult.branch ?? source.branch ?? null,
+              agent: backendResult.agent ?? effectiveAgent,
+              model: backendResult.model ?? effectiveModel,
+              effort: backendResult.effort ?? effectiveEffort,
+              fencedSourceTabId: source.tabId,
+              usedBackendCommand: true,
+              conversationCarried: backendResult.conversationCarried ?? true,
+              ...(placementExplanation ? { placementExplanation } : {}),
+            };
+          }
+        }
+      } catch (err) {
+        const conflict = parseAntiClobberConflict(err);
+        if (conflict) {
+          keepFenced = true;
+          emit({
+            phase: "conflict",
+            message: conflict.reason,
+            resolvedTarget: resolvedTargetToken,
+            resolvedLabel,
+          });
+          return {
+            status: "conflict",
+            targetToken: resolvedTargetToken,
+            targetLabel: resolvedLabel,
+            conflict,
+            fencedSourceTabId: source.tabId,
+          };
+        }
+        if (!isCommandUnavailableError(err)) {
+          throw err;
+        }
+        // Backend command not present: continue cleanly with client-orchestrated handoff.
+      }
+    }
+
+    // Step 4: Client-orchestrated transfer + immediate destination launch
+    if (!matchedTarget || !matchedTarget.available || !matchedTarget.destination) {
+      throw new Error(
+        matchedTarget?.reason || `Destination device "${resolvedLabel}" is not connected or does not support transfers.`,
+      );
+    }
+
+    const destination: TransferDestination = {
+      ...matchedTarget.destination,
+      createWorktree: false,
+      ...(forceOverwrite ? { forceOverwrite: true } : {}),
+      ...(expectedTargetFingerprint !== null ? { expectedTargetFingerprint } : {}),
+    };
+
+    emit({
+      phase: "transferring",
+      message: `Transferring workspace & scrubbed session artifacts to ${resolvedLabel}…`,
+      percent: 25,
+      resolvedTarget: resolvedTargetToken,
+      resolvedLabel,
+    });
+
+    let outcome: TransferOutcome;
+    try {
+      outcome = await transferProject({
+        source: transferSource,
+        destination,
+        includeConversation: true,
+        includeSessionArtifacts: true,
+        signal,
+        onProgress: (progress) => {
+          emit(mapTransferProgress(progress, resolvedTargetToken, resolvedLabel));
+        },
+      });
+    } catch (err) {
+      const conflict = parseAntiClobberConflict(err);
+      if (conflict) {
+        keepFenced = true;
+        emit({
+          phase: "conflict",
+          message: conflict.reason,
+          resolvedTarget: resolvedTargetToken,
+          resolvedLabel,
+        });
+        return {
+          status: "conflict",
+          targetToken: resolvedTargetToken,
+          targetLabel: resolvedLabel,
+          conflict,
+          fencedSourceTabId: source.tabId,
+        };
+      }
+      throw err;
+    }
+
+    checkAborted(signal);
+
+    // Step 5: Launch the continued live session on the destination device
+    emit({
+      phase: "launching",
+      message: `Launching ${effectiveAgent} session on ${resolvedLabel}…`,
+      percent: 92,
+      resolvedTarget: resolvedTargetToken,
+      resolvedLabel,
+    });
+
+    const prompt = await buildContinuationPromptForHandoff(source, contextMode, outcome);
+    const launched = await launchDestinationSession({
+      source,
+      destination,
+      outcome,
+      effectiveAgent,
+      effectiveModel,
+      effectiveEffort,
+      prompt,
+    });
+
+    keepFenced = true;
+    emit({
+      phase: "done",
+      message: `Continued session on ${resolvedLabel}`,
+      percent: 100,
+      resolvedTarget: resolvedTargetToken,
+      resolvedLabel,
+    });
+
+    return {
+      status: "completed",
+      targetToken: resolvedTargetToken,
+      targetLabel: resolvedLabel,
+      destinationKind: outcome.destinationKind,
+      sessionId: launched.sessionId,
+      tabId: launched.tabId,
+      projectName: outcome.projectName,
+      worktreePath: outcome.worktreePath,
+      branch: outcome.branch,
+      agent: effectiveAgent,
+      model: effectiveModel,
+      effort: effectiveEffort,
+      fencedSourceTabId: source.tabId,
+      usedBackendCommand: false,
+      conversationCarried: Boolean(prompt || outcome.conversationCarried),
+      ...(placementExplanation ? { placementExplanation } : {}),
+    };
+  } finally {
+    if (!keepFenced) {
+      unfenceSourceTab(source.tabId);
+    }
+  }
+}

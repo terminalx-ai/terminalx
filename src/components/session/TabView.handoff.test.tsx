@@ -217,4 +217,24 @@ describe("on a remote session (#1327)", () => {
     expect((handOff as HTMLButtonElement).disabled).toBe(true);
     expect(handOff.getAttribute("title")).toBe(HANDOFF_OLD_RUNTIME.agentHandoff);
   });
+
+  it("opens ContinueOnDeviceDialog from the active remote session action", async () => {
+    view(remote(actions()));
+    const trigger = await screen.findByRole("button", { name: "Continue on another device…" });
+    fireEvent.click(trigger);
+    expect(await screen.findByTestId("continue-on-device-dialog")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("handoff-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("continue-on-device-dialog")).toBeNull());
+  });
+});
+
+it("opens ContinueOnDeviceDialog for a local session and closes cleanly", async () => {
+  render(<Harness />);
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("load_tab_events", expect.anything()));
+  const trigger = screen.getByRole("button", { name: "Continue on another device…" });
+  fireEvent.click(trigger);
+  expect(await screen.findByTestId("continue-on-device-dialog")).toBeTruthy();
+  expect(screen.getByTestId("handoff-target-auto")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("handoff-cancel"));
+  await waitFor(() => expect(screen.queryByTestId("continue-on-device-dialog")).toBeNull());
 });
