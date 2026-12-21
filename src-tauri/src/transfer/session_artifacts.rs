@@ -176,10 +176,11 @@ fn assignment_secret_patterns() -> &'static [(Regex, bool)] {
                 true,
             ),
             // Unquoted assignment: KEY=value -> KEY=[REDACTED:secret] (stops before delimiters,
-            // captures full `[REDACTED:secret]...` spoofs and internal `]` while keeping outer `]` intact)
+            // captures full `[REDACTED:secret]...` spoofs including extra `]` before secret text
+            // while keeping outer closing `]` brackets intact)
             (
                 Regex::new(&format!(
-                    r#"(?i)(\b{key_group}\s*[:=]\s*)((?:\[REDACTED:secret\](?:[^\s"',;}}{{)\]][^\s"',;}}{{)]*)?|[^\s"',;}}{{)\]][^\s"',;}}{{)]{{2,}}[^\s"',;}}{{)\]]))"#,
+                    r#"(?i)(\b{key_group}\s*[:=]\s*)((?:\[REDACTED:secret\](?:\]*[^\s"',;}}{{)\]][^\s"',;}}{{)]*)?|[^\s"',;}}{{)\]][^\s"',;}}{{)]{{2,}}[^\s"',;}}{{)\]]))"#,
                 ))
                 .expect("valid unquoted assignment regex"),
                 false,
@@ -1393,11 +1394,22 @@ MIIEpAIBAAKCAQEA1234567890
         assert!(unquoted_fake_spoof == "PASSWORD=[REDACTED:secret]");
         assert!(!unquoted_fake_spoof.contains("actual-secret"));
 
+        let (unquoted_double_bracket_spoof, double_bracket_count) =
+            scrub_transcript_secrets("PASSWORD=[REDACTED:secret]]actual-secret");
+        assert!(double_bracket_count == 1);
+        assert!(unquoted_double_bracket_spoof == "PASSWORD=[REDACTED:secret]");
+        assert!(!unquoted_double_bracket_spoof.contains("actual-secret"));
+
         // 6. Outer bracketed log wrapper stays intact around already-redacted and newly-redacted unquoted assignments.
         let (bracketed_already, bracketed_already_count) =
             scrub_transcript_secrets("[PASSWORD=[REDACTED:secret]]");
         assert!(bracketed_already_count == 0);
         assert!(bracketed_already == "[PASSWORD=[REDACTED:secret]]");
+
+        let (nested_bracketed_already, nested_bracketed_count) =
+            scrub_transcript_secrets("[[PASSWORD=[REDACTED:secret]]]");
+        assert!(nested_bracketed_count == 0);
+        assert!(nested_bracketed_already == "[[PASSWORD=[REDACTED:secret]]]");
 
         let (bracketed_raw, bracketed_raw_count) =
             scrub_transcript_secrets("[AUTH_TOKEN=rawvalue123]");

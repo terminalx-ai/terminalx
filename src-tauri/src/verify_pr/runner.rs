@@ -1930,6 +1930,7 @@ fn stage_single_commit_tree_tar(
         let mut cat_child = cat_cmd
             .spawn()
             .context("failed to spawn git cat-file --batch for single-commit archive")?;
+        let cat_pgid = cat_child.id();
         let mut cat_stdin = cat_child
             .stdin
             .take()
@@ -1945,104 +1946,141 @@ fn stage_single_commit_tree_tar(
         let mut cat_reader = BufReader::new(cat_stdout);
         let mut header_line = String::new();
 
-        for entry in &entries {
-            if cancel.load(Ordering::SeqCst) {
-                bail!("Verification run was cancelled while staging repository snapshot.");
-            }
-            if Instant::now() >= deadline {
-                bail!("Timed out staging repository snapshot archive for guest VM.");
-            }
-            match (entry.mode, entry.obj_type) {
-                ("160000", "commit") => {
-                    let mut header = tar::Header::new_gnu();
-                    header.set_entry_type(tar::EntryType::Directory);
-                    header.set_mode(0o755);
-                    header.set_size(0);
-                    header.set_mtime(0);
-                    builder
-                        .append_data(&mut header, &entry.path, std::io::empty())
-                        .context("failed to write submodule placeholder to tar archive")?;
+        // Scoped watchdog kills the `git cat-file --batch` process group if
+        // `cancel` triggers or `deadline` expires while a blocking read/write is
+        // in progress, unblocking pipe I/O immediately. Joining inside the scope
+        // before reaping `cat_child` guarantees `cat_pgid` cannot be recycled.
+        let cat_done = AtomicBool::new(false);
+        let abort_cancelled = AtomicBool::new(false);
+        let abort_timed_out = AtomicBool::new(false);
+        let stream_result: Result<()> = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !cat_done.load(Ordering::SeqCst) {
+                    if cancel.load(Ordering::SeqCst) {
+                        abort_cancelled.store(true, Ordering::SeqCst);
+                        kill_process_group_by_id(cat_pgid);
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        abort_timed_out.store(true, Ordering::SeqCst);
+                        kill_process_group_by_id(cat_pgid);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
                 }
-                ("120000", "blob") => {
-                    writeln!(cat_stdin, "{}", entry.oid)?;
-                    cat_stdin.flush()?;
-                    header_line.clear();
-                    let read_n = cat_reader.read_line(&mut header_line)?;
-                    if read_n == 0 {
-                        bail!("Unexpected EOF from git cat-file while staging symlink.");
+            });
+
+            let res = (|| -> Result<()> {
+                for entry in &entries {
+                    if cancel.load(Ordering::SeqCst) {
+                        bail!("Verification run was cancelled while staging repository snapshot.");
                     }
-                    let mut hparts = header_line.trim_end_matches(['\r', '\n']).split(' ');
-                    let (Some(_oid), Some("blob"), Some(size_str), None) =
-                        (hparts.next(), hparts.next(), hparts.next(), hparts.next())
-                    else {
-                        bail!("Unexpected git cat-file header while staging symlink.");
-                    };
-                    let size: u64 = size_str
-                        .parse()
-                        .context("invalid blob size in git cat-file header")?;
-                    if size > MAX_SYMLINK_TARGET_BYTES {
-                        bail!("Symlink target in commit tree exceeds safety limit.");
+                    if Instant::now() >= deadline {
+                        bail!("Timed out staging repository snapshot archive for guest VM.");
                     }
-                    let mut target_bytes = vec![0u8; size as usize];
-                    cat_reader.read_exact(&mut target_bytes)?;
-                    let mut nl = [0u8; 1];
-                    cat_reader.read_exact(&mut nl)?;
-                    if nl[0] != b'\n' {
-                        bail!("Malformed trailing delimiter in git cat-file symlink stream.");
+                    match (entry.mode, entry.obj_type) {
+                        ("160000", "commit") => {
+                            let mut header = tar::Header::new_gnu();
+                            header.set_entry_type(tar::EntryType::Directory);
+                            header.set_mode(0o755);
+                            header.set_size(0);
+                            header.set_mtime(0);
+                            builder
+                                .append_data(&mut header, &entry.path, std::io::empty())
+                                .context("failed to write submodule placeholder to tar archive")?;
+                        }
+                        ("120000", "blob") => {
+                            writeln!(cat_stdin, "{}", entry.oid)?;
+                            cat_stdin.flush()?;
+                            header_line.clear();
+                            let read_n = cat_reader.read_line(&mut header_line)?;
+                            if read_n == 0 {
+                                bail!("Unexpected EOF from git cat-file while staging symlink.");
+                            }
+                            let mut hparts = header_line.trim_end_matches(['\r', '\n']).split(' ');
+                            let (Some(_oid), Some("blob"), Some(size_str), None) =
+                                (hparts.next(), hparts.next(), hparts.next(), hparts.next())
+                            else {
+                                bail!("Unexpected git cat-file header while staging symlink.");
+                            };
+                            let size: u64 = size_str
+                                .parse()
+                                .context("invalid blob size in git cat-file header")?;
+                            if size > MAX_SYMLINK_TARGET_BYTES {
+                                bail!("Symlink target in commit tree exceeds safety limit.");
+                            }
+                            let mut target_bytes = vec![0u8; size as usize];
+                            cat_reader.read_exact(&mut target_bytes)?;
+                            let mut nl = [0u8; 1];
+                            cat_reader.read_exact(&mut nl)?;
+                            if nl[0] != b'\n' {
+                                bail!("Malformed trailing delimiter in git cat-file symlink stream.");
+                            }
+                            let target_path = raw_link_target_from_git_bytes(&target_bytes)?;
+                            let mut header = tar::Header::new_gnu();
+                            header.set_entry_type(tar::EntryType::Symlink);
+                            header.set_mode(0o777);
+                            header.set_size(0);
+                            header.set_mtime(0);
+                            builder
+                                .append_link(&mut header, &entry.path, &target_path)
+                                .context("failed to write symlink entry to tar archive")?;
+                        }
+                        (m @ ("100644" | "100755"), "blob") => {
+                            writeln!(cat_stdin, "{}", entry.oid)?;
+                            cat_stdin.flush()?;
+                            header_line.clear();
+                            let read_n = cat_reader.read_line(&mut header_line)?;
+                            if read_n == 0 {
+                                bail!("Unexpected EOF from git cat-file while staging blob.");
+                            }
+                            let mut hparts = header_line.trim_end_matches(['\r', '\n']).split(' ');
+                            let (Some(_oid), Some("blob"), Some(size_str), None) =
+                                (hparts.next(), hparts.next(), hparts.next(), hparts.next())
+                            else {
+                                bail!("Unexpected git cat-file header while staging blob.");
+                            };
+                            let size: u64 = size_str
+                                .parse()
+                                .context("invalid blob size in git cat-file header")?;
+                            let mut header = tar::Header::new_gnu();
+                            header.set_entry_type(tar::EntryType::Regular);
+                            header.set_mode(if m == "100755" { 0o755 } else { 0o644 });
+                            header.set_size(size);
+                            header.set_mtime(0);
+                            builder
+                                .append_data(&mut header, &entry.path, (&mut cat_reader).take(size))
+                                .context("failed to stream blob into tar archive")?;
+                            let mut nl = [0u8; 1];
+                            cat_reader.read_exact(&mut nl)?;
+                            if nl[0] != b'\n' {
+                                bail!("Malformed trailing delimiter in git cat-file blob stream.");
+                            }
+                        }
+                        (mode, obj_type) => {
+                            bail!("Unsupported git tree entry mode/type ({mode} {obj_type}) while staging archive.");
+                        }
                     }
-                    let target_path = raw_link_target_from_git_bytes(&target_bytes)?;
-                    let mut header = tar::Header::new_gnu();
-                    header.set_entry_type(tar::EntryType::Symlink);
-                    header.set_mode(0o777);
-                    header.set_size(0);
-                    header.set_mtime(0);
-                    builder
-                        .append_link(&mut header, &entry.path, &target_path)
-                        .context("failed to write symlink entry to tar archive")?;
                 }
-                (m @ ("100644" | "100755"), "blob") => {
-                    writeln!(cat_stdin, "{}", entry.oid)?;
-                    cat_stdin.flush()?;
-                    header_line.clear();
-                    let read_n = cat_reader.read_line(&mut header_line)?;
-                    if read_n == 0 {
-                        bail!("Unexpected EOF from git cat-file while staging blob.");
-                    }
-                    let mut hparts = header_line.trim_end_matches(['\r', '\n']).split(' ');
-                    let (Some(_oid), Some("blob"), Some(size_str), None) =
-                        (hparts.next(), hparts.next(), hparts.next(), hparts.next())
-                    else {
-                        bail!("Unexpected git cat-file header while staging blob.");
-                    };
-                    let size: u64 = size_str
-                        .parse()
-                        .context("invalid blob size in git cat-file header")?;
-                    let mut header = tar::Header::new_gnu();
-                    header.set_entry_type(tar::EntryType::Regular);
-                    header.set_mode(if m == "100755" { 0o755 } else { 0o644 });
-                    header.set_size(size);
-                    header.set_mtime(0);
-                    builder
-                        .append_data(&mut header, &entry.path, (&mut cat_reader).take(size))
-                        .context("failed to stream blob into tar archive")?;
-                    let mut nl = [0u8; 1];
-                    cat_reader.read_exact(&mut nl)?;
-                    if nl[0] != b'\n' {
-                        bail!("Malformed trailing delimiter in git cat-file blob stream.");
-                    }
-                }
-                (mode, obj_type) => {
-                    bail!("Unsupported git tree entry mode/type ({mode} {obj_type}) while staging archive.");
-                }
-            }
+                Ok(())
+            })();
+            cat_done.store(true, Ordering::SeqCst);
+            res
+        });
+
+        if abort_cancelled.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+            bail!("Verification run was cancelled while staging repository snapshot.");
         }
+        if abort_timed_out.load(Ordering::SeqCst) {
+            bail!("Timed out staging repository snapshot archive for guest VM.");
+        }
+        stream_result?;
 
         drop(cat_stdin);
         let mut cat_child = cat_guard
             .child
             .take()
             .expect("cat-file child active");
-        let cat_pgid = cat_child.id();
         let cat_status = loop {
             if let Some(status) = cat_child.try_wait()? {
                 kill_process_group_by_id(cat_pgid);
