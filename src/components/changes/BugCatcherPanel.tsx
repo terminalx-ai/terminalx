@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -20,12 +20,17 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl, validateExternalWebUrl } from "@/lib/externalUrl";
 import {
+  MAX_INLINE_PR_COMMENT_BYTES,
   PR_COMMENT_DISABLED_TOOLTIP,
   buildClientAutofixPrompt,
+  buildPrCommentRevisionId,
+  buildPrCommentRevisionKey,
   buildSemanticAutofixPrompt,
   countFindingsBySeverity,
   filterFindingsBySeverity,
   formatFindingInlineCommentDraft,
+  getInlinePrCommentByteLength,
+  isInlinePrCommentBodyValid,
   isPrReviewContextReady,
   postSemanticReviewInlineComment,
   sortFindingsBySeverity,
@@ -43,8 +48,10 @@ export type BugCatcherSeverityFilter = "all" | FindingSeverity;
 export interface BugCatcherPanelProps {
   /** Review findings to display (static and/or BYO harness AI findings). */
   findings: readonly ReviewFinding[];
-  /** Workspace root passed when generating surgical autofix prompts. */
+  /** Workspace root passed when generating surgical autofix prompts & inline PR comments. */
   workspaceDir?: string | null;
+  /** Optional alias for local workspace path used by inline PR comment posting. */
+  workspacePath?: string | null;
   /** Controlled set of finding IDs already dispatched for autofix. */
   dispatchedIds?: ReadonlySet<string>;
   /** Whether semantic analysis is currently running. */
@@ -63,12 +70,20 @@ export interface BugCatcherPanelProps {
   prNumber?: number | null;
   /** Active GitHub PR commit SHA for anchoring inline review comments. */
   commitSha?: string | null;
-  /** Optional GitHub repository slug (`owner/repo`) for inline review comments. */
+  /** Optional alias for the active GitHub PR commit SHA. */
+  prCommitSha?: string | null;
+  /** Optional GitHub repository slug (`owner/repo` or `host/owner/repo`) for inline review comments. */
   prRepo?: string | null;
-  /** Controlled map of posted inline PR comments keyed by finding ID. */
+  /** Controlled map of posted inline PR comments keyed by revision-scoped anchor key. */
   postedPrComments?: Readonly<Record<string, InlineReviewCommentResult>>;
   /** Callback invoked when an inline PR comment is posted so sibling views stay in sync. */
-  onPrCommentPosted?: (findingId: string, result: InlineReviewCommentResult) => void;
+  onPrCommentPosted?: (revisionKey: string, result: InlineReviewCommentResult) => void;
+  /** Shared in-flight posting lock keys lifted through CombinedDiffView to prevent duplicate submissions. */
+  postingPrKeys?: ReadonlySet<string>;
+  /** Acquire a synchronous in-flight posting lock for a revision-scoped anchor key. */
+  onAcquirePrPostLock?: (revisionKey: string) => boolean;
+  /** Release an in-flight posting lock for a revision-scoped anchor key. */
+  onReleasePrPostLock?: (revisionKey: string) => void;
   /** Optional override poster function (defaults to `postSemanticReviewInlineComment`). */
   onPostPrComment?: (params: PostInlineReviewCommentParams) => Promise<InlineReviewCommentResult>;
   /** Optional close button handler when shown as a side drawer/rail. */
@@ -90,6 +105,10 @@ export interface InlinePrCommentComposerProps {
   onCancel: () => void;
   testIdPrefix: string;
   placeholder?: string;
+  /** Local workspace path validated before enabling submission. */
+  workspacePath?: string | null;
+  /** Active PR head commit SHA validated before enabling submission. */
+  commitSha?: string | null;
 }
 
 /**
@@ -111,8 +130,20 @@ export function InlinePrCommentComposer({
   onCancel,
   testIdPrefix,
   placeholder,
+  workspacePath,
+  commitSha,
 }: InlinePrCommentComposerProps) {
-  const canSubmit = !posting && draft.trim().length > 0;
+  const byteLength = useMemo(() => getInlinePrCommentByteLength(draft), [draft]);
+  const exceedsByteLimit = byteLength > MAX_INLINE_PR_COMMENT_BYTES;
+  const contextValid =
+    workspacePath !== undefined || commitSha !== undefined
+      ? isPrReviewContextReady(prNumber, commitSha, workspacePath)
+      : true;
+  const canSubmit = !posting && contextValid && isInlinePrCommentBodyValid(draft);
+  const byteLimitError = exceedsByteLimit
+    ? `Comment exceeds maximum size (${byteLength.toLocaleString()} / ${MAX_INLINE_PR_COMMENT_BYTES.toLocaleString()} bytes).`
+    : null;
+  const displayedError = error ?? byteLimitError;
 
   return (
     <div
@@ -144,6 +175,7 @@ export function InlinePrCommentComposer({
       <textarea
         data-testid={`${testIdPrefix}-textarea-${anchorKey}`}
         aria-label={`Inline PR review comment for ${filePath} line ${line}`}
+        aria-invalid={exceedsByteLimit || undefined}
         rows={4}
         value={draft}
         disabled={posting}
@@ -161,18 +193,29 @@ export function InlinePrCommentComposer({
         className="w-full resize-y rounded-md border border-hairline-strong bg-card px-2.5 py-1.5 text-2xs leading-relaxed text-foreground placeholder:text-placeholder outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       />
 
-      {error && (
+      {displayedError && (
         <div
           role="alert"
           data-testid={`${testIdPrefix}-error-${anchorKey}`}
           className="rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-3xs text-destructive"
         >
-          {error}
+          {displayedError}
         </div>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-3xs text-faint">Secrets are redacted before posting.</span>
+        <div className="flex flex-wrap items-center gap-2 text-3xs">
+          <span className="text-faint">Secrets are redacted before posting.</span>
+          <span
+            data-testid={`${testIdPrefix}-bytes-${anchorKey}`}
+            className={cn(
+              "font-mono tabular-nums",
+              exceedsByteLimit ? "font-medium text-destructive" : "text-faint",
+            )}
+          >
+            {byteLength.toLocaleString()} / {MAX_INLINE_PR_COMMENT_BYTES.toLocaleString()} bytes
+          </span>
+        </div>
         <div className="flex items-center gap-1.5">
           <Button
             size="xs"
@@ -337,6 +380,7 @@ function SeverityIcon({ severity, className }: { severity: FindingSeverity; clas
 export function BugCatcherPanel({
   findings,
   workspaceDir,
+  workspacePath,
   dispatchedIds: controlledDispatchedIds,
   loading = false,
   error = null,
@@ -346,9 +390,13 @@ export function BugCatcherPanel({
   onInspectFinding,
   prNumber = null,
   commitSha = null,
+  prCommitSha = null,
   prRepo = null,
   postedPrComments: controlledPostedPrComments,
   onPrCommentPosted,
+  postingPrKeys: controlledPostingPrKeys,
+  onAcquirePrPostLock,
+  onReleasePrPostLock,
   onPostPrComment,
   onClose,
   className,
@@ -357,15 +405,33 @@ export function BugCatcherPanel({
   const [localDispatchedIds, setLocalDispatchedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dispatchingIds, setDispatchingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [autofixError, setAutofixError] = useState<string | null>(null);
-  const [openComposerId, setOpenComposerId] = useState<string | null>(null);
+  const [openComposerKey, setOpenComposerKey] = useState<string | null>(null);
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
-  const [postingCommentIds, setPostingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [localPostingKeys, setLocalPostingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const localInFlightKeysRef = useRef<Set<string>>(new Set());
   const [commentErrors, setCommentErrors] = useState<Record<string, string | null>>({});
   const [localPostedPrComments, setLocalPostedPrComments] = useState<
     Record<string, InlineReviewCommentResult>
   >({});
 
-  const prContextReady = isPrReviewContextReady(prNumber, commitSha);
+  const effectiveWorkspacePath = workspacePath ?? workspaceDir ?? null;
+  const effectiveCommitSha = prCommitSha ?? commitSha ?? null;
+  const prContextReady = isPrReviewContextReady(
+    prNumber,
+    effectiveCommitSha,
+    effectiveWorkspacePath,
+  );
+  const prRevisionContext = useMemo(
+    () => ({ prRepo, prNumber, prCommitSha: effectiveCommitSha }),
+    [prRepo, prNumber, effectiveCommitSha],
+  );
+  const activeRevisionId = useMemo(
+    () => buildPrCommentRevisionId(prRevisionContext),
+    [prRevisionContext],
+  );
+  const activeRevisionIdRef = useRef(activeRevisionId);
+  activeRevisionIdRef.current = activeRevisionId;
+
   const effectivePostedPrComments = useMemo(
     () => ({ ...localPostedPrComments, ...(controlledPostedPrComments ?? {}) }),
     [localPostedPrComments, controlledPostedPrComments],
@@ -449,51 +515,65 @@ export function BugCatcherPanel({
 
   const handleOpenCommentComposer = (finding: ReviewFinding) => {
     if (!prContextReady) return;
-    setCommentErrors((prev) => ({ ...prev, [finding.id]: null }));
+    const revisionKey = buildPrCommentRevisionKey(finding.id, prRevisionContext);
+    setCommentErrors((prev) => ({ ...prev, [revisionKey]: null }));
     setCommentDrafts((prev) => ({
       ...prev,
-      [finding.id]: prev[finding.id] ?? formatFindingInlineCommentDraft(finding),
+      [revisionKey]: prev[revisionKey] ?? formatFindingInlineCommentDraft(finding),
     }));
-    setOpenComposerId((prev) => (prev === finding.id ? null : finding.id));
+    setOpenComposerKey((prev) => (prev === revisionKey ? null : revisionKey));
   };
 
   const handleSubmitPrComment = async (finding: ReviewFinding) => {
-    if (!prContextReady || !prNumber || !commitSha) return;
-    const body = (commentDrafts[finding.id] ?? "").trim();
-    if (!body) return;
+    const cleanWorkspace = effectiveWorkspacePath?.trim() ?? "";
+    const cleanSha = effectiveCommitSha?.trim() ?? "";
+    if (!prContextReady || !cleanWorkspace || !prNumber || !cleanSha) return;
 
-    setCommentErrors((prev) => ({ ...prev, [finding.id]: null }));
-    setPostingCommentIds((prev) => {
-      const next = new Set(prev);
-      next.add(finding.id);
-      return next;
-    });
+    const revisionKey = buildPrCommentRevisionKey(finding.id, prRevisionContext);
+    const requestRevisionId = activeRevisionIdRef.current;
+    const rawDraft = commentDrafts[revisionKey] ?? formatFindingInlineCommentDraft(finding);
+    if (!isInlinePrCommentBodyValid(rawDraft)) return;
+    const body = rawDraft.trim();
+
+    if (onAcquirePrPostLock) {
+      if (!onAcquirePrPostLock(revisionKey)) return;
+    } else {
+      if (localInFlightKeysRef.current.has(revisionKey)) return;
+      localInFlightKeysRef.current.add(revisionKey);
+      setLocalPostingKeys(new Set(localInFlightKeysRef.current));
+    }
+
+    setCommentErrors((prev) => ({ ...prev, [revisionKey]: null }));
     try {
       const poster = onPostPrComment ?? postSemanticReviewInlineComment;
       const result = await poster({
-        workspacePath: workspaceDir?.trim() ?? "",
+        workspacePath: cleanWorkspace,
         prNumber,
-        commitSha: commitSha.trim(),
+        commitSha: cleanSha,
         filePath: finding.filePath,
         line: Math.max(1, finding.startLine),
         side: "RIGHT",
         body,
         repo: prRepo ?? null,
       });
-      setLocalPostedPrComments((prev) => ({ ...prev, [finding.id]: result }));
-      onPrCommentPosted?.(finding.id, result);
-      setOpenComposerId((prev) => (prev === finding.id ? null : prev));
+      // Discard stale responses if the active PR revision changed while in flight.
+      if (activeRevisionIdRef.current !== requestRevisionId) return;
+      setLocalPostedPrComments((prev) => ({ ...prev, [revisionKey]: result }));
+      onPrCommentPosted?.(revisionKey, result);
+      setOpenComposerKey((prev) => (prev === revisionKey ? null : prev));
     } catch (err) {
+      if (activeRevisionIdRef.current !== requestRevisionId) return;
       setCommentErrors((prev) => ({
         ...prev,
-        [finding.id]: err instanceof Error ? err.message : String(err),
+        [revisionKey]: err instanceof Error ? err.message : String(err),
       }));
     } finally {
-      setPostingCommentIds((prev) => {
-        const next = new Set(prev);
-        next.delete(finding.id);
-        return next;
-      });
+      if (onReleasePrPostLock) {
+        onReleasePrPostLock(revisionKey);
+      } else {
+        localInFlightKeysRef.current.delete(revisionKey);
+        setLocalPostingKeys(new Set(localInFlightKeysRef.current));
+      }
     }
   };
 
@@ -678,9 +758,11 @@ export function BugCatcherPanel({
           filteredFindings.map((finding) => {
             const isDispatched = effectiveDispatchedIds.has(finding.id);
             const isDispatching = dispatchingIds.has(finding.id);
-            const isComposerOpen = openComposerId === finding.id;
-            const isPostingComment = postingCommentIds.has(finding.id);
-            const postedComment = effectivePostedPrComments[finding.id];
+            const revisionKey = buildPrCommentRevisionKey(finding.id, prRevisionContext);
+            const isComposerOpen = openComposerKey === revisionKey;
+            const isPostingComment =
+              localPostingKeys.has(revisionKey) || Boolean(controlledPostingPrKeys?.has(revisionKey));
+            const postedComment = effectivePostedPrComments[revisionKey];
             const lineSpan = formatFindingLineSpan(finding);
             const harnessLabel = formatHarnessLabel(finding);
 
@@ -799,16 +881,18 @@ export function BugCatcherPanel({
                     filePath={finding.filePath}
                     line={Math.max(1, finding.startLine)}
                     side="RIGHT"
-                    draft={commentDrafts[finding.id] ?? formatFindingInlineCommentDraft(finding)}
+                    workspacePath={effectiveWorkspacePath}
+                    commitSha={effectiveCommitSha}
+                    draft={commentDrafts[revisionKey] ?? formatFindingInlineCommentDraft(finding)}
                     onDraftChange={(next) =>
-                      setCommentDrafts((prev) => ({ ...prev, [finding.id]: next }))
+                      setCommentDrafts((prev) => ({ ...prev, [revisionKey]: next }))
                     }
                     posting={isPostingComment}
-                    error={commentErrors[finding.id] ?? null}
+                    error={commentErrors[revisionKey] ?? null}
                     onSubmit={() => {
                       void handleSubmitPrComment(finding);
                     }}
-                    onCancel={() => setOpenComposerId(null)}
+                    onCancel={() => setOpenComposerKey(null)}
                     testIdPrefix="bug-catcher-pr"
                   />
                 )}

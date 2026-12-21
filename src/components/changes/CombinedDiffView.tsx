@@ -27,6 +27,7 @@ import { dirName, fileName } from "@/lib/paths";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import {
   analyzeSemanticDiff,
+  buildPrCommentRevisionId,
   type AutofixPayload,
   type InlineReviewCommentResult,
   type PostInlineReviewCommentParams,
@@ -95,13 +96,17 @@ export interface CombinedDiffViewProps {
   semanticReport?: SemanticReviewReport | null;
   /** Optional local workspace path override for semantic diff analysis & autofix prompts. */
   workspaceDir?: string | null;
+  /** Optional local workspace path forwarded to inline PR review comments. */
+  workspacePath?: string | null;
   /** Optional callback when 1-click Autofix in Session dispatches from Guide View or Bug Catcher. */
   onAutofixFinding?: (payload: AutofixPayload, findings: readonly ReviewFinding[]) => void | Promise<void>;
   /** Active GitHub PR number for posting inline review comments from Semantic Review. */
   prNumber?: number | null;
   /** Active GitHub PR head commit SHA for anchoring inline review comments. */
   commitSha?: string | null;
-  /** Optional GitHub repository slug (`owner/repo`) for inline review comments. */
+  /** Optional alias for the active GitHub PR head commit SHA. */
+  prCommitSha?: string | null;
+  /** Optional GitHub repository slug (`owner/repo` or `host/owner/repo`) for inline review comments. */
   prRepo?: string | null;
   /** Optional override poster function for inline PR review comments (defaults to Tauri IPC). */
   onPostInlinePrComment?: (params: PostInlineReviewCommentParams) => Promise<InlineReviewCommentResult>;
@@ -226,9 +231,11 @@ export function CombinedDiffView({
   onCloseAgentEditsRail,
   semanticReport: externalSemanticReport,
   workspaceDir,
+  workspacePath,
   onAutofixFinding,
   prNumber = null,
   commitSha = null,
+  prCommitSha = null,
   prRepo = null,
   onPostInlinePrComment,
   className,
@@ -250,6 +257,15 @@ export function CombinedDiffView({
   const [postedPrComments, setPostedPrComments] = useState<
     Record<string, InlineReviewCommentResult>
   >({});
+  const [postingPrKeys, setPostingPrKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const inFlightPrKeysRef = useRef<Set<string>>(new Set());
+  const effectiveCommitSha = prCommitSha ?? commitSha ?? null;
+  const activePrRevisionId = useMemo(
+    () => buildPrCommentRevisionId({ prRepo, prNumber, prCommitSha: effectiveCommitSha }),
+    [prRepo, prNumber, effectiveCommitSha],
+  );
+  const activePrRevisionIdRef = useRef(activePrRevisionId);
+  activePrRevisionIdRef.current = activePrRevisionId;
   const lastAnalyzedKeyRef = useRef<string | null>(null);
   const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
   const [showFileJump, setShowFileJump] = useState(false);
@@ -303,12 +319,13 @@ export function CombinedDiffView({
   const { model, rawFileLinesByPath } = useCombinedDiffModel(effectiveInputs, hideWhitespace);
 
   const localWorkspaceDir = useMemo(() => {
+    if (workspacePath) return workspacePath;
     if (workspaceDir) return workspaceDir;
     if (source && !source.cloud && source.key.startsWith("local:")) {
       return source.key.slice(6);
     }
     return null;
-  }, [workspaceDir, source]);
+  }, [workspacePath, workspaceDir, source]);
 
   const semanticActivated = reviewViewMode === "guide" || bugCatcherOpen;
   const effectiveSemanticReport = externalSemanticReport ?? loadedSemanticReport;
@@ -604,9 +621,22 @@ export function CombinedDiffView({
     });
   }, []);
 
+  const handleAcquirePrPostLock = useCallback((revisionKey: string) => {
+    if (inFlightPrKeysRef.current.has(revisionKey)) return false;
+    inFlightPrKeysRef.current.add(revisionKey);
+    setPostingPrKeys(new Set(inFlightPrKeysRef.current));
+    return true;
+  }, []);
+
+  const handleReleasePrPostLock = useCallback((revisionKey: string) => {
+    if (!inFlightPrKeysRef.current.delete(revisionKey)) return;
+    setPostingPrKeys(new Set(inFlightPrKeysRef.current));
+  }, []);
+
   const handlePrCommentPosted = useCallback(
-    (anchorKey: string, result: InlineReviewCommentResult) => {
-      setPostedPrComments((prev) => ({ ...prev, [anchorKey]: result }));
+    (revisionKey: string, result: InlineReviewCommentResult) => {
+      if (!revisionKey.startsWith(`${activePrRevisionIdRef.current}:`)) return;
+      setPostedPrComments((prev) => ({ ...prev, [revisionKey]: result }));
       setSendNotice(`Posted inline PR comment on ${result.path}:L${result.line}.`);
     },
     [],
@@ -963,6 +993,7 @@ export function CombinedDiffView({
               setSemanticRetrySeq((n) => n + 1);
             }}
             workspaceDir={localWorkspaceDir}
+            workspacePath={localWorkspaceDir}
             onJumpToFile={(filePath) => handleJumpToFilePath(filePath)}
             dispatchedFindingIds={dispatchedFindingIds}
             onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
@@ -970,10 +1001,14 @@ export function CombinedDiffView({
             onToggleBugCatcher={() => setBugCatcherOpen((prev) => !prev)}
             bugCatcherOpen={bugCatcherOpen}
             prNumber={prNumber}
-            commitSha={commitSha}
+            commitSha={effectiveCommitSha}
+            prCommitSha={effectiveCommitSha}
             prRepo={prRepo}
             postedPrComments={postedPrComments}
             onPrCommentPosted={handlePrCommentPosted}
+            postingPrKeys={postingPrKeys}
+            onAcquirePrPostLock={handleAcquirePrPostLock}
+            onReleasePrPostLock={handleReleasePrPostLock}
             onPostPrComment={onPostInlinePrComment}
             className="min-h-0 min-w-0 flex-1"
           />
@@ -1070,6 +1105,7 @@ export function CombinedDiffView({
           <BugCatcherPanel
             findings={semanticFindings}
             workspaceDir={localWorkspaceDir}
+            workspacePath={localWorkspaceDir}
             dispatchedIds={dispatchedFindingIds}
             loading={semanticLoading}
             error={semanticError}
@@ -1081,10 +1117,14 @@ export function CombinedDiffView({
             onResetAutofix={handleResetAutofix}
             onInspectFinding={(finding) => handleJumpToFilePath(finding.filePath)}
             prNumber={prNumber}
-            commitSha={commitSha}
+            commitSha={effectiveCommitSha}
+            prCommitSha={effectiveCommitSha}
             prRepo={prRepo}
             postedPrComments={postedPrComments}
             onPrCommentPosted={handlePrCommentPosted}
+            postingPrKeys={postingPrKeys}
+            onAcquirePrPostLock={handleAcquirePrPostLock}
+            onReleasePrPostLock={handleReleasePrPostLock}
             onPostPrComment={onPostInlinePrComment}
             onClose={() => setBugCatcherOpen(false)}
             className="w-80 shrink-0"

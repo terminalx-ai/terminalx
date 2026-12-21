@@ -821,8 +821,11 @@ fn inline_comment_builds_payload_and_posts_json_via_stdin() {
     let mut captured_args: Vec<Vec<String>> = Vec::new();
     let mut captured_stdin: Option<Vec<u8>> = None;
 
-    let result = post_inline_review_comment_with(&req, |_cwd, args, stdin| {
+    let result = post_inline_review_comment_with_context(&req, None, None, |_cwd, args, stdin| {
         captured_args.push(args.iter().map(|s| s.to_string()).collect());
+        if args.first() == Some(&"pr") {
+            return Ok(format!("{}\n", req.commit_sha));
+        }
         captured_stdin = stdin.map(|b| b.to_vec());
         Ok(r#"{"id":987654,"html_url":"https://github.com/acme-org/terminalx/pull/42#discussion_r987654"}"#.to_string())
     })
@@ -843,12 +846,28 @@ fn inline_comment_builds_payload_and_posts_json_via_stdin() {
     assert_eq!(serialized["commentId"], 987654);
     assert_eq!(serialized["redactedSecretsCount"], 0);
 
-    // Must call `gh api --method POST repos/{owner}/{repo}/pulls/{pr}/comments --input -`.
-    assert_eq!(captured_args.len(), 1);
+    // Must verify headRefOid via `gh pr view` AND post via `gh api --hostname ... --input -`.
+    assert_eq!(captured_args.len(), 2);
     assert_eq!(
         captured_args[0],
         vec![
+            "pr",
+            "view",
+            "42",
+            "--repo",
+            "acme-org/terminalx",
+            "--json",
+            "headRefOid",
+            "--jq",
+            ".headRefOid",
+        ]
+    );
+    assert_eq!(
+        captured_args[1],
+        vec![
             "api",
+            "--hostname",
+            "github.com",
             "--method",
             "POST",
             "repos/acme-org/terminalx/pulls/42/comments",
@@ -868,49 +887,61 @@ fn inline_comment_builds_payload_and_posts_json_via_stdin() {
 }
 
 #[test]
-fn inline_comment_resolves_repo_and_short_sha_and_fails_closed_on_mismatch() {
+fn inline_comment_verifies_full_and_short_sha_and_resolves_origin_remote_and_ghe_host() {
+    // 1. Resolve repo strictly from workspace origin remote + short SHA prefix.
     let mut req = sample_inline_comment_request();
     req.repo = None;
     req.commit_sha = "01234567".to_string();
     req.side = "LEFT".to_string();
 
     let mut calls: Vec<Vec<String>> = Vec::new();
-    let result = post_inline_review_comment_with(&req, |_cwd, args, stdin| {
-        calls.push(args.iter().map(|s| s.to_string()).collect());
-        if args.first() == Some(&"repo") {
-            return Ok("acme-org/terminalx\n".to_string());
-        }
-        if args.first() == Some(&"pr") {
-            return Ok("0123456789ABCDEF0123456789abcdef01234567\n".to_string());
-        }
-        let payload: InlineReviewCommentPayload =
-            serde_json::from_slice(stdin.expect("stdin")).expect("payload json");
-        assert_eq!(
-            payload.commit_id,
-            "0123456789abcdef0123456789abcdef01234567"
-        );
-        assert_eq!(payload.side, "LEFT");
-        Ok(r#"{"id":112233}"#.to_string())
-    })
-    .expect("resolve repo and short sha");
+    let result = post_inline_review_comment_with_context(
+        &req,
+        Some("git@github.com:acme-org/terminalx.git"),
+        None,
+        |_cwd, args, stdin| {
+            calls.push(args.iter().map(|s| s.to_string()).collect());
+            if args.first() == Some(&"pr") {
+                return Ok("0123456789ABCDEF0123456789abcdef01234567\n".to_string());
+            }
+            let payload: InlineReviewCommentPayload =
+                serde_json::from_slice(stdin.expect("stdin")).expect("payload json");
+            assert_eq!(
+                payload.commit_id,
+                "0123456789abcdef0123456789abcdef01234567"
+            );
+            assert_eq!(payload.side, "LEFT");
+            Ok(r#"{"id":112233}"#.to_string())
+        },
+    )
+    .expect("resolve origin remote and short sha");
 
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 2);
     assert_eq!(
         calls[0],
-        vec!["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]
-    );
-    assert_eq!(
-        calls[1],
         vec![
             "pr",
             "view",
             "42",
             "--repo",
-            "acme-org/terminalx",
+            "github.com/acme-org/terminalx",
             "--json",
             "headRefOid",
             "--jq",
             ".headRefOid",
+        ]
+    );
+    assert_eq!(
+        calls[1],
+        vec![
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "POST",
+            "repos/acme-org/terminalx/pulls/42/comments",
+            "--input",
+            "-",
         ]
     );
     // Fallback URL constructed safely when html_url is omitted.
@@ -919,20 +950,113 @@ fn inline_comment_resolves_repo_and_short_sha_and_fails_closed_on_mismatch() {
         "https://github.com/acme-org/terminalx/pull/42#discussion_r112233"
     );
 
-    // Mismatched short SHA must fail closed BEFORE posting!
+    // 2. Missing repo AND missing origin remote must fail closed BEFORE running gh.
+    let err_missing_repo = post_inline_review_comment_with_context(&req, None, None, |_, _, _| {
+        unreachable!("gh must not run when repo cannot be resolved")
+    })
+    .expect_err("missing repo and origin remote must fail closed");
+    assert!(err_missing_repo.to_string().contains("Repository slug is required"));
+
+    // 3. Mismatched FULL 40-char SHA must fail closed BEFORE posting!
+    let mut full_mismatch = sample_inline_comment_request();
+    full_mismatch.commit_sha = "ffffffffffffffffffffffffffffffffffffffff".to_string();
+    let mut post_attempted = false;
+    let err_full =
+        post_inline_review_comment_with_context(&full_mismatch, None, None, |_cwd, args, _| {
+            if args.first() == Some(&"pr") {
+                return Ok("0123456789abcdef0123456789abcdef01234567\n".to_string());
+            }
+            post_attempted = true;
+            Ok(r#"{"id":1}"#.to_string())
+        })
+        .expect_err("mismatched full 40-char sha must fail closed");
+    assert!(!post_attempted);
+    assert!(err_full.to_string().contains("does not match"));
+
+    // 4. Mismatched short SHA must fail closed BEFORE posting!
     let mut mismatch_req = sample_inline_comment_request();
     mismatch_req.commit_sha = "deadbeef".to_string();
-    let mut post_attempted = false;
-    let err = post_inline_review_comment_with(&mismatch_req, |_cwd, args, _stdin| {
-        if args.first() == Some(&"pr") {
-            return Ok("0123456789abcdef0123456789abcdef01234567\n".to_string());
-        }
-        post_attempted = true;
-        Ok(r#"{"id":1}"#.to_string())
-    })
-    .expect_err("mismatched short sha must fail closed");
+    post_attempted = false;
+    let err_short =
+        post_inline_review_comment_with_context(&mismatch_req, None, None, |_cwd, args, _| {
+            if args.first() == Some(&"pr") {
+                return Ok("0123456789abcdef0123456789abcdef01234567\n".to_string());
+            }
+            post_attempted = true;
+            Ok(r#"{"id":1}"#.to_string())
+        })
+        .expect_err("mismatched short sha must fail closed");
     assert!(!post_attempted);
-    assert!(err.to_string().contains("does not match"));
+    assert!(err_short.to_string().contains("does not match"));
+
+    // 5. GitHub Enterprise explicit `host/owner/repo` passes `--repo host/owner/repo` and `--hostname host`.
+    let mut ghe_req = sample_inline_comment_request();
+    ghe_req.repo = Some("ghe.corp.example/acme-org/terminalx".to_string());
+    let mut ghe_calls: Vec<Vec<String>> = Vec::new();
+    let ghe_res =
+        post_inline_review_comment_with_context(&ghe_req, None, None, |_cwd, args, _stdin| {
+            ghe_calls.push(args.iter().map(|s| s.to_string()).collect());
+            if args.first() == Some(&"pr") {
+                return Ok(format!("{}\n", ghe_req.commit_sha));
+            }
+            Ok(r#"{"id":777}"#.to_string())
+        })
+        .expect("GHE host/owner/repo succeeds");
+    assert_eq!(
+        ghe_calls[0],
+        vec![
+            "pr",
+            "view",
+            "42",
+            "--repo",
+            "ghe.corp.example/acme-org/terminalx",
+            "--json",
+            "headRefOid",
+            "--jq",
+            ".headRefOid",
+        ]
+    );
+    assert_eq!(
+        ghe_calls[1],
+        vec![
+            "api",
+            "--hostname",
+            "ghe.corp.example",
+            "--method",
+            "POST",
+            "repos/acme-org/terminalx/pulls/42/comments",
+            "--input",
+            "-",
+        ]
+    );
+    assert_eq!(
+        ghe_res.url,
+        "https://ghe.corp.example/acme-org/terminalx/pull/42#discussion_r777"
+    );
+
+    // 6. `GH_HOST` environment host propagates `--hostname` and GHE `--repo` for `owner/repo`.
+    let env_req = sample_inline_comment_request();
+    let mut env_calls: Vec<Vec<String>> = Vec::new();
+    let env_res = post_inline_review_comment_with_context(
+        &env_req,
+        None,
+        Some("ghe.env.example"),
+        |_cwd, args, _stdin| {
+            env_calls.push(args.iter().map(|s| s.to_string()).collect());
+            if args.first() == Some(&"pr") {
+                return Ok(format!("{}\n", env_req.commit_sha));
+            }
+            Ok(r#"{"id":888}"#.to_string())
+        },
+    )
+    .expect("GH_HOST propagates to gh pr view and gh api");
+    assert_eq!(env_calls[0][4], "ghe.env.example/acme-org/terminalx");
+    assert_eq!(env_calls[1][1], "--hostname");
+    assert_eq!(env_calls[1][2], "ghe.env.example");
+    assert_eq!(
+        env_res.url,
+        "https://ghe.env.example/acme-org/terminalx/pull/42#discussion_r888"
+    );
 }
 
 #[test]
@@ -1047,7 +1171,10 @@ fn inline_comment_redacts_secrets_and_pem_blocks_and_blocks_flag_injection() {
 
     let mut sent_payload: Option<InlineReviewCommentPayload> = None;
     let mut sent_args: Vec<String> = Vec::new();
-    let result = post_inline_review_comment_with(&req, |_cwd, args, stdin| {
+    let result = post_inline_review_comment_with_context(&req, None, None, |_cwd, args, stdin| {
+        if args.first() == Some(&"pr") {
+            return Ok(format!("{}\n", req.commit_sha));
+        }
         sent_args = args.iter().map(|s| s.to_string()).collect();
         sent_payload = Some(
             serde_json::from_slice(stdin.expect("stdin json")).expect("parse payload"),
@@ -1072,6 +1199,65 @@ fn inline_comment_redacts_secrets_and_pem_blocks_and_blocks_flag_injection() {
     // Body text never appears in CLI args (strictly passed via `--input -` stdin).
     assert!(!sent_args.iter().any(|arg| arg.contains("whoami")));
     assert!(!sent_args.iter().any(|arg| arg.contains("DELETE")));
+}
+
+#[test]
+fn inline_comment_blocks_truncated_pem_and_redacts_spoofed_redacted_prefix_credentials() {
+    // 1. Truncated PEM private key without END footer must fail closed when posting.
+    let mut truncated_req = sample_inline_comment_request();
+    truncated_req.body = [
+        "Please remove hardcoded private key:",
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "MIIEpAIBAAKCAQEA_SENSITIVE_BASE64_LINE_ONE",
+        "SENSITIVE_BASE64_LINE_TWO_TRAILING",
+    ]
+    .join("\n");
+    let err = post_inline_review_comment_with_context(&truncated_req, None, None, |_, _, _| {
+        unreachable!("truncated PEM comment must fail closed before invoking gh")
+    })
+    .expect_err("truncated PEM block must be rejected");
+    assert!(err.to_string().contains("PEM private key"));
+
+    // Direct redaction of a truncated PEM block must also scrub through EOF (never leaving base64 intact).
+    let (redacted_pem, pem_count) = redact_inline_comment_secrets(&truncated_req.body);
+    assert!(pem_count >= 1);
+    assert!(redacted_pem.contains("[REDACTED_PRIVATE_KEY]"));
+    assert!(
+        !redacted_pem.contains("SENSITIVE_BASE64_LINE_ONE"),
+        "truncated PEM first key line must not remain"
+    );
+    assert!(
+        !redacted_pem.contains("SENSITIVE_BASE64_LINE_TWO_TRAILING"),
+        "truncated PEM trailing key line must not remain"
+    );
+
+    // 2. Spoofed `[REDACTED`-prefixed credentials must STILL be 100% redacted!
+    let spoofed_cases = [
+        ("token=[REDACTED:fake] real-secret-xyz", "real-secret-xyz"),
+        (r#"token="[REDACTED:fake] real-secret-xyz""#, "real-secret-xyz"),
+        ("token=[REDACTED]real-secret-xyz", "real-secret-xyz"),
+        (r#"{"password": "[REDACTED:fake] real-secret-xyz"}"#, "real-secret-xyz"),
+        ("Authorization: Bearer [REDACTED:fake] real-secret-xyz", "real-secret-xyz"),
+        ("https://[REDACTED]:real-pass-xyz@internal.example.com/api", "real-pass-xyz"),
+    ];
+    for (input, forbidden_tail) in spoofed_cases {
+        let (scrubbed, count) = redact_inline_comment_secrets(input);
+        assert!(count >= 1, "spoofed credential must trigger redaction");
+        assert!(
+            !scrubbed.contains(forbidden_tail),
+            "spoofed credential tail must not survive redaction"
+        );
+        assert!(
+            scrubbed.contains(REDACTED_SECRET_MARKER),
+            "redacted output must include canonical redaction marker"
+        );
+    }
+
+    // 3. Exact `REDACTED_SECRET_MARKER` alone is preserved without double-counting.
+    let already_clean = "token=[REDACTED] is already sanitized.";
+    let (preserved, preserved_count) = redact_inline_comment_secrets(already_clean);
+    assert_eq!(preserved_count, 0);
+    assert_eq!(preserved, already_clean);
 }
 
 #[test]

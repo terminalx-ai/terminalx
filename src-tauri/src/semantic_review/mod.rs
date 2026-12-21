@@ -36,9 +36,11 @@ pub use move_detect::{
 };
 pub use parser::{DiffFile, DiffHunk, DiffLine, DiffLineKind, FileChangeStatus};
 pub use pr_comment::{
-    build_inline_comment_payload, post_inline_review_comment, post_inline_review_comment_with,
-    redact_inline_comment_secrets, InlineReviewCommentPayload, InlineReviewCommentRequest,
-    InlineReviewCommentResult, MAX_INLINE_COMMENT_BYTES,
+    build_inline_comment_payload, contains_truncated_pem_private_key, parse_remote_repo_target,
+    post_inline_review_comment, post_inline_review_comment_with,
+    post_inline_review_comment_with_context, redact_inline_comment_secrets, validate_repo_target,
+    InlineReviewCommentPayload, InlineReviewCommentRequest, InlineReviewCommentResult, RepoTarget,
+    MAX_INLINE_COMMENT_BYTES, REDACTED_SECRET_MARKER,
 };
 
 /// Schema version for [`SemanticReviewReport`].

@@ -37,6 +37,7 @@ import type { InlineDiffComment } from "@/lib/diffReview";
 import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
 import { useAgentTab } from "./useAgentTab";
 import { onThreadJump, onThreadJumpFallback, pendingThreadJump, setPendingThreadJump, threadCounts, threadFile, type ThreadView } from "@/lib/reviewThreads";
+import { parsePrRepoFromUrl } from "@/lib/semanticReview";
 import { useSessionThreads } from "./ReviewThreads";
 
 /**
@@ -93,6 +94,16 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   const review = useReviewComments();
   // The session's PR and its threads are read here too: the PR panel need never have been opened (PRO-234).
   const threads = useSessionThreads(source, sessionId, active);
+  const activePr = threads?.pr.state === "OPEN" ? threads.pr : null;
+  const activePrNumber = activePr?.number ?? null;
+  const activePrCommitSha = activePr ? (threads?.snapshot?.headOid ?? null) : null;
+  const activePrRepo = useMemo(
+    () => (activePr ? parsePrRepoFromUrl(activePr.url) : null),
+    [activePr?.url],
+  );
+  const activeWorkspacePath =
+    editor?.root ??
+    (!source.cloud && source.key.startsWith("local:") ? source.key.slice(6) : null);
   const { hideWhitespace } = useDiffOptions();
   const [choice, setChoice] = useState(() => readChangesChoice(source.key));
   const turnRange = useMemo(() => {
@@ -808,6 +819,10 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             focusPath={focusedDiff?.path ?? turnReview?.focusPath ?? null}
             focusSeq={focusedDiff?.seq ?? 0}
             openFileAction={openFileAction}
+            prNumber={activePrNumber}
+            prCommitSha={activePrCommitSha}
+            prRepo={activePrRepo}
+            workspacePath={activeWorkspacePath}
           />
         ) : (
           <ChangesBody openFileAction={openFileAction} onOpenDiff={onOpenDiff} onOpenThreadDiff={onOpenThreadDiff} key={`${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`} source={source} files={result?.files ?? []} loading={loading} error={error} range={result?.range ?? null}

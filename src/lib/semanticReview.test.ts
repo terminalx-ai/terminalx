@@ -8,8 +8,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 import {
   MAX_AI_RAW_OUTPUT_CHARS,
   MAX_AUTOFIX_PROMPT_CHARS,
+  MAX_INLINE_PR_COMMENT_BYTES,
   analyzeSemanticDiff,
+  assignFindingsToHunks,
   buildClientAutofixPrompt,
+  buildPrCommentRevisionKey,
   buildSemanticAutofixPrompt,
   buildSemanticReviewAiPrompt,
   computeRefactorPercentage,
@@ -17,11 +20,14 @@ import {
   filterFindingsBySeverity,
   findingsForGroup,
   formatFindingInlineCommentDraft,
+  getInlinePrCommentByteLength,
   groupFindingsByFile,
+  isInlinePrCommentBodyValid,
   isPrReviewContextReady,
   isPureRefactorGroup,
   mergeReviewFindings,
   parseClientAiFindings,
+  parsePrRepoFromUrl,
   parseSemanticReviewAiFindings,
   postSemanticReviewInlineComment,
   resolveHunkCommentAnchor,
@@ -184,15 +190,83 @@ describe("semanticReview IPC wrappers", () => {
     });
   });
 
-  it("validates PR context readiness, formats finding comment drafts, and resolves hunk anchors", () => {
+  it("validates PR context readiness, UTF-8 byte limits, PR URLs, revision keys, and hunk finding assignment", () => {
     const fullSha = "0123456789abcdef0123456789abcdef01234567";
-    expect(isPrReviewContextReady(42, fullSha)).toBe(true);
-    expect(isPrReviewContextReady(42, "0123456")).toBe(true);
-    expect(isPrReviewContextReady(null, fullSha)).toBe(false);
-    expect(isPrReviewContextReady(0, fullSha)).toBe(false);
-    expect(isPrReviewContextReady(42, "")).toBe(false);
-    expect(isPrReviewContextReady(42, "not-a-sha")).toBe(false);
-    expect(isPrReviewContextReady(42, "a".repeat(41))).toBe(false);
+    expect(isPrReviewContextReady(42, fullSha, "/workspace/repo")).toBe(true);
+    expect(isPrReviewContextReady(42, "0123456", "/workspace/repo")).toBe(true);
+    expect(isPrReviewContextReady(42, fullSha)).toBe(false);
+    expect(isPrReviewContextReady(42, fullSha, "")).toBe(false);
+    expect(isPrReviewContextReady(42, fullSha, "   ")).toBe(false);
+    expect(isPrReviewContextReady(null, fullSha, "/workspace/repo")).toBe(false);
+    expect(isPrReviewContextReady(0, fullSha, "/workspace/repo")).toBe(false);
+    expect(isPrReviewContextReady(42, "", "/workspace/repo")).toBe(false);
+    expect(isPrReviewContextReady(42, "not-a-sha", "/workspace/repo")).toBe(false);
+    expect(isPrReviewContextReady(42, "a".repeat(41), "/workspace/repo")).toBe(false);
+
+    // UTF-8 byte length validation catches multi-byte payloads even when UTF-16 length < 16384.
+    const emojiOverLimit = "🚀".repeat(4097); // 4097 * 4 = 16388 UTF-8 bytes > 16384
+    expect(emojiOverLimit.length).toBeLessThan(MAX_INLINE_PR_COMMENT_BYTES);
+    expect(getInlinePrCommentByteLength(emojiOverLimit)).toBe(16_388);
+    expect(isInlinePrCommentBodyValid(emojiOverLimit)).toBe(false);
+    expect(isInlinePrCommentBodyValid("a".repeat(MAX_INLINE_PR_COMMENT_BYTES))).toBe(true);
+    expect(isInlinePrCommentBodyValid("   \n\t ")).toBe(false);
+
+    // PR URL repo slug extraction (github.com + GitHub Enterprise).
+    expect(parsePrRepoFromUrl("https://github.com/acme/app/pull/42")).toBe("acme/app");
+    expect(parsePrRepoFromUrl("https://ghe.corp.example/acme/app/pull/99")).toBe(
+      "ghe.corp.example/acme/app",
+    );
+    expect(parsePrRepoFromUrl("http://github.com/acme/app/pull/42")).toBeNull();
+    expect(parsePrRepoFromUrl("https://github.com:8443/acme/app/pull/42")).toBeNull();
+    expect(parsePrRepoFromUrl("https://github.com/acme/app/issues/42")).toBeNull();
+
+    // Composite revision key scopes drafts/locks/badges per PR revision.
+    expect(
+      buildPrCommentRevisionKey("fnd-1", {
+        prRepo: "acme/app",
+        prNumber: 42,
+        prCommitSha: fullSha,
+      }),
+    ).toBe(`acme/app:42:${fullSha}:fnd-1`);
+
+    // Multi-hunk file finding assignment attaches strictly by line range and unanchored only to first hunk.
+    const hunks = [
+      {
+        hunkId: "h1",
+        filePath: "src/worker.rs",
+        role: "implementation" as const,
+        oldStart: 10,
+        newStart: 10,
+        additions: 6,
+        deletions: 0,
+        classification: "logicEdit" as const,
+      },
+      {
+        hunkId: "h2",
+        filePath: "src/worker.rs",
+        role: "implementation" as const,
+        oldStart: 50,
+        newStart: 50,
+        additions: 6,
+        deletions: 0,
+        classification: "logicEdit" as const,
+      },
+    ];
+    const lookup = new Map([
+      ["h1", { newStart: 10, newCount: 6, oldStart: 10, oldCount: 2 }],
+      ["h2", { newStart: 50, newCount: 6, oldStart: 50, oldCount: 2 }],
+    ]);
+    const assigned = assignFindingsToHunks(
+      hunks,
+      [
+        makeFinding({ id: "f-h1", startLine: 12, endLine: 12 }),
+        makeFinding({ id: "f-h2", startLine: 53, endLine: 53 }),
+        makeFinding({ id: "f-unanchored", startLine: 2, endLine: 2 }),
+      ],
+      lookup,
+    );
+    expect(assigned.get("h1")?.map((f) => f.id)).toEqual(["f-h1", "f-unanchored"]);
+    expect(assigned.get("h2")?.map((f) => f.id)).toEqual(["f-h2"]);
 
     const draft = formatFindingInlineCommentDraft(makeFinding());
     expect(draft).toContain("**[Warning · Error Handling] Unchecked unwrap call**");

@@ -332,11 +332,31 @@ export const MAX_INLINE_PR_COMMENT_BYTES = 16 * 1024;
 /** Tooltip shown when Comment on PR is disabled because no active PR context is available. */
 export const PR_COMMENT_DISABLED_TOOLTIP = "Open an active PR to post inline review comments";
 
-/** Return true when active PR context (`prNumber` + hex `commitSha`) is ready for inline PR comments. */
+const utf8Encoder = new TextEncoder();
+
+/** Return the exact UTF-8 byte length of an inline PR review comment draft. */
+export function getInlinePrCommentByteLength(text: string): number {
+  return utf8Encoder.encode(text).length;
+}
+
+/** Return true when `draft` is non-empty after trimming and fits within the 16 KiB UTF-8 byte limit. */
+export function isInlinePrCommentBodyValid(draft: string): boolean {
+  if (draft.trim().length === 0) return false;
+  return getInlinePrCommentByteLength(draft) <= MAX_INLINE_PR_COMMENT_BYTES;
+}
+
+/**
+ * Return true when active PR context (`prNumber`, hex `commitSha`, and non-empty
+ * local `workspacePath`) is ready for inline PR comments.
+ */
 export function isPrReviewContextReady(
   prNumber?: number | null,
   commitSha?: string | null,
+  workspacePath?: string | null,
 ): boolean {
+  if (typeof workspacePath !== "string" || workspacePath.trim().length === 0) {
+    return false;
+  }
   if (typeof prNumber !== "number" || !Number.isInteger(prNumber) || prNumber <= 0) {
     return false;
   }
@@ -344,6 +364,127 @@ export function isPrReviewContextReady(
     return false;
   }
   return /^[0-9a-fA-F]{7,40}$/.test(commitSha.trim());
+}
+
+/**
+ * Extract a validated `owner/repo` (for github.com) or `host/owner/repo`
+ * (for GitHub Enterprise) slug from a pull request HTTPS URL.
+ */
+export function parsePrRepoFromUrl(prUrl?: string | null): string | null {
+  if (!prUrl) return null;
+  try {
+    const parsed = new URL(prUrl.trim());
+    if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password) {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes(".")) return null;
+    const segments = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/");
+    if (segments.length < 4 || segments[2] !== "pull") return null;
+    const [owner, repo] = segments;
+    const segRe = /^[A-Za-z0-9._-]+$/;
+    if (
+      !owner ||
+      !repo ||
+      owner === "." ||
+      owner === ".." ||
+      repo === "." ||
+      repo === ".." ||
+      owner.startsWith("-") ||
+      repo.startsWith("-") ||
+      !segRe.test(owner) ||
+      !segRe.test(repo)
+    ) {
+      return null;
+    }
+    return host === "github.com" ? `${owner}/${repo}` : `${host}/${owner}/${repo}`;
+  } catch {
+    return null;
+  }
+}
+
+export interface PrCommentRevisionContext {
+  readonly prRepo?: string | null;
+  readonly prNumber?: number | null;
+  readonly prCommitSha?: string | null;
+}
+
+/** Build the PR revision identifier (`${prRepo}:${prNumber}:${prCommitSha}`). */
+export function buildPrCommentRevisionId(context: PrCommentRevisionContext): string {
+  return `${context.prRepo?.trim() ?? ""}:${context.prNumber ?? ""}:${context.prCommitSha?.trim() ?? ""}`;
+}
+
+/**
+ * Build a PR-revision-scoped composite key (`${prRepo}:${prNumber}:${prCommitSha}:${anchorId}`)
+ * so drafts, posting locks, errors, and posted badges never bleed across PR revisions.
+ */
+export function buildPrCommentRevisionKey(
+  anchorId: string,
+  context: PrCommentRevisionContext,
+): string {
+  return `${buildPrCommentRevisionId(context)}:${anchorId}`;
+}
+
+/**
+ * Assign each group finding to at most one hunk in its file by anchored line range
+ * (`finding.startLine >= hunk.newStart && finding.startLine <= hunk.newStart + newLines`),
+ * falling back to attaching unanchored findings only to the first hunk of that file.
+ */
+export function assignFindingsToHunks(
+  hunks: readonly SemanticHunkRef[],
+  findings: readonly ReviewFinding[],
+  hunkLookup: ReadonlyMap<string, Pick<SemanticDiffHunk, "newStart" | "newCount" | "oldStart" | "oldCount">>,
+): Map<string, ReviewFinding[]> {
+  const assigned = new Map<string, ReviewFinding[]>();
+  const hunksByFile = new Map<string, SemanticHunkRef[]>();
+  for (const hunk of hunks) {
+    const list = hunksByFile.get(hunk.filePath) ?? [];
+    list.push(hunk);
+    hunksByFile.set(hunk.filePath, list);
+  }
+
+  const getHunkBounds = (hunk: SemanticHunkRef) => {
+    const full = hunkLookup.get(hunk.hunkId);
+    const newStart = full?.newStart ?? hunk.newStart;
+    const newLines = full ? full.newCount : Math.max(hunk.additions, 0);
+    const oldStart = full?.oldStart ?? hunk.oldStart;
+    const oldLines = full ? full.oldCount : Math.max(hunk.deletions, 0);
+    return { newStart, newLines, oldStart, oldLines };
+  };
+
+  for (const finding of findings) {
+    const fileHunks = hunksByFile.get(finding.filePath);
+    if (!fileHunks || fileHunks.length === 0) continue;
+
+    const line = finding.startLine;
+    // 1. Prefer strict half-open new-file range [newStart, newStart + newLines) so adjacent hunks do not collide.
+    let target = fileHunks.find((hunk) => {
+      const { newStart, newLines } = getHunkBounds(hunk);
+      return newStart > 0 && newLines > 0 && line >= newStart && line < newStart + newLines;
+    });
+
+    // 2. Next check inclusive boundary [newStart, newStart + newLines] (and pure deletion hunk old range).
+    if (!target) {
+      target = fileHunks.find((hunk) => {
+        const { newStart, newLines, oldStart, oldLines } = getHunkBounds(hunk);
+        if (newStart > 0 && line >= newStart && line <= newStart + newLines) {
+          return true;
+        }
+        return newLines === 0 && oldStart > 0 && line >= oldStart && line <= oldStart + oldLines;
+      });
+    }
+
+    // 3. Fallback: attach unanchored findings only to the first hunk of the file.
+    if (!target) {
+      target = fileHunks[0];
+    }
+
+    const bucket = assigned.get(target.hunkId) ?? [];
+    bucket.push(finding);
+    assigned.set(target.hunkId, bucket);
+  }
+
+  return assigned;
 }
 
 /** Format a review finding into an editable Markdown draft for an inline GitHub PR comment. */

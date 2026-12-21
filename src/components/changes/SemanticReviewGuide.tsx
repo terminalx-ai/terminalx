@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -29,9 +29,13 @@ import { cn } from "@/lib/cn";
 import { dirName, fileName } from "@/lib/paths";
 import {
   PR_COMMENT_DISABLED_TOOLTIP,
+  assignFindingsToHunks,
+  buildPrCommentRevisionId,
+  buildPrCommentRevisionKey,
   computeRefactorPercentage,
   findingsForGroup,
   formatFindingInlineCommentDraft,
+  isInlinePrCommentBodyValid,
   isPrReviewContextReady,
   isPureRefactorGroup,
   mergeReviewFindings,
@@ -126,8 +130,10 @@ export interface SemanticReviewGuideProps {
   error?: string | null;
   /** Retry callback on analysis failure. */
   onRetry?: () => void;
-  /** Workspace root path forwarded to autofix prompt generation. */
+  /** Workspace root path forwarded to autofix prompt generation & inline PR comments. */
   workspaceDir?: string | null;
+  /** Optional alias for local workspace path used by inline PR comment posting. */
+  workspacePath?: string | null;
   /** Jump to a specific file (and optional line) in CombinedDiffView. */
   onJumpToFile?: (filePath: string, line?: number) => void;
   /** Controlled set of finding IDs already dispatched for autofix. */
@@ -144,12 +150,20 @@ export interface SemanticReviewGuideProps {
   prNumber?: number | null;
   /** Active GitHub PR head commit SHA for inline review comments. */
   commitSha?: string | null;
-  /** Optional GitHub repository slug (`owner/repo`) for inline review comments. */
+  /** Optional alias for the active GitHub PR head commit SHA. */
+  prCommitSha?: string | null;
+  /** Optional GitHub repository slug (`owner/repo` or `host/owner/repo`) for inline review comments. */
   prRepo?: string | null;
-  /** Controlled map of posted inline PR comments keyed by finding/hunk anchor ID. */
+  /** Controlled map of posted inline PR comments keyed by revision-scoped anchor key. */
   postedPrComments?: Readonly<Record<string, InlineReviewCommentResult>>;
   /** Callback invoked when an inline PR comment is posted so sibling views stay in sync. */
-  onPrCommentPosted?: (anchorKey: string, result: InlineReviewCommentResult) => void;
+  onPrCommentPosted?: (revisionKey: string, result: InlineReviewCommentResult) => void;
+  /** Shared in-flight posting lock keys lifted through CombinedDiffView to prevent duplicate submissions. */
+  postingPrKeys?: ReadonlySet<string>;
+  /** Acquire a synchronous in-flight posting lock for a revision-scoped anchor key. */
+  onAcquirePrPostLock?: (revisionKey: string) => boolean;
+  /** Release an in-flight posting lock for a revision-scoped anchor key. */
+  onReleasePrPostLock?: (revisionKey: string) => void;
   /** Optional override poster function (defaults to `postSemanticReviewInlineComment`). */
   onPostPrComment?: (params: PostInlineReviewCommentParams) => Promise<InlineReviewCommentResult>;
   className?: string;
@@ -206,6 +220,7 @@ export function SemanticReviewGuide({
   error = null,
   onRetry,
   workspaceDir,
+  workspacePath,
   onJumpToFile,
   dispatchedFindingIds: controlledDispatchedIds,
   onAutofix,
@@ -214,9 +229,13 @@ export function SemanticReviewGuide({
   bugCatcherOpen = false,
   prNumber = null,
   commitSha = null,
+  prCommitSha = null,
   prRepo = null,
   postedPrComments: controlledPostedPrComments,
   onPrCommentPosted,
+  postingPrKeys: controlledPostingPrKeys,
+  onAcquirePrPostLock,
+  onReleasePrPostLock,
   onPostPrComment,
   className,
 }: SemanticReviewGuideProps) {
@@ -236,13 +255,31 @@ export function SemanticReviewGuide({
   const [dispatchingIds, setDispatchingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [openPrComposerKey, setOpenPrComposerKey] = useState<string | null>(null);
   const [prDrafts, setPrDrafts] = useState<Record<string, string>>({});
-  const [postingPrKeys, setPostingPrKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [localPostingPrKeys, setLocalPostingPrKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const localInFlightPrKeysRef = useRef<Set<string>>(new Set());
   const [prErrors, setPrErrors] = useState<Record<string, string | null>>({});
   const [localPostedPrComments, setLocalPostedPrComments] = useState<
     Record<string, InlineReviewCommentResult>
   >({});
 
-  const prContextReady = isPrReviewContextReady(prNumber, commitSha);
+  const effectiveWorkspacePath = workspacePath ?? workspaceDir ?? null;
+  const effectiveCommitSha = prCommitSha ?? commitSha ?? null;
+  const prContextReady = isPrReviewContextReady(
+    prNumber,
+    effectiveCommitSha,
+    effectiveWorkspacePath,
+  );
+  const prRevisionContext = useMemo(
+    () => ({ prRepo, prNumber, prCommitSha: effectiveCommitSha }),
+    [prRepo, prNumber, effectiveCommitSha],
+  );
+  const activeRevisionId = useMemo(
+    () => buildPrCommentRevisionId(prRevisionContext),
+    [prRevisionContext],
+  );
+  const activeRevisionIdRef = useRef(activeRevisionId);
+  activeRevisionIdRef.current = activeRevisionId;
+
   const effectivePostedPrComments = useMemo(
     () => ({ ...localPostedPrComments, ...(controlledPostedPrComments ?? {}) }),
     [localPostedPrComments, controlledPostedPrComments],
@@ -378,58 +415,71 @@ export function SemanticReviewGuide({
     onResetAutofix?.(findingId);
   };
 
-  const handleOpenPrComposer = (anchorKey: string, initialDraft: string) => {
+  const handleOpenPrComposer = (revisionKey: string, initialDraft: string) => {
     if (!prContextReady) return;
-    setPrErrors((prev) => ({ ...prev, [anchorKey]: null }));
+    setPrErrors((prev) => ({ ...prev, [revisionKey]: null }));
     setPrDrafts((prev) => ({
       ...prev,
-      [anchorKey]: prev[anchorKey] ?? initialDraft,
+      [revisionKey]: prev[revisionKey] ?? initialDraft,
     }));
-    setOpenPrComposerKey((prev) => (prev === anchorKey ? null : anchorKey));
+    setOpenPrComposerKey((prev) => (prev === revisionKey ? null : revisionKey));
   };
 
   const handleSubmitPrComment = async (
-    anchorKey: string,
+    revisionKey: string,
     filePath: string,
     line: number,
     side: InlineReviewCommentSide,
+    fallbackDraft = "",
   ) => {
-    if (!prContextReady || !prNumber || !commitSha) return;
-    const body = (prDrafts[anchorKey] ?? "").trim();
-    if (!body) return;
+    const cleanWorkspace = effectiveWorkspacePath?.trim() ?? "";
+    const cleanSha = effectiveCommitSha?.trim() ?? "";
+    if (!prContextReady || !cleanWorkspace || !prNumber || !cleanSha) return;
 
-    setPrErrors((prev) => ({ ...prev, [anchorKey]: null }));
-    setPostingPrKeys((prev) => {
-      const next = new Set(prev);
-      next.add(anchorKey);
-      return next;
-    });
+    const requestRevisionId = activeRevisionIdRef.current;
+    const rawDraft = prDrafts[revisionKey] ?? fallbackDraft;
+    if (!isInlinePrCommentBodyValid(rawDraft)) return;
+    const body = rawDraft.trim();
+
+    if (onAcquirePrPostLock) {
+      if (!onAcquirePrPostLock(revisionKey)) return;
+    } else {
+      if (localInFlightPrKeysRef.current.has(revisionKey)) return;
+      localInFlightPrKeysRef.current.add(revisionKey);
+      setLocalPostingPrKeys(new Set(localInFlightPrKeysRef.current));
+    }
+
+    setPrErrors((prev) => ({ ...prev, [revisionKey]: null }));
     try {
       const poster = onPostPrComment ?? postSemanticReviewInlineComment;
       const result = await poster({
-        workspacePath: workspaceDir?.trim() ?? "",
+        workspacePath: cleanWorkspace,
         prNumber,
-        commitSha: commitSha.trim(),
+        commitSha: cleanSha,
         filePath,
         line: Math.max(1, line),
         side,
         body,
         repo: prRepo ?? null,
       });
-      setLocalPostedPrComments((prev) => ({ ...prev, [anchorKey]: result }));
-      onPrCommentPosted?.(anchorKey, result);
-      setOpenPrComposerKey((prev) => (prev === anchorKey ? null : anchorKey));
+      // Discard stale responses if the active PR revision changed while in flight.
+      if (activeRevisionIdRef.current !== requestRevisionId) return;
+      setLocalPostedPrComments((prev) => ({ ...prev, [revisionKey]: result }));
+      onPrCommentPosted?.(revisionKey, result);
+      setOpenPrComposerKey((prev) => (prev === revisionKey ? null : prev));
     } catch (err) {
+      if (activeRevisionIdRef.current !== requestRevisionId) return;
       setPrErrors((prev) => ({
         ...prev,
-        [anchorKey]: err instanceof Error ? err.message : String(err),
+        [revisionKey]: err instanceof Error ? err.message : String(err),
       }));
     } finally {
-      setPostingPrKeys((prev) => {
-        const next = new Set(prev);
-        next.delete(anchorKey);
-        return next;
-      });
+      if (onReleasePrPostLock) {
+        onReleasePrPostLock(revisionKey);
+      } else {
+        localInFlightPrKeysRef.current.delete(revisionKey);
+        setLocalPostingPrKeys(new Set(localInFlightPrKeysRef.current));
+      }
     }
   };
 
@@ -663,6 +713,11 @@ export function SemanticReviewGuide({
                   const visibleHunks = logicEditsOnly
                     ? group.hunks.filter((h) => h.classification !== "pureMove")
                     : group.hunks;
+                  const findingsByHunk = assignFindingsToHunks(
+                    visibleHunks,
+                    groupFindings,
+                    hunkLookup,
+                  );
 
                   return (
                     <article
@@ -922,14 +977,17 @@ export function SemanticReviewGuide({
                                 0,
                                 (fullHunk?.lines.length ?? 0) - previewLines.length,
                               );
-                              const hunkFindings = groupFindings.filter(
-                                (f) => f.filePath === hunkRef.filePath,
+                              const hunkFindings = findingsByHunk.get(hunkRef.hunkId) ?? [];
+                              const hunkRevisionKey = buildPrCommentRevisionKey(
+                                `hunk:${hunkRef.hunkId}`,
+                                prRevisionContext,
                               );
-                              const hunkAnchorKey = `hunk:${hunkRef.hunkId}`;
                               const hunkAnchor = resolveHunkCommentAnchor(hunkRef, fullHunk);
-                              const isHunkComposerOpen = openPrComposerKey === hunkAnchorKey;
-                              const isHunkPosting = postingPrKeys.has(hunkAnchorKey);
-                              const hunkPostedComment = effectivePostedPrComments[hunkAnchorKey];
+                              const isHunkComposerOpen = openPrComposerKey === hunkRevisionKey;
+                              const isHunkPosting =
+                                localPostingPrKeys.has(hunkRevisionKey) ||
+                                Boolean(controlledPostingPrKeys?.has(hunkRevisionKey));
+                              const hunkPostedComment = effectivePostedPrComments[hunkRevisionKey];
 
                               return (
                                 <div key={hunkRef.hunkId}>
@@ -978,7 +1036,7 @@ export function SemanticReviewGuide({
                                             : `Draft inline PR review comment on ${hunkRef.filePath}:L${hunkAnchor.line}`
                                         }
                                         data-testid={`hunk-comment-pr-${hunkRef.hunkId}`}
-                                        onClick={() => handleOpenPrComposer(hunkAnchorKey, "")}
+                                        onClick={() => handleOpenPrComposer(hunkRevisionKey, "")}
                                       >
                                         <MessageSquarePlus aria-hidden className="size-3" />
                                         <span>Comment on PR</span>
@@ -1014,21 +1072,24 @@ export function SemanticReviewGuide({
                                           filePath={hunkRef.filePath}
                                           line={hunkAnchor.line}
                                           side={hunkAnchor.side}
-                                          draft={prDrafts[hunkAnchorKey] ?? ""}
+                                          workspacePath={effectiveWorkspacePath}
+                                          commitSha={effectiveCommitSha}
+                                          draft={prDrafts[hunkRevisionKey] ?? ""}
                                           onDraftChange={(next) =>
                                             setPrDrafts((prev) => ({
                                               ...prev,
-                                              [hunkAnchorKey]: next,
+                                              [hunkRevisionKey]: next,
                                             }))
                                           }
                                           posting={isHunkPosting}
-                                          error={prErrors[hunkAnchorKey] ?? null}
+                                          error={prErrors[hunkRevisionKey] ?? null}
                                           onSubmit={() => {
                                             void handleSubmitPrComment(
-                                              hunkAnchorKey,
+                                              hunkRevisionKey,
                                               hunkRef.filePath,
                                               hunkAnchor.line,
                                               hunkAnchor.side,
+                                              "",
                                             );
                                           }}
                                           onCancel={() => setOpenPrComposerKey(null)}
@@ -1110,9 +1171,16 @@ export function SemanticReviewGuide({
                                       {hunkFindings.map((finding) => {
                                         const isDispatched = effectiveDispatchedIds.has(finding.id);
                                         const isDispatching = dispatchingIds.has(finding.id);
-                                        const isPrComposerOpen = openPrComposerKey === finding.id;
-                                        const isPrPosting = postingPrKeys.has(finding.id);
-                                        const postedPrComment = effectivePostedPrComments[finding.id];
+                                        const findingRevisionKey = buildPrCommentRevisionKey(
+                                          finding.id,
+                                          prRevisionContext,
+                                        );
+                                        const isPrComposerOpen = openPrComposerKey === findingRevisionKey;
+                                        const isPrPosting =
+                                          localPostingPrKeys.has(findingRevisionKey) ||
+                                          Boolean(controlledPostingPrKeys?.has(findingRevisionKey));
+                                        const postedPrComment =
+                                          effectivePostedPrComments[findingRevisionKey];
                                         const severityClass =
                                           finding.severity === "critical"
                                             ? "border-destructive/35"
@@ -1177,7 +1245,7 @@ export function SemanticReviewGuide({
                                                   data-testid={`inline-comment-pr-${finding.id}`}
                                                   onClick={() =>
                                                     handleOpenPrComposer(
-                                                      finding.id,
+                                                      findingRevisionKey,
                                                       formatFindingInlineCommentDraft(finding),
                                                     )
                                                   }
@@ -1243,24 +1311,27 @@ export function SemanticReviewGuide({
                                                   filePath={finding.filePath}
                                                   line={Math.max(1, finding.startLine)}
                                                   side="RIGHT"
+                                                  workspacePath={effectiveWorkspacePath}
+                                                  commitSha={effectiveCommitSha}
                                                   draft={
-                                                    prDrafts[finding.id] ??
+                                                    prDrafts[findingRevisionKey] ??
                                                     formatFindingInlineCommentDraft(finding)
                                                   }
                                                   onDraftChange={(next) =>
                                                     setPrDrafts((prev) => ({
                                                       ...prev,
-                                                      [finding.id]: next,
+                                                      [findingRevisionKey]: next,
                                                     }))
                                                   }
                                                   posting={isPrPosting}
-                                                  error={prErrors[finding.id] ?? null}
+                                                  error={prErrors[findingRevisionKey] ?? null}
                                                   onSubmit={() => {
                                                     void handleSubmitPrComment(
-                                                      finding.id,
+                                                      findingRevisionKey,
                                                       finding.filePath,
                                                       Math.max(1, finding.startLine),
                                                       "RIGHT",
+                                                      formatFindingInlineCommentDraft(finding),
                                                     );
                                                   }}
                                                   onCancel={() => setOpenPrComposerKey(null)}
