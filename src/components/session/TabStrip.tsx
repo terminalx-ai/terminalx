@@ -3,7 +3,7 @@ import { ChevronDown, Globe, MessageSquarePlus, Plus, TerminalSquare } from "@/i
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { AsyncDropdownMenu, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuShortcut, useCloseMenu } from "@/components/ui/menu";
-import { AgentModelMenu } from "@/components/models/AgentModelMenu";
+import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu } from "@/components/models/AgentModelMenu";
 import { useFormAgentPicker } from "@/components/models/useFormAgentPicker";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -391,8 +391,10 @@ function NewChatPicker({ session }: { session: SessionEntry }) {
     const defaults = defaultLaunchForAgent(id, prefs);
     return { model: defaults.model, effort: defaults.effort ?? "" };
   };
-  const open = (harness: string, model: string, effort: string) =>
+  const open = (harness: string, model: string, effort: string) => {
+    closeMenu?.();
     void openAgentTabTelling(session, harness, () => addTab(session.id, harness, model, effort || null, getPrefs().lastMode));
+  };
   const picker = useFormAgentPicker({
     value: { agent, ...startsWith(agent) },
     onChange: (next, changed) => {
@@ -411,8 +413,15 @@ function NewChatPicker({ session }: { session: SessionEntry }) {
       <DropdownMenuSubTrigger data-testid="new-tab-picker">
         <MessageSquarePlus /><span>Chat with…</span>
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
-        <AgentModelMenu {...picker.menu} testIdPrefix="new-tab-picker" />
+      <DropdownMenuSubContent className={AGENT_MODEL_MENU_CONTENT_CLASS}>
+        <AgentModelMenu
+          {...picker.menu}
+          onPickAgent={(id) => {
+            const defaults = startsWith(id);
+            open(id, defaults.model, defaults.effort);
+          }}
+          testIdPrefix="new-tab-picker"
+        />
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );

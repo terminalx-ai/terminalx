@@ -130,15 +130,15 @@ describe("the new-tab menu's shared picker (P8, new)", () => {
     await openSub("new-tab-picker");
     // Another agent starts on what its new chats start with: a pinned default when it is that
     // agent's (Default models Slot 1), ahead of the agent's last pick.
-    setPrefs({ favouriteModelSlots: [{ agent: "codex", model: "gpt-5.4", effort: "high", fast: false }, null, null, null, null] });
-    fireEvent.click(within(await openSub("new-tab-picker-agent")).getByTestId("new-tab-picker-agent-codex"));
+    act(() => setPrefs({ favouriteModelSlots: [{ agent: "codex", model: "gpt-5.4", effort: "high", fast: false }, null, null, null, null] }));
+    fireEvent.click(screen.getByTestId("new-tab-picker-agent-codex"));
     await flush();
     expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.4", effort: "high" } });
     // Without one for it, the agent's last pick; a star alone does not pin it.
-    setPrefs({ favouriteModelSlots: [null, null, null, null, null] });
+    act(() => setPrefs({ favouriteModelSlots: [null, null, null, null, null] }));
     fireEvent.click(screen.getByRole("button", { name: "New tab" }));
     await openSub("new-tab-picker");
-    fireEvent.click(within(await openSub("new-tab-picker-agent")).getByTestId("new-tab-picker-agent-codex"));
+    fireEvent.click(screen.getByTestId("new-tab-picker-agent-codex"));
     await flush();
     expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex", model: "gpt-5.5" } });
   });

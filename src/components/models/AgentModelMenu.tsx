@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { Check, ExternalLink, Pencil, Plus, Star, Zap } from "@/icons";
+import { ExternalLink, Pencil, Plus, Star, Zap } from "@/icons";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { FastModeMenuRow } from "@/components/chat/FastModeControls";
 import { ModelSearchInput } from "@/components/chat/ModelPickerSearch";
@@ -102,6 +102,10 @@ export interface AgentModelMenuProps {
   pickableProviders?: readonly string[] | null;
 }
 
+/** Shared DropdownMenuContent / DropdownMenuSubContent sizing for the 3-pane model picker. */
+export const AGENT_MODEL_MENU_CONTENT_CLASS =
+  "w-[min(30rem,calc(100vw-1.5rem))] max-w-[min(30rem,var(--radix-dropdown-menu-content-available-width),calc(100vw-1.5rem))] max-h-[min(32rem,var(--radix-dropdown-menu-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin";
+
 /** Shared search state for any host mounting `AgentModelMenu`. */
 export function useAgentModelMenu() {
   const [query, setQuery] = useState("");
@@ -173,7 +177,6 @@ export function AgentModelMenu({
   testIdPrefix = "model-picker",
   defaultModelLabel,
   defaultEffortLabel,
-  effortRowValue,
   alwaysShowEffort = false,
   modelGroupLabel,
   effortGroupLabel,
@@ -189,9 +192,13 @@ export function AgentModelMenu({
   const keysOf = useShortcutKeycaps();
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
+  const [browsed, setBrowsed] = useState<{ base: string; provider: string } | null>(null);
 
   const currentProvider = current.provider.trim().toLowerCase();
+  const browsedProvider = browsed && browsed.base === currentProvider ? browsed.provider : currentProvider;
+  const browsingOtherInRunning = context === "running" && browsedProvider !== currentProvider;
   const currentAgentLabel = resolveAgentDisplayName(currentProvider, agents);
+  const browsedAgentLabel = resolveAgentDisplayName(browsedProvider, agents);
   const currentModelInfo = useMemo(
     () => (current.model != null ? models.find((m) => m.id === current.model) ?? null : null),
     [models, current.model],
@@ -199,11 +206,6 @@ export function AgentModelMenu({
   const currentModelLabel =
     modelRowValue ??
     (currentModelInfo?.label ?? (current.model ? prettyModelId(current.model) : "Model"));
-  const currentEffortLabel = effortRowValue ?? (current.effort
-    ? (EFFORT_LABEL[current.effort] ?? current.effort)
-    : defaultEffort
-      ? (EFFORT_LABEL[defaultEffort] ?? defaultEffort)
-      : (defaultEffortLabel ?? "Default"));
   const pickable = useMemo(
     () => (pickableProviders ? new Set(pickableProviders.map((id) => id.trim().toLowerCase())) : null),
     [pickableProviders],
@@ -343,25 +345,33 @@ export function AgentModelMenu({
     [context, currentProvider, onPickModel, onSwitch, onClose],
   );
 
-  const handlePickOtherAgent = useCallback(
-    (agentId: string) => {
-      const lower = agentId.trim().toLowerCase();
-      if (context !== "running" || lower === currentProvider) {
-        onPickAgent(agentId);
+  const handleRailAgentClick = useCallback(
+    (agent: AgentModelMenuAgent) => {
+      const lower = agent.id.trim().toLowerCase();
+      if (context === "running") {
+        setBrowsed(lower === currentProvider ? null : { base: currentProvider, provider: lower });
         return;
       }
-      const firstChoice = allChoices.find((c) => c.provider.trim().toLowerCase() === lower);
-      onSwitch({
-        provider: lower,
-        model: firstChoice?.model ?? "",
-        effort: firstChoice?.defaultEffort ?? null,
-        fast: false,
-        source: "agent",
-      });
-      onClose?.();
+      setBrowsed(null);
+      onPickAgent(agent.id);
+      if (agent.setup) onClose?.();
     },
-    [context, currentProvider, onPickAgent, allChoices, onSwitch, onClose],
+    [context, currentProvider, onPickAgent, onClose],
   );
+
+  const browsedChoices = useMemo(() => {
+    if (!browsingOtherInRunning) return [];
+    const seen = new Set<string>();
+    const list: UnifiedModelChoice[] = [];
+    for (const c of allChoices) {
+      if (c.provider.trim().toLowerCase() !== browsedProvider) continue;
+      const key = favouriteKey({ provider: browsedProvider, model: c.model });
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ ...c, provider: browsedProvider });
+    }
+    return list;
+  }, [browsingOtherInRunning, allChoices, browsedProvider]);
 
   const canAddCurrent =
     !disabled &&
@@ -381,8 +391,16 @@ export function AgentModelMenu({
     () => agents.filter((a) => a.available === false || a.state === "missing"),
     [agents],
   );
+  const railInstalled = context === "running"
+    ? (installedAgents.length > 0 ? installedAgents : agents)
+    : installedAgents;
+  const railUninstalled = context === "running" ? [] : uninstalledAgents;
 
-  const renderStar = (provider: string, model: string, label: string, effort?: string | null) => {
+  const showEffortSection = !browsingOtherInRunning && (efforts.length > 0 || (alwaysShowEffort && allowDefaultEffort));
+  const showFastSection = !browsingOtherInRunning && Boolean(onToggleFast && fastSupported);
+  const showRightPane = showEffortSection || showFastSection;
+
+  const renderStar = (provider: string, model: string, label: string, effort?: string | null, hoverReveal = false) => {
     if (!showFavourites) return null;
     const starred = isStarred(provider, model);
     return (
@@ -398,8 +416,12 @@ export function AgentModelMenu({
           toggleFavourite({ provider, model, effort: effort ?? null, fast: false, label });
         }}
         className={cn(
-          "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-          starred ? "text-warning" : "text-faint hover:text-muted-foreground",
+          "inline-flex h-5 shrink-0 items-center justify-center rounded transition-all outline-none hover:bg-veil-strong focus-visible:w-5 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+          starred
+            ? "w-5 text-warning opacity-100"
+            : hoverReveal
+              ? "w-0 overflow-hidden text-faint opacity-0 group-hover/model:w-5 group-hover/model:opacity-100 hover:text-muted-foreground"
+              : "w-5 text-faint hover:text-muted-foreground",
         )}
       >
         <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
@@ -412,38 +434,45 @@ export function AgentModelMenu({
       ? starKeys(isStarred(provider, model), label, disabled, () => toggleFavourite({ provider, model, effort: effort ?? null, fast: false, label }))
       : {};
 
-  const renderAgentItem = (agent: AgentModelMenuAgent) => {
+  const renderRailAgent = (agent: AgentModelMenuAgent, isUninstalled = false) => {
     const lower = agent.id.trim().toLowerCase();
     const isCurrent = lower === currentProvider;
+    const isBrowsed = lower === browsedProvider;
     const opensNewTab = context === "running" && !isCurrent;
+    const tooltipParts = [agent.name];
+    if (agent.hint) tooltipParts.push(agent.hint);
+    else if (isUninstalled) tooltipParts.push("Not installed");
+    if (opensNewTab) tooltipParts.push(`Opens in a new tab (this tab runs ${currentAgentLabel})`);
+
     return (
-      <DropdownMenuItem
+      <button
         key={agent.id}
+        type="button"
+        role="menuitem"
+        aria-current={isCurrent ? "true" : undefined}
+        data-active={isBrowsed ? "true" : undefined}
+        data-opens-new-tab={opensNewTab ? "true" : undefined}
         disabled={disabled || agent.disabled}
-        onSelect={(event) => {
-          // Settings chooses a provider first, then saves a specific model.
-          if (context === "settings") event.preventDefault();
-          handlePickOtherAgent(agent.id);
-        }}
+        title={tooltipParts.join(" · ")}
         data-testid={`${testIdPrefix}-agent-${lower}`}
-        className="flex items-center gap-2"
+        onClick={() => handleRailAgentClick(agent)}
+        className={cn(
+          "relative grid size-8 shrink-0 place-items-center rounded-lg transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40",
+          isBrowsed
+            ? "bg-selected text-foreground"
+            : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+          isUninstalled && !isBrowsed && "opacity-55 hover:opacity-100",
+        )}
       >
-        <AgentMark id={agent.id} decorative brand className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-        {isCurrent ? (
-          <Check aria-hidden className="size-3.5 shrink-0 text-accent" />
-        ) : agent.hint ? (
-          <span className="ml-auto shrink-0 pl-2 text-2xs text-faint">{agent.hint}</span>
-        ) : opensNewTab ? (
+        <AgentMark id={agent.id} decorative brand className="size-4" />
+        <span className="sr-only">{agent.name}</span>
+        {isCurrent && (
           <span
-            data-opens-new-tab="true"
-            title={`Opens in a new tab: this tab runs ${currentAgentLabel}`}
-            className="ml-auto inline-flex shrink-0 items-center text-faint"
-          >
-            <ExternalLink aria-hidden className="size-3" />
-          </span>
-        ) : null}
-      </DropdownMenuItem>
+            aria-hidden
+            className="absolute right-1 top-1 size-1.5 rounded-full bg-accent"
+          />
+        )}
+      </button>
     );
   };
 
@@ -552,298 +581,410 @@ export function AgentModelMenu({
         )
       ) : (
         <>
-          {showFavourites && <>
-          <div data-picker-section="favourites" data-testid="model-picker-favourites" className="px-1 py-1">
-            <div className="flex items-center gap-1 px-1.5 pb-1">
-              <span className="flex-1 text-2xs font-medium text-muted-foreground">Favourites</span>
-              <button
-                type="button"
-                disabled={!canAddCurrent}
-                aria-label="Add current model to favourites"
-                title="Add current model to favourites"
-                data-testid="favourite-menu-add"
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  handleAddCurrent();
-                }}
-                className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
-              >
-                <Plus aria-hidden className="size-3" />
-              </button>
-              <button
-                type="button"
-                aria-label="Edit favourites"
-                title="Edit favourites"
-                data-testid="favourite-menu-edit"
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  handleEditFavourites();
-                }}
-                className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-              >
-                <Pencil aria-hidden className="size-3" />
-              </button>
-            </div>
-
-            {favourites.length === 0 ? (
-              <div className="px-1.5 py-1 text-xs text-faint" data-testid="model-picker-favourites-empty">
-                Star a model to pin it here
-              </div>
-            ) : (
-              <div className="max-h-40 space-y-0.5 overflow-y-auto overscroll-contain scrollbar-thin">
-                {favourites.map((fav, index) => {
-                  const matchedChoice = choiceByKey.get(favouriteKey(fav));
-                  const favLabel = matchedChoice?.label ?? fav.label ?? prettyModelId(fav.model);
-                  const effortLabel = fav.effort ? (EFFORT_LABEL[fav.effort] ?? fav.effort) : null;
-                  const isCurrent =
-                    fav.provider === currentProvider &&
-                    fav.model === current.model &&
-                    (!fav.effort || fav.effort === (current.effort ?? defaultEffort));
-                  const opensNewTab = context === "running" && fav.provider !== currentProvider;
-                  const unavailable = !canPick(fav.provider);
-                  const keys = index < FAVOURITE_SHORTCUT_COUNT ? keysOf(FAVOURITE_SHORTCUT_IDS[index]) : [];
-
-                  return (
-                    <div
-                      key={`${fav.provider}::${fav.model}`}
-                      draggable={!disabled}
-                      onDragStart={(e) => {
-                        setDragFrom(index);
-                        e.dataTransfer.effectAllowed = "move";
-                        e.dataTransfer.setData("text/plain", String(index));
+          {showFavourites && (
+            <>
+              <div data-picker-section="favourites" data-testid="model-picker-favourites" className="px-0.5 pb-1">
+                {favourites.length === 0 ? (
+                  <div className="flex items-center gap-1.5 px-1.5 py-0.5">
+                    <span className="text-2xs font-medium text-muted-foreground">Favourites</span>
+                    <span aria-hidden className="text-2xs text-faint">·</span>
+                    <span className="min-w-0 flex-1 truncate text-2xs text-faint" data-testid="model-picker-favourites-empty">
+                      Star a model to pin it here
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!canAddCurrent}
+                      aria-label="Add current model to favourites"
+                      title="Add current model to favourites"
+                      data-testid="favourite-menu-add"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        handleAddCurrent();
                       }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        if (dragOver !== index) setDragOver(index);
-                      }}
-                      onDragLeave={() => {
-                        if (dragOver === index) setDragOver(null);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const raw = e.dataTransfer.getData("text/plain");
-                        const from = dragFrom ?? (raw ? Number(raw) : NaN);
-                        if (Number.isInteger(from) && from !== index) {
-                          moveFavourite(from, index);
-                        }
-                        setDragFrom(null);
-                        setDragOver(null);
-                      }}
-                      onDragEnd={() => {
-                        setDragFrom(null);
-                        setDragOver(null);
-                      }}
-                      data-favourite-row=""
-                      data-testid={`favourite-menu-slot-${index}`}
-                      className={cn(
-                        "group flex items-center gap-1 rounded-control px-1 py-0.5 text-xs transition-colors",
-                        isCurrent ? "bg-veil-strong text-foreground" : "hover:bg-surface-hover",
-                        dragOver === index && dragFrom !== index && "ring-1 ring-inset ring-accent",
-                      )}
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
                     >
+                      <Plus aria-hidden className="size-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Edit favourites"
+                      title="Edit favourites"
+                      data-testid="favourite-menu-edit"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        handleEditFavourites();
+                      }}
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    >
+                      <Pencil aria-hidden className="size-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1 px-1.5 pb-0.5">
+                      <span className="flex-1 text-2xs font-medium text-muted-foreground">Favourites</span>
                       <button
                         type="button"
-                        disabled={disabled || unavailable}
-                        title={unavailable ? `${favLabel} runs in ${resolveAgentDisplayName(fav.provider, agents)}, which cannot be chosen here` : undefined}
-                        data-testid={`model-picker-favorite-${fav.provider}-${fav.model}`}
-                        onClick={() => handlePickFavourite(fav)}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
-                      >
-                        <AgentMark id={fav.provider} decorative brand className="size-3.5 shrink-0" />
-                        <span className="min-w-0 flex-1 truncate font-medium text-foreground">{favLabel}</span>
-                        {effortLabel && <span className="shrink-0 text-2xs text-muted-foreground">{effortLabel}</span>}
-                        {fav.provider === "claude" && fav.fast && (
-                          <Zap aria-hidden className="size-3 shrink-0 text-warning" />
-                        )}
-                        {opensNewTab && (
-                          <span
-                            data-opens-new-tab="true"
-                            title={`Opens in a new tab: this tab runs ${currentAgentLabel}`}
-                            className="inline-flex shrink-0 text-faint"
-                          >
-                            <ExternalLink aria-hidden className="size-3" />
-                          </span>
-                        )}
-                        {keys.length > 0 && <MenuShortcut keys={keys} />}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={disabled}
-                        aria-label={`Remove ${favLabel} from favourites`}
-                        title={`Remove ${favLabel} from favourites`}
-                        data-testid={`model-picker-favorite-unstar-${fav.provider}-${fav.model}`}
+                        disabled={!canAddCurrent}
+                        aria-label="Add current model to favourites"
+                        title="Add current model to favourites"
+                        data-testid="favourite-menu-add"
                         onClick={(event) => {
                           event.preventDefault();
                           event.stopPropagation();
-                          removeFavourite(index);
+                          handleAddCurrent();
                         }}
-                        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-warning opacity-0 transition-opacity outline-none hover:bg-veil-strong focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 group-hover:opacity-100"
+                        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
                       >
-                        <Star aria-hidden className="size-3 fill-current" />
+                        <Plus aria-hidden className="size-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Edit favourites"
+                        title="Edit favourites"
+                        data-testid="favourite-menu-edit"
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          handleEditFavourites();
+                        }}
+                        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                      >
+                        <Pencil aria-hidden className="size-3" />
                       </button>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          <DropdownMenuSeparator />
-          </>}
+                    <div className="max-h-28 space-y-0.5 overflow-y-auto overscroll-contain scrollbar-thin">
+                      {favourites.map((fav, index) => {
+                        const matchedChoice = choiceByKey.get(favouriteKey(fav));
+                        const favLabel = matchedChoice?.label ?? fav.label ?? prettyModelId(fav.model);
+                        const effortLabel = fav.effort ? (EFFORT_LABEL[fav.effort] ?? fav.effort) : null;
+                        const isCurrent =
+                          fav.provider === currentProvider &&
+                          fav.model === current.model &&
+                          (!fav.effort || fav.effort === (current.effort ?? defaultEffort));
+                        const opensNewTab = context === "running" && fav.provider !== currentProvider;
+                        const unavailable = !canPick(fav.provider);
+                        const keys = index < FAVOURITE_SHORTCUT_COUNT ? keysOf(FAVOURITE_SHORTCUT_IDS[index]) : [];
 
-          <DropdownMenuSub key={context === "settings" ? currentProvider : undefined}>
-            <DropdownMenuSubTrigger data-picker-section="agent" data-testid={`${testIdPrefix}-agent`}>
-              <span className="flex-1">Agent</span>
-              <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{currentAgentLabel}</span>
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="min-w-[14rem]">
-              <DropdownMenuLabel>Agent</DropdownMenuLabel>
-              {context === "new" && installedAgents.length > 0 && uninstalledAgents.length > 0 ? (
-                <>
-                  {installedAgents.map(renderAgentItem)}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger data-testid="agent-menu-more">
-                      <span className="text-muted-foreground">More agents</span>
-                      <span className="ml-auto pl-3 text-2xs text-faint">{uninstalledAgents.length} not installed</span>
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent className="min-w-[14rem]">
-                      {uninstalledAgents.map(renderAgentItem)}
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-                </>
-              ) : (
-                (context === "running"
-                  ? (installedAgents.length > 0 ? installedAgents : agents)
-                  : agents
-                ).map(renderAgentItem)
-              )}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-
-          {context === "new" && accountSection && (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-picker-section="account" data-testid={`${testIdPrefix}-account`}>
-                <span className="flex-1">Account</span>
-                <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{accountSection.label}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[14rem]">
-                {accountSection.content}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          )}
-
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger data-picker-section="model" data-testid={`${testIdPrefix}-model`}>
-              <span className="flex-1">Model</span>
-              <span
-                className={cn(
-                  "ml-auto max-w-[10rem] truncate pl-3 text-xs",
-                  modelRowError ? "text-destructive" : "text-faint",
-                )}
-                data-testid={`${testIdPrefix}-model-value`}
-              >
-                {currentModelLabel}
-              </span>
-            </DropdownMenuSubTrigger>
-            {models.length === 0 && emptyModelsSlot ? (
-              <DropdownMenuSubContent className="w-80 p-0">
-                {emptyModelsSlot}
-              </DropdownMenuSubContent>
-            ) : (
-              <DropdownMenuSubContent className="min-w-[14rem]">
-                <DropdownMenuRadioGroup
-                  aria-label={modelGroupLabel}
-                  value={current.model ?? (defaultModelLabel !== undefined ? "" : undefined)}
-                  onValueChange={onPickModel}
-                >
-                  {defaultModelLabel !== undefined && (
-                    <DropdownMenuRadioItem value="" disabled={disabled} className="whitespace-normal">
-                      {defaultModelLabel}
-                    </DropdownMenuRadioItem>
-                  )}
-                  {modelGroups(models).map((group) => (
-                    <Fragment key={group.title ?? "models"}>
-                      {group.title ? <DropdownMenuLabel className="pt-2">{group.title}</DropdownMenuLabel> : null}
-                      {group.models.map((m) => {
-                        const note =
-                          m.id === requestedModel
-                            ? "switching…"
-                            : m.id === current.model && reportedRuns
-                              ? `latest · ${prettyModelId(reportedRuns)}`
-                              : modelNote(m, models);
-                        const itemDisabled = disabled || (!!listedModelIds && !listedModelIds.has(m.id));
                         return (
-                          <div key={m.id} className="flex items-center gap-0.5 pr-1">
-                            <DropdownMenuRadioItem
-                              value={m.id}
-                              disabled={itemDisabled}
-                              {...starKeysFor(currentProvider, m.id, m.label, m.defaultEffort)}
-                              className="min-w-0 flex-1"
+                          <div
+                            key={`${fav.provider}::${fav.model}`}
+                            draggable={!disabled}
+                            onDragStart={(e) => {
+                              setDragFrom(index);
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", String(index));
+                            }}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              if (dragOver !== index) setDragOver(index);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOver === index) setDragOver(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const raw = e.dataTransfer.getData("text/plain");
+                              const from = dragFrom ?? (raw ? Number(raw) : NaN);
+                              if (Number.isInteger(from) && from !== index) {
+                                moveFavourite(from, index);
+                              }
+                              setDragFrom(null);
+                              setDragOver(null);
+                            }}
+                            onDragEnd={() => {
+                              setDragFrom(null);
+                              setDragOver(null);
+                            }}
+                            data-favourite-row=""
+                            data-testid={`favourite-menu-slot-${index}`}
+                            className={cn(
+                              "group flex items-center gap-1 rounded-control px-1 py-0.5 text-xs transition-colors",
+                              isCurrent ? "bg-veil-strong text-foreground" : "hover:bg-surface-hover",
+                              dragOver === index && dragFrom !== index && "ring-1 ring-inset ring-accent",
+                            )}
+                          >
+                            <button
+                              type="button"
+                              disabled={disabled || unavailable}
+                              title={unavailable ? `${favLabel} runs in ${resolveAgentDisplayName(fav.provider, agents)}, which cannot be chosen here` : undefined}
+                              data-testid={`model-picker-favorite-${fav.provider}-${fav.model}`}
+                              onClick={() => handlePickFavourite(fav)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                             >
-                              <span className="min-w-0 truncate">{m.label}</span>
-                              {note ? <span className="ml-1.5 shrink-0 text-faint">{note}</span> : null}
-                            </DropdownMenuRadioItem>
-                            {renderStar(currentProvider, m.id, m.label, m.defaultEffort)}
+                              <AgentMark id={fav.provider} decorative brand className="size-3.5 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate font-medium text-foreground">{favLabel}</span>
+                              {effortLabel && <span className="shrink-0 text-2xs text-muted-foreground">{effortLabel}</span>}
+                              {fav.provider === "claude" && fav.fast && (
+                                <Zap aria-hidden className="size-3 shrink-0 text-warning" />
+                              )}
+                              {opensNewTab && (
+                                <span
+                                  data-opens-new-tab="true"
+                                  title={`Opens in a new tab: this tab runs ${currentAgentLabel}`}
+                                  className="inline-flex shrink-0 text-faint"
+                                >
+                                  <ExternalLink aria-hidden className="size-3" />
+                                </span>
+                              )}
+                              {keys.length > 0 && <MenuShortcut keys={keys} />}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={disabled}
+                              aria-label={`Remove ${favLabel} from favourites`}
+                              title={`Remove ${favLabel} from favourites`}
+                              data-testid={`model-picker-favorite-unstar-${fav.provider}-${fav.model}`}
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                removeFavourite(index);
+                              }}
+                              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-warning opacity-0 transition-opacity outline-none hover:bg-veil-strong focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 group-hover:opacity-100"
+                            >
+                              <Star aria-hidden className="size-3 fill-current" />
+                            </button>
                           </div>
                         );
                       })}
-                    </Fragment>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            )}
-          </DropdownMenuSub>
-
-          {(efforts.length > 0 || (alwaysShowEffort && allowDefaultEffort)) && (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-picker-section="effort" data-testid={`${testIdPrefix}-effort`}>
-                <span className="flex-1">Effort</span>
-                <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{currentEffortLabel}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[12rem]">
-                <DropdownMenuRadioGroup
-                  aria-label={effortGroupLabel}
-                  value={current.effort ?? (allowDefaultEffort ? "" : defaultEffort ?? "")}
-                  onValueChange={(v) => onPickEffort(v === "" ? null : v)}
-                >
-                  {allowDefaultEffort && <DropdownMenuRadioItem value="">{defaultEffortLabel ?? "Default"}</DropdownMenuRadioItem>}
-                  {efforts.map((e) => (
-                    <DropdownMenuRadioItem key={e} value={e}>
-                      {EFFORT_LABEL[e] ?? e}
-                      {e === requestedEffort ? <span className="ml-1.5 text-faint">switching…</span> : null}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-                {cycleEffortHint && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <div
-                      className="flex items-center justify-between px-2 py-1 text-2xs text-faint"
-                      data-testid="model-picker-cycle-effort-hint"
-                    >
-                      <span>Cycle effort</span>
-                      <span className="font-mono">{cycleEffortHint}</span>
                     </div>
                   </>
                 )}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+              </div>
+              <DropdownMenuSeparator className="my-1" />
+            </>
           )}
 
-          {onToggleFast && fastSupported && (
-            <div data-picker-section="fast">
-              <FastModeMenuRow
-                harness={currentProvider}
-                modelId={current.model}
-                modelLabel={currentModelLabel}
-                effective={current.fast}
-                requested={requestedFast}
-                disabled={disabled}
-                onToggle={onToggleFast}
-              />
+          {/* 3-pane Agent rail + scrollable Models + Effort/Fast */}
+          <div className="flex min-h-0 gap-2 px-0.5 pb-0.5 pt-1" data-testid={`${testIdPrefix}-three-pane`}>
+            {/* Left agent icon rail */}
+            <div
+              data-picker-section="agent"
+              data-testid={`${testIdPrefix}-agent`}
+              aria-label="Agents"
+              className="flex max-h-[16rem] w-9 shrink-0 flex-col items-center gap-1 overflow-y-auto overscroll-contain scrollbar-thin"
+            >
+              {railInstalled.map((agent) => renderRailAgent(agent, false))}
+              {railInstalled.length > 0 && railUninstalled.length > 0 && (
+                <div aria-hidden className="my-0.5 h-px w-5 shrink-0 bg-hairline" />
+              )}
+              {railUninstalled.map((agent) => renderRailAgent(agent, true))}
             </div>
+
+            {/* Middle scrollable Model list card */}
+            <div
+              data-picker-section="model"
+              data-testid={`${testIdPrefix}-model`}
+              className="flex min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-hairline bg-card/50 p-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 px-2 pb-1 pt-0.5">
+                <span className="min-w-0 truncate text-2xs font-medium text-faint">{browsedAgentLabel}</span>
+                {browsingOtherInRunning ? (
+                  <span
+                    data-opens-new-tab="true"
+                    title={`Opens in a new tab: this tab runs ${currentAgentLabel}`}
+                    className="inline-flex shrink-0 items-center gap-1 text-2xs text-faint"
+                  >
+                    <ExternalLink aria-hidden className="size-2.5" />
+                    New tab
+                  </span>
+                ) : (
+                  <span
+                    data-testid={`${testIdPrefix}-model-value`}
+                    className={cn(
+                      modelRowError ? "shrink-0 text-2xs font-medium text-destructive" : "sr-only",
+                    )}
+                  >
+                    {currentModelLabel}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex max-h-[15rem] min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain scrollbar-thin">
+                {browsingOtherInRunning ? (
+                  browsedChoices.length > 0 ? (
+                    browsedChoices.map((choice) => {
+                      const unavailable = !canPick(choice.provider);
+                      return (
+                        <div key={`${choice.provider}::${choice.model}`} className="group/model flex items-center gap-0.5">
+                          <DropdownMenuItem
+                            disabled={disabled || unavailable}
+                            title={unavailable ? `${choice.label} runs in ${browsedAgentLabel}, which cannot be chosen here` : undefined}
+                            data-testid={`unified-model-${choice.provider}-${choice.model}`}
+                            onSelect={() => {
+                              onSwitch({
+                                provider: browsedProvider,
+                                model: choice.model,
+                                effort: choice.defaultEffort ?? null,
+                                fast: false,
+                                source: "agent",
+                              });
+                              onClose?.();
+                            }}
+                            {...starKeysFor(choice.provider, choice.model, choice.label, choice.defaultEffort)}
+                            className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-xs"
+                          >
+                            <span className="min-w-0 flex-1 truncate">{choice.label}</span>
+                            <ExternalLink aria-hidden className="ml-auto size-3 shrink-0 text-faint" />
+                          </DropdownMenuItem>
+                          {renderStar(choice.provider, choice.model, choice.label, choice.defaultEffort, true)}
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <DropdownMenuItem
+                      disabled={disabled || !canPick(browsedProvider)}
+                      onSelect={() => {
+                        onSwitch({
+                          provider: browsedProvider,
+                          model: "",
+                          effort: null,
+                          fast: false,
+                          source: "agent",
+                        });
+                        onClose?.();
+                      }}
+                      className="rounded-lg px-2 py-1.5 text-xs"
+                    >
+                      <span className="min-w-0 flex-1 truncate">Open {browsedAgentLabel} in a new tab</span>
+                      <ExternalLink aria-hidden className="ml-auto size-3 shrink-0 text-faint" />
+                    </DropdownMenuItem>
+                  )
+                ) : models.length === 0 && emptyModelsSlot ? (
+                  emptyModelsSlot
+                ) : (
+                  <DropdownMenuRadioGroup
+                    aria-label={modelGroupLabel}
+                    value={current.model ?? (defaultModelLabel !== undefined ? "" : undefined)}
+                    onValueChange={onPickModel}
+                    className="flex flex-col gap-0.5"
+                  >
+                    {defaultModelLabel !== undefined && (
+                      <DropdownMenuRadioItem
+                        value=""
+                        disabled={disabled}
+                        className="whitespace-normal rounded-lg px-2 py-1.5 text-xs data-[state=checked]:bg-selected data-[state=checked]:font-medium"
+                      >
+                        {defaultModelLabel}
+                      </DropdownMenuRadioItem>
+                    )}
+                    {modelGroups(models).map((group) => (
+                      <Fragment key={group.title ?? "models"}>
+                        {group.title ? <DropdownMenuLabel className="pt-2">{group.title}</DropdownMenuLabel> : null}
+                        {group.models.map((m) => {
+                          const note =
+                            m.id === requestedModel
+                              ? "switching…"
+                              : m.id === current.model && reportedRuns
+                                ? `latest · ${prettyModelId(reportedRuns)}`
+                                : modelNote(m, models);
+                          const itemDisabled = disabled || (!!listedModelIds && !listedModelIds.has(m.id));
+                          return (
+                            <div key={m.id} className="group/model flex items-center gap-0.5">
+                              <DropdownMenuRadioItem
+                                value={m.id}
+                                disabled={itemDisabled}
+                                {...starKeysFor(currentProvider, m.id, m.label, m.defaultEffort)}
+                                className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-xs data-[state=checked]:bg-selected data-[state=checked]:font-medium"
+                              >
+                                <span className="min-w-0 truncate">{m.label}</span>
+                                {note ? <span className="ml-1.5 shrink-0 text-2xs text-faint">{note}</span> : null}
+                              </DropdownMenuRadioItem>
+                              {renderStar(currentProvider, m.id, m.label, m.defaultEffort, true)}
+                            </div>
+                          );
+                        })}
+                      </Fragment>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                )}
+              </div>
+            </div>
+
+            {/* Right Effort + Fast column */}
+            {showRightPane && (
+              <div className="flex w-40 shrink-0 flex-col rounded-xl border border-hairline bg-card/50 p-1.5">
+                {showEffortSection && (
+                  <div
+                    data-picker-section="effort"
+                    data-testid={`${testIdPrefix}-effort`}
+                    className="flex flex-col"
+                  >
+                    <div className="flex items-center justify-between gap-1.5 px-2 pb-1 pt-0.5">
+                      <span className="shrink-0 text-2xs font-medium text-faint">Effort</span>
+                      {cycleEffortHint && (
+                        <span
+                          className="min-w-0 truncate font-mono text-2xs text-faint/80"
+                          title={`Cycle effort (${cycleEffortHint})`}
+                          data-testid="model-picker-cycle-effort-hint"
+                        >
+                          {cycleEffortHint}
+                        </span>
+                      )}
+                    </div>
+                    <DropdownMenuRadioGroup
+                      aria-label={effortGroupLabel}
+                      value={current.effort ?? (allowDefaultEffort ? "" : defaultEffort ?? "")}
+                      onValueChange={(v) => onPickEffort(v === "" ? null : v)}
+                      className="flex flex-col gap-0.5"
+                    >
+                      {allowDefaultEffort && (
+                        <DropdownMenuRadioItem
+                          value=""
+                          disabled={disabled}
+                          className="rounded-lg px-2 py-1 text-xs data-[state=checked]:bg-selected data-[state=checked]:font-medium"
+                        >
+                          {defaultEffortLabel ?? "Default"}
+                        </DropdownMenuRadioItem>
+                      )}
+                      {efforts.map((e) => (
+                        <DropdownMenuRadioItem
+                          key={e}
+                          value={e}
+                          disabled={disabled}
+                          className="rounded-lg px-2 py-1 text-xs data-[state=checked]:bg-selected data-[state=checked]:font-medium"
+                        >
+                          <span className="truncate">{EFFORT_LABEL[e] ?? e}</span>
+                          {e === requestedEffort ? <span className="ml-1 text-2xs text-faint">switching…</span> : null}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </div>
+                )}
+
+                {showFastSection && onToggleFast && (
+                  <div data-picker-section="fast" className="mt-auto">
+                    <FastModeMenuRow
+                      compact
+                      harness={currentProvider}
+                      modelId={current.model}
+                      modelLabel={currentModelLabel}
+                      effective={current.fast}
+                      requested={requestedFast}
+                      disabled={disabled}
+                      onToggle={onToggleFast}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {context === "new" && accountSection && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-picker-section="account" data-testid={`${testIdPrefix}-account`}>
+                  <span className="flex-1">Account</span>
+                  <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{accountSection.label}</span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="min-w-[14rem]">
+                  {accountSection.content}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </>
           )}
         </>
       )}

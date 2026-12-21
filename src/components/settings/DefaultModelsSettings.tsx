@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, Copy, Gripper, More, Plus, Star, Trash2, Zap } from "@/icons";
+import { AGENT_MODEL_MENU_CONTENT_CLASS } from "@/components/models/AgentModelMenu";
 import { reviewModelLabel, ReviewModelPicker, SavedModelPicker } from "@/components/models/SavedModelPicker";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
@@ -134,7 +135,7 @@ function FavouriteEditorRow({
             <More className="size-3.5 text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-[17rem] max-w-[22rem]">
+        <DropdownMenuContent align="end" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
           <DropdownMenuLabel>Favourite {index + 1}</DropdownMenuLabel>
           <SavedModelPicker value={entry} onSave={(choice) => saveFavourite(choice, index)} allowFast />
           <DropdownMenuSeparator />
@@ -284,7 +285,7 @@ export function DefaultModelsSettings() {
                       <span>Add favourite</span>
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="min-w-[17rem] max-w-[22rem]">
+                  <DropdownMenuContent align="end" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
                     <DropdownMenuLabel>Add a model</DropdownMenuLabel>
                     <SavedModelPicker onSave={saveFavourite} allowFast />
                   </DropdownMenuContent>
@@ -363,7 +364,7 @@ export function DefaultModelsSettings() {
                       <ChevronDown className="size-3.5 shrink-0 text-faint" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="min-w-[16rem]">
+                  <DropdownMenuContent align="end" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
                     <DropdownMenuLabel>Review model</DropdownMenuLabel>
                     <ReviewModelPicker value={reviewModel} />
                   </DropdownMenuContent>

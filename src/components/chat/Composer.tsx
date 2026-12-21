@@ -70,7 +70,7 @@ import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
 import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 import type { ModelSwitchRequest } from "@/lib/favourites";
-import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
@@ -2325,7 +2325,7 @@ export function Composer({
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="start"
-              className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin"
+              className={AGENT_MODEL_MENU_CONTENT_CLASS}
             >
               <AgentModelMenu
                 context="running"

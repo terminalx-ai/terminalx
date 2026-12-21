@@ -210,4 +210,48 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     fireEvent.click(codex);
     expect(onSwitch).not.toHaveBeenCalled();
   });
+
+  it("renders a 3-pane layout where clicking another agent in the left rail previews its models and opens in a new tab in running context", () => {
+    const { onPickAgent, onSwitch, onClose, onPickEffort, onToggleFast } = renderMenu({ context: "running" });
+
+    // All 3 panes are rendered side by side immediately without nested submenus.
+    expect(screen.getByTestId("model-picker-three-pane")).toBeTruthy();
+    const modelPane = screen.getByTestId("model-picker-model");
+    expect(within(modelPane).getByRole("menuitemradio", { name: "Opus 5.5" })).toBeTruthy();
+    expect(within(modelPane).getByRole("menuitemradio", { name: "Sonnet 5.5" })).toBeTruthy();
+
+    // Effort and Fast live in the right pane and can be clicked directly.
+    const effortPane = screen.getByTestId("model-picker-effort");
+    fireEvent.click(within(effortPane).getByRole("menuitemradio", { name: "Medium" }));
+    expect(onPickEffort).toHaveBeenCalledWith("medium");
+
+    fireEvent.click(screen.getByTestId("model-picker-fast-mode"));
+    expect(onToggleFast).toHaveBeenCalledWith(true);
+
+    // Clicking Codex in the left rail previews Codex models without calling onPickAgent or closing.
+    fireEvent.click(screen.getByTestId("model-picker-agent-codex"));
+    expect(onPickAgent).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(modelPane).getByText("Codex")).toBeTruthy();
+    expect(within(modelPane).getByText("GPT-6.1 Sol")).toBeTruthy();
+    expect(modelPane.querySelector('[data-opens-new-tab="true"]')).toBeTruthy();
+
+    // Picking a previewed model triggers onSwitch with source "agent".
+    fireEvent.click(screen.getByTestId("unified-model-codex-gpt-6.1-sol"));
+    expect(onSwitch).toHaveBeenCalledWith({
+      provider: "codex",
+      model: "gpt-6.1-sol",
+      effort: "medium",
+      fast: false,
+      source: "agent",
+    });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("switches agent directly from the left rail in new-session context without closing the menu", () => {
+    const { onPickAgent, onClose } = renderMenu({ context: "new", onToggleFast: undefined });
+    fireEvent.click(screen.getByTestId("model-picker-agent-antigravity"));
+    expect(onPickAgent).toHaveBeenCalledWith("antigravity");
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

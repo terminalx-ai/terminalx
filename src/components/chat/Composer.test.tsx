@@ -124,9 +124,13 @@ async function clickAttach() {
   fireEvent.click(screen.getByTestId("composer-overflow-attach"));
 }
 
-/** Open a row's submenu (Agent, Model, Effort) in the open model picker and return it. */
+/** Return the Agent, Model, or Effort pane inside the open 3-pane model picker. */
 async function openRow(name: RegExp): Promise<HTMLElement> {
   const top = (await screen.findAllByRole("menu", { hidden: true }))[0]!;
+  const section = name.test("Agent") ? "agent" : name.test("Model") ? "model" : name.test("Effort") ? "effort" : null;
+  if (section) {
+    return within(top).getByTestId(`model-picker-${section}`);
+  }
   fireEvent.keyDown(within(top).getByRole("menuitem", { name, hidden: true }), { key: "ArrowRight" });
   return waitFor(() => {
     const menus = screen.getAllByRole("menu", { hidden: true });
@@ -135,21 +139,21 @@ async function openRow(name: RegExp): Promise<HTMLElement> {
   });
 }
 
-/** Close an open submenu, back to the picker. */
+/** Close an open submenu (no-op for inline panes in the 3-pane picker). */
 async function closeRow(sub: HTMLElement) {
+  if (sub.getAttribute("data-picker-section")) return;
   fireEvent.keyDown(sub, { key: "ArrowLeft" });
   await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true })).toHaveLength(1));
 }
 
-/** The open picker's choices, the Model submenu's and then the Effort submenu's, as `[text, ticked, disabled]`. */
+/** The open picker's choices, the Model pane's and then the Effort pane's, as `[text, ticked, disabled]`. */
 async function pickerChoices(): Promise<{ text: string; ticked: boolean; disabled: boolean }[]> {
   const rows: { text: string; ticked: boolean; disabled: boolean }[] = [];
   const top = (await screen.findAllByRole("menu", { hidden: true }))[0]!;
-  for (const name of [/^Model/, /^Effort/]) {
-    if (!within(top).queryByRole("menuitem", { name, hidden: true })) continue;
-    const sub = await openRow(name);
-    rows.push(...within(sub).queryAllByRole("menuitemradio", { hidden: true }).map((item) => ({ text: item.textContent ?? "", ticked: item.getAttribute("aria-checked") === "true", disabled: item.getAttribute("aria-disabled") === "true" })));
-    await closeRow(sub);
+  for (const section of ["model", "effort"] as const) {
+    const pane = within(top).queryByTestId(`model-picker-${section}`);
+    if (!pane) continue;
+    rows.push(...within(pane).queryAllByRole("menuitemradio", { hidden: true }).map((item) => ({ text: item.textContent ?? "", ticked: item.getAttribute("aria-checked") === "true", disabled: item.getAttribute("aria-disabled") === "true" })));
   }
   return rows;
 }
@@ -510,8 +514,8 @@ describe("composer pickers", () => {
     render(<Composer {...props} hasConversation agentHandoff={{ id: "claude", name: "Claude Code", run }} />);
     mouseClick(screen.getByTestId("model-picker"));
     const top = await screen.findByRole("menu");
-    // Agent, Model and Effort are rows that each open a submenu.
-    expect(within(top).getByTestId("model-picker-agent").textContent).toBe("AgentCodex");
+    // Agent rail, Model pane, and Effort pane are rendered inline in the 3-pane picker.
+    expect(within(top).getByTestId("model-picker-agent").textContent).toContain("Codex");
     expect(top.textContent).not.toContain("prompt cache");
     expect(screen.queryByRole("note")).toBeNull();
     const agents = await openRow(/^Agent/);
@@ -525,7 +529,7 @@ describe("composer pickers", () => {
   it("the model picker opens on a real mouse click and closes on a second one", async () => {
     const models = await import("@/lib/models");
     render(<TestComposer onSend={vi.fn()} />);
-    for (const [name, label] of [[/Default/, "Model"]] as const) {
+    for (const [name, label] of [[/Default/, "Favourites"]] as const) {
       mouseClick(picker(name));
       const menu = await screen.findByRole("menu");
       expect(menu.textContent).toContain(label);
