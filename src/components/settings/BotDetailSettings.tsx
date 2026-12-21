@@ -42,6 +42,7 @@ import { useChatApps } from "@/lib/botChatApps";
 import { dutiesApi, dutiesOf } from "@/lib/botDuties";
 import { botMemoryApi } from "@/lib/botMemory";
 import { deleteBot, pauseBot, resumeBot, updateBot, useBotStore } from "@/lib/bots";
+import { readBotPrefs, writeBotPrefs, type BotLocalPrefs } from "@/lib/botPrefs";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { mcp, type McpServerRow } from "@/lib/mcpServers";
@@ -73,42 +74,6 @@ type SubPage =
   | "soul"
   | "memory"
   | "skills";
-
-interface BotLocalPrefs {
-  boundProject: string;
-  lookAround: boolean;
-  lookAroundEvery: string;
-  lookAroundFocus: string;
-  memoryUpkeepEvery: "daily" | "weekly";
-  memoryUpkeepAt: string;
-  staleAfter: string;
-  muteNotifications: boolean;
-  notifyNeedsPermission: boolean;
-  notifyTaskComplete: boolean;
-  notifyCouldntFinish: boolean;
-  mcpServersEnabled: boolean;
-  disabledTools: string[];
-  customSkills: string[];
-  fastMode: boolean;
-}
-
-const DEFAULT_PREFS: BotLocalPrefs = {
-  boundProject: "",
-  lookAround: true,
-  lookAroundEvery: "4h",
-  lookAroundFocus: "",
-  memoryUpkeepEvery: "daily",
-  memoryUpkeepAt: "03:00",
-  staleAfter: "5d",
-  muteNotifications: false,
-  notifyNeedsPermission: true,
-  notifyTaskComplete: true,
-  notifyCouldntFinish: true,
-  mcpServersEnabled: false,
-  disabledTools: [],
-  customSkills: [],
-  fastMode: false,
-};
 
 const LOOK_AROUND_INTERVALS = [
   { value: "1h", label: "Every 1 hour" },
@@ -155,34 +120,6 @@ const ACCESS_CHOICES: { value: BotAccess; label: string; note: string }[] = [
   { value: "askOutward", label: "Asks before acting outside", note: "Works locally; asks before pushing, commenting, or messaging." },
   { value: "readReport", label: "Read & report", note: "Reads code and writes reports only." },
 ];
-
-function prefsKey(botId: string) {
-  return `terminalx.bot.prefs.v1:${botId}`;
-}
-
-function legacyPrefsKey(botId: string) {
-  return `terminalx.bot.orcaPrefs.v1:${botId}`;
-}
-
-function readBotPrefs(botId: string): BotLocalPrefs {
-  try {
-    if (typeof window === "undefined" || !window.localStorage) return DEFAULT_PREFS;
-    const raw = window.localStorage.getItem(prefsKey(botId)) ?? window.localStorage.getItem(legacyPrefsKey(botId));
-    if (!raw) return DEFAULT_PREFS;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? { ...DEFAULT_PREFS, ...parsed } : DEFAULT_PREFS;
-  } catch {
-    return DEFAULT_PREFS;
-  }
-}
-
-function writeBotPrefs(botId: string, prefs: BotLocalPrefs) {
-  try {
-    window.localStorage?.setItem(prefsKey(botId), JSON.stringify(prefs));
-  } catch {
-    // Ignore storage failures.
-  }
-}
 
 function readComposioKey(): string {
   try {

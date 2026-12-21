@@ -1442,6 +1442,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                               openBotInspector(botId, "setup");
                             }}
                             onManageHosts={() => choose("machines")}
+                            onManageProjects={() => choose("projects")}
                             onOpenMcp={() => choose("mcp")}
                           />
                         ) : dedicated === "conversations" ? (
