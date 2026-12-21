@@ -429,4 +429,29 @@ describe("continuing on another account", () => {
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     expect(p.onPermission).toHaveBeenCalledWith("sec-banner-1", "deny");
   });
+
+  it("classifies HTTP 400 invalid_request and prioritizes Compact now and Continue in new session ahead of Retry", () => {
+    expect(classifyRecovery("INVALID_ARGUMENT (code 400): Request contains an invalid argument.")).toBe("invalid_request");
+    expect(classifyRecovery("invalid_request_error: oversized tool payload")).toBe("invalid_request");
+    expect(classifyRecovery("invalid_request_error (code 400): prompt is too long")).toBe("context_limit");
+
+    const p = { ...props(), onCompact: vi.fn(), onSendContinue: vi.fn() };
+    render(<RecoveryBanner {...p} kind="invalid_request" />);
+    expect(screen.getByText("Request rejected (HTTP 400)")).toBeTruthy();
+    expect(screen.getByText(/rejected this request payload/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+    expect(screen.getAllByRole("button").map((button) => button.textContent?.trim())).toEqual([
+      "Compact now",
+      "Continue in new session",
+      "Retry",
+      "Stop session",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Compact now" }));
+    expect(p.onCompact).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Continue in new session" }));
+    expect(p.onContinue).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(p.onRetry).toHaveBeenCalledOnce();
+  });
 });

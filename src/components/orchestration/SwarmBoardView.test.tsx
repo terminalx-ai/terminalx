@@ -342,9 +342,14 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     fireEvent.change(screen.getByTestId("swarm-add-worker-name"), {
       target: { value: "verifier" },
     });
-    fireEvent.change(screen.getByTestId("swarm-add-worker-model"), {
+    // Pick custom model + effort via ModelSelectionDialog
+    fireEvent.click(screen.getByTestId("swarm-add-worker-model"));
+    const addModelDialog = screen.getByTestId("swarm-add-worker-model-dialog");
+    fireEvent.change(within(addModelDialog).getByTestId("swarm-add-worker-model-custom-input"), {
       target: { value: "custom-fast" },
     });
+    fireEvent.click(within(addModelDialog).getByTestId("swarm-add-worker-model-effort-high"));
+    fireEvent.click(within(addModelDialog).getByTestId("swarm-add-worker-model-apply"));
     // "share" works in the same checkout; only "branch" makes its own worktree.
     const workspaceSelect = screen.getByTestId("swarm-add-worker-workspace") as HTMLSelectElement;
     expect(Array.from(workspaceSelect.options, (o) => [o.value, o.textContent])).toEqual([
@@ -355,6 +360,8 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     fireEvent.change(workspaceSelect, {
       target: { value: "branch" },
     });
+    const targetSelect = screen.getByTestId("swarm-add-worker-target") as HTMLSelectElement;
+    fireEvent.change(targetSelect, { target: { value: "auto" } });
     fireEvent.change(screen.getByTestId("swarm-add-worker-brief"), {
       target: { value: "Run verification suite" },
     });
@@ -362,7 +369,9 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(onAddWorker).toHaveBeenCalledWith({
       name: "verifier",
       model: "custom-fast",
+      effort: "high",
       workspaceMode: "branch",
+      machineTarget: { kind: "auto", hostId: "auto" },
       brief: "Run verification suite",
     });
 
@@ -372,9 +381,13 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
       "same checkout",
     );
     fireEvent.click(screen.getByTestId("swarm-switch-model-btn-p3-orchestration"));
-    fireEvent.change(screen.getByTestId("swarm-switch-model-input-p3-orchestration"), {
-      target: { value: "next-gen-model" },
-    });
+    fireEvent.click(screen.getByTestId("swarm-switch-model-picker-p3-orchestration"));
+    const switchDialog = screen.getByTestId("swarm-switch-model-picker-p3-orchestration-dialog");
+    fireEvent.change(
+      within(switchDialog).getByTestId("swarm-switch-model-picker-p3-orchestration-custom-input"),
+      { target: { value: "next-gen-model" } },
+    );
+    fireEvent.click(within(switchDialog).getByTestId("swarm-switch-model-picker-p3-orchestration-apply"));
     fireEvent.click(screen.getByTestId("swarm-switch-model-save-p3-orchestration"));
     expect(onSwitchWorkerModel).toHaveBeenCalledWith("p3-orchestration", "next-gen-model");
 
@@ -942,9 +955,9 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     );
     fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
     const workspaceSelect = screen.getByTestId("swarm-add-worker-workspace") as HTMLSelectElement;
-    const modelInput = screen.getByTestId("swarm-add-worker-model") as HTMLInputElement;
+    const modelTrigger = screen.getByTestId("swarm-add-worker-model") as HTMLButtonElement;
     expect(workspaceSelect.value).toBe("branch");
-    expect(modelInput.value).toBe("worker-custom");
+    expect(modelTrigger.textContent).toContain("worker-custom");
 
     fireEvent.change(screen.getByTestId("swarm-add-worker-name"), { target: { value: "verifier" } });
     fireEvent.change(screen.getByTestId("swarm-add-worker-brief"), { target: { value: "Verify auth module" } });
@@ -957,6 +970,67 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
       model: "worker-custom",
       workspaceMode: "branch",
     });
+  });
+
+  it("displays worker AgentMark, provider/model label, effort pill, and target device badges across all target kinds", () => {
+    const richWorkersState: SwarmBoardState = {
+      ...mockBoardState,
+      workers: [
+        {
+          id: "w-coord",
+          name: "coordinator",
+          agent: "claude",
+          model: "claude-opus-4-6",
+          effort: "xhigh",
+          state: "waiting",
+          ownedSlice: "Coordinate",
+          machineTarget: { kind: "local", hostId: "local" },
+          role: "lead",
+        },
+        {
+          id: "w-auto",
+          name: "auto-worker",
+          agent: "codex",
+          model: "gpt-5.4",
+          effort: "high",
+          state: "working",
+          ownedSlice: "Auto routed work",
+          machineTarget: { kind: "auto", hostId: "auto" },
+        },
+        {
+          id: "w-machine",
+          name: "paired-worker",
+          agent: "claude",
+          model: "claude-sonnet-4-6",
+          state: "working",
+          ownedSlice: "Paired build",
+          machineTarget: { kind: "machine", hostId: "mac-studio" },
+        },
+        {
+          id: "w-cloud",
+          name: "cloud-worker",
+          agent: "codex",
+          model: "gpt-5.4",
+          state: "working",
+          ownedSlice: "Cloud verification",
+          machineTarget: { kind: "cloud-vm", hostId: "org-1:ws-42" },
+        },
+      ],
+    };
+
+    render(<SwarmBoardView state={richWorkersState} initialTab="members" />);
+    const coordRow = screen.getByTestId("swarm-member-row-coordinator");
+    expect(coordRow.querySelector('[data-agent-id="claude"]')).toBeTruthy();
+    expect(screen.getByTestId("swarm-worker-effort-coordinator").textContent).toBe("Extra High");
+    expect(screen.getByTestId("swarm-worker-target-coordinator").textContent).toBe("Local");
+
+    const autoRow = screen.getByTestId("swarm-member-row-auto-worker");
+    expect(autoRow.querySelector('[data-agent-id="codex"]')).toBeTruthy();
+    expect(screen.getByTestId("swarm-worker-effort-auto-worker").textContent).toBe("High");
+    expect(screen.getByTestId("swarm-worker-target-auto-worker").textContent).toBe("Auto");
+
+    expect(screen.getByTestId("swarm-worker-target-paired-worker").textContent).toContain("Machine");
+    expect(screen.getByTestId("swarm-worker-target-cloud-worker").textContent).toContain("Cloud VM");
   });
 
   it("renders a compact run-history selector for 2+ runs, enforces read-only on superseded runs, and offers Jump to latest", () => {

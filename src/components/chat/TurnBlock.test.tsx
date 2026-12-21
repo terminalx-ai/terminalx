@@ -17,7 +17,7 @@ vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
 const { copyText } = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 
-import { QueuedCard, SendingMessage, TurnBlock, effectiveTurnDurationMs, hasMarkdownTable, splitMarkdownTables, summarizeActivityGroup } from "./TurnBlock";
+import { QueuedCard, SendingMessage, TurnBlock, countConsecutiveInvalidRequestFailures, effectiveTurnDurationMs, hasMarkdownTable, splitMarkdownTables, summarizeActivityGroup } from "./TurnBlock";
 import { SearchDisclosures } from "./disclosures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Turn } from "@/lib/transcript";
@@ -1938,5 +1938,137 @@ describe("signed-out failure card when local sign-in is blocked", () => {
     expect(screen.getByTestId("turn-failure-sign-in-note").textContent).toBe("This session’s worktree was removed.");
     fireEvent.click(btn);
     expect(onSignIn).not.toHaveBeenCalled();
+  });
+});
+
+describe("HTTP 400 invalid_request smart failure card", () => {
+  const makeFailedTurn = (key: string, seq: number, text: string, detail?: string): Turn =>
+    ({
+      key,
+      seq,
+      ts: "2026-12-21T00:00:00Z",
+      prompt: { text: `prompt ${seq}`, images: [], ts: "2026-12-21T00:00:00Z", seq },
+      completed: { seq: seq + 1, status: "error", ts: "2026-12-21T00:00:05Z", durationMs: 2000 },
+      finalText: text,
+      detail,
+      work: [{ kind: "error", key: `e-${seq}`, seq: seq + 1, text, detail }],
+      toolCount: 0,
+      editedFiles: 0,
+      live: false,
+    }) as unknown as Turn;
+
+  const makeOkTurn = (key: string, seq: number): Turn =>
+    ({
+      key,
+      seq,
+      ts: "2026-12-21T00:00:00Z",
+      prompt: { text: `ok ${seq}`, images: [], ts: "2026-12-21T00:00:00Z", seq },
+      completed: { seq: seq + 1, status: "ok", ts: "2026-12-21T00:00:02Z", durationMs: 1000 },
+      work: [{ kind: "text", key: `a-${seq}`, seq: seq + 1, text: "Done." }],
+      toolCount: 0,
+      editedFiles: 0,
+      live: false,
+    }) as unknown as Turn;
+
+  it("counts consecutive trailing HTTP 400 invalid_request failures cleanly", () => {
+    const ok = makeOkTurn("t1", 1);
+    const bad1 = makeFailedTurn("t2", 3, "INVALID_ARGUMENT (code 400): Request contains an invalid argument.");
+    const bad2 = makeFailedTurn("t3", 5, "invalid_request_error: oversized parallel tool calls");
+    const ctx = makeFailedTurn("t4", 7, "Prompt is too long");
+    const other = makeFailedTurn("t5", 9, "Anthropic error: overloaded (529)");
+
+    expect(countConsecutiveInvalidRequestFailures([])).toBe(0);
+    expect(countConsecutiveInvalidRequestFailures([ok])).toBe(0);
+    expect(countConsecutiveInvalidRequestFailures([ok, bad1])).toBe(1);
+    expect(countConsecutiveInvalidRequestFailures([ok, bad1, bad2])).toBe(2);
+    expect(countConsecutiveInvalidRequestFailures([bad1, ok, bad2])).toBe(1);
+    expect(countConsecutiveInvalidRequestFailures([bad1, bad2, ctx])).toBe(0);
+    expect(countConsecutiveInvalidRequestFailures([bad1, bad2, other])).toBe(0);
+    expect(countConsecutiveInvalidRequestFailures([ok, bad1, bad2, ok], 2)).toBe(2);
+  });
+
+  it("warns about payload rejection and surfaces Compact now + Continue in a new chat ahead of Retry", () => {
+    const failed = makeFailedTurn(
+      "t-400",
+      1,
+      "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    );
+    const onCompact = vi.fn();
+    const onRetryInNewChat = vi.fn();
+    const onRetry = vi.fn();
+    render(
+      <TurnBlock
+        turn={failed}
+        sessionId="s"
+        stream={[]}
+        working={false}
+        onCompact={onCompact}
+        onRetryInNewChat={onRetryInNewChat}
+        onRetry={onRetry}
+      />,
+    );
+
+    const card = screen.getByTestId("turn-failure");
+    expect(card.getAttribute("data-invalid-request")).toBe("true");
+    expect(card.getAttribute("data-repeated-invalid-request")).toBeNull();
+    expect(card.textContent).toContain("The provider rejected this request payload (HTTP 400).");
+    expect(screen.getByTestId("invalid-request-explanation").textContent).toContain("long conversation history");
+    expect(screen.getByTestId("agent-said").textContent).toContain("INVALID_ARGUMENT (code 400)");
+    expect(screen.queryByTestId("invalid-request-repeat-notice")).toBeNull();
+
+    const buttons = within(card).getAllByRole("button").map((b) => b.textContent?.trim());
+    expect(buttons).toEqual(["Compact now", "Continue in a new chat", "Retry"]);
+
+    fireEvent.click(within(card).getByRole("button", { name: "Compact now" }));
+    expect(onCompact).toHaveBeenCalledOnce();
+    fireEvent.click(within(card).getByRole("button", { name: "Continue in a new chat" }));
+    expect(onRetryInNewChat).toHaveBeenCalledWith(failed);
+    fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledWith(1);
+  });
+
+  it("elevates Continue in a new chat as the recommended primary action after 2+ consecutive HTTP 400 failures", () => {
+    const failed = makeFailedTurn(
+      "t-400-repeat",
+      5,
+      "Error 400: Request contains an invalid argument.",
+    );
+    const onCompact = vi.fn();
+    const onRetryInNewChat = vi.fn();
+    const onRetry = vi.fn();
+    render(
+      <TurnBlock
+        turn={failed}
+        sessionId="s"
+        stream={[]}
+        working={false}
+        consecutiveInvalidRequestCount={2}
+        onCompact={onCompact}
+        onRetryInNewChat={onRetryInNewChat}
+        onRetry={onRetry}
+      />,
+    );
+
+    const card = screen.getByTestId("turn-failure");
+    expect(card.getAttribute("data-invalid-request")).toBe("true");
+    expect(card.getAttribute("data-repeated-invalid-request")).toBe("true");
+    expect(screen.getByTestId("invalid-request-repeat-notice").textContent).toContain("2 consecutive turns failed with HTTP 400");
+
+    const recommended = screen.getByTestId("invalid-request-continue-recommended");
+    expect(recommended.getAttribute("data-recommended")).toBe("true");
+    expect(recommended.textContent).toContain("Continue in a new chat");
+    expect(recommended.textContent).toContain("Recommended");
+
+    const buttons = within(card).getAllByRole("button");
+    expect(buttons[0]).toBe(recommended);
+    expect(buttons[1].textContent?.trim()).toBe("Compact now");
+    expect(buttons[2].textContent?.trim()).toBe("Retry");
+
+    fireEvent.click(recommended);
+    expect(onRetryInNewChat).toHaveBeenCalledWith(failed);
+    fireEvent.click(buttons[1]);
+    expect(onCompact).toHaveBeenCalledOnce();
+    fireEvent.click(buttons[2]);
+    expect(onRetry).toHaveBeenCalledWith(5);
   });
 });

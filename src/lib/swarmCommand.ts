@@ -603,8 +603,12 @@ export const MAX_SWARM_WORKERS = 16;
 export interface ParsedSwarmCommand {
   goal: string;
   workerCount?: number;
+  agent?: string;
   model?: string;
+  effort?: string;
+  coordinatorAgent?: string;
   coordinatorModel?: string;
+  coordinatorEffort?: string;
   workspaceMode?: SwarmWorkspaceMode;
   machineTarget?: SwarmMachineTarget;
   title?: string;
@@ -651,14 +655,20 @@ function parseWorkspaceModeToken(raw: string): SwarmWorkspaceMode | undefined {
 
 /**
  * Parse a machine target token such as:
+ * - `auto` -> `{ kind: "auto", hostId: "auto" }`
  * - `local` -> `{ kind: "local", hostId: "local" }`
- * - `ssh:gpu-host-1` -> `{ kind: "ssh", hostId: "gpu-host-1" }`
- * - `vm:eu-box` / `cloud-vm:eu-box` -> `{ kind: "cloud-vm", hostId: "eu-box" }`
+ * - `machine:<id>` -> `{ kind: "machine", hostId: "<id>" }`
+ * - `ssh:<host>` -> `{ kind: "ssh", hostId: "<host>" }`
+ * - `cloud:<org>:<ws>` -> `{ kind: "cloud-vm", hostId: "<org>:<ws>" }`
+ * - `vm:<id>` / `cloud-vm:<id>` -> `{ kind: "cloud-vm", hostId: "<id>" }`
  */
 export function parseMachineTargetToken(raw: string): SwarmMachineTarget | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   const lower = trimmed.toLowerCase();
+  if (lower === "auto") {
+    return { kind: "auto", hostId: "auto" };
+  }
   if (lower === "local") {
     return { kind: "local", hostId: "local" };
   }
@@ -666,9 +676,23 @@ export function parseMachineTargetToken(raw: string): SwarmMachineTarget | undef
     const hostId = trimmed.slice("local:".length).trim() || "local";
     return { kind: "local", hostId };
   }
+  if (lower.startsWith("machine:")) {
+    const hostId = trimmed.slice("machine:".length).trim();
+    return hostId ? { kind: "machine", hostId } : undefined;
+  }
   if (lower.startsWith("ssh:")) {
     const hostId = trimmed.slice("ssh:".length).trim();
     return hostId ? { kind: "ssh", hostId } : undefined;
+  }
+  if (lower.startsWith("cloud:")) {
+    const rest = trimmed.slice("cloud:".length).trim();
+    if (!rest) return undefined;
+    if (rest.includes(":")) {
+      const [org, ws, ...extra] = rest.split(":");
+      if (!org?.trim() || !ws?.trim() || extra.length > 0) return undefined;
+      return { kind: "cloud-vm", hostId: `${org.trim()}:${ws.trim()}` };
+    }
+    return { kind: "cloud-vm", hostId: rest };
   }
   if (lower.startsWith("cloud-vm:")) {
     const hostId = trimmed.slice("cloud-vm:".length).trim();
@@ -913,9 +937,13 @@ export function buildSwarmCoordinatorPrompt(
   }
   if (parsed.machineTarget) {
     const targetLabel =
-      parsed.machineTarget.kind === "local"
-        ? parsed.machineTarget.hostId || "local"
-        : `${parsed.machineTarget.kind}:${parsed.machineTarget.hostId}`;
+      parsed.machineTarget.kind === "auto"
+        ? "auto"
+        : parsed.machineTarget.kind === "local"
+          ? parsed.machineTarget.hostId || "local"
+          : parsed.machineTarget.kind === "cloud-vm" && parsed.machineTarget.hostId.includes(":")
+            ? `cloud:${parsed.machineTarget.hostId}`
+            : `${parsed.machineTarget.kind}:${parsed.machineTarget.hostId}`;
     hints.push(`- Requested machine target: \`${targetLabel}\``);
   }
   if (context.rootDir) {

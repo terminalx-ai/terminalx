@@ -8,6 +8,23 @@ const mocks = vi.hoisted(() => ({
   setSettings: vi.fn(),
   tierModels: vi.fn(),
   projects: [] as { path: string; name: string; kind?: string; archived?: boolean }[],
+  harnesses: [
+    { id: "claude", name: "Claude Code", binary: "claude", available: true, installHint: "", installUrl: "", caps: { images: true, steer: true, permissionModes: true, effort: true, slashCommands: true, atMentions: true, fork: true, resume: true } },
+    { id: "codex", name: "Codex", binary: "codex", available: true, installHint: "", installUrl: "", caps: { images: true, steer: true, permissionModes: true, effort: true, slashCommands: true, atMentions: true, fork: true, resume: true } },
+  ],
+  models: [
+    { id: "claude-sonnet-4-6", label: "Sonnet 4.6", harness: "claude", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", acceptsImages: true, isDefault: true, upgrade: null, description: null },
+    { id: "gpt-5.4", label: "GPT-5.4", harness: "codex", efforts: ["low", "medium", "high"], defaultEffort: "medium", acceptsImages: true, isDefault: true, upgrade: null, description: null },
+  ],
+  machines: [{ machineId: "mac-studio", name: "Mac Studio" }],
+  machineStates: { "mac-studio": { state: "direct" } } as Record<string, { state: string }>,
+  cloudOrgs: {
+    "org-1": {
+      workspaces: [
+        { workspace: { id: "ws-42", orgId: "org-1", name: "EU Dev Box", state: "running" } },
+      ],
+    },
+  },
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -15,7 +32,23 @@ vi.mock("@/lib/api", () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 vi.mock("@/lib/settingsFile", () => ({ useSettingsFile: () => ({ revision: 0 }) }));
-vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ projects: mocks.projects }) }));
+vi.mock("@/lib/sessions", () => ({
+  useSessionStore: () => ({ projects: mocks.projects, harnesses: mocks.harnesses }),
+}));
+vi.mock("@/lib/models", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/models")>();
+  return {
+    ...actual,
+    useModels: (harness?: string) => (harness ? mocks.models.filter((m) => m.harness === harness) : mocks.models),
+    refreshModels: vi.fn(async () => {}),
+  };
+});
+vi.mock("@/lib/machineConnections", () => ({
+  useMachineConnections: () => ({ machines: mocks.machines, states: mocks.machineStates }),
+}));
+vi.mock("@/lib/cloudCatalog", () => ({
+  useCloudCatalog: () => ({ orgs: mocks.cloudOrgs }),
+}));
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
@@ -589,17 +622,18 @@ describe("a repository's own routing table (PRO-275)", () => {
 });
 
 describe("Settings → Models → Swarm defaults (PRO-624)", () => {
-  it("renders Swarm default settings and saves coordinator/worker model, workspace mode, and max members", async () => {
+  it("renders Swarm default settings with ModelSelectionDialog and structured target picker", async () => {
     render(<SwarmTab />);
     const swarmCard = screen.getByRole("group", { name: "Swarm" });
-    const coordInput = within(swarmCard).getByRole("textbox", { name: "Default coordinator model" }) as HTMLInputElement;
-    const workerInput = within(swarmCard).getByRole("textbox", { name: "Default worker model" }) as HTMLInputElement;
+    const coordTrigger = within(swarmCard).getByTestId("swarm-coordinator-model-picker") as HTMLButtonElement;
+    const workerTrigger = within(swarmCard).getByTestId("swarm-worker-model-picker") as HTMLButtonElement;
     const workspaceSelect = within(swarmCard).getByRole("combobox", { name: "Default worker workspace" }) as HTMLSelectElement;
+    const targetSelect = within(swarmCard).getByTestId("swarm-default-target-select") as HTMLSelectElement;
     const maxMembers = limit("Max swarm members");
 
-    await waitFor(() => expect(coordInput.disabled).toBe(false));
-    expect(coordInput.placeholder).toBe("Inherit active tab");
-    expect(workerInput.placeholder).toBe("Inherit coordinator");
+    await waitFor(() => expect(coordTrigger.disabled).toBe(false));
+    expect(coordTrigger.textContent).toContain("Inherit active tab");
+    expect(workerTrigger.textContent).toContain("Inherit coordinator");
     expect(workspaceSelect.value).toBe("inherit");
     // "share" works in the same checkout; only "branch" makes a worktree, from origin/main.
     expect(Array.from(workspaceSelect.options, (o) => [o.value, o.textContent])).toEqual([
@@ -607,30 +641,96 @@ describe("Settings → Models → Swarm defaults (PRO-624)", () => {
       ["share", "Same checkout, no worktree (share)"],
       ["branch", "Own worktree on a new branch from origin/main (branch)"],
     ]);
+    expect(Array.from(targetSelect.options, (o) => o.value)).toEqual([
+      "local",
+      "auto",
+      "machine:mac-studio",
+      "cloud:org-1:ws-42",
+    ]);
     expect(maxMembers.value).toBe("6");
 
-    fireEvent.change(coordInput, { target: { value: "custom-coord-model" } });
-    fireEvent.blur(coordInput);
-    await waitFor(() => expect(stored.swarmCoordinatorModel).toBe("custom-coord-model"));
+    // Pick Coordinator provider + model + effort via ModelSelectionDialog
+    fireEvent.click(coordTrigger);
+    const coordDialog = screen.getByTestId("swarm-coordinator-model-picker-dialog");
+    fireEvent.click(within(coordDialog).getByTestId("swarm-coordinator-model-picker-provider-claude"));
+    fireEvent.click(within(coordDialog).getByTestId("swarm-coordinator-model-picker-model-claude-sonnet-4-6"));
+    fireEvent.click(within(coordDialog).getByTestId("swarm-coordinator-model-picker-effort-xhigh"));
+    fireEvent.click(within(coordDialog).getByTestId("swarm-coordinator-model-picker-apply"));
+    await waitFor(() =>
+      expect(stored).toMatchObject({
+        swarmCoordinatorAgent: "claude",
+        swarmCoordinatorModel: "claude-sonnet-4-6",
+        swarmCoordinatorEffort: "xhigh",
+      }),
+    );
 
-    fireEvent.change(workerInput, { target: { value: "custom-worker-model" } });
-    fireEvent.blur(workerInput);
-    await waitFor(() => expect(stored.swarmWorkerModel).toBe("custom-worker-model"));
+    // Pick Worker provider + model + effort via ModelSelectionDialog
+    fireEvent.click(workerTrigger);
+    const workerDialog = screen.getByTestId("swarm-worker-model-picker-dialog");
+    fireEvent.click(within(workerDialog).getByTestId("swarm-worker-model-picker-provider-codex"));
+    fireEvent.click(within(workerDialog).getByTestId("swarm-worker-model-picker-model-gpt-5.4"));
+    fireEvent.click(within(workerDialog).getByTestId("swarm-worker-model-picker-effort-high"));
+    fireEvent.click(within(workerDialog).getByTestId("swarm-worker-model-picker-apply"));
+    await waitFor(() =>
+      expect(stored).toMatchObject({
+        swarmWorkerAgent: "codex",
+        swarmWorkerModel: "gpt-5.4",
+        swarmWorkerEffort: "high",
+      }),
+    );
 
     fireEvent.change(workspaceSelect, { target: { value: "branch" } });
     await waitFor(() => expect(stored.swarmWorkspaceMode).toBe("branch"));
+
+    fireEvent.change(targetSelect, { target: { value: "machine:mac-studio" } });
+    await waitFor(() => expect(stored.swarmDefaultTarget).toBe("machine:mac-studio"));
+
+    fireEvent.change(targetSelect, { target: { value: "auto" } });
+    await waitFor(() => expect(stored.swarmDefaultTarget).toBe("auto"));
 
     fireEvent.change(maxMembers, { target: { value: "10" } });
     fireEvent.blur(maxMembers);
     await waitFor(() => expect(stored.swarmMaxMembers).toBe(10));
   });
 
-  it("renders per-project Swarm defaults in Projects independently of orchestratorRuns", async () => {
+  it("renders per-project Swarm model pickers and execution target override in Projects", async () => {
     render(<RepositorySwarmSettings projectPath="/repo" />);
     const section = await screen.findByTestId("repository-swarm-settings");
     const select = within(section).getByRole("combobox", { name: "Default swarm worker workspace in terminalx" }) as HTMLSelectElement;
+    const coordTrigger = within(section).getByTestId("repo-swarm-coordinator-model-picker") as HTMLButtonElement;
+    const workerTrigger = within(section).getByTestId("repo-swarm-worker-model-picker") as HTMLButtonElement;
+    const targetSelect = within(section).getByTestId("repo-swarm-default-target-select") as HTMLSelectElement;
+
     await waitFor(() => expect(select.disabled).toBe(false));
     fireEvent.change(select, { target: { value: "share" } });
-    await waitFor(() => expect((stored.projects["/repo"] as Record<string, unknown>)?.swarmWorkspaceMode).toBe("share"));
+    await waitFor(() => expect(stored.projects["/repo"]?.swarmWorkspaceMode).toBe("share"));
+
+    fireEvent.click(coordTrigger);
+    const coordDialog = screen.getByTestId("repo-swarm-coordinator-model-picker-dialog");
+    fireEvent.click(within(coordDialog).getByTestId("repo-swarm-coordinator-model-picker-model-claude-sonnet-4-6"));
+    fireEvent.click(within(coordDialog).getByTestId("repo-swarm-coordinator-model-picker-effort-high"));
+    fireEvent.click(within(coordDialog).getByTestId("repo-swarm-coordinator-model-picker-apply"));
+    await waitFor(() =>
+      expect(stored.projects["/repo"]).toMatchObject({
+        swarmCoordinatorAgent: "claude",
+        swarmCoordinatorModel: "claude-sonnet-4-6",
+        swarmCoordinatorEffort: "high",
+      }),
+    );
+
+    fireEvent.click(workerTrigger);
+    const workerDialog = screen.getByTestId("repo-swarm-worker-model-picker-dialog");
+    fireEvent.click(within(workerDialog).getByTestId("repo-swarm-worker-model-picker-provider-codex"));
+    fireEvent.click(within(workerDialog).getByTestId("repo-swarm-worker-model-picker-model-gpt-5.4"));
+    fireEvent.click(within(workerDialog).getByTestId("repo-swarm-worker-model-picker-apply"));
+    await waitFor(() =>
+      expect(stored.projects["/repo"]).toMatchObject({
+        swarmWorkerAgent: "codex",
+        swarmWorkerModel: "gpt-5.4",
+      }),
+    );
+
+    fireEvent.change(targetSelect, { target: { value: "cloud:org-1:ws-42" } });
+    await waitFor(() => expect(stored.projects["/repo"]?.swarmDefaultTarget).toBe("cloud:org-1:ws-42"));
   });
 });

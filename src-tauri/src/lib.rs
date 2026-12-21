@@ -332,6 +332,7 @@ pub mod semantic_review;
 pub mod structured_chat;
 pub mod swarm_board;
 pub mod swarm_host;
+pub mod fleet;
 pub mod terminal_host;
 pub mod voice_duplex;
 pub mod verify_pr;

@@ -15,6 +15,7 @@ import {
 } from "@/lib/api";
 import type {
   RuntimeSwarmBoardEvent,
+  RuntimeSwarmMachineTarget,
   RuntimeSwarmMessage,
   RuntimeSwarmSnapshot,
   WorkspaceRpcClient,
@@ -159,6 +160,8 @@ export type SwarmBoardEvent =
       swarmId: string;
       name: string;
       model: string;
+      agent?: string;
+      effort?: string;
       desiredModel?: string;
       appliedModel?: string;
     }
@@ -172,7 +175,9 @@ export interface CreateSwarmInput {
   title: string;
   goal: string;
   rootDir?: string;
+  coordinatorAgent?: string;
   coordinatorModel?: string;
+  coordinatorEffort?: string;
   sessionId?: string;
   tabId?: string;
   projectId?: string;
@@ -185,7 +190,9 @@ export interface AddSwarmWorkerInput {
   name: string;
   brief: string;
   role?: string;
+  agent?: string;
   model?: string;
+  effort?: string;
   workspaceMode?: SwarmWorkspaceMode;
   machineTarget?: SwarmMachineTarget;
   ownedSlice?: string;
@@ -460,7 +467,9 @@ export async function createSwarm(
     goal: input.goal,
     rootDir: input.rootDir ?? ".",
   };
+  if (input.coordinatorAgent !== undefined) payload.coordinatorAgent = input.coordinatorAgent;
   if (input.coordinatorModel !== undefined) payload.coordinatorModel = input.coordinatorModel;
+  if (input.coordinatorEffort !== undefined) payload.coordinatorEffort = input.coordinatorEffort;
   if (input.sessionId !== undefined) payload.sessionId = input.sessionId;
   if (input.tabId !== undefined) payload.tabId = input.tabId;
   if (input.newTask !== undefined) payload.newTask = input.newTask;
@@ -535,7 +544,9 @@ export async function addSwarmWorker(
       ...(input.role !== undefined ? { role: input.role } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
-      ...(input.machineTarget !== undefined ? { machineTarget: input.machineTarget } : {}),
+      ...(input.machineTarget !== undefined
+        ? { machineTarget: input.machineTarget as unknown as RuntimeSwarmMachineTarget }
+        : {}),
       ...(input.ownedSlice !== undefined ? { ownedSlice: input.ownedSlice } : {}),
       ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
       ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
@@ -551,7 +562,9 @@ export async function addSwarmWorker(
     swarmId: input.swarmId,
     name: input.name,
     role: input.role ?? null,
+    ...(input.agent !== undefined ? { agent: input.agent } : {}),
     model: input.model ?? null,
+    ...(input.effort !== undefined ? { effort: input.effort } : {}),
     workspaceMode: input.workspaceMode ?? null,
     brief: input.brief,
     machineTarget: input.machineTarget ?? null,
@@ -641,12 +654,16 @@ export async function switchSwarmWorkerModel(
   swarmId: string,
   name: string,
   model: string,
+  options?: { agent?: string | null; effort?: string | null },
 ): Promise<SwarmMember> {
-  return invoke<SwarmMember>("swarm_switch_model", {
+  const payload: Record<string, unknown> = {
     swarmId,
     name,
     model,
-  });
+  };
+  if (options?.agent !== undefined) payload.agent = options.agent;
+  if (options?.effort !== undefined) payload.effort = options.effort;
+  return invoke<SwarmMember>("swarm_switch_model", payload);
 }
 
 export async function publishSwarmOverview(
@@ -809,6 +826,8 @@ export function applySwarmBoardEvent(
               model: event.appliedModel || event.desiredModel || event.model,
               desiredModel: event.desiredModel ?? event.model,
               ...(event.appliedModel !== undefined ? { appliedModel: event.appliedModel } : {}),
+              ...(event.agent !== undefined ? { agent: event.agent } : {}),
+              ...(event.effort !== undefined ? { effort: event.effort } : {}),
             }
           : w,
       );
@@ -858,6 +877,7 @@ export interface UseLiveSwarmBoardResult {
   switchWorkerModel: (
     name: string,
     model: string,
+    options?: { agent?: string | null; effort?: string | null },
   ) => Promise<SwarmMember | null>;
   killWorker: (name: string) => Promise<SwarmMember | null>;
   publishOverview: (overview: SwarmOverview) => Promise<PublishedSwarmOverview | null>;
@@ -1088,12 +1108,16 @@ export function useLiveSwarmBoard(
   );
 
   const switchWorkerModel = useCallback(
-    async (name: string, model: string): Promise<SwarmMember | null> => {
+    async (
+      name: string,
+      model: string,
+      options?: { agent?: string | null; effort?: string | null },
+    ): Promise<SwarmMember | null> => {
       if (!swarmId || !model.trim()) return null;
       if (remoteFlag) {
         throw new Error("Switching worker model directly is not supported over swarm/1 remote RPC.");
       }
-      const member = await switchSwarmWorkerModel(swarmId, name, model.trim());
+      const member = await switchSwarmWorkerModel(swarmId, name, model.trim(), options);
       setSnapshot((prev) =>
         prev
           ? applySwarmBoardEvent(prev, {
@@ -1101,6 +1125,16 @@ export function useLiveSwarmBoard(
               swarmId,
               name: member.name,
               model: member.model,
+              ...(member.agent !== undefined
+                ? { agent: member.agent }
+                : options?.agent
+                  ? { agent: options.agent }
+                  : {}),
+              ...(member.effort !== undefined
+                ? { effort: member.effort }
+                : options?.effort
+                  ? { effort: options.effort }
+                  : {}),
               desiredModel: member.desiredModel ?? model.trim(),
               appliedModel: member.appliedModel,
             })

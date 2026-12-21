@@ -1,11 +1,19 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ModelSelectionDialog } from "@/components/models/ModelSelectionDialog";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { errorMessage, orchestration } from "@/lib/api";
+import { useCloudCatalog } from "@/lib/cloudCatalog";
+import { useMachineConnections } from "@/lib/machineConnections";
 import { EFFORT_LABEL, modeLabel, PERMISSION_MODES } from "@/lib/models";
 import { ROUTE_EFFORTS } from "@/lib/orchestration";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { useSessionStore } from "@/lib/sessions";
-import { refreshOrchestratorSettingsCache } from "@/lib/swarmConfig";
+import {
+  buildSwarmTargetOptions,
+  describeSwarmTargetToken,
+  refreshOrchestratorSettingsCache,
+  type SwarmTargetOption,
+} from "@/lib/swarmConfig";
 import { openSettingRow } from "@/lib/settingsLinks";
 import type { AutoDecide, Cap, OrchestratorPatch, OrchestratorSettings as Settings } from "@/types/orchestration";
 import { RegisteredSetting, type SettingId } from "./settingsRegistry";
@@ -17,7 +25,6 @@ const MAX_PIECES = 50;
 const WORKER_MODES = ["plan", "manual", "acceptEdits", "auto", "bypassPermissions"];
 const selectClass = "h-7 rounded-md border border-hairline bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 const numberClass = "h-7 w-16 rounded-md border border-hairline bg-background px-2 text-right text-xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
-const modelInputClass = "h-7 w-44 rounded-md border border-hairline bg-background px-2 text-xs text-foreground placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 
 const SWARM_WORKSPACE_MODES = [
   { value: "inherit", label: "Coordinator's checkout (inherit)" },
@@ -29,61 +36,42 @@ const MIN_SWARM_MEMBERS = 2;
 const MAX_SWARM_MEMBERS = 16;
 const DEFAULT_SWARM_MEMBERS = 6;
 
-function ModelOverrideField({
-  value,
-  placeholder,
-  label,
-  disabled,
-  onSave,
-}: {
-  value: string | null | undefined;
-  placeholder: string;
-  label: string;
-  disabled: boolean;
-  onSave: (value: string | null) => void;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const shown = draft ?? (value ?? "");
-  const commit = () => {
-    if (draft === null) return;
-    const trimmed = draft.trim();
-    setDraft(null);
-    const current = value?.trim() ?? "";
-    if (trimmed === current) return;
-    onSave(trimmed || null);
-  };
+function renderTargetOptionGroups(options: readonly SwarmTargetOption[]) {
+  const builtin = options.filter((o) => o.group === "builtin");
+  const machines = options.filter((o) => o.group === "machine");
+  const cloud = options.filter((o) => o.group === "cloud");
+  const custom = options.filter((o) => o.group === "custom");
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <input
-        type="text"
-        aria-label={label}
-        placeholder={placeholder}
-        value={shown}
-        disabled={disabled}
-        className={modelInputClass}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
-          if (event.key === "Escape") {
-            setDraft(null);
-            event.currentTarget.blur();
-          }
-        }}
-      />
-      {value && !disabled && (
-        <button
-          type="button"
-          onClick={() => {
-            setDraft(null);
-            onSave(null);
-          }}
-          className="text-2xs text-muted-foreground hover:text-foreground"
-        >
-          Inherit
-        </button>
+    <>
+      {builtin.map((opt) => (
+        <option key={opt.value} value={opt.value}>
+          {opt.label}
+        </option>
+      ))}
+      {machines.length > 0 && (
+        <optgroup label="Paired machines">
+          {machines.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </optgroup>
       )}
-    </span>
+      {cloud.length > 0 && (
+        <optgroup label="Cloud VMs">
+          {cloud.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {custom.map((opt) => (
+        <option key={opt.value} value={opt.value}>
+          {opt.label}
+        </option>
+      ))}
+    </>
   );
 }
 
@@ -330,7 +318,21 @@ export function OrchestratorTab() {
 /** Settings → Models → Swarm: always-available defaults for multi-agent Swarm runs. */
 export function SwarmTab() {
   const { settings, error, save } = useOrchestratorSettings();
+  const machineConnections = useMachineConnections();
+  const cloudCatalog = useCloudCatalog();
   const ready = settings !== null;
+
+  const targetOptions = useMemo(
+    () =>
+      buildSwarmTargetOptions({
+        machines: machineConnections.machines,
+        machineStates: machineConnections.states,
+        cloudOrgs: cloudCatalog.orgs,
+        currentToken: settings?.swarmDefaultTarget,
+      }),
+    [machineConnections.machines, machineConnections.states, cloudCatalog.orgs, settings?.swarmDefaultTarget],
+  );
+
   return (
     <div className="flex flex-col gap-5" data-testid="swarm-settings">
       <p className="text-xs text-muted-foreground">
@@ -362,23 +364,47 @@ export function SwarmTab() {
         /></CardRow>
         <CardRow><RegisteredSetting setting="swarm.coordinatorModel"
           control={
-            <ModelOverrideField
+            <ModelSelectionDialog
               label="Default coordinator model"
               placeholder="Inherit active tab"
-              value={settings?.swarmCoordinatorModel}
+              inheritLabel="Inherit"
               disabled={!ready}
-              onSave={(value) => void save({ swarmCoordinatorModel: value })}
+              testId="swarm-coordinator-model-picker"
+              value={{
+                agent: settings?.swarmCoordinatorAgent ?? null,
+                model: settings?.swarmCoordinatorModel ?? null,
+                effort: settings?.swarmCoordinatorEffort ?? null,
+              }}
+              onChange={(next) =>
+                void save({
+                  swarmCoordinatorAgent: next.agent,
+                  swarmCoordinatorModel: next.model,
+                  swarmCoordinatorEffort: next.effort,
+                })
+              }
             />
           }
         /></CardRow>
         <CardRow><RegisteredSetting setting="swarm.workerModel"
           control={
-            <ModelOverrideField
+            <ModelSelectionDialog
               label="Default worker model"
               placeholder="Inherit coordinator"
-              value={settings?.swarmWorkerModel}
+              inheritLabel="Inherit"
               disabled={!ready}
-              onSave={(value) => void save({ swarmWorkerModel: value })}
+              testId="swarm-worker-model-picker"
+              value={{
+                agent: settings?.swarmWorkerAgent ?? null,
+                model: settings?.swarmWorkerModel ?? null,
+                effort: settings?.swarmWorkerEffort ?? null,
+              }}
+              onChange={(next) =>
+                void save({
+                  swarmWorkerAgent: next.agent,
+                  swarmWorkerModel: next.model,
+                  swarmWorkerEffort: next.effort,
+                })
+              }
             />
           }
         /></CardRow>
@@ -413,6 +439,24 @@ export function SwarmTab() {
               disabled={!ready}
               onSave={(value) => value !== null && void save({ swarmMaxMembers: value })}
             />
+          }
+        /></CardRow>
+        <CardRow><RegisteredSetting setting="swarm.defaultTarget"
+          control={
+            <select
+              aria-label="Default execution target"
+              data-testid="swarm-default-target-select"
+              className={`${selectClass} max-w-[18rem]`}
+              value={settings?.swarmDefaultTarget?.trim() || "local"}
+              disabled={!ready}
+              onChange={(event) =>
+                void save({
+                  swarmDefaultTarget: event.target.value === "local" ? null : event.target.value,
+                })
+              }
+            >
+              {renderTargetOptionGroups(targetOptions)}
+            </select>
           }
         /></CardRow>
       </Card>
@@ -519,10 +563,29 @@ export function RepositoryOrchestratorSettings({ projectPath }: { projectPath: s
 export function RepositorySwarmSettings({ projectPath }: { projectPath: string }) {
   const { projects } = useSessionStore();
   const { settings, error, save } = useOrchestratorSettings();
+  const machineConnections = useMachineConnections();
+  const cloudCatalog = useCloudCatalog();
   const project = projects.find((candidate) => !candidate.archived && candidate.path === projectPath);
-  if (!project || project.kind === "folder") return null;
   const own = settings?.projects[projectPath] ?? {};
+  const targetOptions = useMemo(
+    () =>
+      buildSwarmTargetOptions({
+        machines: machineConnections.machines,
+        machineStates: machineConnections.states,
+        cloudOrgs: cloudCatalog.orgs,
+        currentToken: own.swarmDefaultTarget,
+      }),
+    [machineConnections.machines, machineConnections.states, cloudCatalog.orgs, own.swarmDefaultTarget],
+  );
+  if (!project || project.kind === "folder") return null;
   const ready = settings !== null;
+  const inheritedTargetLabel = describeSwarmTargetToken(settings?.swarmDefaultTarget, targetOptions);
+  const coordPlaceholder = settings?.swarmCoordinatorModel
+    ? `Default (${settings.swarmCoordinatorModel})`
+    : "Inherit global default";
+  const workerPlaceholder = settings?.swarmWorkerModel
+    ? `Default (${settings.swarmWorkerModel})`
+    : "Inherit global default";
   return (
     <RegisteredSetting setting="repositories.swarm" instance={projectPath}>
       <section className="flex flex-col gap-1" aria-label="Repository swarm" data-testid="repository-swarm-settings">
@@ -560,6 +623,58 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
           <div className="min-w-0">
+            <div className="text-xs font-medium">Coordinator model</div>
+            <div className="text-xs leading-relaxed text-muted-foreground">Provider, model, and effort for Swarm coordinators in {project.name}.</div>
+          </div>
+          <ModelSelectionDialog
+            label={`Coordinator model in ${project.name}`}
+            placeholder={coordPlaceholder}
+            inheritLabel="Default"
+            disabled={!ready}
+            testId="repo-swarm-coordinator-model-picker"
+            value={{
+              agent: own.swarmCoordinatorAgent ?? null,
+              model: own.swarmCoordinatorModel ?? null,
+              effort: own.swarmCoordinatorEffort ?? null,
+            }}
+            onChange={(next) =>
+              void save({
+                project: projectPath,
+                swarmCoordinatorAgent: next.agent,
+                swarmCoordinatorModel: next.model,
+                swarmCoordinatorEffort: next.effort,
+              })
+            }
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium">Worker model</div>
+            <div className="text-xs leading-relaxed text-muted-foreground">Provider, model, and effort for Swarm workers in {project.name}.</div>
+          </div>
+          <ModelSelectionDialog
+            label={`Worker model in ${project.name}`}
+            placeholder={workerPlaceholder}
+            inheritLabel="Default"
+            disabled={!ready}
+            testId="repo-swarm-worker-model-picker"
+            value={{
+              agent: own.swarmWorkerAgent ?? null,
+              model: own.swarmWorkerModel ?? null,
+              effort: own.swarmWorkerEffort ?? null,
+            }}
+            onChange={(next) =>
+              void save({
+                project: projectPath,
+                swarmWorkerAgent: next.agent,
+                swarmWorkerModel: next.model,
+                swarmWorkerEffort: next.effort,
+              })
+            }
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
+          <div className="min-w-0">
             <div className="text-xs font-medium">Default swarm worker workspace</div>
             <div className="text-xs leading-relaxed text-muted-foreground">Where swarm workers edit files in {project.name}.</div>
           </div>
@@ -583,6 +698,28 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
                 {option.label}
               </option>
             ))}
+          </select>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium">Default execution target</div>
+            <div className="text-xs leading-relaxed text-muted-foreground">Where Swarm sessions and workers run for {project.name}.</div>
+          </div>
+          <select
+            aria-label={`Default execution target in ${project.name}`}
+            data-testid="repo-swarm-default-target-select"
+            className={`${selectClass} max-w-[18rem]`}
+            value={own.swarmDefaultTarget ?? ""}
+            disabled={!ready}
+            onChange={(event) =>
+              void save({
+                project: projectPath,
+                swarmDefaultTarget: event.target.value || null,
+              })
+            }
+          >
+            <option value="">Default ({inheritedTargetLabel})</option>
+            {renderTargetOptionGroups(targetOptions)}
           </select>
         </div>
         <p className="pt-1 text-xs text-muted-foreground">
