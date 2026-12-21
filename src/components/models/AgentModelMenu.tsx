@@ -106,6 +106,14 @@ export interface AgentModelMenuProps {
 export const AGENT_MODEL_MENU_CONTENT_CLASS =
   "w-[min(30rem,calc(100vw-1.5rem))] max-w-[min(30rem,var(--radix-dropdown-menu-content-available-width),calc(100vw-1.5rem))] max-h-[min(32rem,var(--radix-dropdown-menu-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin";
 
+/** Agents currently surfaced in the 3-pane model picker rail and cross-agent search. */
+export const VISIBLE_MODEL_PICKER_AGENTS: ReadonlySet<string> = new Set([
+  "claude",
+  "codex",
+  "chatgpt",
+  "antigravity",
+]);
+
 /** Shared search state for any host mounting `AgentModelMenu`. */
 export function useAgentModelMenu() {
   const [query, setQuery] = useState("");
@@ -257,10 +265,12 @@ export function AgentModelMenu({
       });
     }
     for (const c of allChoices) {
-      const key = favouriteKey({ provider: c.provider, model: c.model });
+      const provider = c.provider.trim().toLowerCase();
+      if (!VISIBLE_MODEL_PICKER_AGENTS.has(provider) && provider !== currentProvider) continue;
+      const key = favouriteKey({ provider, model: c.model });
       if (seen.has(key)) continue;
       seen.add(key);
-      combined.push({ ...c, provider: c.provider.trim().toLowerCase() });
+      combined.push({ ...c, provider });
     }
 
     const matched = combined.filter((c) => {
@@ -383,13 +393,22 @@ export function AgentModelMenu({
   const showSearch = models.length > 0 || allChoices.length > 0;
   const searching = query.trim().length > 0;
 
+  const visibleAgents = useMemo(
+    () =>
+      agents.filter((a) => {
+        const lower = a.id.trim().toLowerCase();
+        return VISIBLE_MODEL_PICKER_AGENTS.has(lower) || lower === currentProvider;
+      }),
+    [agents, currentProvider],
+  );
+
   const installedAgents = useMemo(
-    () => agents.filter((a) => a.available !== false && a.state !== "missing"),
-    [agents],
+    () => visibleAgents.filter((a) => a.available !== false && a.state !== "missing"),
+    [visibleAgents],
   );
   const uninstalledAgents = useMemo(
-    () => agents.filter((a) => a.available === false || a.state === "missing"),
-    [agents],
+    () => visibleAgents.filter((a) => a.available === false || a.state === "missing"),
+    [visibleAgents],
   );
   const railInstalled = context === "running"
     ? (installedAgents.length > 0 ? installedAgents : agents)

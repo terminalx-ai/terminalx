@@ -152,7 +152,7 @@ describe("the picker's 3-pane layout", () => {
     expect(agentRail.className).toContain("overflow-y-auto");
     expect(agentRail.className).toContain("overscroll-contain");
     expect(agentRail.className).toContain("scrollbar-thin");
-    expect(within(agentRail).getAllByRole("menuitem").length).toBe(22);
+    expect(within(agentRail).getAllByRole("menuitem").length).toBe(1);
 
     const modelPane = within(menu).getByTestId("model-picker-model");
     const modelScroll = modelPane.querySelector(".overflow-y-auto");

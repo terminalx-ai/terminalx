@@ -990,7 +990,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
   });
 
   it("drops an agent picked for setup when dismissed, or when another agent is picked, so a later sign-in never switches the chat (#1064 review)", async () => {
-    store.harnesses = [harness, { ...harness, id: "codex", name: "Codex", installable: true, installUrl: "https://example.com/codex" }, { ...harness, id: "gemini", name: "Gemini" }];
+    store.harnesses = [harness, { ...harness, id: "codex", name: "Codex", installable: true, installUrl: "https://example.com/codex" }, { ...harness, id: "antigravity", name: "Antigravity" }];
     let codex = "signed_out";
     const original = invoke.getMockImplementation()!;
     invoke.mockImplementation((command, args) => command === "check_agent_readiness"
@@ -1011,15 +1011,15 @@ describe("what the new-session view says about the project and the agents (PRO-2
 
     await pick("Codex");
     await screen.findByTestId("agent-setup-notice");
-    await pick("Gemini");
-    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Gemini · Bypass"));
+    await pick("Antigravity");
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Antigravity · Bypass"));
     expect(screen.queryByTestId("agent-setup-notice")).toBeNull();
 
     codex = "ready";
     act(() => window.dispatchEvent(new Event("focus")));
     await waitFor(() => expect(invoke.mock.calls.filter(([command, args]) => command === "check_agent_readiness" && args.harness === "codex").length).toBeGreaterThan(1));
     await act(async () => {});
-    expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Gemini · Bypass");
+    expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Antigravity · Bypass");
   });
 
   it("omits the legacy footer bar while selecting the ready agent", async () => {

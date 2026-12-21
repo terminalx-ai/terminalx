@@ -254,4 +254,34 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     expect(onPickAgent).toHaveBeenCalledWith("antigravity");
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("only lists Claude, Codex, ChatGPT, and Antigravity in the left rail and search results", () => {
+    renderMenu({
+      context: "new",
+      agents: [
+        ...AGENTS,
+        { id: "chatgpt", name: "ChatGPT", state: "ready" as const },
+        { id: "opencode", name: "OpenCode", state: "missing" as const, available: false },
+        { id: "cursor", name: "Cursor", state: "missing" as const, available: false },
+        { id: "gemini", name: "Gemini CLI", state: "missing" as const, available: false },
+      ],
+      allChoices: [
+        ...ALL_CHOICES,
+        { provider: "opencode", model: "local/custom", label: "Custom model", efforts: [], defaultEffort: null },
+        { provider: "cursor", model: "cursor-fast", label: "Cursor Fast", efforts: [], defaultEffort: null },
+      ],
+    });
+
+    const rail = screen.getByTestId("model-picker-agent");
+    expect(within(rail).getByTestId("model-picker-agent-claude")).toBeTruthy();
+    expect(within(rail).getByTestId("model-picker-agent-codex")).toBeTruthy();
+    expect(within(rail).getByTestId("model-picker-agent-antigravity")).toBeTruthy();
+    expect(within(rail).getByTestId("model-picker-agent-chatgpt")).toBeTruthy();
+    expect(within(rail).queryByTestId("model-picker-agent-opencode")).toBeNull();
+    expect(within(rail).queryByTestId("model-picker-agent-cursor")).toBeNull();
+    expect(within(rail).queryByTestId("model-picker-agent-gemini")).toBeNull();
+
+    fireEvent.change(screen.getByTestId("model-picker-search"), { target: { value: "Custom" } });
+    expect(screen.getByTestId("model-picker-no-match")).toBeTruthy();
+  });
 });
