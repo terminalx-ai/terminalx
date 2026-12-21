@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { closestCenter, pointerWithin, DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDndContext, useDroppable, useSensor, useSensors, type Active, type Announcements, type CollisionDetection, type KeyboardCoordinateGetter, type Over } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy, type SortingStrategy } from "@dnd-kit/sortable";
 import { CSS, getEventCoordinates } from "@dnd-kit/utilities";
-import { StatusGroups } from "./StatusGroups";
-import { conversationTitle } from "@/lib/sessions";
+import { ActivityList, StatusGroups } from "./StatusGroups";
+import { conversationTitle, useSessionSelector } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 import { GripVertical } from "@/icons";
 import { useReducedMotion } from "@/lib/reducedMotion";
@@ -79,10 +79,20 @@ export const useInSidebarDragScope = () => useContext(ScopeContext) !== null;
 /** Status groups retain the shared header/count/fold, each with an isolated drag scope.
  * Cloud callers use StatusGroups directly and never acquire local drag handles.
  */
-export function SortableStatusGroups({ sessions, children, scope, onAdd }: { sessions: SessionEntry[]; children: (session: SessionEntry) => ReactNode; scope?: string; onAdd?: () => void }) {
-  return <StatusGroups sessions={sessions} scope={scope} onAdd={onAdd} renderGroup={(rows, content) =>
+export function SortableStatusGroups({ sessions, children, scope, onAdd, filtered = false }: { sessions: SessionEntry[]; children: (session: SessionEntry) => ReactNode; scope?: string; onAdd?: () => void; filtered?: boolean }) {
+  // A folded group keeps the open session's row in view.
+  const activeId = useSessionSelector((store) => store.selectedSessionId);
+  return <StatusGroups sessions={sessions} scope={scope} onAdd={onAdd} filtered={filtered} activeId={activeId} renderGroup={(rows, content) =>
     <SidebarSortList items={rows.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{content}</SidebarSortList>
   }>{children}</StatusGroups>;
+}
+
+/** The flat list's active-first order (active sessions, then a folding Idle group), each run its own sortable list. */
+export function SortableActivityList({ sessions, children, onAdd, filtered = false }: { sessions: SessionEntry[]; children: (session: SessionEntry) => ReactNode; onAdd?: () => void; filtered?: boolean }) {
+  const activeId = useSessionSelector((store) => store.selectedSessionId);
+  return <ActivityList sessions={sessions} onAdd={onAdd} filtered={filtered} activeId={activeId} renderGroup={(rows, content) =>
+    <SidebarSortList items={rows.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{content}</SidebarSortList>
+  }>{children}</ActivityList>;
 }
 
 /**

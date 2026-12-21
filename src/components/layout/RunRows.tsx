@@ -174,7 +174,7 @@ const CARD_GAP = 6;
  * row's button, which ends inside the sidebar, and level with the row's top
  * rather than the button's (18.07, PRO-336).
  */
-function besideSidebar(trigger: HTMLElement | null) {
+export function besideSidebar(trigger: HTMLElement | null) {
   const button = trigger?.getBoundingClientRect();
   const row = trigger?.parentElement?.getBoundingClientRect();
   const rail = trigger?.closest("[data-testid=sidebar-rail]")?.getBoundingClientRect();

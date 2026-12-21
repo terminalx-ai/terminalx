@@ -18,7 +18,7 @@ import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
 import { CloudOrganizations } from "./CloudOrganizations";
 import { useSidebarOrder } from "@/lib/sidebarOrder";
-import { SortableStatusGroups, SidebarDragScope, SidebarSortList, SidebarOrderError } from "./SidebarSort";
+import { SortableActivityList, SortableStatusGroups, SidebarDragScope, SidebarSortList, SidebarOrderError } from "./SidebarSort";
 import { actingBotOf, botSessionSource, listedUnderBot } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 
@@ -210,7 +210,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         {showLocal && (
           <SidebarDragScope>
           <PinnedGroup sessions={pinned} selectedId={selectedRow} showArchived={false}>{(session) => row(session, false, true)}</PinnedGroup>
-          <LocalSidebarSections groups={sectioned.sections} filtered={filter.active} groupByStatus={byStatus} renderSession={(session) => row(session)} />
+          <LocalSidebarSections groups={sectioned.sections} filtered={filter.active} statusFiltered={filter.filter !== "all"} groupByStatus={byStatus} renderSession={(session) => row(session)} />
           {conversations.length === 0 && filter.active ? (
             // Nothing local passed; the organizations below may still hold something that did.
             filter.count === 0 ? <FilteredEmpty text={filter.empty} /> : null
@@ -227,7 +227,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             <>
               {hasSections && (byStatus ? ungroupedConversations : live).length > 0 && <ListHeading label="Other sessions" className="mt-3" />}
               <ul className="flex flex-col" aria-label="Sessions">
-                {byStatus ? <SortableStatusGroups sessions={ungroupedConversations} onAdd={onNewSession}>{(session) => row(session)}</SortableStatusGroups> : <SidebarSortList items={live.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{live.map((session) => row(session))}</SidebarSortList>}
+                {byStatus ? <SortableStatusGroups sessions={ungroupedConversations} onAdd={onNewSession} filtered={filter.filter !== "all"}>{(session) => row(session)}</SortableStatusGroups> : <SortableActivityList sessions={live} filtered={filter.filter !== "all"}>{(session) => row(session)}</SortableActivityList>}
                 {!byStatus && removed.length > 0 && (
                   <RemovedWorkspaces
                     id="chats"

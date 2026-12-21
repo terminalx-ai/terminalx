@@ -105,7 +105,7 @@ async function boot(list: SessionEntry[], listRuns: Run[]) {
 const leadRow = () => document.querySelector<HTMLElement>('[data-lead="lead"]')!;
 const workerRows = () => [...document.querySelectorAll<HTMLElement>("[data-worker]")];
 /** A worker row as it reads: its piece's title, then its model's tier. */
-const workerTitles = () => workerRows().map((row) => `${row.querySelector("div[title]")!.getAttribute("title")} ${row.querySelector("[data-row-meta=model]")!.textContent}`);
+const workerTitles = () => workerRows().map((row) => `${row.querySelector("[data-row-place]")!.getAttribute("data-row-place")} ${row.querySelector("[data-row-meta=model]")!.textContent}`);
 
 const family = () => [
   session("lead", { title: "Move settings reads" }),
@@ -223,11 +223,12 @@ describe("a lead and its workers in the sidebar (PRO-281)", () => {
     expect(needs.dataset.needs).toBe("approval");
     expect(needs.textContent).toBe("1");
     expect(needs.getAttribute("title")).toBe("Needs approval\nTyped store module: Needs permission");
-    // Unread is a bold title, not a dot; it is still read out with the row's description.
+    // Unread is the title in the foreground colour and a dot, never bold; it is still read out with the row's description.
     expect(within(leadRow()).queryByRole("img", { name: "Unread" })).toBeNull();
     const title = leadRow().querySelector<HTMLElement>("[data-row-title]")!;
     expect(title.dataset.unread).toBe("true");
-    expect(title.className).toContain("font-semibold");
+    expect(title.className).not.toContain("font-semibold");
+    expect(within(leadRow()).getByTestId("row-unread-dot").getAttribute("aria-hidden")).toBe("true");
     expect(title.className).toContain("text-foreground");
     expect(leadRow().querySelector("[data-row-unread]")?.textContent).toBe("Unread. ");
   });

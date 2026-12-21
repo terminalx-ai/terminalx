@@ -230,7 +230,8 @@ describe("personal local sections", () => {
       expect(within(release).getByRole("button", { name: "Running 2" })).toBeTruthy();
       expect(within(release).queryByRole("button", { name: /^Unread/ })).toBeNull();
       fireEvent.click(within(release).getByRole("button", { name: "Running 2" }));
-      expect(screen.queryByText("Session one")).toBeNull();
+      // Folded, its rows stay mounted for the slide but leave the accessibility tree.
+      expect(screen.queryByRole("button", { name: "Session one" })).toBeNull();
       expect(screen.getByRole("button", { name: "Session outside" })).toBeTruthy();
       expect(prefs.getPrefs().sidebarSections["status:local-section:Release:running"]).toBe("collapsed");
       fireEvent.click(within(release).getByRole("button", { name: "Running 2" }));
@@ -250,7 +251,7 @@ describe("personal local sections", () => {
     mount();
     // The row is its title; where it lives, project and branch, is in its tooltip (PRO-384).
     const release = screen.getByRole("region", { name: "Release section" });
-    expect(within(release).getByTitle("Web · release · Session one")).toBeTruthy();
+    expect(release.querySelector("[data-row-place=\"Web · release · Session one\"]")).toBeTruthy();
     expect(within(release).queryByText("Web · release")).toBeNull();
     fireEvent.contextMenu(screen.getByText("Session one"));
     fireEvent.keyDown(await screen.findByRole("menuitem", { name: "More" }), { key: "ArrowRight" });

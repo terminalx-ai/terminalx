@@ -67,7 +67,7 @@ beforeEach(async () => {
 afterEach(cleanup);
 
 const mount = (visibility?: Partial<import("./ProjectRail").SidebarVisibilityConfig>) => render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={store.openHome} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={store.openAgents} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} visibility={visibility} /></TooltipProvider>);
-const rowsIn = (element: HTMLElement) => within(element).getAllByRole("listitem").map((row) => row.querySelector("[title]")?.getAttribute("title"));
+const rowsIn = (element: HTMLElement) => within(element).getAllByRole("listitem").map((row) => row.querySelector("[data-row-place]")?.getAttribute("data-row-place"));
 
 async function boot(list: SessionEntry[]) {
   sessions = list;
@@ -1091,7 +1091,7 @@ describe("the archive (#718)", () => {
     // Active sessions are hidden while inside the dedicated Archived sub-view.
     expect(screen.queryByRole("button", { name: "main, Talk here" })).toBeNull();
     const web = within(archivedView).getByRole("group", { name: "web" });
-    expect(within(web).getByRole("button", { name: /^Talk old-web/ }).closest("[title]")?.getAttribute("title")).toContain("dev");
+    expect(within(web).getByRole("button", { name: /^Talk old-web/ }).closest("[data-row-place]")?.getAttribute("data-row-place")).toContain("dev");
     expect(within(web).getByRole("button", { name: "Delete Talk old-web" })).toBeTruthy();
     const chats = within(archivedView).getByRole("region", { name: "Chats" });
     expect(within(chats).getByRole("button", { name: /^Talk old-chat/ })).toBeTruthy();

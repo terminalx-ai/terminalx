@@ -73,7 +73,8 @@ async function boot(list: SessionEntry[]) {
   });
 }
 
-const rows = () => within(screen.getByTestId("conversation-list")).getAllByRole("listitem");
+// A session row's own list item: groups (the Idle group, the active block) are list items too, around theirs.
+const rows = () => within(screen.getByTestId("conversation-list")).getAllByRole("listitem").filter((item) => item.querySelector(":scope > [data-row-sessions]"));
 const titleOf = (row: HTMLElement) => row.querySelector("[data-row-sessions] [data-row-title]")?.textContent;
 const rowTitles = () => [...screen.getByTestId("conversation-list").querySelectorAll("[data-row-title]")].map((title) => title.textContent);
 
@@ -110,14 +111,25 @@ describe("one list of sessions (View → Group by Sections)", () => {
     const [asks, said, quiet] = rows();
     // A mark, not a label: its name is the label.
     expect(within(asks!).getByRole("button", { description: /^Needs you/ })).toBeTruthy();
-    expect(asks!.querySelector("[title]")?.getAttribute("title")).toBe("web · raccoon/fix-login · Talk asks");
-    // Unread is the title in bold, not a dot; it is still read out with the row's description.
+    expect(asks!.querySelector("[data-row-place]")?.getAttribute("data-row-place")).toBe("web · raccoon/fix-login · Talk asks");
+    // Where a row lives is in its hover card now, not a native tooltip that would show beside it.
+    expect(asks!.querySelector("[data-row-place]")!.hasAttribute("title")).toBe(false);
+    // Unread is the title in the foreground colour plus a quiet dot, never bold (bold widens the text and re-truncates it);
+    // it is still read out with the row's description.
     expect(within(said!).getByRole("button", { name: "Talk said", description: /^Unread\./ })).toBeTruthy();
     const saidTitle = said!.querySelector<HTMLElement>("[data-row-title]")!;
     expect(saidTitle.dataset.unread).toBe("true");
-    expect(saidTitle.className).toContain("font-semibold");
+    expect(saidTitle.className).not.toContain("font-semibold");
+    expect(saidTitle.className).toContain("text-foreground");
+    const unreadDot = within(said!).getByTestId("row-unread-dot");
+    // In the list layout the dot sits in the row's right slot, before its age.
+    expect(unreadDot.closest("[data-row-slot]")).toBeTruthy();
+    expect(unreadDot.getAttribute("aria-hidden")).toBe("true");
+    expect(unreadDot.className).toContain("bg-info");
     expect(within(said!).queryByRole("img", { name: "Unread" })).toBeNull();
-    expect(said!.querySelector("[title]")?.getAttribute("title")).toBe("Talk said");
+    expect(within(quiet!).queryByTestId("row-unread-dot")).toBeNull();
+    expect(quiet!.querySelector<HTMLElement>("[data-row-title]")!.className).not.toContain("font-semibold");
+    expect(said!.querySelector("[data-row-place]")?.getAttribute("data-row-place")).toBe("Talk said");
     // Nothing unread, nothing waiting.
     expect(within(quiet!).queryAllByRole("img")).toEqual([]);
     expect(quiet!.querySelector<HTMLElement>("[data-row-title]")!.dataset.unread).toBeUndefined();
@@ -149,7 +161,7 @@ it("offers conversation-preserving cleanup in the list view and marks kept histo
   fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
   const kept = screen.getByRole("button", { name: "Talk kept (workspace removed)" });
   expect(within(kept).getByText("removed")).toBeTruthy();
-  expect(kept.closest("div[title]")?.getAttribute("title")).toContain("/repos/web/.raccoon/worktrees/old · workspace removed · resumes in /repos/web");
+  expect(kept.closest("[data-row-place]")?.getAttribute("data-row-place")).toContain("/repos/web/.raccoon/worktrees/old · workspace removed · resumes in /repos/web");
   fireEvent.click(screen.getByRole("button", { name: "Menu for Talk live" }));
   expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
@@ -197,7 +209,7 @@ describe("renaming a chat in the list", () => {
     );
     await boot([session("a", "/repos/web", at(1), { branch: "dc/payments" })]);
     mount();
-    expect(rows()[0]!.querySelector("[title]")?.getAttribute("title")).toBe("web · Payments · Talk a");
+    expect(rows()[0]!.querySelector("[data-row-place]")?.getAttribute("data-row-place")).toBe("web · Payments · Talk a");
   });
 });
 
@@ -218,7 +230,7 @@ describe("the archive in the chat list (#718)", () => {
     const archivedView = screen.getByTestId("sidebar-archived-view");
     expect(within(archivedView).getByText("Archived (2)")).toBeTruthy();
     expect(rowTitles()).toEqual(["Talk older", "Talk old"]);
-    expect(within(archivedView).getAllByTitle("web · Talk older")).toHaveLength(1);
+    expect([...archivedView.querySelectorAll("[data-row-place=\"web · Talk older\"]")]).toHaveLength(1);
 
     await act(async () => { fireEvent.click(within(archivedView).getByRole("button", { name: "Unarchive Talk old" })); });
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_session_archived").map(([, args]) => args)).toEqual([{ sessionId: "old", archived: false }]);
@@ -326,6 +338,126 @@ describe("a bot's chats (PRO-468 & SuperDesign 45.09)", () => {
     // Clicking a bot session in status layout selects that exact session.
     fireEvent.click(within(runningGroup).getByRole("button", { name: "Talk slack-run" }));
     expect(store.getSessionStore().selectedSessionId).toBe("slack-run");
+  });
+});
+
+describe("rows inside a status group", () => {
+  it("drop the status pill and mark that repeat their group's header, and keep them elsewhere", async () => {
+    await boot([
+      session("busy", "/repos/web", at(3), {}, "in_progress"),
+      session("asks", "/repos/web", at(2), {}, "waiting"),
+      session("quiet", chatsPath, at(1)),
+    ]);
+    const rowOf = (id: string) => document.querySelector<HTMLElement>(`[data-row-sessions="${id}"]`)!;
+    // The list layout keeps them: there is no header to repeat.
+    prefs.setPrefs({ sidebarLayout: "list" });
+    const pills = { showStatusPills: true, showStatusMarks: true };
+    const { unmount } = render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} visibility={pills} /></TooltipProvider>);
+    expect(within(rowOf("busy")).getByTestId("row-status-pill").textContent).toBe("Working");
+    expect(rowOf("busy").querySelector("[data-session-status]")).toBeTruthy();
+    unmount();
+    // Grouped by status, the Running row has no Working pill or mark, the Needs attention row no Waiting one.
+    prefs.setPrefs({ sidebarLayout: "status" });
+    render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} visibility={pills} /></TooltipProvider>);
+    expect(rowOf("busy").closest("[data-status-group]")?.getAttribute("data-status-group")).toBe("running");
+    expect(within(rowOf("busy")).queryByTestId("row-status-pill")).toBeNull();
+    expect(rowOf("busy").querySelector("[data-session-status]")).toBeNull();
+    expect(rowOf("asks").closest("[data-status-group]")?.getAttribute("data-status-group")).toBe("needs_attention");
+    expect(within(rowOf("asks")).queryByTestId("row-status-pill")).toBeNull();
+    // Still read out for screen readers.
+    expect(within(rowOf("busy")).getByRole("button", { name: "Talk busy", description: /Working/ })).toBeTruthy();
+    cleanup();
+    // The default quiet dot repeats the group too.
+    render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
+    expect(within(rowOf("busy")).queryByTestId("row-status-dot")).toBeNull();
+    expect(within(rowOf("asks")).queryByTestId("row-status-dot")).toBeNull();
+  });
+});
+
+describe("status groups under a filter", () => {
+  it("open a folded group while a status filter is on, and fold again once it is off", async () => {
+    await boot([session("said", chatsPath, at(2), {}, "completed"), session("other", chatsPath, at(1), {}, "completed")]);
+    prefs.setPrefs({ sidebarLayout: "status", sidebarSections: { "status:local:unread": "collapsed" } });
+    mount();
+    const header = () => screen.getByRole("button", { name: /^Unread / });
+    expect(header().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Talk said" })).toBeNull();
+    act(() => prefs.setPrefs({ sidebarFilters: { local: "unread" } }));
+    expect(header().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Talk said" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Talk other" })).toBeTruthy();
+    // The fold is remembered, not overwritten by the filter.
+    expect(prefs.getPrefs().sidebarSections["status:local:unread"]).toBe("collapsed");
+    act(() => prefs.setPrefs({ sidebarFilters: {} }));
+    expect(header().getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
+describe("row shapes in the status and list layouts", () => {
+  const sessionsFor = () => [
+    session("busy", "/repos/web", at(3), { worktreeName: "fix-login", cwd: "/repos/web/.raccoon/worktrees/fix-login", branch: "raccoon/fix-login" }, "in_progress"),
+    session("quiet", "/repos/web", at(1), { branch: "main" }),
+  ];
+  const rowOf = (id: string) => document.querySelector<HTMLElement>(`[data-row-sessions="${id}"]`)!;
+
+  it("draws a session that wants attention on two fixed-height lines, an idle one on one, each with a fixed right slot", async () => {
+    await boot(sessionsFor());
+    prefs.setPrefs({ sidebarLayout: "status" });
+    mount();
+    const busy = rowOf("busy");
+    expect(busy.getAttribute("data-row-lines")).toBe("2");
+    expect(busy.className).toContain("h-11.5");
+    const subline = within(busy).getByTestId("row-subline");
+    expect(subline.textContent).toBe("web · raccoon/fix-login");
+    expect(subline.className).toContain("text-xs");
+    expect(subline.className).toContain("truncate");
+    const quiet = rowOf("quiet");
+    expect(quiet.getAttribute("data-row-lines")).toBe("1");
+    expect(within(quiet).queryByTestId("row-subline")).toBeNull();
+    // The time sits in a fixed-width slot that archive and ⋮ take over on hover, so the title never re-truncates.
+    for (const row of [busy, quiet]) {
+      const slot = row.querySelector<HTMLElement>("[data-row-slot]")!;
+      // As wide as the archive and ⋮ that cover it, never narrower; wider only for opted-in extras such as line counts.
+      expect(slot.className).toContain("min-w-12");
+      expect(slot.className).toContain("shrink-0");
+      expect(row.querySelector("[data-row-actions]")!.className).toContain("right-2");
+    }
+  });
+
+  it("lists active sessions first as two-line rows, then idle ones under a folding Idle header", async () => {
+    await boot(sessionsFor());
+    prefs.setPrefs({ sidebarLayout: "list" });
+    mount();
+    const active = document.querySelector<HTMLElement>("[data-active-sessions]")!;
+    expect(within(active).getByRole("button", { name: "Talk busy" })).toBeTruthy();
+    expect(rowOf("busy").getAttribute("data-row-lines")).toBe("2");
+    const idle = document.querySelector<HTMLElement>("[data-status-group='idle']")!;
+    expect(within(idle).getByRole("button", { name: "Idle 1" })).toBeTruthy();
+    expect(within(idle).getByRole("button", { name: "Talk quiet" })).toBeTruthy();
+    expect(rowOf("quiet").getAttribute("data-row-lines")).toBe("1");
+    // The busy row keeps its own working mark, in its right slot: no header above it says it.
+    const mark = within(rowOf("busy")).getByTestId("row-status-dot");
+    expect(mark.getAttribute("data-status-tone")).toBe("working");
+    expect(mark.closest("[data-row-slot]")).toBeTruthy();
+  });
+
+  it("leaves Group by Project rows one line, with no subline or fixed slot, and marks unread with the dot there too", async () => {
+    await boot([...sessionsFor(), session("said", "/repos/web", at(2), { worktreeName: "notes", cwd: "/repos/web/.raccoon/worktrees/notes", branch: "raccoon/notes" }, "completed")]);
+    prefs.setPrefs({ sidebarLayout: "simple" });
+    mount();
+    // Here a row stands for a branch: its sessions are listed in its attribute (sessions on main fold under main).
+    const branchRow = (id: string) => document.querySelector<HTMLElement>(`[data-row-sessions~="${id}"]`)!;
+    for (const id of ["busy", "said"]) {
+      const row = branchRow(id);
+      expect(row.hasAttribute("data-row-lines")).toBe(false);
+      expect(within(row).queryByTestId("row-subline")).toBeNull();
+      expect(row.querySelector("[data-row-slot]")).toBeNull();
+      expect(row.className).not.toContain("h-11.5");
+    }
+    const said = branchRow("said");
+    expect(within(said).getByTestId("row-unread-dot")).toBeTruthy();
+    expect(said.querySelector("[data-row-title]")!.className).not.toContain("font-semibold");
+    expect(said.querySelector("[data-row-title]")!.className).toContain("text-foreground");
   });
 });
 
