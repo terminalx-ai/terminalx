@@ -41,7 +41,7 @@ const contentClass =
   "z-(--z-menu) min-w-[10rem] overflow-x-hidden overflow-y-auto overscroll-contain rounded-card bg-popover p-1.5 text-popover-foreground shadow-elevated hairline scrollbar-thin animate-menu-in";
 
 const dropdownHeightClass =
-  "max-h-[min(var(--radix-dropdown-menu-content-available-height),28rem,calc(100dvh-24px))]";
+  "max-h-[min(var(--radix-dropdown-menu-content-available-height),28rem,calc(100dvh-24px))] max-w-[min(var(--radix-dropdown-menu-content-available-width),calc(100vw-24px))]";
 const dropdownSubHeightClass =
   "max-h-[min(var(--radix-dropdown-menu-content-available-height),24rem,calc(100dvh-24px))]";
 const contextHeightClass =

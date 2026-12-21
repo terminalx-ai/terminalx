@@ -43,6 +43,7 @@ import {
   MenuKbd,
   MenuShortcut,
 } from "@/components/ui/menu";
+import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import { openSessionShare } from "@/lib/localSharing";
 import { showFloatingWindow } from "@/lib/floating";
 import { isQuickChat, quickChatPlace } from "@/lib/quickChats";
@@ -1726,7 +1727,7 @@ function ProjectGroup({
           </button>
         </div>
         {/* The designed project menu (02.14): start something, its settings, then how it shows in the sidebar. */}
-        <DropdownMenuContent align="end" className="w-[288px]">
+        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-[288px]">
           <DropdownMenuItem onSelect={() => startSessionIn(group.path, null)}>
             <SquarePen /> <span className="min-w-0 flex-1 truncate">New session</span><MenuKbd keys={newSessionKeys} />
           </DropdownMenuItem>
@@ -2136,7 +2137,7 @@ function AddProjectMenu({ run, onConnectSsh }: { run: (action: StartAction) => v
           </Button>
         </DropdownMenuTrigger>
       </WithTooltip>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT}>
         {START_ACTIONS.map((action) => {
           const Icon = START_ICON[action.id];
           return (
@@ -2802,7 +2803,7 @@ export function ConversationRow({
         </ContextMenuTrigger>
         <RowContextMenu session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </AsyncContextMenu>
-        <DropdownMenuContent align="end" className="w-60 rounded-xl p-1.5" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
+        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-60 rounded-xl p-1.5" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
           <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </DropdownMenuContent>
       </AsyncDropdownMenu>

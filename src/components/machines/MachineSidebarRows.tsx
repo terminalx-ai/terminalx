@@ -8,6 +8,7 @@ import { AsyncDropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuS
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { StatusMarkIcon, rowMeta } from "@/components/ui/SessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
+import { SIDEBAR_MENU_PLACEMENT } from "@/components/layout/sidebarMenu";
 import { RowTime } from "@/components/layout/SidebarRows";
 import { useFold } from "@/components/layout/useFold";
 import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
@@ -82,7 +83,7 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
                 <Ellipsis />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-56">
               <DropdownMenuItem onSelect={() => startMachineSession(node.machineId, node.project.projectId)}>
                 <Plus /> New session
               </DropdownMenuItem>
@@ -252,7 +253,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
                   <Ellipsis />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-56">
                 <DropdownMenuItem
                   disabled={!reachable}
                   title={why}

@@ -21,6 +21,7 @@ import {
   LONG_PASTE_THRESHOLD,
   longPasteLabel,
   makeLongPasteFile,
+  PASTED_TEXT_FILE_RE,
   reencodeImageIfNeeded,
   reencodedLabel,
   type ImageEncoder,
@@ -614,17 +615,22 @@ export function useAttachments({
     };
   }, [aside, current, setAttachments, setNotAdded]);
 
-  const pasteCount = useRef(0);
+  const pendingPasteIndices = useRef<Set<number>>(new Set());
   const attachLongText = useCallback((text: string) => {
-    pasteCount.current += 1;
-    const file = makeLongPasteFile(text, pasteCount.current);
+    const used = new Set<number>(pendingPasteIndices.current);
+    for (const item of current.current) {
+      const match = PASTED_TEXT_FILE_RE.exec(item.name);
+      if (match) used.add(match[1] ? Number(match[1]) : 1);
+    }
+    let index = 1;
+    while (used.has(index)) index += 1;
+    pendingPasteIndices.current.add(index);
+    const file = makeLongPasteFile(text, index);
     const note = longPasteLabel(text.length);
-    void addFiles([file], "pasted", [note]);
-    const { draft: now } = latest.current;
-    const start = textareaRef.current?.selectionStart ?? now.length;
-    const needsLeadingSpace = start > 0 && !/\s$/.test(now.slice(0, start));
-    insertAtCaret(`${needsLeadingSpace ? " " : ""}@${file.name} `);
-  }, [addFiles, insertAtCaret, textareaRef]);
+    void addFiles([file], "pasted", [note]).finally(() => {
+      pendingPasteIndices.current.delete(index);
+    });
+  }, [addFiles, current]);
 
   const dropZoneProps = useMemo<Attachments["dropZoneProps"]>(
     () => ({

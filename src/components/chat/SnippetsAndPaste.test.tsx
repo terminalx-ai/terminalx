@@ -157,7 +157,7 @@ describe("PRO-238 prompt snippets", () => {
 });
 
 describe("PRO-238 smart paste handling", () => {
-  it("turns a 20,000-character paste into one attachment with @path when setting is on", async () => {
+  it("turns a 20,000-character paste into one attachment without inserting @pasted-text.txt when setting is on", async () => {
     const onSend = vi.fn();
     render(<HarnessComposer onSend={onSend} />);
     const box = screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -170,14 +170,52 @@ describe("PRO-238 smart paste handling", () => {
       },
     });
 
-    await waitFor(() => expect(box.value).toBe("@pasted-text.txt "));
     expect(await screen.findByText("Pasted 20,000 characters → file")).toBeTruthy();
+    expect(box.value).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
     const [text, _images, _alt, files] = onSend.mock.calls[0] as [string, unknown[], boolean, { name: string }[]];
-    expect(text).toBe("@pasted-text.txt");
+    expect(text).toBe("");
     expect(files).toHaveLength(1);
     expect(files[0].name).toBe("pasted-text.txt");
+  });
+
+  it("resets pasted-text numbering based on current composer attachments and leaves a clean draft when removed", async () => {
+    const onSend = vi.fn();
+    render(<HarnessComposer onSend={onSend} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const pasteLong = (ch: string) =>
+      fireEvent.paste(box, {
+        clipboardData: {
+          files: [],
+          getData: (type: string) => (type === "text/plain" ? ch.repeat(6_000) : ""),
+        },
+      });
+
+    // First paste -> pasted-text.txt, second in same draft -> pasted-text-2.txt
+    pasteLong("a");
+    await waitFor(() => expect(screen.getAllByTestId("attachment-name").map((el) => el.textContent)).toEqual(["pasted-text.txt"]));
+    pasteLong("b");
+    await waitFor(() => expect(screen.getAllByTestId("attachment-name").map((el) => el.textContent)).toEqual(["pasted-text.txt", "pasted-text-2.txt"]));
+
+    // Removing the first card leaves a clean draft (no leftover @mention) and frees slot 1.
+    fireEvent.click(screen.getByRole("button", { name: "Remove pasted-text.txt" }));
+    await waitFor(() => expect(screen.getAllByTestId("attachment-name").map((el) => el.textContent)).toEqual(["pasted-text-2.txt"]));
+    expect(box.value).toBe("");
+
+    // Removing the remaining card leaves zero attachments and a clean draft.
+    fireEvent.click(screen.getByRole("button", { name: "Remove pasted-text-2.txt" }));
+    await waitFor(() => expect(screen.queryByTestId("attachment-preview")).toBeNull());
+    expect(box.value).toBe("");
+
+    // After sending (or clearing), a fresh single paste is named pasted-text.txt again (not pasted-text-3.txt).
+    pasteLong("c");
+    await waitFor(() => expect(screen.getAllByTestId("attachment-name").map((el) => el.textContent)).toEqual(["pasted-text.txt"]));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+
+    pasteLong("d");
+    await waitFor(() => expect(screen.getAllByTestId("attachment-name").map((el) => el.textContent)).toEqual(["pasted-text.txt"]));
   });
 
   it("keeps long pastes inline when Long pastes become attachments is turned off", () => {

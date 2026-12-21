@@ -73,7 +73,25 @@ failed += report(
 // The new-workspace dialog, from the organization's menu.
 // The header's actions show on hover, as a row's do.
 await page.getByRole("button", { name: "Demo", exact: true }).hover();
-await page.getByRole("button", { name: "Menu for Demo", exact: true }).click();
+const orgTrigger = page.getByRole("button", { name: "Menu for Demo", exact: true });
+const orgTriggerBox = await orgTrigger.boundingBox();
+await orgTrigger.click();
+await page.getByRole("menu").first().waitFor();
+const orgMenuPlacement = await page.evaluate(() => {
+  const menu = document.querySelector('[role="menu"]');
+  const rail = document.querySelector('[data-testid="sidebar-rail"]') ?? document.querySelector("aside");
+  const mr = menu?.getBoundingClientRect();
+  const sr = rail?.getBoundingClientRect();
+  return { side: menu?.getAttribute("data-side") ?? null, menuLeft: mr?.left ?? null, menuRight: mr?.right ?? null, sidebarRight: sr?.right ?? null };
+});
+const orgTriggerRight = orgTriggerBox ? orgTriggerBox.x + orgTriggerBox.width : null;
+failed += report(
+  "cloud organization menu placement",
+  {
+    "organization menu opens to the right of the sidebar": orgMenuPlacement.side === "right" && orgTriggerRight !== null && orgMenuPlacement.menuLeft !== null && orgMenuPlacement.menuLeft >= orgTriggerRight - 1 && orgMenuPlacement.sidebarRight !== null && orgMenuPlacement.menuRight > orgMenuPlacement.sidebarRight,
+  },
+  { ...orgMenuPlacement, orgTriggerRight },
+);
 await page.getByTestId("cloud-new-workspace").click();
 await page.getByTestId("cloud-new-workspace-dialog").waitFor();
 const dialog = await page.evaluate(() => {

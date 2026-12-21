@@ -35,6 +35,26 @@ try {
       role: item.getAttribute("role"), label: item.textContent.trim(), checked: item.getAttribute("aria-checked"),
     })));
 
+    const assertMenuRightOfSidebar = async (triggerBox, label) => {
+      const m = await page.evaluate(() => {
+        const menuEl = document.querySelector('[role="menu"]');
+        const aside = document.querySelector('[data-testid="sidebar-rail"]') ?? document.querySelector("aside");
+        const mr = menuEl?.getBoundingClientRect();
+        const sr = aside?.getBoundingClientRect();
+        return {
+          side: menuEl?.getAttribute("data-side") ?? null,
+          menuLeft: mr?.left ?? null,
+          menuRight: mr?.right ?? null,
+          sidebarRight: sr?.right ?? null,
+          viewportWidth: innerWidth,
+        };
+      });
+      const triggerRight = triggerBox ? triggerBox.x + triggerBox.width : null;
+      assert.equal(m.side, "right", `${layout} ${label}: expected data-side="right", got ${JSON.stringify(m)}`);
+      assert.ok(m.menuLeft !== null && triggerRight !== null && m.menuLeft >= triggerRight - 1, `${layout} ${label}: expected menu right of trigger, got ${JSON.stringify({ ...m, triggerRight })}`);
+      assert.ok(m.menuRight !== null && m.sidebarRight !== null && m.menuRight > m.sidebarRight, `${layout} ${label}: expected menu extending into main area, got ${JSON.stringify(m)}`);
+    };
+
     if (layout === "simple") {
       const title = page.getByRole("button", { name: "local-0 overview" });
       await title.click({ button: "right" });
@@ -50,16 +70,22 @@ try {
       await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem");
       await close();
       await title.hover();
-      await page.getByRole("button", { name: "Project menu for local-0" }).click();
+      const projectTrigger = page.getByRole("button", { name: "Project menu for local-0" });
+      const projectTriggerBox = await projectTrigger.boundingBox();
+      await projectTrigger.click();
       await menu.waitFor();
+      await assertMenuRightOfSidebar(projectTriggerBox, "project menu");
       assert.deepEqual(await actions(), expected);
       await close();
     }
 
     const conversation = page.locator('[data-testid="conversation-list"]').getByRole("button", { name: layout === "simple" ? "main, Context session" : "Context session", exact: true });
     await conversation.hover();
-    await page.getByRole("button", { name: "Menu for Context session", exact: true }).click();
+    const rowTrigger = page.getByRole("button", { name: "Menu for Context session", exact: true });
+    const rowTriggerBox = await rowTrigger.boundingBox();
+    await rowTrigger.click();
     await menu.waitFor();
+    await assertMenuRightOfSidebar(rowTriggerBox, "conversation menu");
     const expected = await actions();
     // The grouped 3-section menu: Rename / Pin / Mark Unread | Copy / Fork / Split / More | Archive / Delete.
     assert.equal(expected[0].label, "Rename");
@@ -123,6 +149,25 @@ try {
     assert.deepEqual(defaults, { surface: true, textField: false });
     console.log(`ok  ${layout}: right-click and Shift+F10 menus, focus, and native-menu suppression`);
     await page.close();
+  }
+
+  // Narrow viewport flip check: sidebar menu stays fully on screen when there is no room to the right.
+  {
+    const narrow = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 420, height: 800 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n(${setup})("simple")` });
+    narrow.setDefaultTimeout(30_000);
+    await sidebar(narrow);
+    const conversation = narrow.locator('[data-testid="conversation-list"]').getByRole("button", { name: "main, Context session", exact: true });
+    await conversation.hover();
+    await narrow.getByRole("button", { name: "Menu for Context session", exact: true }).click();
+    const narrowMenu = narrow.getByRole("menu").first();
+    await narrowMenu.waitFor();
+    const box = await narrowMenu.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, innerWidth, innerHeight };
+    });
+    assert.ok(box.left >= -1 && box.right <= box.innerWidth + 1 && box.top >= -1 && box.bottom <= box.innerHeight + 1, `narrow viewport: menu stayed on screen: ${JSON.stringify(box)}`);
+    await narrow.close();
+    console.log("ok  narrow viewport: sidebar menu flips/shifts to stay fully on screen");
   }
 } finally {
   await browser.close();

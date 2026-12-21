@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { RowActions } from "@/components/layout/RowActions";
+import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { WorkspaceLifecycleDialog, type LifecycleRequest } from "@/components/cloud/WorkspaceActions";
 import { cn } from "@/lib/cn";
@@ -260,7 +261,7 @@ function OrganizationSection({
                 </Button>
               </DropdownMenuTrigger>
             </WithTooltip>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT}>
               <DropdownMenuItem onSelect={() => onAdd("repository")}>
                 <FolderGit2 /> From repository…
               </DropdownMenuItem>
@@ -283,7 +284,7 @@ function OrganizationSection({
               <EllipsisVertical />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-60" onCloseAutoFocus={keepFocusForNameField}>
+          <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-60" onCloseAutoFocus={keepFocusForNameField}>
             {live ? (
               <>
                 <DropdownMenuItem onSelect={() => void refreshCloudWorkspaces(org.id)}>

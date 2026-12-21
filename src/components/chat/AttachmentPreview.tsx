@@ -20,18 +20,24 @@ const DRAWABLE_IMAGE = new Set(["png", "jpg", "jpeg", "jfif", "gif", "webp", "av
 export const TEXT_PREVIEW_BYTES = 8 * 1024;
 const PREVIEW_LINES = 3;
 const PREVIEW_LINE_CHARS = 120;
+const CODE_FENCE_LINE = /^\s*(```|~~~)/;
 
 export const hasTextPreview = (name: string) => TEXT_PREVIEW.has(extOf(name).toLowerCase());
 export const isDrawableImage = (name: string) => DRAWABLE_IMAGE.has(extOf(name).toLowerCase());
 
-/** The first few non-blank lines of a text file, each cut short; null when there is nothing to show (or it is binary). */
+/** The first few non-blank, non-code-fence lines of a text file, each cut short; null when there is nothing to show (or it is binary). */
 export function textSnippet(content: string | null | undefined): string | null {
   if (!content || content.slice(0, 2048).includes("\0")) return null;
   const lines = content.split(/\r?\n/).map((line) => line.replace(/\s+$/, "").replace(/\t/g, "  "));
-  const start = lines.findIndex((line) => line.trim());
+  const start = lines.findIndex((line) => line.trim() && !CODE_FENCE_LINE.test(line));
   if (start < 0) return null;
-  return lines
-    .slice(start, start + PREVIEW_LINES)
+  const picked = lines
+    .slice(start)
+    .filter((line) => !CODE_FENCE_LINE.test(line))
+    .slice(0, PREVIEW_LINES);
+  while (picked.length && !picked[picked.length - 1].trim()) picked.pop();
+  if (!picked.length) return null;
+  return picked
     .map((line) => (line.length > PREVIEW_LINE_CHARS ? `${line.slice(0, PREVIEW_LINE_CHARS)}…` : line))
     .join("\n");
 }
@@ -121,9 +127,9 @@ export function AttachmentPreview({ name, size, thumbnail, text, note, onView, o
         </span>
       </span>
       {text && (
-        <pre className="mt-1.5 max-h-[3.5em] overflow-hidden whitespace-pre font-mono text-2xs leading-[1.15] text-muted-foreground" data-testid="attachment-text" aria-hidden>
+        <div className="mt-1.5 max-h-[3.5em] overflow-hidden whitespace-pre-wrap break-words line-clamp-3 font-mono text-2xs leading-[1.15] text-muted-foreground" data-testid="attachment-text" aria-hidden>
           {text}
-        </pre>
+        </div>
       )}
     </>
   );

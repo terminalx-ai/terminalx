@@ -1,4 +1,4 @@
-import { errorMessage, type ResetBoundary } from "@/lib/api";
+import { errorMessage, fs, type ResetBoundary } from "@/lib/api";
 import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { PrivacyImage } from "@/components/ui/privacy-image";
@@ -12,7 +12,8 @@ import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
-import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
+import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton, type EditablePromptFile } from "./MessageActions";
+import { isPastedTextFileName } from "@/lib/smartPaste";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
@@ -122,7 +123,7 @@ interface TurnProps {
   /** Keep this turn's prompt as a snippet; absent where there is nowhere to keep it. */
   onSaveSnippet?: (text: string) => void;
   /** Populate the composer draft with this turn's prompt to edit and resend without wiping history (legacy fallback). */
-  onEditPrompt?: (text: string) => void;
+  onEditPrompt?: (text: string, files?: readonly EditablePromptFile[]) => void;
   /** True in-place edit & rewind for this turn's user prompt. Return false if cancelled to keep the editor open. */
   onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** What the turn details say for settings a turn's own record lacks. */
@@ -1665,7 +1666,7 @@ function ReaderMessageBody({
   switchTo?: { agent?: string | null; model?: string | null };
   /** Said above a message the agent took mid-turn; the bubble is edged in blue and keeps its time inside. */
   steered?: string;
-  message: { seq?: number; messageTs?: string; author?: { userId: string; displayName: string }; text: string; images?: { url: string; name?: string }[]; files?: readonly { name: string; path?: string; size?: number }[] } & Delivery;
+  message: { seq?: number; messageTs?: string; author?: { userId: string; displayName: string }; text: string; images?: { url: string; name?: string }[]; files?: readonly EditablePromptFile[] } & Delivery;
   cwd?: string;
   linkContext?: { sessionId: string; cwd: string };
   className: string;
@@ -1673,7 +1674,7 @@ function ReaderMessageBody({
   heldInQueue?: boolean;
   turnKey?: string;
   speechKey?: string;
-  onEditPrompt?: (text: string) => void;
+  onEditPrompt?: (text: string, files?: readonly EditablePromptFile[]) => void;
   onEditMessage?: (nextText: string) => Promise<boolean | void> | boolean | void;
   onSaveSnippet?: (text: string) => void;
   onUndo?: () => void;
@@ -1762,8 +1763,9 @@ function ReaderMessageBody({
     </div>
   ) : null;
 
+  const hasBodyText = message.text.trim().length > 0;
   const filesNode = message.files?.length ? (
-    <MessageFiles files={message.files} sessionId={linkContext?.sessionId} sentAt={message.messageTs} cwd={cwd} open={!!linkContext && message.seq != null} />
+    <MessageFiles files={message.files} sessionId={linkContext?.sessionId} sentAt={message.messageTs} cwd={cwd} open={!!linkContext && message.seq != null} hasText={hasBodyText} />
   ) : null;
 
   const authorNode = message.author ? (
@@ -1919,36 +1921,59 @@ function ReaderMessageBody({
             {mediaNode}
             {filesNode}
             {authorNode}
-            <div {...(message.seq == null ? {} : section)} className={cn((message.replaced || message.withdrawn) && "text-muted-foreground")}>
-              {/* A pasted table reads as a table; every other line stays the plain text that was typed. Web links only, no
-                  remote images: it is someone's paste, not the agent's reply. */}
-              {hasMarkdownTable(message.text)
-                ? splitMarkdownTables(message.text).map((part, i) =>
-                    part.table
-                      ? <div key={i} className="my-2 whitespace-normal"><Markdown text={part.text} streaming={false} linkContext={linkContext} webLinksOnly remoteImages={false} /></div>
-                      : <LinkedText key={i} text={part.text.replace(/^\n+|\n+$/g, "")} context={linkContext} mentions />)
-                : <LinkedText text={message.text} context={linkContext} mentions />}
-            </div>
+            {hasBodyText && (
+              <div {...(message.seq == null ? {} : section)} className={cn((message.replaced || message.withdrawn) && "text-muted-foreground")}>
+                {/* A pasted table reads as a table; every other line stays the plain text that was typed. Web links only, no
+                    remote images: it is someone's paste, not the agent's reply. */}
+                {hasMarkdownTable(message.text)
+                  ? splitMarkdownTables(message.text).map((part, i) =>
+                      part.table
+                        ? <div key={i} className="my-2 whitespace-normal"><Markdown text={part.text} streaming={false} linkContext={linkContext} webLinksOnly remoteImages={false} /></div>
+                        : <LinkedText key={i} text={part.text.replace(/^\n+|\n+$/g, "")} context={linkContext} mentions />)
+                  : <LinkedText text={message.text} context={linkContext} mentions />}
+              </div>
+            )}
           </div>
           {deliveryNotes}
           <BubbleTime ts={message.messageTs} />
         </div>
       )}
-      {!editing && !handoff && (turnKey || speechKey || onEditMessage || onEditPrompt || onSaveSnippet || onUndo) && (
-        <PromptHoverActions
-          text={swarmUserPrompt ? swarmPromptCopyText(message.text) : message.text}
-          hasAttachments={hasAttachments}
-          ts={message.messageTs}
-          turnKey={turnKey}
-          speechKey={speechKey}
-          onEditPrompt={onEditMessage ? startEditing : onEditPrompt}
-          editLabel={onEditMessage ? "Edit message" : "Edit & resend"}
-          onUndo={onUndo}
-          onUndoHoverChange={onUndoHoverChange}
-          onSaveSnippet={onSaveSnippet}
-          align={layout === "chat" ? "end" : "start"}
-        />
-      )}
+      {!editing && !handoff && (turnKey || speechKey || onEditMessage || onEditPrompt || onSaveSnippet || onUndo) && (() => {
+        const promptText = swarmUserPrompt ? swarmPromptCopyText(message.text) : message.text;
+        const pastedFiles = (message.files ?? []).filter((f) => isPastedTextFileName(f.name) && Boolean(f.path));
+        const copyPromptWithPasted = pastedFiles.length > 0
+          ? async () => {
+              const parts: string[] = [];
+              if (promptText.trim()) parts.push(promptText);
+              for (const file of pastedFiles) {
+                try {
+                  const read = await fs.readText(file.path!);
+                  if (read && !read.binary && read.content) parts.push(read.content);
+                } catch {
+                  // Skip unreadable pasted-text files gracefully.
+                }
+              }
+              await copyText(parts.length ? parts.join("\n\n") : promptText);
+            }
+          : undefined;
+        return (
+          <PromptHoverActions
+            text={promptText}
+            files={message.files}
+            onCopy={copyPromptWithPasted}
+            hasAttachments={hasAttachments}
+            ts={message.messageTs}
+            turnKey={turnKey}
+            speechKey={speechKey}
+            onEditPrompt={onEditMessage ? startEditing : onEditPrompt}
+            editLabel={onEditMessage ? "Edit message" : "Edit & resend"}
+            onUndo={onUndo}
+            onUndoHoverChange={onUndoHoverChange}
+            onSaveSnippet={onSaveSnippet}
+            align={layout === "chat" ? "end" : "start"}
+          />
+        );
+      })()}
     </div>
   );
 }

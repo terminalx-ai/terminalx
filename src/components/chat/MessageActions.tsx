@@ -176,8 +176,12 @@ export function buildTurnLink(turnKey: string, href?: string): string {
  * timestamp, Copy exact markdown, Copy link to turn, Edit message,
  * Undo to this point (checkpoint rewind), Read aloud, and Save as snippet.
  */
+export type EditablePromptFile = { name: string; path?: string; size?: number; mediaType?: string };
+
 export function PromptHoverActions({
   text,
+  files,
+  onCopy,
   hasAttachments = false,
   ts,
   turnKey,
@@ -191,11 +195,13 @@ export function PromptHoverActions({
   align = "end",
 }: {
   text: string;
+  files?: readonly EditablePromptFile[];
+  onCopy?: () => Promise<void> | void;
   hasAttachments?: boolean;
   ts?: string;
   turnKey?: string;
   speechKey?: string;
-  onEditPrompt?: (text: string) => void;
+  onEditPrompt?: (text: string, files?: readonly EditablePromptFile[]) => void;
   editLabel?: string;
   onUndo?: () => void;
   onUndoHoverChange?: (hovering: boolean) => void;
@@ -238,12 +244,12 @@ export function PromptHoverActions({
           {relativeTime}
         </span>
       )}
-      {hasText && (
+      {(hasText || onCopy) && (
         <button
           type="button"
           aria-label="Copy prompt"
           title={copied ? "Copied" : "Copy"}
-          onClick={() => void copyText(text).then(() => setCopied(true))}
+          onClick={() => void Promise.resolve(onCopy ? onCopy() : copyText(text)).then(() => setCopied(true), () => undefined)}
           className={btn}
         >
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
@@ -267,7 +273,7 @@ export function PromptHoverActions({
           aria-label={editLabel}
           title={editLabel}
           data-testid="prompt-edit-resend"
-          onClick={() => onEditPrompt(text)}
+          onClick={() => (files?.length ? onEditPrompt(text, files) : onEditPrompt(text))}
           className={btn}
         >
           <Pencil className="size-3.5" />

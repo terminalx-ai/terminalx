@@ -17,18 +17,46 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '/src/styles/app.css';
 import { Composer } from '/src/components/chat/Composer.tsx';
+import { TurnBlock } from '/src/components/chat/TurnBlock.tsx';
 import { Toasts } from '/src/components/ui/Toasts.tsx';
 import { NoticeColumn } from '/src/components/ui/NoticeColumn.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
+import { buildTranscript } from '/src/lib/transcript.ts';
 const tab = { id: 'tab-1', harness: 'claude', model: 'default', permissionMode: 'default', status: 'idle', created: '', modified: '' };
 const noop = () => {};
 window.__sent = [];
 function App() {
   const [draft, setDraft] = useState('Compare these traces and tell me which device fails first.');
+  const [sentTurns, setSentTurns] = useState([]);
+  const events = sentTurns.map((m, idx) => ({
+    id: 'sent-' + idx,
+    seq: idx + 1,
+    sessionId: 's1',
+    tabId: 'tab-1',
+    harness: 'claude',
+    ts: '2026-12-21T10:00:00Z',
+    messageTs: '2026-12-21T10:00:00Z',
+    payload: {
+      type: 'user_message',
+      text: m.text,
+      files: m.files.map((f) => ({ name: f.name, path: '/Users/me/.terminalx/attachments/s1/p1/' + f.name, mediaType: f.mediaType || 'text/plain', size: m.size || 6144 })),
+      queued: false,
+    },
+  }));
+  const turns = buildTranscript(events, false).turns;
   return <TooltipProvider>
     <div className="flex h-dvh flex-col justify-end bg-background text-foreground">
+      {window.__showSent && turns.length > 0 && (
+        <div className="p-4" data-testid="sent-bubbles">
+          {turns.map((turn) => <TurnBlock key={turn.key} turn={turn} sessionId="s1" cwd="/repo" stream={[]} working={false} />)}
+        </div>
+      )}
       <Composer tab={tab} busy={false} draft={draft} onDraftChange={setDraft}
-        onSend={(text, images, alternate, files) => { window.__sent.push({ text, images: images.map(i => i.name), files: (files ?? []).map(f => f.name) }); }}
+        onSend={(text, images, alternate, files) => {
+          window.__sent.push({ text, images: images.map(i => i.name), files: (files ?? []).map(f => f.name) });
+          setSentTurns((prev) => [...prev, { text, files: files ?? [], size: window.__longPasteBytes || 6144 }]);
+          setDraft('');
+        }}
         onStop={noop} onSetModel={noop} onSetEffort={noop} onSetMode={noop}/>
     </div>
     <NoticeColumn><Toasts/></NoticeColumn>
@@ -180,6 +208,72 @@ try {
     assert.equal(await page.getByTestId("attachment-summary").count(), 0, `${label}: nothing left above the draft`);
     assert.deepEqual(errors, [], `${label}: no page errors`);
     console.log(`ok ${label}: 10 chips + reserved chip wrap in ${layout.rows} rows, no sideways scroll, Send visible, both toasts, send carries the ten`);
+    await page.close();
+  }
+
+  // Issue B: pasting >5,000 characters starting with a ```markdown fence attaches cleanly without @pasted-text.txt,
+  // skips the fence line in the preview, avoids horizontal clipping, and labels the sent card as Pasted text.
+  const longMarkdown = [
+    "```markdown",
+    "You are working on **TerminalX** desktop workbench and verifying long pasted prompt rendering without mid-word clipping.",
+    "Second line of pasted markdown content.",
+    "```",
+    "x".repeat(5_900),
+  ].join("\n");
+  for (const scheme of ["dark", "light"]) {
+    const label = `long-paste ${scheme}`;
+    const page = await browser.newPage({ viewport: { width: 760, height: 800 }, colorScheme: scheme });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error));
+    await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8")}`);
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/attachments-page`);
+    await page.evaluate((text) => {
+      window.__showSent = true;
+      window.__longPasteBytes = text.length;
+      window.__PW_STUB__.answers.read_text_file = { content: text, binary: false, truncated: false, mtimeMs: 1, size: text.length };
+    }, longMarkdown);
+    const textarea = page.locator("textarea[data-composer]").first();
+    await textarea.waitFor();
+    await textarea.fill("");
+    await page.evaluate((text) => {
+      const el = document.querySelector("textarea[data-composer]");
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, longMarkdown);
+    await page.locator('[data-composer-box] [data-testid="attachment-text"]').first().waitFor();
+    const composerState = await page.evaluate(() => {
+      const draft = document.querySelector("textarea[data-composer]")?.value ?? "";
+      const preview = document.querySelector('[data-composer-box] [data-testid="attachment-text"]');
+      return {
+        draft,
+        text: preview?.textContent ?? "",
+        overflow: preview ? preview.scrollWidth - preview.clientWidth : 999,
+      };
+    });
+    assert.equal(composerState.draft, "", `${label}: no @pasted-text.txt in draft (${JSON.stringify(composerState)})`);
+    assert.ok(!composerState.text.includes("```markdown"), `${label}: composer preview skips fence line (${JSON.stringify(composerState)})`);
+    assert.ok(composerState.overflow <= 1, `${label}: composer preview does not overflow sideways (${JSON.stringify(composerState)})`);
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator('[data-testid="sent-bubbles"] [data-testid="attachment-text"]').first().waitFor();
+    const sentState = await page.evaluate(() => {
+      const bubble = document.querySelector('[data-testid="sent-bubbles"] [data-testid="reader-message"]');
+      const preview = bubble?.querySelector('[data-testid="attachment-text"]');
+      const meta = bubble?.querySelector('[data-testid="attachment-meta"]')?.textContent ?? "";
+      return {
+        bubbleText: bubble?.textContent ?? "",
+        previewText: preview?.textContent ?? "",
+        meta,
+        overflow: preview ? preview.scrollWidth - preview.clientWidth : 999,
+      };
+    });
+    assert.ok(!sentState.bubbleText.includes("@pasted-text.txt"), `${label}: no @pasted-text.txt in sent bubble`);
+    assert.ok(!sentState.previewText.includes("```markdown"), `${label}: sent preview skips fence line`);
+    assert.ok(sentState.overflow <= 1, `${label}: sent preview does not overflow sideways (${JSON.stringify(sentState)})`);
+    assert.ok(sentState.meta.startsWith("Pasted text · "), `${label}: sent card shows Pasted text label (${JSON.stringify(sentState)})`);
+    assert.deepEqual(errors, [], `${label}: no page errors`);
+    console.log(`ok ${label}: long paste attaches cleanly, skips fence, no overflow, friendly sent label`);
     await page.close();
   }
 } finally {

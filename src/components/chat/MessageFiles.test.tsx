@@ -195,3 +195,49 @@ it("files sent from a Windows path are local too: the image previews and the tex
   fireEvent.click(screen.getByRole("button", { name: "Open notes.md" }));
   expect(getEditors().editors).toMatchObject([{ sessionId: SESSION, root: "C:\\Users\\sample\\.terminalx\\attachments\\files", rel: "k3f9qa/notes.md", kind: "attachment", attachment: { path: winNotes.path } }]);
 });
+
+it("shows a friendly Pasted text label, omits empty text wrapper, copies pasted text contents, and passes files on edit", async () => {
+  const pasted = { path: `${FOLDER}/pasted-text.txt`, name: "pasted-text.txt", mediaType: "text/plain", size: 11 * 1024 };
+  const pasted2 = { path: `${FOLDER}/pasted-text-2.txt`, name: "pasted-text-2.txt", mediaType: "text/plain", size: 6 * 1024 };
+  vi.mocked(fs.readText).mockResolvedValue({
+    content: "```markdown\nLong pasted prompt body\nSecond line\n```",
+    binary: false,
+    truncated: false,
+    mtimeMs: 1,
+    size: 50,
+  });
+  const onEditPrompt = vi.fn();
+  const events: AgentEvent[] = [{
+    id: "e-paste", seq: 1, sessionId: SESSION, tabId: "tab", harness: "claude", ts: SENT, messageTs: SENT,
+    payload: { type: "user_message", text: "", files: [pasted, pasted2], queued: false },
+  }];
+  const [turn] = buildTranscript(events, false).turns;
+  render(
+    <TooltipProvider>
+      <TurnBlock turn={turn} sessionId={SESSION} cwd="/repo" stream={[]} working={false} onEditPrompt={onEditPrompt} />
+    </TooltipProvider>,
+  );
+
+  const message = screen.getByTestId("reader-message");
+  const cards = within(message).getAllByTestId("attachment-preview");
+  expect(within(cards[0]).getByTestId("attachment-meta").textContent).toBe("Pasted text · 11 KB");
+  expect(within(cards[1]).getByTestId("attachment-meta").textContent).toBe("Pasted text · 6 KB");
+  await waitFor(() => expect(within(cards[0]).getByTestId("attachment-text").textContent).toBe("Long pasted prompt body\nSecond line"));
+
+  // Empty-text bubble leaves no blank text block under message-files.
+  const scrollbox = message.querySelector('[data-chat-scrollbox="prompt"]');
+  expect(scrollbox?.querySelector('[data-testid="message-files"]')).toBeTruthy();
+  expect(scrollbox?.children).toHaveLength(1);
+
+  // Copy on an attachment-only pasted-text bubble copies the pasted-text file contents.
+  const copyBtn = within(message).getByRole("button", { name: "Copy prompt" });
+  fireEvent.click(copyBtn);
+  await waitFor(() => expect(copyText).toHaveBeenCalledWith(
+    "```markdown\nLong pasted prompt body\nSecond line\n```\n\n```markdown\nLong pasted prompt body\nSecond line\n```",
+  ));
+
+  // Edit & resend passes message.files along with message.text.
+  const editBtn = within(message).getByTestId("prompt-edit-resend");
+  fireEvent.click(editBtn);
+  expect(onEditPrompt).toHaveBeenCalledWith("", [pasted, pasted2]);
+});

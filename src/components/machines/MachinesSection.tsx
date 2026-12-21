@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { useFold } from "@/components/layout/useFold";
 import { actionRow } from "@/components/layout/RowActions";
+import { SIDEBAR_MENU_PLACEMENT } from "@/components/layout/sidebarMenu";
 import { formatMachineAttachError, machineConnection, reconnectMachine, refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
 import { useMachineProjects, type MachineProjectNode } from "@/lib/machineCatalog";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
@@ -275,7 +276,7 @@ function NewMachineSession({
           </Button>
         </DropdownMenuTrigger>
       </WithTooltip>
-      <DropdownMenuContent align="end" className="w-[15rem]">
+      <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-[15rem]">
         <DropdownMenuLabel>New session in…</DropdownMenuLabel>
         {projects.map((node) => {
           const Glyph = node.project.kind === "git" ? FolderGit2 : Folder;

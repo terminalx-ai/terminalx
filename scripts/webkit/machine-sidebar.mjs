@@ -278,9 +278,22 @@ for (const colorScheme of ["light", "dark"]) {
 
   // + on Mac mini: a menu of its projects; terminalx-server opens the form there, and Start agent creates the session in it.
   {
-    await page.locator('[data-testid="machine-header-actions"][data-machine="m-mini"] [data-testid="machine-new-session"]').click();
+    const newSessionTrigger = page.locator('[data-testid="machine-header-actions"][data-machine="m-mini"] [data-testid="machine-new-session"]');
+    const triggerBox = await newSessionTrigger.boundingBox();
+    await newSessionTrigger.click();
     const items = page.getByRole("menuitem");
     await items.first().waitFor();
+    const menuPlacement = await page.evaluate(() => {
+      const menu = document.querySelector('[role="menu"]');
+      const aside = document.querySelector('[data-testid="sidebar-rail"]') ?? document.querySelector("aside");
+      const mr = menu?.getBoundingClientRect();
+      const sr = aside?.getBoundingClientRect();
+      return { side: menu?.getAttribute("data-side") ?? null, menuLeft: mr?.left ?? null, menuRight: mr?.right ?? null, sidebarRight: sr?.right ?? null };
+    });
+    const triggerRight = triggerBox ? triggerBox.x + triggerBox.width : null;
+    failed += report(`machine menu placement (${colorScheme})`, {
+      "machine new-session menu opens to the right of the sidebar": menuPlacement.side === "right" && triggerRight !== null && menuPlacement.menuLeft !== null && menuPlacement.menuLeft >= triggerRight - 1 && menuPlacement.sidebarRight !== null && menuPlacement.menuRight > menuPlacement.sidebarRight,
+    }, { ...menuPlacement, triggerRight });
     const names = (await items.allTextContents()).map((text) => text.trim());
     await shoot(page, `new-session-menu-${colorScheme}`);
     await page.getByRole("menuitem", { name: "terminalx-server" }).click();

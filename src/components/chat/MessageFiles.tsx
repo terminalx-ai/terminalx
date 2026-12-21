@@ -3,6 +3,9 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { openAttachment, setLastFocused } from "@/lib/editors";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { isAbsolute, shortPath } from "@/lib/paths";
+import { isPastedTextFileName } from "@/lib/smartPaste";
+import { cn } from "@/lib/cn";
+import { formatSize } from "@/lib/workspaceSizes";
 
 type SentFile = { name: string; path?: string; size?: number };
 
@@ -24,12 +27,13 @@ function assetUrl(path: string): string | undefined {
  * still sending, or a cloud session's file, which is not on this computer)
  * the cards only name the files.
  */
-export function MessageFiles({ files, sessionId, sentAt, cwd, open }: {
+export function MessageFiles({ files, sessionId, sentAt, cwd, open, hasText = true }: {
   files: readonly SentFile[];
   sessionId?: string;
   sentAt?: string;
   cwd?: string;
   open: boolean;
+  hasText?: boolean;
 }) {
   if (!files.length) return null;
   const local = (file: SentFile) => open && !!sessionId && isAbsolute(file.path);
@@ -38,7 +42,7 @@ export function MessageFiles({ files, sessionId, sentAt, cwd, open }: {
     return src ? [{ src, name: file.name, path: file.path, at }] : [];
   });
   return (
-    <div className="mb-2 flex flex-wrap items-end gap-2 whitespace-normal" data-testid="message-files">
+    <div className={cn(hasText && "mb-2", "flex flex-wrap items-end gap-2 whitespace-normal")} data-testid="message-files">
       {files.map((file, i) => {
         const openable = local(file);
         const image = images.find((im) => im.at === i);
@@ -69,12 +73,16 @@ function SentFileCard({ file, thumbnail, readText, onView, onOpen }: {
 }) {
   const text = useTextSnippet(file.path, readText);
   const meta = file.path ? shortPath(file.path) : undefined;
+  const pastedNote = isPastedTextFileName(file.name)
+    ? (file.size != null ? `Pasted text · ${formatSize(file.size)}` : "Pasted text")
+    : undefined;
   return (
     <AttachmentPreview
       name={file.name}
       size={file.size}
       thumbnail={thumbnail}
       text={text}
+      note={pastedNote}
       onView={onView}
       // A thumbnail that does not draw falls back to the card, which still opens the file.
       onOpen={onOpen}
