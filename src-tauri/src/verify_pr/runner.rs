@@ -653,12 +653,28 @@ elif [ -n "$target_cwd" ]; then
   cd -P -- "$target_cwd" || { printf '%s\n' 'verify_pr: working directory not found' >&2; printf '\n__TX_EXIT__:126\n'; exit 0; }
 fi
 if [ -n "$pgid_file" ]; then
+  has_setsid=0
+  step_pid=""
+  step_tag="tx-verify-step:$pgid_file"
+  trap 'if [ -n "$step_pid" ]; then if [ "$has_setsid" = 1 ]; then kill -TERM -"$step_pid" 2>/dev/null || true; kill -KILL -"$step_pid" 2>/dev/null || true; else kill -TERM "$step_pid" 2>/dev/null || true; kill -KILL "$step_pid" 2>/dev/null || true; fi; fi; rm -f -- "$pgid_file" 2>/dev/null || true; exit 143' TERM INT HUP
   if command -v setsid >/dev/null 2>&1; then
-    setsid /bin/sh -c 'umask 077; printf "%s\n" "$$" > "$1"; shift; exec /usr/bin/env -i "$@"' _ "$pgid_file" "$@"
+    has_setsid=1
+    TERMINALX_VERIFY_STEP_MARKER="$pgid_file" setsid /bin/sh -c 'umask 077; pgid_file=$1; shift; printf "%s\n" "$$" > "$pgid_file"; child=""; trap '\''if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || true; kill -KILL "$child" 2>/dev/null || true; fi; exit 143'\'' TERM INT HUP; /usr/bin/env -i TERMINALX_VERIFY_STEP_MARKER="$pgid_file" "$@" & child=$!; wait "$child"; rc=$?; exit "$rc"' "$step_tag" "$pgid_file" "$@" &
   else
-    /bin/sh -c 'umask 077; printf "%s\n" "$$" > "$1"; shift; exec /usr/bin/env -i "$@"' _ "$pgid_file" "$@"
+    TERMINALX_VERIFY_STEP_MARKER="$pgid_file" /bin/sh -c 'umask 077; pgid_file=$1; shift; printf "%s\n" "$$" > "$pgid_file"; child=""; trap '\''if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || true; kill -KILL "$child" 2>/dev/null || true; fi; exit 143'\'' TERM INT HUP; /usr/bin/env -i TERMINALX_VERIFY_STEP_MARKER="$pgid_file" "$@" & child=$!; wait "$child"; rc=$?; exit "$rc"' "$step_tag" "$pgid_file" "$@" &
   fi
+  step_pid=$!
+  wait "$step_pid"
   rc=$?
+  # Reap any lingering background descendants in the step's process group using
+  # the in-memory `step_pid` (never trusting the guest-writable `pgid_file`).
+  if [ "$has_setsid" = 1 ]; then
+    if kill -0 -"$step_pid" 2>/dev/null; then
+      kill -TERM -"$step_pid" 2>/dev/null || true
+      sleep 0.1
+      kill -KILL -"$step_pid" 2>/dev/null || true
+    fi
+  fi
   rm -f -- "$pgid_file" 2>/dev/null || true
 else
   /usr/bin/env -i "$@"
@@ -667,17 +683,83 @@ fi
 printf '\n__TX_EXIT__:%d\n' "$rc"
 exit 0"#;
 
-/// POSIX shell script to forcefully terminate a recorded guest process group (`kill -KILL -$pgid`).
+/// POSIX shell script to forcefully terminate ONLY guest processes verified to
+/// belong to this verification step via `TERMINALX_VERIFY_STEP_MARKER=<pgid_file>`
+/// or the supervisor argv tag `tx-verify-step:<pgid_file>`. Never blindly trusts
+/// the guest-writable `pgid_file`, preventing a hostile PR script from redirecting
+/// `kill -KILL` onto unrelated guest processes or PGID 1.
 pub(crate) const GUEST_KILL_PGID_SCRIPT: &str = r#"pgid_file=$1
+marker="TERMINALX_VERIFY_STEP_MARKER=$pgid_file"
+tag="tx-verify-""step:$pgid_file"
+self_pid=$$
+parent_pid=$PPID
+self_pgid=$(ps -o pgid= -p "$self_pid" 2>/dev/null | tr -d '[:space:]')
+kill_verified_target() {
+  target_pid=$1
+  target_pgid=$2
+  case "$target_pgid" in
+    ""|*[!0-9]*) ;;
+    *)
+      if [ "$target_pgid" -gt 1 ] && [ "$target_pgid" != "$self_pid" ] && [ "$target_pgid" != "$parent_pid" ] && [ "$target_pgid" != "$self_pgid" ]; then
+        kill -TERM -"$target_pgid" 2>/dev/null || true
+        sleep 0.2
+        kill -KILL -"$target_pgid" 2>/dev/null || true
+      fi
+      ;;
+  esac
+  case "$target_pid" in
+    ""|*[!0-9]*) ;;
+    *)
+      if [ "$target_pid" -gt 1 ] && [ "$target_pid" != "$self_pid" ] && [ "$target_pid" != "$parent_pid" ]; then
+        kill -TERM "$target_pid" 2>/dev/null || true
+        sleep 0.05
+        kill -KILL "$target_pid" 2>/dev/null || true
+      fi
+      ;;
+  esac
+}
+pid_has_marker() {
+  cand=$1
+  if [ -r "/proc/$cand/environ" ]; then
+    if tr '\0' '\n' < "/proc/$cand/environ" 2>/dev/null | grep -Fqx -- "$marker"; then
+      return 0
+    fi
+  fi
+  if [ -r "/proc/$cand/cmdline" ]; then
+    if tr '\0' '\n' < "/proc/$cand/cmdline" 2>/dev/null | grep -Fqx -- "$tag"; then
+      return 0
+    fi
+  fi
+  ps -ww -o args= -p "$cand" 2>/dev/null | tr ' \t' '\n\n' | grep -Fqx -- "$tag"
+}
+if [ -d /proc ]; then
+  for envfile in /proc/[0-9]*/environ; do
+    [ -r "$envfile" ] || continue
+    cand=${envfile#/proc/}
+    cand=${cand%/environ}
+    case "$cand" in
+      ""|*[!0-9]*) continue ;;
+    esac
+    if [ "$cand" -le 1 ] || [ "$cand" = "$self_pid" ] || [ "$cand" = "$parent_pid" ]; then
+      continue
+    fi
+    if tr '\0' '\n' < "$envfile" 2>/dev/null | grep -Fqx -- "$marker"; then
+      cand_pgid=$(ps -o pgid= -p "$cand" 2>/dev/null | tr -d '[:space:]')
+      kill_verified_target "$cand" "$cand_pgid"
+    fi
+  done
+fi
 if [ -f "$pgid_file" ]; then
   pgid=$(cat "$pgid_file" 2>/dev/null | tr -d '[:space:]')
   case "$pgid" in
     ""|*[!0-9]*) ;;
     *)
-      kill -TERM -"$pgid" 2>/dev/null || true
-      sleep 0.2
-      kill -KILL -"$pgid" 2>/dev/null || true
-      kill -KILL "$pgid" 2>/dev/null || true
+      if [ "$pgid" -gt 1 ] && [ "$pgid" != "$self_pid" ] && [ "$pgid" != "$parent_pid" ] && [ "$pgid" != "$self_pgid" ]; then
+        if pid_has_marker "$pgid"; then
+          actual_pgid=$(ps -o pgid= -p "$pgid" 2>/dev/null | tr -d '[:space:]')
+          kill_verified_target "$pgid" "${actual_pgid:-$pgid}"
+        fi
+      fi
       ;;
   esac
   rm -f -- "$pgid_file" 2>/dev/null || true
@@ -1634,6 +1716,385 @@ fn run_child_bounded(
     })
 }
 
+const MAX_LS_TREE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SYMLINK_TARGET_BYTES: u64 = 64 * 1024;
+
+struct ChildProcessGroupGuard {
+    child: Option<std::process::Child>,
+}
+
+impl Drop for ChildProcessGroupGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            kill_process_group_and_reap(&mut child);
+        }
+    }
+}
+
+fn raw_path_from_git_bytes(raw: &[u8]) -> Result<PathBuf> {
+    if raw.is_empty() || raw.contains(&0) {
+        bail!("Git tree entry contains an empty or NUL path.");
+    }
+    if raw[0] == b'/' {
+        bail!("Git tree entry contains an absolute path.");
+    }
+    for segment in raw.split(|&b| b == b'/') {
+        if segment.is_empty() || segment == b"." || segment == b".." {
+            bail!("Git tree entry contains an unsafe relative path component.");
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        Ok(PathBuf::from(OsStr::from_bytes(raw)))
+    }
+    #[cfg(not(unix))]
+    {
+        let s = std::str::from_utf8(raw).context("git tree path is not valid UTF-8")?;
+        Ok(PathBuf::from(s))
+    }
+}
+
+fn raw_link_target_from_git_bytes(raw: &[u8]) -> Result<PathBuf> {
+    if raw.is_empty() || raw.contains(&0) {
+        bail!("Git symlink entry has an empty or NUL target.");
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        Ok(PathBuf::from(OsStr::from_bytes(raw)))
+    }
+    #[cfg(not(unix))]
+    {
+        let s = std::str::from_utf8(raw).context("git symlink target is not valid UTF-8")?;
+        Ok(PathBuf::from(s))
+    }
+}
+
+/// Export the exact single-commit tree at `resolved_sha` into `archive_file`
+/// directly from Git objects (`git ls-tree -r -z` + `git cat-file --batch`),
+/// bypassing `.gitattributes` (`export-ignore`, `export-subst`, filters) and
+/// omitting all prior commit history.
+fn stage_single_commit_tree_tar(
+    repo_root: &Path,
+    resolved_sha: &str,
+    archive_file: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+
+    let deadline = Instant::now() + timeout;
+
+    let mut ls_cmd = crate::git::git();
+    ls_cmd
+        .current_dir(repo_root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        .args(["ls-tree", "-r", "-z", resolved_sha])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        ls_cmd.process_group(0);
+    }
+
+    let mut ls_child = ls_cmd
+        .spawn()
+        .context("failed to spawn git ls-tree for single-commit archive")?;
+    let ls_pgid = ls_child.id();
+    let ls_stdout_pipe = ls_child.stdout.take();
+    let ls_stderr_rx = drain_pipe_tail(ls_child.stderr.take(), PIPE_READ_CAP_BYTES);
+    let (ls_stdout_tx, ls_stdout_rx) = std::sync::mpsc::channel::<Result<Vec<u8>>>();
+    std::thread::spawn(move || {
+        let res = (|| -> Result<Vec<u8>> {
+            let Some(mut pipe) = ls_stdout_pipe else {
+                return Ok(Vec::new());
+            };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = pipe.read(&mut chunk)?;
+                if n == 0 {
+                    break;
+                }
+                if buf.len().saturating_add(n) > MAX_LS_TREE_BYTES {
+                    bail!("Repository tree listing exceeded maximum supported archive size.");
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Ok(buf)
+        })();
+        let _ = ls_stdout_tx.send(res);
+    });
+
+    let ls_status = loop {
+        if let Some(status) = ls_child.try_wait()? {
+            kill_process_group_by_id(ls_pgid);
+            break Some(status);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            kill_process_group_and_reap(&mut ls_child);
+            bail!("Verification run was cancelled while staging repository snapshot.");
+        }
+        if Instant::now() >= deadline {
+            kill_process_group_and_reap(&mut ls_child);
+            bail!("Timed out staging repository snapshot archive for guest VM.");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+
+    let ls_stderr_bytes = ls_stderr_rx
+        .recv_timeout(PIPE_DRAIN_DEADLINE_NORMAL)
+        .unwrap_or_default();
+    if ls_status.and_then(|s| s.code()) != Some(0) {
+        let stderr = redact_secrets(String::from_utf8_lossy(&ls_stderr_bytes).trim());
+        bail!(
+            "Failed to list commit tree for guest VM archive: {}",
+            if stderr.is_empty() {
+                "git ls-tree failed".to_string()
+            } else {
+                stderr
+            }
+        );
+    }
+    let ls_bytes = ls_stdout_rx
+        .recv_timeout(PIPE_DRAIN_DEADLINE_NORMAL)
+        .context("timed out reading git ls-tree output")??;
+
+    struct TreeEntry<'a> {
+        mode: &'a str,
+        obj_type: &'a str,
+        oid: &'a str,
+        path: PathBuf,
+    }
+
+    let mut entries = Vec::new();
+    let mut needs_cat_file = false;
+    for raw_record in ls_bytes.split(|&b| b == 0) {
+        if raw_record.is_empty() {
+            continue;
+        }
+        let Some(tab_pos) = raw_record.iter().position(|&b| b == b'\t') else {
+            bail!("Malformed git ls-tree record (missing tab separator).");
+        };
+        let meta = std::str::from_utf8(&raw_record[..tab_pos])
+            .context("malformed UTF-8 in git ls-tree header")?;
+        let mut parts = meta.split_ascii_whitespace();
+        let (Some(mode), Some(obj_type), Some(oid), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            bail!("Malformed git ls-tree metadata columns.");
+        };
+        if !((oid.len() == 40 || oid.len() == 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())) {
+            bail!("Invalid object hash in git ls-tree output.");
+        }
+        let path = raw_path_from_git_bytes(&raw_record[tab_pos + 1..])?;
+        if obj_type == "blob" {
+            needs_cat_file = true;
+        }
+        entries.push(TreeEntry {
+            mode,
+            obj_type,
+            oid,
+            path,
+        });
+    }
+
+    let file = std::fs::File::create(archive_file)
+        .with_context(|| format!("failed to create staged tar archive {}", archive_file.display()))?;
+    let mut builder = tar::Builder::new(BufWriter::new(file));
+
+    if needs_cat_file {
+        let mut cat_cmd = crate::git::git();
+        cat_cmd
+            .current_dir(repo_root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "none")
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cat_cmd.process_group(0);
+        }
+
+        let mut cat_child = cat_cmd
+            .spawn()
+            .context("failed to spawn git cat-file --batch for single-commit archive")?;
+        let mut cat_stdin = cat_child
+            .stdin
+            .take()
+            .context("missing stdin for git cat-file --batch")?;
+        let cat_stdout = cat_child
+            .stdout
+            .take()
+            .context("missing stdout for git cat-file --batch")?;
+        let cat_stderr_rx = drain_pipe_tail(cat_child.stderr.take(), PIPE_READ_CAP_BYTES);
+        let mut cat_guard = ChildProcessGroupGuard {
+            child: Some(cat_child),
+        };
+        let mut cat_reader = BufReader::new(cat_stdout);
+        let mut header_line = String::new();
+
+        for entry in &entries {
+            if cancel.load(Ordering::SeqCst) {
+                bail!("Verification run was cancelled while staging repository snapshot.");
+            }
+            if Instant::now() >= deadline {
+                bail!("Timed out staging repository snapshot archive for guest VM.");
+            }
+            match (entry.mode, entry.obj_type) {
+                ("160000", "commit") => {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_entry_type(tar::EntryType::Directory);
+                    header.set_mode(0o755);
+                    header.set_size(0);
+                    header.set_mtime(0);
+                    builder
+                        .append_data(&mut header, &entry.path, std::io::empty())
+                        .context("failed to write submodule placeholder to tar archive")?;
+                }
+                ("120000", "blob") => {
+                    writeln!(cat_stdin, "{}", entry.oid)?;
+                    cat_stdin.flush()?;
+                    header_line.clear();
+                    let read_n = cat_reader.read_line(&mut header_line)?;
+                    if read_n == 0 {
+                        bail!("Unexpected EOF from git cat-file while staging symlink.");
+                    }
+                    let mut hparts = header_line.trim_end_matches(['\r', '\n']).split(' ');
+                    let (Some(_oid), Some("blob"), Some(size_str), None) =
+                        (hparts.next(), hparts.next(), hparts.next(), hparts.next())
+                    else {
+                        bail!("Unexpected git cat-file header while staging symlink.");
+                    };
+                    let size: u64 = size_str
+                        .parse()
+                        .context("invalid blob size in git cat-file header")?;
+                    if size > MAX_SYMLINK_TARGET_BYTES {
+                        bail!("Symlink target in commit tree exceeds safety limit.");
+                    }
+                    let mut target_bytes = vec![0u8; size as usize];
+                    cat_reader.read_exact(&mut target_bytes)?;
+                    let mut nl = [0u8; 1];
+                    cat_reader.read_exact(&mut nl)?;
+                    if nl[0] != b'\n' {
+                        bail!("Malformed trailing delimiter in git cat-file symlink stream.");
+                    }
+                    let target_path = raw_link_target_from_git_bytes(&target_bytes)?;
+                    let mut header = tar::Header::new_gnu();
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_mode(0o777);
+                    header.set_size(0);
+                    header.set_mtime(0);
+                    builder
+                        .append_link(&mut header, &entry.path, &target_path)
+                        .context("failed to write symlink entry to tar archive")?;
+                }
+                (m @ ("100644" | "100755"), "blob") => {
+                    writeln!(cat_stdin, "{}", entry.oid)?;
+                    cat_stdin.flush()?;
+                    header_line.clear();
+                    let read_n = cat_reader.read_line(&mut header_line)?;
+                    if read_n == 0 {
+                        bail!("Unexpected EOF from git cat-file while staging blob.");
+                    }
+                    let mut hparts = header_line.trim_end_matches(['\r', '\n']).split(' ');
+                    let (Some(_oid), Some("blob"), Some(size_str), None) =
+                        (hparts.next(), hparts.next(), hparts.next(), hparts.next())
+                    else {
+                        bail!("Unexpected git cat-file header while staging blob.");
+                    };
+                    let size: u64 = size_str
+                        .parse()
+                        .context("invalid blob size in git cat-file header")?;
+                    let mut header = tar::Header::new_gnu();
+                    header.set_entry_type(tar::EntryType::Regular);
+                    header.set_mode(if m == "100755" { 0o755 } else { 0o644 });
+                    header.set_size(size);
+                    header.set_mtime(0);
+                    builder
+                        .append_data(&mut header, &entry.path, (&mut cat_reader).take(size))
+                        .context("failed to stream blob into tar archive")?;
+                    let mut nl = [0u8; 1];
+                    cat_reader.read_exact(&mut nl)?;
+                    if nl[0] != b'\n' {
+                        bail!("Malformed trailing delimiter in git cat-file blob stream.");
+                    }
+                }
+                (mode, obj_type) => {
+                    bail!("Unsupported git tree entry mode/type ({mode} {obj_type}) while staging archive.");
+                }
+            }
+        }
+
+        drop(cat_stdin);
+        let mut cat_child = cat_guard
+            .child
+            .take()
+            .expect("cat-file child active");
+        let cat_pgid = cat_child.id();
+        let cat_status = loop {
+            if let Some(status) = cat_child.try_wait()? {
+                kill_process_group_by_id(cat_pgid);
+                break Some(status);
+            }
+            if cancel.load(Ordering::SeqCst) {
+                kill_process_group_and_reap(&mut cat_child);
+                bail!("Verification run was cancelled while staging repository snapshot.");
+            }
+            if Instant::now() >= deadline {
+                kill_process_group_and_reap(&mut cat_child);
+                bail!("Timed out waiting for git cat-file --batch.");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let cat_stderr_bytes = cat_stderr_rx
+            .recv_timeout(PIPE_DRAIN_DEADLINE_NORMAL)
+            .unwrap_or_default();
+        if cat_status.and_then(|s| s.code()) != Some(0) {
+            let stderr = redact_secrets(String::from_utf8_lossy(&cat_stderr_bytes).trim());
+            bail!(
+                "Failed to read commit objects for guest VM archive: {}",
+                if stderr.is_empty() {
+                    "git cat-file failed".to_string()
+                } else {
+                    stderr
+                }
+            );
+        }
+    } else {
+        for entry in &entries {
+            if entry.mode == "160000" && entry.obj_type == "commit" {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_mode(0o755);
+                header.set_size(0);
+                header.set_mtime(0);
+                builder
+                    .append_data(&mut header, &entry.path, std::io::empty())
+                    .context("failed to write submodule placeholder to tar archive")?;
+            }
+        }
+    }
+
+    builder.finish().context("failed to finalize staged tar archive")?;
+    let mut writer = builder
+        .into_inner()
+        .context("failed to unwrap staged tar writer")?;
+    writer.flush().context("failed to flush staged tar archive")?;
+    Ok(())
+}
+
 /// Production backend bridging TerminalX's isolated local-host detached clone,
 /// authenticated Local VM / Cloud VM guest command transport, headless browser
 /// capture, and GitHub CLI PR comment transport.
@@ -1833,11 +2294,11 @@ impl LocalAndVmVerifyBackend {
                 && is_synthetic_cloud_workspace_path(&ctx.plan.workspace_path));
 
         if use_host_repo {
-            // Host repo is available: export ONLY a single-commit tree archive of
-            // the verified `resolved_sha` via `git archive --format=tar` (never
-            // uploading repository history), stream it into the guest, extract into
-            // `/tmp/terminalx-verify-<run_id>/checkout`, and initialize a single-commit
-            // snapshot repo for tools expecting `.git`.
+            // Host repo is available: export ONLY the exact single-commit Git tree
+            // of `resolved_sha` directly from Git object storage (`git ls-tree` +
+            // `git cat-file --batch` -> `tar::Builder`), completely bypassing
+            // `.gitattributes` (`export-ignore` / `export-subst` / filters) and
+            // excluding all prior commit history.
             let (repo_root, resolved_sha) = Self::resolve_host_repo_and_sha(
                 &ctx.plan.workspace_path,
                 &ctx.plan.request.head_sha,
@@ -1852,33 +2313,13 @@ impl LocalAndVmVerifyBackend {
             };
             let archive_file = staging_dir.join("pr.tar");
 
-            let mut archive_cmd = crate::git::git();
-            archive_cmd
-                .current_dir(&repo_root)
-                .args(["archive", "--format=tar", "--output"])
-                .arg(&archive_file)
-                .arg(&resolved_sha)
-                .stdin(Stdio::null());
-            let archive_out =
-                run_child_bounded(&mut archive_cmd, Duration::from_secs(120), cancel)
-                    .context("failed to stage single-commit git archive for guest transfer")?;
-            if archive_out.cancelled {
-                bail!("Verification run was cancelled while staging repository snapshot.");
-            }
-            if archive_out.timed_out {
-                bail!("Timed out staging repository snapshot archive for guest VM.");
-            }
-            if archive_out.exit_code != Some(0) {
-                let stderr = redact_secrets(archive_out.stderr.trim());
-                bail!(
-                    "Failed to create single-commit archive for guest VM: {}",
-                    if stderr.is_empty() {
-                        "git archive failed".to_string()
-                    } else {
-                        stderr
-                    }
-                );
-            }
+            stage_single_commit_tree_tar(
+                &repo_root,
+                &resolved_sha,
+                &archive_file,
+                Duration::from_secs(120),
+                cancel,
+            )?;
 
             self.guest_transport.sync_repo_bundle(
                 &session,

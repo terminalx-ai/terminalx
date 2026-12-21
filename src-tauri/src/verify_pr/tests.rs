@@ -1838,17 +1838,32 @@ fn real_env_wrapper_executes_without_double_dash_isolates_home_and_blocks_symlin
     assert!(parse_guest_exit_sentinel(Some(255), "ok\n__TX_EXIT__:0\n", "").is_err());
     assert!(parse_guest_exit_sentinel(Some(0), "partial output without sentinel", "").is_err());
 
-    // 6. P0 #3: Real guest PGID kill terminates a recorded process group cleanly.
+    // 6. P0 #3 & Pass-2 P1: Guest PGID kill terminates a real wrapped step
+    // process cleanly, AND refuses to kill an unrelated process when a hostile
+    // PR script tampers with `pgid_file`.
     let pgid_path = format!("{run_root}/kill-test.pgid");
-    let mut sleeper = Command::new("/bin/sh")
+    let req_sleep = GuestExecRequest {
+        program: "/bin/sleep".to_string(),
+        args: vec!["30".to_string()],
+        cwd: Some(valid_sub.display().to_string()),
+        env: vec![("CI".to_string(), "1".to_string())],
+        timeout: Duration::from_secs(30),
+        run_root: Some(run_root.clone()),
+        checkout_root: Some(checkout_dir.display().to_string()),
+        pgid_file: Some(pgid_path.clone()),
+    };
+    let (sleep_script, sleep_pos) =
+        build_guest_wrapper_invocation(&req_sleep, "/usr/bin:/bin", &[]).unwrap();
+    let sleeper = Command::new("/bin/sh")
         .arg("-c")
-        .arg("printf '%s\\n' \"$$\" > \"$1\"; sleep 30")
+        .arg(&sleep_script)
         .arg("_")
-        .arg(&pgid_path)
+        .args(&sleep_pos)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
-        .expect("spawn sleeper");
-    // Wait briefly for pgid file to be written.
-    for _ in 0..50 {
+        .expect("spawn wrapped sleeper");
+    for _ in 0..100 {
         if fs::read_to_string(&pgid_path)
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false)
@@ -1871,7 +1886,50 @@ fn real_env_wrapper_executes_without_double_dash_isolates_home_and_blocks_symlin
     )
     .unwrap();
     assert_eq!(kill_rc, 0);
-    let _ = sleeper.wait();
+    let sleeper_out = sleeper
+        .wait_with_output()
+        .expect("wait killed wrapped sleeper");
+    let (sleeper_rc, _) = parse_guest_exit_sentinel(
+        sleeper_out.status.code(),
+        &String::from_utf8_lossy(&sleeper_out.stdout),
+        &String::from_utf8_lossy(&sleeper_out.stderr),
+    )
+    .unwrap();
+    assert_ne!(
+        sleeper_rc, 0,
+        "marker-verified wrapped sleeper must be terminated by GUEST_KILL_PGID_SCRIPT"
+    );
+
+    // 7. Tampered pgid_file pointing at an unrelated process without the step
+    // marker MUST NOT terminate the unrelated process.
+    let mut unrelated = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("sleep 30")
+        .env_remove("TERMINALX_VERIFY_STEP_MARKER")
+        .spawn()
+        .expect("spawn unrelated sleeper");
+    let spoof_pgid_path = format!("{run_root}/spoof-test.pgid");
+    fs::write(&spoof_pgid_path, format!("{}\n", unrelated.id())).unwrap();
+    let spoof_out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(GUEST_KILL_PGID_SCRIPT)
+        .arg("_")
+        .arg(&spoof_pgid_path)
+        .output()
+        .expect("run guest kill script against tampered pgid_file");
+    let (spoof_rc, _) = parse_guest_exit_sentinel(
+        spoof_out.status.code(),
+        &String::from_utf8_lossy(&spoof_out.stdout),
+        &String::from_utf8_lossy(&spoof_out.stderr),
+    )
+    .unwrap();
+    assert_eq!(spoof_rc, 0);
+    assert!(
+        unrelated.try_wait().unwrap().is_none(),
+        "GUEST_KILL_PGID_SCRIPT must NEVER kill an unrelated process when pgid_file is tampered"
+    );
+    let _ = unrelated.kill();
+    let _ = unrelated.wait();
 
     let _ = fs::remove_dir_all(&run_root);
 }
@@ -1904,9 +1962,25 @@ fn single_commit_git_archive_excludes_prior_commit_history() {
     run_git(&["add", "old-secret-history.txt"]);
     run_git(&["commit", "-m", "commit 1 with history"]);
 
-    // Commit 2 removes it and adds the PR file
+    // Commit 2 removes it, adds PR files, AND adds hostile `.gitattributes`
+    // (`export-ignore` + `export-subst`) that `git archive` would obey.
     fs::remove_file(workspace.path().join("old-secret-history.txt")).unwrap();
+    fs::write(
+        workspace.path().join(".gitattributes"),
+        "ignored-by-attr.txt export-ignore\nsubst-file.txt export-subst\n",
+    )
+    .unwrap();
     fs::write(workspace.path().join("pr-file.txt"), "pr-content\n").unwrap();
+    fs::write(
+        workspace.path().join("ignored-by-attr.txt"),
+        "MUST_NOT_BE_OMITTED_BY_EXPORT_IGNORE\n",
+    )
+    .unwrap();
+    fs::write(
+        workspace.path().join("subst-file.txt"),
+        "RAW_LITERAL=$Format:%H$\n",
+    )
+    .unwrap();
     run_git(&["add", "-A"]);
     run_git(&["commit", "-m", "commit 2 pr head"]);
     let head_sha = run_git(&["rev-parse", "HEAD"]);
@@ -1950,6 +2024,14 @@ fn single_commit_git_archive_excludes_prior_commit_history() {
     let archive_bytes = &synced[0].1;
     let archive_str = String::from_utf8_lossy(archive_bytes);
     assert!(archive_str.contains("pr-content"));
+    assert!(
+        archive_str.contains("MUST_NOT_BE_OMITTED_BY_EXPORT_IGNORE"),
+        "single-commit tar export must ignore PR-controlled .gitattributes export-ignore"
+    );
+    assert!(
+        archive_str.contains("RAW_LITERAL=$Format:%H$"),
+        "single-commit tar export must ignore PR-controlled .gitattributes export-subst"
+    );
     assert!(
         !archive_str.contains("HISTORICAL_SECRET_PAYLOAD_SHOULD_NOT_UPLOAD"),
         "single-commit tar archive must NEVER contain prior commit history"

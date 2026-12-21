@@ -1952,6 +1952,7 @@ fn poll<G: Into<Gated>>(
     }
     let (stored, damaged) = load_or_restart(&automation.id)?;
     let mut state = record_for(stored.clone(), &trigger.source);
+    let initial_pending_reviews = state.pending_reviews.clone();
     if damaged.is_some() {
         state.notice = damaged.clone();
     }
@@ -1963,7 +1964,7 @@ fn poll<G: Into<Gated>>(
             state.retry_after = None;
             state.failures = 0;
             state.last_poll_error = None;
-            save_seen(&automation.id, &state)?;
+            save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         }
         return Ok(());
     }
@@ -1988,14 +1989,13 @@ fn poll<G: Into<Gated>>(
         _ => {}
     }
     if stored.as_ref() != Some(&state) {
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
     }
     if !poll_due(&state, trigger.poll_interval_minutes, now) {
         return Ok(());
     }
     let at = stamp(now);
     state.last_polled_at = Some(at.clone());
-    let initial_pending_reviews = state.pending_reviews.clone();
     let since = state.initialized.then(|| parse(state.last_read_at.as_deref()).map(|last| last - READ_OVERLAP)).flatten();
     let Read { snapshot, bound, resume } = match read(automation, &trigger.source, &state, since) {
         Ok(read) => read,
@@ -2007,7 +2007,7 @@ fn poll<G: Into<Gated>>(
                 // Signed in again, perhaps as someone else: read the login afresh.
                 state.viewer = None;
             }
-            save_seen(&automation.id, &state)?;
+            save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
             emit_state(app, &automation.id, &state);
             record_source_error(app, automation, run_trigger(&trigger.source), &error.message)?;
             return Ok(());
@@ -2024,7 +2024,7 @@ fn poll<G: Into<Gated>>(
         state.last_poll_error = Some(format!(
             "More than {bound} match this trigger now, more than one check can read. Nothing will start until it can read them all: narrow the filter."
         ));
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         emit_state(app, &automation.id, &state);
         return Ok(());
     }
@@ -2049,7 +2049,7 @@ fn poll<G: Into<Gated>>(
         // surface a clear non-sensitive configuration error diagnostic.
         let diagnostic = format!("{policy_err:#}");
         state.last_poll_error = Some(diagnostic.clone());
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         emit_state(app, &automation.id, &state);
         record_source_error(app, automation, run_trigger(&trigger.source), &diagnostic)?;
         return Ok(());
@@ -2135,7 +2135,7 @@ fn poll<G: Into<Gated>>(
                 // A store error in the first check's gate (PRO-490): the poll is noted, with everything read left
                 // unseen, so the next read is at the next interval and not on every tick.
                 if still_current(automation) {
-                    save_seen(&automation.id, &state)?;
+                    save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
                     emit_state(app, &automation.id, &state);
                 }
                 return Err(error);
@@ -2157,7 +2157,7 @@ fn poll<G: Into<Gated>>(
         if !still_current(automation) {
             return Ok(());
         }
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         emit_state(app, &automation.id, &state);
         return Ok(());
     }
@@ -2165,7 +2165,7 @@ fn poll<G: Into<Gated>>(
     // everything read stays unseen, with the read not moved on, so all of it is read again on resume.
     if duty && crate::bots::duties::bot_paused(automation) {
         if still_current(automation) {
-            save_seen(&automation.id, &state)?;
+            save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
             emit_state(app, &automation.id, &state);
         }
         return Ok(());
@@ -2256,7 +2256,7 @@ fn poll<G: Into<Gated>>(
                     let back = oldest - chrono::TimeDelta::seconds(1) + READ_OVERLAP;
                     if parse(state.last_read_at.as_deref()).is_none_or(|last| back < last) {
                         state.last_read_at = Some(stamp(back));
-                        save_seen(&automation.id, &state)?;
+                        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
                     }
                 }
             }
