@@ -45,8 +45,11 @@ Options:
   --binary <path>        Path to TerminalX desktop/CLI binary for --mode live
   --runtime <path>       Path to TerminalX daemon/runtime binary for --mode live
   --ready-marker <re>    Custom ready-marker regex for --mode live
-  --probe-cmd <cmd>      Sequence probe command emitting JSON-lines {"seq": N} for live survival
+  --probe-cmd <cmd>      Sequence probe command (parsed directly without a shell) emitting
+                         JSON-lines {"seq": N} for live survival
                          (also configurable via TERMINALX_SURVIVAL_PROBE_CMD)
+  --probe-bin <path>     Executable path for live survival sequence probe (no shell)
+  --probe-arg <arg>      Repeatable argument passed to --probe-bin
   --args <str>           Extra space-separated arguments for live target
   --timeout-ms <n>       Per-iteration timeout in ms (default: 15000)
   --out <dir>            Output directory for results.json and report.md
@@ -73,6 +76,8 @@ export function parseCliArgs(argv) {
     runtime: null,
     readyMarker: null,
     probeCmd: null,
+    probeBin: null,
+    probeArgs: [],
     extraArgs: [],
     timeoutMs: 15000,
     out: null,
@@ -106,7 +111,7 @@ export function parseCliArgs(argv) {
         throw new Error(`--mode must be "synthetic" or "live" (got "${mode}")`);
       }
       opts.mode = mode;
-    } else if (arg === '--binary') {
+    } else if (arg === '--binary' || arg === '--bin') {
       opts.binary = argv[++i] ?? null;
     } else if (arg === '--runtime') {
       opts.runtime = argv[++i] ?? null;
@@ -114,6 +119,14 @@ export function parseCliArgs(argv) {
       opts.readyMarker = argv[++i] ?? null;
     } else if (arg === '--probe-cmd') {
       opts.probeCmd = argv[++i] ?? null;
+    } else if (arg === '--probe-bin') {
+      opts.probeBin = argv[++i] ?? null;
+    } else if (arg === '--probe-arg') {
+      const val = argv[++i];
+      if (val === undefined) {
+        throw new Error('--probe-arg requires a value');
+      }
+      opts.probeArgs.push(val);
     } else if (arg === '--args') {
       const raw = argv[++i] ?? '';
       opts.extraArgs = raw.trim() ? raw.trim().split(/\s+/) : [];
@@ -145,6 +158,13 @@ export function parseCliArgs(argv) {
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+
+  if (opts.probeBin && opts.probeCmd) {
+    throw new Error('--probe-bin and --probe-cmd are mutually exclusive');
+  }
+  if (opts.probeArgs.length > 0 && !opts.probeBin) {
+    throw new Error('--probe-arg requires --probe-bin');
   }
 
   return opts;
@@ -200,6 +220,10 @@ export async function runSuite(opts) {
   const scenarios = {};
   let allChecksPassed = true;
 
+  const effectiveProbeCmd = opts.probeBin
+    ? [opts.probeBin, ...opts.probeArgs]
+    : opts.probeCmd;
+
   for (const scenarioId of scenarioIds) {
     const mod = SCENARIO_REGISTRY.get(scenarioId);
     const scenarioResult = await mod.runScenario({
@@ -210,7 +234,7 @@ export async function runSuite(opts) {
       runtime: opts.runtime,
       extraArgs: opts.extraArgs,
       readyMarker: opts.readyMarker,
-      probeCmd: opts.probeCmd,
+      probeCmd: effectiveProbeCmd,
       timeoutMs: opts.timeoutMs,
     });
     scenarios[scenarioId] = scenarioResult;
@@ -227,10 +251,20 @@ export async function runSuite(opts) {
   const totalDurationMs = round(Number(process.hrtime.bigint() - suiteStart) / 1e6, 2);
 
   const hasSequenceProbe = Boolean(
-    opts.probeCmd ||
+    opts.probeBin ||
+      opts.probeCmd ||
       (typeof process.env.TERMINALX_SURVIVAL_PROBE_CMD === 'string' &&
         process.env.TERMINALX_SURVIVAL_PROBE_CMD.trim().length > 0),
   );
+
+  const targetType =
+    opts.binary && opts.runtime
+      ? 'both'
+      : opts.binary
+        ? 'binary'
+        : opts.runtime
+          ? 'runtime'
+          : null;
 
   const results = {
     schemaVersion: SCHEMA_VERSION,
@@ -242,7 +276,11 @@ export async function runSuite(opts) {
       warmup: opts.warmup,
       scenarios: scenarioIds,
       hasCustomTarget: Boolean(opts.binary || opts.runtime),
+      targetType,
+      hasReadyMarker: Boolean(opts.readyMarker),
+      hasExtraArgs: opts.extraArgs.length > 0,
       hasSequenceProbe,
+      probeFlagStyle: opts.probeBin ? 'probe-bin' : hasSequenceProbe ? 'probe-cmd' : null,
     },
     durationMs: totalDurationMs,
     allChecksPassed,

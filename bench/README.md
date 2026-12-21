@@ -39,19 +39,32 @@ node --test bench\suite\run.test.mjs
 Point `--mode live` at a compiled TerminalX desktop binary (`--binary`) or daemon/runtime binary (`--runtime`). Every iteration receives a fresh, isolated temporary `TERMINALX_HOME` directory that is removed on teardown.
 
 For `survival` in `--mode live`, stream sequence continuity requires either:
-- an explicit sequence probe command via `--probe-cmd "<cmd>"` (or `TERMINALX_SURVIVAL_PROBE_CMD`) that emits JSON-lines `{"seq": N}` across the restart/handover (the suite passes `TERMINALX_HOME` and `TERMINALX_SURVIVAL_STATE_FILE` in the probe's environment), **or**
+- an explicit sequence probe command via `--probe-cmd "<cmd>"` (tokenized directly without invoking a shell), `--probe-bin <path> --probe-arg <arg>`, or `TERMINALX_SURVIVAL_PROBE_CMD` that emits JSON-lines `{"seq": N}` across the restart/handover (the suite spawns the probe directly with `shell: false` and a minimal sanitized environment containing `TERMINALX_HOME` and `TERMINALX_SURVIVAL_STATE_FILE` — never inheriting credential tokens), **or**
 - JSON-lines `{"seq": N}` emitted directly on stdout by the live daemon across restarts.
 
 When no live sequence probe is configured and the target does not stream `{"seq": N}`, the sequence continuity check is honestly reported as `UNSUPPORTED` (`supported: false, passed: null`) rather than faking a pass.
 
 ```bash
-# macOS / Linux example (with live sequence probe)
+# macOS / Linux example (with working live sequence probe fixture)
 node bench/suite/run.mjs \
   --scenario cold-start,memory,survival \
   --mode live \
   --runtime ./target/release/terminalx-serve \
   --ready-marker "listening|ready" \
-  --probe-cmd "node ./scripts/live-seq-probe.mjs" \
+  --probe-cmd "node bench/suite/fixtures/live-seq-probe.mjs" \
+  --runs 5 \
+  --out ./bench-live
+
+# Or pass executable + arguments explicitly without command tokenization
+node bench/suite/run.mjs \
+  --scenario survival \
+  --mode live \
+  --runtime ./target/release/terminalx-serve \
+  --ready-marker "listening|ready" \
+  --probe-bin node \
+  --probe-arg bench/suite/fixtures/live-seq-probe.mjs \
+  --probe-arg --interval-ms \
+  --probe-arg 20 \
   --runs 5 \
   --out ./bench-live
 ```
@@ -63,7 +76,7 @@ node bench\suite\run.mjs `
   --mode live `
   --runtime .\target\release\terminalx-serve.exe `
   --ready-marker "listening|ready" `
-  --probe-cmd "node .\scripts\live-seq-probe.mjs" `
+  --probe-cmd "node bench\suite\fixtures\live-seq-probe.mjs" `
   --runs 5 `
   --out .\bench-live
 ```
@@ -87,19 +100,21 @@ Real-machine reproducible baseline artifacts live in [`bench/results/`](./result
 | `diff-render` | `parse_index_200f_ms` / `virtual_frame_p95_ms` | **3.24 ms** / **0.0010 ms** | 4.78 ms / **0.0013 ms** | PASS (7.78M lines/s; well within 16.67 ms 60 fps budget) |
 | `survival` | `handoff_ms` (`dropped_sequences` / `duplicate_sequences`) | **72.71 ms** (`0` / `0`) | 76.56 ms | PASS (74 frames observed, 0 orphans) |
 
-### Reproduce the Published Baseline
+### Reproduce and Compare Against the Published Baseline
+
+Write your local reproduction run to a separate output file (`bench/results/local-run.json` / `bench/results/local-run.md`) so the committed baseline stays intact for `--compare`:
 
 ```bash
-# Reproduce synthetic baseline JSON + Markdown
+# Capture a fresh local synthetic run without overwriting the committed baseline
 node bench/suite/run.mjs \
   --iterations 5 \
   --warmup 1 \
-  --output bench/results/apple-silicon-baseline.json \
-  --markdown bench/results/apple-silicon-baseline.md
+  --output bench/results/local-run.json \
+  --markdown bench/results/local-run.md
 
 # Compare your local run against the published baseline
-node bench/suite/run.mjs --iterations 5 --warmup 1 --output ./local-run.json
-node bench/suite/run.mjs --compare bench/results/apple-silicon-baseline.json ./local-run.json
+node bench/suite/run.mjs \
+  --compare bench/results/apple-silicon-baseline.json bench/results/local-run.json
 ```
 
 ---
@@ -138,8 +153,11 @@ Options:
   --binary <path>        Path to TerminalX binary for --mode live
   --runtime <path>       Path to TerminalX daemon/runtime for --mode live
   --ready-marker <re>    Custom ready-marker regex for --mode live
-  --probe-cmd <cmd>      Sequence probe command emitting JSON-lines {"seq": N} for live survival
+  --probe-cmd <cmd>      Sequence probe command (parsed directly without a shell) emitting
+                         JSON-lines {"seq": N} for live survival
                          (also configurable via TERMINALX_SURVIVAL_PROBE_CMD)
+  --probe-bin <path>     Executable path for live survival sequence probe (no shell)
+  --probe-arg <arg>      Repeatable argument passed to --probe-bin
   --args <str>           Extra space-separated arguments for live target
   --timeout-ms <n>       Per-iteration timeout in ms (default: 15000)
   --out <dir>            Directory to write results.json and report.md

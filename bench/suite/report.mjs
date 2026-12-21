@@ -155,13 +155,39 @@ export function renderMarkdownReport(results) {
   const scenarioArg = Array.isArray(cfg.scenarios) && cfg.scenarios.length === 5
     ? 'all'
     : (cfg.scenarios ?? ['all']).join(',');
-  const probeFlag =
-    cfg.mode === 'live' && cfg.hasSequenceProbe
-      ? ' --probe-cmd "<sequence-probe-cmd>"'
-      : '';
-  lines.push(
-    `node bench/suite/run.mjs --scenario ${scenarioArg} --mode ${cfg.mode ?? 'synthetic'} --runs ${cfg.runs ?? 5} --warmup ${cfg.warmup ?? 1}${probeFlag} --out ./bench-out`,
+  const reproParts = [
+    'node bench/suite/run.mjs',
+    `--scenario ${scenarioArg}`,
+    `--mode ${cfg.mode ?? 'synthetic'}`,
+  ];
+  if (cfg.mode === 'live') {
+    if (cfg.targetType === 'binary') {
+      reproParts.push('--binary "<path-to-binary>"');
+    } else if (cfg.targetType === 'both') {
+      reproParts.push('--binary "<path-to-binary>"', '--runtime "<path-to-runtime>"');
+    } else {
+      reproParts.push('--runtime "<path-to-runtime>"');
+    }
+    if (cfg.hasReadyMarker) {
+      reproParts.push('--ready-marker "<ready-marker-regex>"');
+    }
+    if (cfg.hasExtraArgs) {
+      reproParts.push('--args "<target-args>"');
+    }
+    if (cfg.hasSequenceProbe) {
+      if (cfg.probeFlagStyle === 'probe-bin') {
+        reproParts.push('--probe-bin "<probe-bin>" --probe-arg "<probe-arg>"');
+      } else {
+        reproParts.push('--probe-cmd "<sequence-probe-cmd>"');
+      }
+    }
+  }
+  reproParts.push(
+    `--runs ${cfg.runs ?? 5}`,
+    `--warmup ${cfg.warmup ?? 1}`,
+    '--out ./bench-out',
   );
+  lines.push(reproParts.join(' '));
   lines.push('```');
   lines.push('');
 
