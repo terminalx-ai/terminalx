@@ -6608,3 +6608,48 @@ fn structured_stdio_claude_fork_clears_fork_from_once_own_transcript_exists() {
         "parent conversation must no longer be pinned by fork_from once materialized"
     );
 }
+
+#[test]
+fn a_stalled_turn_silent_past_max_turn_silence_ends_as_failed_instead_of_staying_open() {
+    let rig = Rig::new();
+    rig.start_turn();
+
+    // At 5 minutes (`PATIENCE.stall`), warn without closing yet so late progress can still recover.
+    rig.advance(PATIENCE.stall);
+    rig.tick();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    assert!(rig.turn_open(), "turn stays open at the initial 5m warning");
+
+    // Once complete silence reaches `MAX_TURN_SILENCE` (60m), close the turn as failed
+    // with a clear timeout message rather than leaving it open indefinitely (e.g. 20h+).
+    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE - PATIENCE.stall);
+    rig.tick();
+    assert!(!rig.turn_open(), "turn silent past MAX_TURN_SILENCE must close instead of staying open");
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    let failed_event = rig.events().into_iter().rev().find(|ev| {
+        matches!(
+            &ev.payload,
+            Payload::TurnCompleted {
+                status: TurnStatus::Error,
+                final_text: Some(text),
+                ..
+            } if text == RecoveryKind::Timeout.message()
+        )
+    });
+    assert!(failed_event.is_some(), "must record a failed TurnCompleted event with timeout message");
+}
+
+#[test]
+fn a_long_running_tool_call_past_max_turn_silence_is_not_prematurely_closed() {
+    let rig = Rig::running(if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" });
+    rig.start_turn();
+    rig.rt.lock().unwrap().open_tool_calls.insert("tool-long-build".into());
+
+    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE + MOMENT);
+    rig.tick();
+
+    assert!(rig.turn_open(), "active tool call on a live process must NOT be prematurely closed");
+    assert_eq!(rig.recovery(), None, "active tool call must NOT raise a timeout warning");
+
+    rig.manager.terminals.kill(&rig.pane);
+}

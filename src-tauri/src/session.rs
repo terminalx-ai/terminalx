@@ -4473,16 +4473,6 @@ impl SessionManager {
             let structured_out = matches!(&rt.engine, Engine::StructuredStdio(_))
                 .then(|| self.structured_chat.last_activity(&rt.session_id, &rt.tab_id))
                 .flatten();
-            if let Some(at) = rt.stalled_at {
-                if rt.last_activity > at
-                    || semantic_out.is_some_and(|t| t > at)
-                    || structured_out.is_some_and(|t| t > at)
-                {
-                    rt.incidents.progress("semantic_progress");
-                    self.stall_disproved(&mut rt);
-                }
-                continue;
-            }
             let latest_out = match (semantic_out, structured_out) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
@@ -4498,6 +4488,38 @@ impl SessionManager {
             let active_work_in_flight =
                 (rt.has_open_tool_call() || !rt.structured_active_subagents.is_empty())
                     && self.tab_process_alive(&rt);
+            if let Some(at) = rt.stalled_at {
+                if rt.last_activity > at
+                    || semantic_out.is_some_and(|t| t > at)
+                    || structured_out.is_some_and(|t| t > at)
+                {
+                    rt.incidents.progress("semantic_progress");
+                    self.stall_disproved(&mut rt);
+                } else if rt.turn_open
+                    && !by_hand
+                    && !rt.awaiting_answer()
+                    && !active_work_in_flight
+                    && quiet >= crate::cloud_activity::MAX_TURN_SILENCE
+                {
+                    // Completely silent past the 60m silence cutoff: close the
+                    // hung turn as failed instead of leaving it open forever.
+                    let kind = match rt.recovery {
+                        Some(RecoveryKind::DeliveryUnconfirmed) => RecoveryKind::DeliveryUnconfirmed,
+                        _ => RecoveryKind::Timeout,
+                    };
+                    rt.stalled_at = None;
+                    let completed = PtyCompletion {
+                        result: Err(kind),
+                        generation: rt.turn_generation,
+                        started_at: rt.turn_started_at,
+                        finished: chrono::Utc::now(),
+                    };
+                    let (status, text) = completed.boundary(false);
+                    self.end_open_turn(&mut rt, status, text);
+                    self.after_turn_completed(&rt_arc, rt, completed);
+                }
+                continue;
+            }
             if !by_hand
                 && !active_work_in_flight
                 && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
@@ -4519,6 +4541,18 @@ impl SessionManager {
                 recovery::diagnose_stall(&rt.diagnostics_path(), rt.turn_opener, quiet);
                 let source = if kind == RecoveryKind::Timeout { crate::recovery_log::Source::Watcher } else { crate::recovery_log::Source::Delivery };
                 self.needs_recovery(&mut rt, kind, source);
+                if !rt.awaiting_answer() && quiet >= crate::cloud_activity::MAX_TURN_SILENCE {
+                    let completed = PtyCompletion {
+                        result: Err(kind),
+                        generation: rt.turn_generation,
+                        started_at: rt.turn_started_at,
+                        finished: chrono::Utc::now(),
+                    };
+                    let (status, text) = completed.boundary(false);
+                    self.end_open_turn(&mut rt, status, text);
+                    self.after_turn_completed(&rt_arc, rt, completed);
+                    continue;
+                }
                 rt.stalled_at = Some(now);
             }
         }
