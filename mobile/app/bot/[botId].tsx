@@ -113,6 +113,7 @@ export interface BotDetailViewProps {
   sessionTitle?: string;
   compose?: string;
   embedded?: boolean;
+  onDeleted?: () => void;
 }
 
 export default function BotScreen() {
@@ -150,6 +151,7 @@ export function BotDetailView({
   sessionTitle: propSessionTitle,
   compose: propCompose,
   embedded = false,
+  onDeleted,
 }: BotDetailViewProps) {
   const params = {
     botId: propBotId,
@@ -367,10 +369,13 @@ export function BotDetailView({
     (s) => !s.synthetic && (!activeChat || s.sessionId !== activeChat.sessionId),
   );
 
+  const embedsLiveChat = Boolean(isEmbedded && value && activeChat && host && params.compose !== "1");
+
   return (
     <KeyboardAvoidingView
       style={[styles.page, { backgroundColor: palette.page, paddingTop: insets.top }]}
       behavior={keyboardAvoidingBehavior()}
+      enabled={!embedsLiveChat}
     >
       {isEmbedded ? null : <Stack.Screen options={{ title: name, headerShown: false }} />}
 
@@ -490,7 +495,7 @@ export function BotDetailView({
       </View>
 
       {/* Default Chat-First Canvas: on tablets/iPad/foldables embed the live conversation directly */}
-      {isEmbedded && value && activeChat && host ? (
+      {embedsLiveChat && value && activeChat && host ? (
         <View testID="bot-embedded-live-chat" style={styles.embeddedChatRoot}>
           {value.bot.paused || asking.length > 0 || chats.length > 1 || openSuggestionsCount > 0 ? (
             <View style={[styles.embeddedChatTopStrip, { borderBottomColor: palette.border }]}>
@@ -928,7 +933,7 @@ export function BotDetailView({
       )}
 
       {/* Docked Chat-first Quick Composer (omitted when live embedded chat already renders the full composer) */}
-      {!(isEmbedded && value && activeChat && host) && value && manage.supported && manage.canDrive ? (
+      {!embedsLiveChat && value && manage.supported && manage.canDrive ? (
         <View
           style={[
             styles.composerDock,
@@ -1030,7 +1035,13 @@ export function BotDetailView({
           onNewDuty={openNewDuty}
           onEditDuty={openEditDuty}
           onRefreshHome={() => void home.refresh()}
-          onDeleted={() => router.back()}
+          onDeleted={() => {
+            if (isEmbedded) {
+              onDeleted?.();
+            } else {
+              router.back();
+            }
+          }}
           onClose={() => setInspectorOpen(false)}
         />
       ) : null}

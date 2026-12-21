@@ -522,11 +522,14 @@ function SessionsScreen() {
     [router],
   );
 
+  const pendingHandoffRef = useRef<{ sessionId: string; hostId?: string } | null>(null);
+
   // Apply one-shot session handoff (e.g. when tapping a session from the Machines split pane).
   useFocusEffect(
     useCallback(() => {
       const target = takeSplitSession();
       if (target) {
+        pendingHandoffRef.current = { sessionId: target.sessionId, hostId: target.hostId };
         setSelectedSession(target);
       }
     }, []),
@@ -546,11 +549,33 @@ function SessionsScreen() {
   useEffect(() => {
     if (!layout.isSplit || isUnified || !app.activeHost) return;
     const hostId = app.activeHost.id;
+    const existsInHost = selectedSession
+      ? app.sessions.some((s) => s.id === selectedSession.sessionId)
+      : false;
     const stillValid =
       selectedSession
       && (!selectedSession.hostId || selectedSession.hostId === hostId)
-      && app.sessions.some((s) => s.id === selectedSession.sessionId);
-    if (stillValid) return;
+      && existsInHost;
+    if (stillValid) {
+      if (pendingHandoffRef.current?.sessionId === selectedSession.sessionId) {
+        pendingHandoffRef.current = null;
+      }
+      return;
+    }
+    // Preserve a freshly handed-off session while the target host's session list is still hydrating.
+    const pending = pendingHandoffRef.current;
+    if (
+      pending
+      && selectedSession
+      && pending.sessionId === selectedSession.sessionId
+      && (!pending.hostId || pending.hostId === hostId)
+      && app.sessions.length === 0
+    ) {
+      return;
+    }
+    if (pending && (!selectedSession || pending.sessionId !== selectedSession.sessionId || (pending.hostId && pending.hostId !== hostId))) {
+      pendingHandoffRef.current = null;
+    }
     if (firstVisibleRow) {
       setSelectedSession({
         sessionId: firstVisibleRow.session.id,

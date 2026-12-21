@@ -27,6 +27,7 @@ export interface AutomationRowProps {
   automation: UnifiedAutomation;
   canToggle: boolean;
   mutating?: boolean;
+  selected?: boolean;
   onPress: () => void;
   onToggle: (enabled: boolean) => void;
 }
@@ -55,6 +56,7 @@ export function AutomationRow({
   automation,
   canToggle,
   mutating = false,
+  selected = false,
   onPress,
   onToggle,
 }: AutomationRowProps) {
@@ -94,8 +96,8 @@ export function AutomationRow({
       style={({ pressed }) => [
         styles.card,
         {
-          backgroundColor: pressed ? palette.raised : palette.card,
-          borderColor: cardBorder,
+          backgroundColor: selected ? palette.selected : pressed ? palette.raised : palette.card,
+          borderColor: selected ? palette.accent : cardBorder,
           opacity: automation.enabled ? 1 : 0.78,
         },
       ]}

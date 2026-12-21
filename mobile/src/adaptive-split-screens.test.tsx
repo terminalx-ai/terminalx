@@ -55,6 +55,7 @@ async function render(node: ReactNode) {
 }
 
 afterEach(async () => {
+  takeSplitSession();
   if (root) {
     await act(async () => root!.unmount());
     root = null;
@@ -201,6 +202,34 @@ describe("Adaptive List + Detail Split Layout (Tablets, iPad, Foldables & iPhone
       <SessionListRow row={row} hostId="h-1" first last active onOpen={vi.fn()} />,
     );
     expect(container!.querySelector('[data-testid="session-row-active-bar-s-1"]')).not.toBeNull();
+  });
+
+  it("offers a Show sidebar recovery button in SplitDetailPlaceholder when sidebar is collapsed", async () => {
+    const onToggle = vi.fn();
+    mocks.windowDims = { width: 1024, height: 768, scale: 2, fontScale: 1 };
+    await render(
+      <AdaptiveSplitLayout
+        options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
+        sidebarCollapsed
+        onToggleSidebar={onToggle}
+        master={<div data-testid="master-col">List</div>}
+        hasSelection={false}
+        detail={<div data-testid="detail-col">Hidden</div>}
+        emptyDetail={
+          <SplitDetailPlaceholder
+            title="Select a session"
+            detail="Pick a session from the left."
+          />
+        }
+      />,
+    );
+    expect(container!.querySelector('[data-testid="master-col"]')).toBeNull();
+    const recoverBtn = container!.querySelector('[data-testid="split-placeholder-show-sidebar"]') as HTMLElement | null;
+    expect(recoverBtn).not.toBeNull();
+    await act(async () => {
+      recoverBtn!.click();
+    });
+    expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
   it("hands off selected session one-shot from Machines split pane to Sessions split pane", () => {

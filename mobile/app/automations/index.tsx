@@ -246,6 +246,20 @@ function AutomationsListScreen() {
     !state.localSupported &&
     (scope === "local" || (!state.orgSupported && state.automations.length === 0));
 
+  const activeAutomation = selectedAutomation && state.automations.some((a) => a.id === selectedAutomation.automationId)
+    ? selectedAutomation
+    : state.automations[0]
+      ? {
+          automationId: state.automations[0].id,
+          source: state.automations[0].source,
+          ...(state.automations[0].orgId
+            ? { orgId: state.automations[0].orgId }
+            : selectedOrgId
+              ? { orgId: selectedOrgId }
+              : {}),
+        }
+      : null;
+
   const masterList = (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
       {layout.isSplit ? null : <Stack.Screen options={{ title: "Automations", headerShown: false }} />}
@@ -694,6 +708,7 @@ function AutomationsListScreen() {
                       automation.source === "local" ? state.canDriveLocal : canManageOrg
                     }
                     mutating={state.mutating}
+                    selected={layout.isSplit && activeAutomation?.automationId === automation.id}
                     onPress={() => openDetail(automation)}
                     onToggle={(next) => void handleToggleAutomation(automation, next)}
                   />
@@ -738,20 +753,6 @@ function AutomationsListScreen() {
 
   if (!layout.isSplit) return masterList;
 
-  const activeAutomation = selectedAutomation && state.automations.some((a) => a.id === selectedAutomation.automationId)
-    ? selectedAutomation
-    : state.automations[0]
-      ? {
-          automationId: state.automations[0].id,
-          source: state.automations[0].source,
-          ...(state.automations[0].orgId
-            ? { orgId: state.automations[0].orgId }
-            : selectedOrgId
-              ? { orgId: selectedOrgId }
-              : {}),
-        }
-      : null;
-
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
       <Stack.Screen options={{ title: "Automations", headerShown: false }} />
@@ -771,6 +772,7 @@ function AutomationsListScreen() {
                 source={activeAutomation.source}
                 orgId={activeAutomation.orgId}
                 embedded
+                onDeleted={() => setSelectedAutomation(null)}
               />
             </Suspense>
           ) : null

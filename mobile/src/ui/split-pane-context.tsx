@@ -73,6 +73,8 @@ export function SplitDetailPlaceholder({
   testID = "split-detail-placeholder",
 }: SplitDetailPlaceholderProps) {
   const { palette } = useTheme();
+  const split = useSplitPane();
+  const showSidebarRecovery = split.isEmbeddedInSplit && split.sidebarCollapsed && Boolean(split.onToggleSidebar);
   return (
     <View testID={testID} style={[styles.placeholderRoot, { backgroundColor: palette.page }]}>
       <View style={[styles.placeholderCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
@@ -86,6 +88,16 @@ export function SplitDetailPlaceholder({
         {actionLabel && onAction ? (
           <View style={styles.placeholderAction}>
             <Button label={actionLabel} onPress={onAction} />
+          </View>
+        ) : null}
+        {showSidebarRecovery ? (
+          <View style={styles.placeholderAction}>
+            <Button
+              testID="split-placeholder-show-sidebar"
+              label="Show sidebar"
+              kind="secondary"
+              onPress={split.onToggleSidebar!}
+            />
           </View>
         ) : null}
       </View>

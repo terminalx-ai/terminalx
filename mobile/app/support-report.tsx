@@ -144,7 +144,18 @@ function ReportForm() {
           void Linking.openURL(supportConsole).catch(() => setMessage("Open Support reports at console.terminalx.ai to manage this report."));
         }} />
         {message && <Text accessibilityRole="alert" style={{ color: palette.ink }}>{message}</Text>}
-        <Button label="Done" onPress={() => { if (pendingReport?.owner === owner) pendingReport = undefined; if (!split.isEmbeddedInSplit) router.back(); }} />
+        <Button label="Done" onPress={() => {
+          if (pendingReport?.owner === owner) pendingReport = undefined;
+          if (!split.isEmbeddedInSplit) {
+            router.back();
+          } else {
+            setReceipt(undefined);
+            setPreview(undefined);
+            setAttempted(false);
+            setMessage(undefined);
+            setDetail(false);
+          }
+        }} />
       </> : <>
         {!preview && <>
           <Option label="Add to a report" value={attach} onChange={setAttach} disabled={busy} />
@@ -178,7 +189,21 @@ function ReportForm() {
           <Button label={attempted ? "Retry same report" : "Send to TerminalX Support"} disabled={busy || !canSubmitReport(preview, attach)} onPress={() => void submit()} />
         </>}
         {message && <Text accessibilityRole="alert" style={{ color: palette.ink }}>{message}</Text>}
-        <Button label={attempted ? "Close" : "Cancel"} kind="secondary" disabled={busy} onPress={() => { if (!split.isEmbeddedInSplit) router.back(); }} />
+        {!split.isEmbeddedInSplit || preview || attempted || message || attach || reference ? (
+          <Button label={attempted ? "Close" : split.isEmbeddedInSplit ? "Reset draft" : "Cancel"} kind="secondary" disabled={busy} onPress={() => {
+            if (!split.isEmbeddedInSplit) {
+              router.back();
+            } else {
+              if (pendingReport?.owner === owner) pendingReport = undefined;
+              setPreview(undefined);
+              setDetail(false);
+              setMessage(undefined);
+              setAttempted(false);
+              setAttach(false);
+              setReference("");
+            }
+          }} />
+        ) : null}
       </>}
     </Card>
   </Screen>;

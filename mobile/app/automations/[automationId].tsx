@@ -87,6 +87,7 @@ export interface AutomationDetailViewProps {
   source?: string;
   orgId?: string;
   embedded?: boolean;
+  onDeleted?: () => void;
 }
 
 function AutomationDetailScreen() {
@@ -109,6 +110,7 @@ export function AutomationDetailView({
   source: propSource,
   orgId: propOrgId,
   embedded = false,
+  onDeleted,
 }: AutomationDetailViewProps) {
   const router = useRouter();
   const split = useSplitPane();
@@ -274,7 +276,11 @@ export function AutomationDetailView({
       setActionNotice({ tone: "danger", text: res.message });
       return;
     }
-    router.back();
+    if (isEmbedded) {
+      onDeleted?.();
+    } else {
+      router.back();
+    }
   };
 
   const confirmDelete = () => {
@@ -470,7 +476,11 @@ export function AutomationDetailView({
               detail="It may have been deleted or belongs to a computer that is currently offline."
               icon={(color) => <CalendarClock size={26} color={color} />}
             />
-            <Button label="Back to Automations" kind="secondary" onPress={() => router.back()} />
+            {!isEmbedded ? (
+              <Button label="Back to Automations" kind="secondary" onPress={() => router.back()} />
+            ) : split.sidebarCollapsed && split.onToggleSidebar ? (
+              <Button label="Show sidebar" kind="secondary" onPress={split.onToggleSidebar} />
+            ) : null}
           </Card>
         ) : (
           <>

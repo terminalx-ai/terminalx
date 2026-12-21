@@ -346,6 +346,12 @@ function BotsScreen() {
       </View>
     ) : undefined;
 
+  const activeBot = selectedBot && team.some((b) => b.id === selectedBot.botId)
+    ? selectedBot
+    : team[0]
+      ? { botId: team[0].id, name: team[0].name }
+      : null;
+
   const masterList = (
     <Screen
       title="Bots"
@@ -478,6 +484,7 @@ function BotsScreen() {
                     statusKind={statusKind}
                     sessions={sessions}
                     expanded={expanded}
+                    selected={layout.isSplit && activeBot?.botId === bot.id}
                     now={now}
                     canManage={canAuthor}
                     onToggleExpand={() => toggleExpand(bot.id, expanded)}
@@ -618,12 +625,6 @@ function BotsScreen() {
 
   if (!layout.isSplit) return masterList;
 
-  const activeBot = selectedBot && team.some((b) => b.id === selectedBot.botId)
-    ? selectedBot
-    : team[0]
-      ? { botId: team[0].id, name: team[0].name }
-      : null;
-
   return (
     <AdaptiveSplitLayout
       testID="bots-split-layout"
@@ -645,6 +646,7 @@ function BotsScreen() {
               sessionTitle={activeBot.sessionTitle}
               compose={activeBot.compose}
               embedded
+              onDeleted={() => setSelectedBot(null)}
             />
           </Suspense>
         ) : null
@@ -723,6 +725,7 @@ function ExpandableBotCard({
   statusKind,
   sessions,
   expanded,
+  selected = false,
   now,
   canManage,
   onToggleExpand,
@@ -736,6 +739,7 @@ function ExpandableBotCard({
   statusKind: BotStatusKind;
   sessions: readonly BotSessionRowItem[];
   expanded: boolean;
+  selected?: boolean;
   now: number;
   canManage: boolean;
   onToggleExpand(): void;
@@ -749,7 +753,10 @@ function ExpandableBotCard({
   const avatarDot: BotStatusKind | null = statusKind === "quiet" ? null : statusKind;
 
   return (
-    <Card testID={`bot-card-${bot.id}`}>
+    <Card
+      testID={`bot-card-${bot.id}`}
+      style={selected ? { borderColor: palette.accent, backgroundColor: palette.selected } : undefined}
+    >
       <View style={styles.teamOuter}>
         <Pressable
           testID={`bot-expand-${bot.id}`}

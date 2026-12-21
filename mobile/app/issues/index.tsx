@@ -381,6 +381,18 @@ export default function IssuesBrowserScreen() {
     });
   };
 
+  const activeIssue = selectedIssue && browser.filteredIssues.some((i) => i.id === selectedIssue.issueId)
+    ? selectedIssue
+    : browser.filteredIssues[0]
+      ? {
+          issueId: browser.filteredIssues[0].id,
+          provider: normalizeProvider(browser.filteredIssues[0].provider, provider),
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+          ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+          ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
+        }
+      : null;
+
   const masterList = (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
       {layout.isSplit ? null : <Stack.Screen options={{ title: "Issues", headerShown: false }} />}
@@ -897,6 +909,7 @@ export default function IssuesBrowserScreen() {
               collision={browser.collisionsFor(item)}
               first={index === 0}
               last={index === browser.filteredIssues.length - 1}
+              selected={layout.isSplit && activeIssue?.issueId === item.id}
               onPress={() => openIssueDetail(item)}
             />
           )}
@@ -934,18 +947,6 @@ export default function IssuesBrowserScreen() {
   );
 
   if (!layout.isSplit) return masterList;
-
-  const activeIssue = selectedIssue && browser.filteredIssues.some((i) => i.id === selectedIssue.issueId)
-    ? selectedIssue
-    : browser.filteredIssues[0]
-      ? {
-          issueId: browser.filteredIssues[0].id,
-          provider: normalizeProvider(browser.filteredIssues[0].provider, provider),
-          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
-          ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
-          ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
-        }
-      : null;
 
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
@@ -990,12 +991,14 @@ function IssueRow({
   collision,
   first,
   last,
+  selected = false,
   onPress,
 }: {
   issue: Issue;
   collision: WorkClaimCollision;
   first: boolean;
   last: boolean;
+  selected?: boolean;
   onPress(): void;
 }) {
   const { palette } = useTheme();
@@ -1039,8 +1042,8 @@ function IssueRow({
       style={({ pressed }) => [
         styles.row,
         {
-          backgroundColor: palette.card,
-          borderColor: palette.border,
+          backgroundColor: selected ? palette.selected : palette.card,
+          borderColor: selected ? palette.accent : palette.border,
           borderTopLeftRadius: first ? 16 : 0,
           borderTopRightRadius: first ? 16 : 0,
           borderBottomLeftRadius: last ? 16 : 0,

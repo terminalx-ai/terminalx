@@ -141,6 +141,11 @@ function MachinesScreen() {
     ?? paired.find((m) => m.active)
     ?? allVisibleMachines[0]
     ?? null;
+  const activeSelectedMachineId = selectedMachine?.id ?? null;
+  useEffect(() => {
+    setDetailStatusFilter("all");
+    setDetailQuery("");
+  }, [activeSelectedMachineId]);
   const selectedIsPaired = selectedMachine?.kind === "paired";
   const selectedIsActive = selectedIsPaired && selectedMachine.active;
   const selectedHostSessions = useMemo(() => {

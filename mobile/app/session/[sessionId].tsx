@@ -486,6 +486,83 @@ export function SessionDetailView({
         />
       </>
     ) : null}
+    {hideHeader && (terminalOffered || workspaceClient) ? (
+      <View
+        testID="embedded-session-tools"
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          paddingHorizontal: 14,
+          paddingVertical: 6,
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderBottomColor: palette.border,
+          backgroundColor: palette.page,
+        }}
+      >
+        {terminalOffered ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Pressable
+              testID="embedded-mode-chat"
+              accessibilityRole="tab"
+              accessibilityState={{ selected: !terminal }}
+              onPress={() => {
+                setActiveShellTabId(null);
+                setView("chat");
+              }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: !terminal ? palette.ink : palette.border,
+                backgroundColor: !terminal ? palette.selected : palette.card,
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: !terminal ? "600" : "500", color: !terminal ? palette.ink : palette.muted }}>Chat</Text>
+            </Pressable>
+            <Pressable
+              testID="embedded-mode-terminal"
+              accessibilityRole="tab"
+              accessibilityState={{ selected: terminal }}
+              onPress={() => {
+                setActiveShellTabId(null);
+                setView("terminal");
+              }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: terminal ? palette.ink : palette.border,
+                backgroundColor: terminal ? palette.selected : palette.card,
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: terminal ? "600" : "500", color: terminal ? palette.ink : palette.muted }}>Terminal</Text>
+            </Pressable>
+          </View>
+        ) : <View />}
+        {workspaceClient ? (
+          <Pressable
+            testID="embedded-open-changes"
+            accessibilityRole="button"
+            accessibilityLabel="Changes and files"
+            onPress={() => setChangesOpen(true)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Changes</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    ) : null}
     <SessionChangesModal
       visible={changesOpen}
       title={named}
@@ -691,6 +768,7 @@ export function SessionDetailView({
         hasTranscriptTools={hasTranscriptTools}
         hasSwarmOrchestration={hasSwarmOrchestration}
         hasVoiceDuplex={hasVoiceDuplex}
+        onSelectTab={select}
       />
     ) : (
       <TerminalPane
@@ -759,7 +837,7 @@ function findRowKeyForSearchHit(items: readonly ConversationItem[], hit: Transcr
   return null;
 }
 
-function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasSwarmOrchestration, hasVoiceDuplex }: {
+function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasSwarmOrchestration, hasVoiceDuplex, onSelectTab }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -775,6 +853,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   hasTranscriptTools: boolean;
   hasSwarmOrchestration: boolean;
   hasVoiceDuplex: boolean;
+  onSelectTab?: (next: string) => void;
 }) {
   const app = useApp();
   const words = useHostWords();
@@ -1098,8 +1177,12 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   );
 
   const openTab = useCallback((next: string) => {
+    if (onSelectTab) {
+      onSelectTab(next);
+      return;
+    }
     router.setParams({ tabId: next, hostId });
-  }, [hostId, router]);
+  }, [hostId, onSelectTab, router]);
 
   // One answer at a time, to a permission request or a question: the card it
   // was for goes when the Mac's decision event arrives, and a refusal (the
