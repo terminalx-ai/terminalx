@@ -485,6 +485,7 @@ async fn run(shared: Arc<Shared>, source: Arc<dyn AttachSource>, events: mpsc::U
     let mut resume: Option<(String, String)> = None;
     let mut refresh_pairing = false;
     let mut attempt = 0u32;
+    let mut credential_rejected_streak = false;
     // A connection reached `Connected` since this supervisor started or last
     // parked. Until one has, a dial the relay turns away (the runtime still
     // booting, or restarted while it booted) is waited out as
@@ -543,6 +544,8 @@ async fn run(shared: Arc<Shared>, source: Arc<dyn AttachSource>, events: mpsc::U
                     // is up again, nothing was live to lose.
                     attached = None;
                     was_live = false;
+                    attempt = 0;
+                    credential_rejected_streak = false;
                     emit(ClientState::Suspended);
                     tokio::select! {
                         _ = activation.changed() => continue,
@@ -558,6 +561,7 @@ async fn run(shared: Arc<Shared>, source: Arc<dyn AttachSource>, events: mpsc::U
                     resume = None;
                     was_live = false;
                     attempt = 0;
+                    credential_rejected_streak = false;
                     emit(ClientState::Unavailable { reason });
                     tokio::select! {
                         _ = activation.changed() => continue,
@@ -601,6 +605,7 @@ async fn run(shared: Arc<Shared>, source: Arc<dyn AttachSource>, events: mpsc::U
                 resume = Some((current.grant.attachment_id.clone(), token));
             }
             attempt = 0;
+            credential_rejected_streak = false;
             // A wake asked for while this connection was coming up or was up
             // had nothing to resume: it is spent with the connection. Left
             // standing, it would be used by the `open` after a later stop, and
@@ -627,17 +632,24 @@ async fn run(shared: Arc<Shared>, source: Arc<dyn AttachSource>, events: mpsc::U
             }
             // Readiness is re-checked through `open`; nothing here asks the
             // API to replace the runtime.
-            CloseAction::RecheckReadiness | CloseAction::RefreshTicket | CloseAction::Reassign => attached = None,
+            CloseAction::RecheckReadiness | CloseAction::RefreshTicket | CloseAction::Reassign => {
+                attached = None;
+                credential_rejected_streak = false;
+            }
             CloseAction::Reattach => {
                 attached = None;
                 resume = None;
+                credential_rejected_streak = false;
             }
             CloseAction::CredentialRejected => {
                 attached = None;
                 resume = None;
                 refresh_pairing = true;
+                attempt = attempt_on_credential_rejected(attempt, &mut credential_rejected_streak);
             }
-            CloseAction::Reconnect => {}
+            CloseAction::Reconnect => {
+                credential_rejected_streak = false;
+            }
         }
         attempt += 1;
         let reason = match closed.code {
@@ -662,20 +674,36 @@ async fn run(shared: Arc<Shared>, source: Arc<dyn AttachSource>, events: mpsc::U
     emit(ClientState::Stopped);
 }
 
-/// Fast initial backoff while waiting for a booting/resuming CloudVM runtime:
-/// starts at ~200–350 ms so sub-second boots attach immediately, then tapers smoothly.
+/// Reset backoff only on the first `CredentialRejected` (4401) in a streak so
+/// a single stale-invite re-pair starts fast, while persistent rejections back
+/// off normally instead of hammering the relay/API.
+fn attempt_on_credential_rejected(attempt: u32, streak: &mut bool) -> u32 {
+    if !*streak {
+        *streak = true;
+        0
+    } else {
+        attempt
+    }
+}
+
+/// Responsive initial backoff while waiting for a booting/pairing CloudVM runtime:
+/// keeps polling sub-second through the typical 3–5s pairing/resume window so
+/// readiness is observed without multi-second overshoot, then tapers to 4s.
 fn wait_for_runtime_delay(attempt: u32) -> Duration {
     let base_ms: u64 = match attempt {
         0 | 1 => 200,
-        2 => 300,
-        3 => 450,
-        4 => 650,
-        5 => 1_000,
-        6 => 1_500,
-        7 => 2_500,
+        2 => 250,
+        3 => 300,
+        4 => 400,
+        5 | 6 => 500,
+        7 => 650,
+        8 => 800,
+        9 => 1_000,
+        10 => 1_500,
+        11 => 2_500,
         _ => 4_000,
     };
-    let jitter_ms = (jitter() * (base_ms as f64 * 0.25)) as u64;
+    let jitter_ms = (jitter() * (base_ms as f64 * 0.15)) as u64;
     Duration::from_millis(base_ms + jitter_ms)
 }
 
@@ -1202,5 +1230,37 @@ mod tests {
         assert_eq!(PING_INTERVAL, Duration::from_secs(10));
         assert_eq!(SILENCE_LIMIT, Duration::from_secs(25));
         assert!(SILENCE_LIMIT > PING_INTERVAL * 2);
+    }
+
+    #[test]
+    fn wait_for_runtime_delay_stays_responsive_during_pairing_window_then_tapers() {
+        // Attempts 1..=6 cover the typical 3-5s pairing/resume window and stay <= 600ms.
+        for attempt in 1..=6 {
+            let d = wait_for_runtime_delay(attempt);
+            assert!(
+                d >= Duration::from_millis(200) && d <= Duration::from_millis(600),
+                "attempt {attempt} delay {d:?} should stay responsive (200..=600ms)"
+            );
+        }
+        // Long boots taper to 4s (+ up to 15% jitter = 4.6s) to stay gentle on the API.
+        let slow = wait_for_runtime_delay(20);
+        assert!(
+            slow >= Duration::from_millis(4_000) && slow <= Duration::from_millis(4_600),
+            "long-boot delay {slow:?} should cap at 4.0-4.6s"
+        );
+    }
+
+    #[test]
+    fn credential_rejected_resets_backoff_only_on_first_in_streak() {
+        let mut streak = false;
+        // First 4401 resets stale backoff so re-pairing starts immediately.
+        let a1 = attempt_on_credential_rejected(5, &mut streak) + 1;
+        assert_eq!(a1, 1);
+        assert!(streak);
+        // Consecutive 4401s keep incrementing so persistent rejections back off.
+        let a2 = attempt_on_credential_rejected(a1, &mut streak) + 1;
+        let a3 = attempt_on_credential_rejected(a2, &mut streak) + 1;
+        assert_eq!(a2, 2);
+        assert_eq!(a3, 3);
     }
 }

@@ -577,10 +577,13 @@ it("toggles Auto-resize and sends a VNC screenshot to chat", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Connected" }));
 
   const vnc = screen.getByTestId("fixture-vnc");
-  expect(vnc.getAttribute("data-resize")).toBe("false");
+  expect(vnc.getAttribute("data-resize")).toBe("true");
 
   const resizeToggle = screen.getByTestId("cloud-desktop-autoresize-toggle");
+  expect(resizeToggle.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(resizeToggle);
   expect(resizeToggle.getAttribute("aria-pressed")).toBe("false");
+  expect(vnc.getAttribute("data-resize")).toBe("false");
   fireEvent.click(resizeToggle);
   expect(resizeToggle.getAttribute("aria-pressed")).toBe("true");
   expect(vnc.getAttribute("data-resize")).toBe("true");

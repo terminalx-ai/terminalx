@@ -26,7 +26,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), message: vi.fn(asyn
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("@/components/layout/AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: () => null }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }), loadAutomationRuns: vi.fn(async () => []) }));
 vi.mock("@/lib/bots", async (original) => ({ ...(await original<typeof import("@/lib/bots")>()), useBotStore: () => mocks.bots }));
 vi.mock("@/components/session/SessionView", () => ({
   SessionView: ({ session, chrome }: { session: SessionEntry; chrome?: { leading?: ReactNode } }) => <div data-testid="session-view" data-session={session.id}>{chrome?.leading}</div>,

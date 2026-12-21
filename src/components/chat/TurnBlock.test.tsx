@@ -1910,3 +1910,33 @@ describe("a provider-switch handoff prompt", () => {
     expect(screen.queryByTestId("provider-switch-marker")).toBeNull();
   });
 });
+
+describe("signed-out failure card when local sign-in is blocked", () => {
+  it("disables Sign in again and shows why instead of silently doing nothing", () => {
+    const value = {
+      ...turn([]),
+      completed: { status: "error", ts: "2026-10-03T00:00:05Z" },
+      work: [{ kind: "error", key: "e1", seq: 2, text: "Not logged in · Please run /login" }],
+    } as unknown as Turn;
+    const onSignIn = vi.fn();
+    render(
+      <TurnBlock
+        turn={value}
+        sessionId="s"
+        stream={[]}
+        working={false}
+        signIn={{
+          label: "Sign in again",
+          onSignIn,
+          disabledReason: "This session’s worktree was removed.",
+        }}
+      />,
+    );
+    const btn = screen.getByTestId("turn-failure-sign-in") as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(screen.getByTestId("turn-failure-sign-in-unavailable").getAttribute("title")).toBe("This session’s worktree was removed.");
+    expect(screen.getByTestId("turn-failure-sign-in-note").textContent).toBe("This session’s worktree was removed.");
+    fireEvent.click(btn);
+    expect(onSignIn).not.toHaveBeenCalled();
+  });
+});

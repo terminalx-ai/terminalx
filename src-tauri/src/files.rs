@@ -753,7 +753,7 @@ fn staged_dropped_files() -> &'static Mutex<HashMap<PathBuf, PathBuf>> {
 }
 
 fn is_ephemeral_drop_path(path: &Path) -> bool {
-    let text = path.to_string_lossy();
+    let text = path.to_string_lossy().replace('\\', "/");
     text.contains("/TemporaryItems/")
         || text.contains("/NSIRD_")
         || text.contains("/CoreDrag")

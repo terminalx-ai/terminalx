@@ -894,6 +894,7 @@ export interface FailureSignIn {
   label: string;
   onSignIn?: () => void;
   note?: string;
+  disabledReason?: string;
 }
 
 /**
@@ -935,6 +936,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
           {contextLimit && failure.text.trim() !== CONTEXT_LIMIT_MESSAGE && <AgentSaid text={failure.detail || failure.text} searchPart="failure-detail" />}
           {!contextLimit && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
           {signedOut?.note && !signedOut.onSignIn && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.note}</p>}
+          {signedOut?.onSignIn && signedOut.disabledReason && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.disabledReason}</p>}
         </div>
         {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{time.short}</time>}
       </div>
@@ -944,7 +946,13 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
             <ContextLimitActions onCompact={onCompact} onContinueInNewSession={fresh} continueUnavailable={freshOff} />
           ) : (
             <>
-              {signedOut?.onSignIn && <Button size="xs" onClick={signedOut.onSignIn} data-testid="turn-failure-sign-in">{signedOut.label}</Button>}
+              {signedOut?.onSignIn && (signedOut.disabledReason ? (
+                <span title={signedOut.disabledReason} data-testid="turn-failure-sign-in-unavailable">
+                  <Button size="xs" disabled aria-label={`${signedOut.label}: ${signedOut.disabledReason}`} data-testid="turn-failure-sign-in">{signedOut.label}</Button>
+                </span>
+              ) : (
+                <Button size="xs" onClick={signedOut.onSignIn} data-testid="turn-failure-sign-in">{signedOut.label}</Button>
+              ))}
               {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
               {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
               {freshOff && (

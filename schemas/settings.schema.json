@@ -445,7 +445,7 @@
           "type": "boolean"
         },
         "jira": {
-          "description": "List a Jira Cloud project's issues on the Issues page and start a session from one. Connect your site in Settings → Integrations. TerminalX reads issues only and never changes them.",
+          "description": "Manage Jira Cloud issues on the Issues page — create, edit, comment, transition status, and start sessions. Connect your site in Settings → Integrations.",
           "type": "boolean"
         },
         "localVmTasks": {
@@ -1485,14 +1485,13 @@
     },
     "securityProfiles": {
       "additionalProperties": false,
-      "description": "Opt-in local OS-level sandboxing (macOS Seatbelt, Linux bwrap + seccomp) and declarative security profiles.",
       "properties": {
         "defaultProfile": {
-          "description": "Default security profile applied to local sessions and child processes (`unrestricted`, `workspace-network`, `workspace-strict`, or a custom profile id). Defaults to `unrestricted`.",
+          "description": "Active security preset (Workspace Strict, Workspace + Network, or Unrestricted) applied to local agent turns and subagent shells.",
           "type": "string"
         },
         "enforcementOverride": {
-          "description": "Optional global enforcement override (`off`, `warn`, or `enforce`) that takes precedence over each profile's own enforcement setting.",
+          "description": "Global enforcement override (Off, Warn, or Enforce) for OS sandbox confinement and policy checks.",
           "enum": [
             "off",
             "warn",
@@ -1505,7 +1504,7 @@
           ]
         },
         "profiles": {
-          "description": "Custom declarative security profiles with filesystem write confinement, sensitive read denies, network allow/deny rules, git push guards, and MCP server allowlists.",
+          "description": "Writable paths, denied sensitive credential paths, network egress mode and domains, Git push guard, and MCP server allowlist.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -1592,7 +1591,6 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Per-project security profile assignments keyed by workspace or repository path.",
           "type": "object"
         }
       },

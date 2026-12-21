@@ -6484,7 +6484,7 @@ mod command_tests {
         assert_eq!(why.bots.is_some(), !crate::bots::SUPPORTED);
         assert_eq!(why.local_vm_tasks.is_some(), !crate::store::settings::LOCAL_VM_TASKS_SUPPORTED);
         #[cfg(windows)]
-        assert!(why.bots.is_some() && why.local_vm_tasks.is_some(), "Windows runs neither");
+        assert!(why.bots.is_none() && why.local_vm_tasks.is_some(), "Windows runs bots but not local VM tasks");
     }
 
     #[test]
