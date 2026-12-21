@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const { revealItemInDir } = vi.hoisted(() => ({ revealItemInDir: vi.fn(async () => undefined) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir }));
 const { openFile, openPanelImage } = vi.hoisted(() => ({ openFile: vi.fn(), openPanelImage: vi.fn() }));
 vi.mock("@/lib/editors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/editors")>()),
@@ -49,6 +51,17 @@ describe("media in the chat", () => {
     expect(openFile).toHaveBeenCalledWith("s1", "/repo/gen", "shot.png", undefined, "/repo", undefined);
     fireEvent.click(screen.getByRole("button", { name: "View chart.svg" }));
     expect(openPanelImage).toHaveBeenCalledWith("s1", expect.objectContaining({ name: "chart.svg", src: "data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E" }));
+    // Clicking a video caption opens the video in the Right Sidebar too.
+    fireEvent.click(screen.getByRole("button", { name: "Open clip.mp4 in Right Sidebar" }));
+    expect(openFile).toHaveBeenLastCalledWith("s1", "/repo", "clip.mp4", undefined, "/repo", undefined);
+
+    // Right-clicking inline media offers Open in Right Sidebar, external apps, Reveal in Finder, and Copy path.
+    fireEvent.contextMenu(screen.getByRole("button", { name: "View shot.png" }));
+    expect(await screen.findByRole("menuitem", { name: "Open in Right Sidebar" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open with default application" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Copy path" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Reveal in / }));
+    expect(revealItemInDir).toHaveBeenCalledWith("/repo/gen/shot.png");
 
     // The files it opened are let go with the message.
     unmount();

@@ -284,7 +284,7 @@ describe("chat link actions", () => {
 
     rerender(<ChatLink href="/tmp/new.txt" context={context}>file</ChatLink>);
     resolveOld(local("/tmp/old.txt"));
-    await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Open internally" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Open in Right Sidebar" })).toBeNull());
 
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
@@ -374,13 +374,13 @@ describe("chat links open beside the chat", () => {
     vi.mocked(fs.inspectPath).mockResolvedValue(local("/tmp/notes.txt"));
     render(<ChatLink href="/tmp/notes.txt" context={context}>notes</ChatLink>);
     fireEvent.contextMenu(screen.getByRole("link", { name: "notes" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open internally" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in Right Sidebar" }));
     expect(openPanelFile).toHaveBeenCalledWith("session", "/tmp", "notes.txt", undefined, "/workspace");
     expect(showPanelFile).toHaveBeenCalledWith("panel-file");
     expect(openFile).not.toHaveBeenCalled();
   });
 
-  it("confirms outside-workspace files before opening in TerminalX or native app", async () => {
+  it("opens outside-workspace files directly in the Right Sidebar on click and offers external options on right-click", async () => {
     vi.mocked(fs.inspectPath).mockResolvedValueOnce({
       path: "/Users/developer/Documents/Skydive/notes.md",
       root: "/Users/developer/Documents/Skydive",
@@ -391,12 +391,8 @@ describe("chat links open beside the chat", () => {
     });
     render(<ChatLink href="/Users/developer/Documents/Skydive/notes.md" context={context}>Outside notes</ChatLink>);
     fireEvent.click(screen.getByRole("link", { name: "Outside notes" }));
-    const outsideDialog = await screen.findByRole("dialog", { name: "Open file outside workspace" });
-    expect(outsideDialog.textContent).toContain("/Users/developer/Documents/Skydive/notes.md");
-    expect(fs.authorizeRead).not.toHaveBeenCalled();
-    expect(openPanelFile).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Open in TerminalX" }));
     await waitFor(() => expect(fs.authorizeRead).toHaveBeenCalledWith("/Users/developer/Documents/Skydive/notes.md"));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(openPanelFile).toHaveBeenCalledWith(
       "session",
       "/Users/developer/Documents/Skydive",
@@ -406,8 +402,9 @@ describe("chat links open beside the chat", () => {
       undefined,
       { readOnly: true },
     );
+    expect(showPanelFile).toHaveBeenCalledWith("panel-file");
 
-    // Context-menu "Open internally" also confirms before authorizing an outside file.
+    // Right-click exposes Open in Right Sidebar, external app options, Reveal in Finder, and Copy path.
     vi.mocked(fs.authorizeRead).mockClear();
     vi.mocked(fs.inspectPath).mockResolvedValueOnce({
       path: "/Users/developer/Documents/Skydive/notes.md",
@@ -418,12 +415,12 @@ describe("chat links open beside the chat", () => {
       outsideWorkspace: true,
     });
     fireEvent.contextMenu(screen.getByRole("link", { name: "Outside notes" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open internally" }));
-    expect(await screen.findByRole("dialog", { name: "Open file outside workspace" })).toBeTruthy();
-    expect(fs.authorizeRead).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(fs.authorizeRead).not.toHaveBeenCalled();
+    expect(await screen.findByRole("menuitem", { name: "Open in Right Sidebar" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open with default application" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /Reveal in / })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in Right Sidebar" }));
+    await waitFor(() => expect(fs.authorizeRead).toHaveBeenCalledWith("/Users/developer/Documents/Skydive/notes.md"));
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     cleanup();
     vi.mocked(fs.inspectPath).mockResolvedValueOnce({

@@ -1395,7 +1395,8 @@ pub(crate) fn dispatch(
         "sync.prefetch" => parse_params(params).and_then(|params| prefetch(connection, params)),
         "sync.prefetchTargets" => no_params(&params).and_then(|_| prefetch_targets_reply()),
         "session.image" => parse_params(params).and_then(|params: PromptImageParams| {
-            let reply = prompt_image(&params)?;
+            let limit = connection.wire.message_limit().min(super::PAIRING_MESSAGE_BYTES_LIMIT);
+            let reply = prompt_image_with_limit(&params, limit)?;
             connection.remember_active_session(&params.session_id);
             Ok(reply)
         }),
@@ -1988,15 +1989,94 @@ struct PromptImageParams {
     tab_id: String,
     /// The image's place on the Mac, as the transcript names it.
     path: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    max_bytes: Option<usize>,
 }
 
-/// The largest prompt image a phone is sent: under the fragmented message limit once encoded.
-const MAX_PROMPT_IMAGE_BYTES: usize = 7 * 1024 * 1024;
+/// Target raw chunk size when streaming large media files across multiple RPC responses.
+/// Kept well inside both Direct and fragmented Relay limits and rounded to a multiple of 3
+/// so every non-final base64 chunk has no `=` padding.
+const MEDIA_CHUNK_TARGET_BYTES: usize = 1024 * 1024;
+
+struct MediaChunk {
+    bytes: Vec<u8>,
+    offset: u64,
+    next_offset: u64,
+    has_more: bool,
+    chunked: bool,
+}
+
+fn read_media_chunk(
+    mut file: std::fs::File,
+    total_size: u64,
+    offset: Option<u64>,
+    max_bytes: Option<usize>,
+    wire_limit: usize,
+    envelope_overhead: usize,
+) -> Result<MediaChunk> {
+    use crate::remote::protocol::RpcError;
+    use std::io::{Read, Seek, SeekFrom};
+
+    let effective_limit = wire_limit.min(super::PAIRING_MESSAGE_BYTES_LIMIT);
+    let available_b64 = effective_limit.saturating_sub(envelope_overhead.saturating_add(256));
+    let raw_from_wire = (available_b64 / 4) * 3;
+    if raw_from_wire == 0 && (total_size > 0 || effective_limit < envelope_overhead.saturating_add(256)) {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "too_large",
+            "Active transport wire limit is too small to carry a media preview chunk.",
+        ))));
+    }
+
+    let start = offset.unwrap_or(0);
+    if start > total_size {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid(
+            "Media preview offset exceeds file size.",
+        ))));
+    }
+
+    let chunked_requested = offset.is_some() || max_bytes.is_some();
+    let fits_single = !chunked_requested && total_size <= raw_from_wire as u64;
+    let read_limit: usize = if fits_single {
+        total_size as usize
+    } else {
+        let mut target = match max_bytes {
+            Some(requested) => requested.max(1).min(raw_from_wire),
+            None => raw_from_wire.min(MEDIA_CHUNK_TARGET_BYTES),
+        };
+        if target >= 3 {
+            target = (target / 3) * 3;
+        }
+        target.max(1).min(raw_from_wire)
+    };
+
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))?;
+    }
+    let remaining = total_size.saturating_sub(start).min(read_limit as u64) as usize;
+    let mut bytes = Vec::with_capacity(remaining);
+    file.take(read_limit as u64).read_to_end(&mut bytes)?;
+    let next_offset = start.saturating_add(bytes.len() as u64);
+    let has_more = !bytes.is_empty() && next_offset < total_size;
+    Ok(MediaChunk {
+        bytes,
+        offset: start,
+        next_offset,
+        has_more,
+        chunked: !fits_single,
+    })
+}
 
 /// An image a prompt in this session carried, for the phone to draw where the
 /// desktop draws it. Only the session's own attachments are read: any other
 /// path, a link out of that folder among them, is refused.
+#[cfg(test)]
 fn prompt_image(params: &PromptImageParams) -> Result<Value> {
+    prompt_image_with_limit(params, super::PAIRING_MESSAGE_BYTES_LIMIT)
+}
+
+fn prompt_image_with_limit(params: &PromptImageParams, wire_limit: usize) -> Result<Value> {
     validate_session_tab(&params.session_id, &params.tab_id)?;
     let folder = store::attachments_dir(&params.session_id)?.canonical()?;
     let path = Path::new(&params.path).canonical().map_err(|_| anyhow!("{}", crate::platform_profile::localize("The image is no longer on the Mac.")))?;
@@ -2011,11 +2091,27 @@ fn prompt_image(params: &PromptImageParams) -> Result<Value> {
         Some("heic") => "image/heic",
         _ => bail!("That attachment is not an image."),
     };
-    let size = std::fs::metadata(&path)?.len() as usize;
-    if size > MAX_PROMPT_IMAGE_BYTES {
-        bail!("{}", crate::platform_profile::localize(&format!("The image is {}, too large to show on the phone. Open it on your Mac.", megabytes(size))));
+    let file = crate::workspace_file::open(&folder, &path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        bail!("That attachment is not an image.");
     }
-    Ok(json!({ "mediaType": media_type, "data": general_purpose::STANDARD.encode(std::fs::read(&path)?) }))
+    let total_size = meta.len();
+    let overhead = 256 + media_type.len();
+    let chunk = read_media_chunk(file, total_size, params.offset, params.max_bytes, wire_limit, overhead)?;
+    let data = general_purpose::STANDARD.encode(&chunk.bytes);
+    if chunk.chunked {
+        Ok(json!({
+            "mediaType": media_type,
+            "sizeBytes": total_size,
+            "offset": chunk.offset,
+            "nextOffset": chunk.next_offset,
+            "hasMore": chunk.has_more,
+            "data": data,
+        }))
+    } else {
+        Ok(json!({ "mediaType": media_type, "data": data }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -4162,6 +4258,10 @@ struct SetFastModeParams {
 struct MediaPreviewParams {
     session_id: String,
     path: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    max_bytes: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -4277,7 +4377,6 @@ struct PtyKillParams {
 
 const SESSION_FILES_DEFAULT_LIMIT: usize = 40;
 const SESSION_FILES_MAX_LIMIT: usize = 100;
-const MEDIA_PREVIEW_MAX_BYTES: usize = ATTACHMENT_BYTES_LIMIT; // 5 MiB raw cap
 
 pub(super) fn is_strictly_relative_path(path: &str) -> bool {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
@@ -4540,7 +4639,7 @@ fn models_loadouts() -> Value {
 
 fn session_media_preview(connection: &MobileConnection, params: &MediaPreviewParams) -> Result<Value> {
     let limit = connection.wire.message_limit().min(super::PAIRING_MESSAGE_BYTES_LIMIT);
-    read_session_media_preview(&params.session_id, &params.path, limit)
+    read_session_media_preview_chunk(&params.session_id, &params.path, params.offset, params.max_bytes, limit)
 }
 
 fn allowed_agent_media_roots() -> Vec<std::path::PathBuf> {
@@ -4617,9 +4716,19 @@ fn session_transcript_mentions_path(session: &index::SessionEntry, raw: &str, ca
     false
 }
 
+#[cfg(test)]
 fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usize) -> Result<Value> {
+    read_session_media_preview_chunk(session_id, raw_path, None, None, wire_limit)
+}
+
+fn read_session_media_preview_chunk(
+    session_id: &str,
+    raw_path: &str,
+    offset: Option<u64>,
+    max_bytes: Option<usize>,
+    wire_limit: usize,
+) -> Result<Value> {
     use crate::remote::protocol::RpcError;
-    use std::io::Read;
 
     let trimmed = raw_path.trim();
     let path = Path::new(trimmed);
@@ -4696,27 +4805,28 @@ fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usiz
     if !meta.is_file() {
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("Target is not a regular file."))));
     }
-    if meta.len() as usize > MEDIA_PREVIEW_MAX_BYTES {
-        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
-            "too_large",
-            format!("Media file exceeds the {} preview limit.", megabytes(MEDIA_PREVIEW_MAX_BYTES)),
-        ))));
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(MEDIA_PREVIEW_MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MEDIA_PREVIEW_MAX_BYTES {
-        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
-            "too_large",
-            format!("Media file exceeds the {} preview limit.", megabytes(MEDIA_PREVIEW_MAX_BYTES)),
-        ))));
-    }
-    let data = general_purpose::STANDARD.encode(&bytes);
-    let reply = json!({
-        "path": raw_path.trim(),
-        "mediaType": media_type.mime,
-        "sizeBytes": bytes.len(),
-        "data": data,
-    });
+    let total_size = meta.len();
+    let overhead = 256 + trimmed.len().saturating_mul(2) + media_type.mime.len();
+    let chunk = read_media_chunk(file, total_size, offset, max_bytes, wire_limit, overhead)?;
+    let data = general_purpose::STANDARD.encode(&chunk.bytes);
+    let reply = if chunk.chunked {
+        json!({
+            "path": trimmed,
+            "mediaType": media_type.mime,
+            "sizeBytes": total_size,
+            "offset": chunk.offset,
+            "nextOffset": chunk.next_offset,
+            "hasMore": chunk.has_more,
+            "data": data,
+        })
+    } else {
+        json!({
+            "path": trimmed,
+            "mediaType": media_type.mime,
+            "sizeBytes": total_size,
+            "data": data,
+        })
+    };
     let encoded_len = serde_json::to_vec(&reply)?.len();
     if encoded_len + 256 > wire_limit || encoded_len + 256 > super::PAIRING_MESSAGE_BYTES_LIMIT {
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
@@ -5082,7 +5192,7 @@ mod tests {
         index::save(&[session]).unwrap();
         let attachments = store::attachments_dir("s").unwrap();
         std::fs::write(attachments.join("shot.png"), b"png-bytes").unwrap();
-        let read = |session: &str, path: &Path| prompt_image(&PromptImageParams { session_id: session.into(), tab_id: "t".into(), path: path.to_string_lossy().into_owned() });
+        let read = |session: &str, path: &Path| prompt_image(&PromptImageParams { session_id: session.into(), tab_id: "t".into(), path: path.to_string_lossy().into_owned(), offset: None, max_bytes: None });
 
         let image = read("s", &attachments.join("shot.png")).unwrap();
         assert_eq!(image["mediaType"], "image/png");
@@ -5104,6 +5214,36 @@ mod tests {
         assert!(read("s", &attachments.join("gone.png")).is_err());
         // A phone may read one, not only a driver.
         assert!(super::super::allowed_method(DeviceScope::Viewer, "session.image"));
+
+        // Large prompt images (> 7 MiB) stream in chunks without a hard size rejection.
+        let large_bytes: Vec<u8> = (0..(8 * 1024 * 1024 + 17)).map(|i| (i % 251) as u8).collect();
+        let large_path = attachments.join("large.png");
+        std::fs::write(&large_path, &large_bytes).unwrap();
+        let mut collected = Vec::new();
+        let mut offset = None;
+        let mut chunks = 0usize;
+        loop {
+            let reply = prompt_image_with_limit(
+                &PromptImageParams {
+                    session_id: "s".into(),
+                    tab_id: "t".into(),
+                    path: large_path.to_string_lossy().into_owned(),
+                    offset,
+                    max_bytes: None,
+                },
+                1024 * 1024,
+            )
+            .unwrap();
+            assert_eq!(reply["mediaType"], "image/png");
+            collected.extend_from_slice(&general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+            chunks += 1;
+            if reply["hasMore"].as_bool() != Some(true) {
+                break;
+            }
+            offset = reply["nextOffset"].as_u64();
+        }
+        assert!(chunks > 1);
+        assert_eq!(collected, large_bytes);
     }
 
     fn a_row_is_named_by_its_branch_as_the_project_list_names_it() {
@@ -7608,12 +7748,47 @@ mod tests {
             assert_eq!(super::super::error_response("1", &err)["error"]["code"], "invalid_params", "non_img={non_img}");
         }
 
-        // > 5 MiB file rejected with `too_large`.
-        std::fs::write(repo.join("out/huge.png"), vec![0u8; MEDIA_PREVIEW_MAX_BYTES + 1]).unwrap();
-        let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": "out/huge.png" })).unwrap_err();
-        assert_eq!(super::super::error_response("1", &err)["error"]["code"], "too_large");
+        // > 5 MiB media files are no longer rejected: they stream cleanly in chunks within the wire limit.
+        let huge_payload: Vec<u8> = (0..(6 * 1024 * 1024 + 5)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(repo.join("out/huge.png"), &huge_payload).unwrap();
+        let mut assembled = Vec::new();
+        let mut next_offset: Option<u64> = None;
+        let mut chunk_count = 0usize;
+        loop {
+            let mut params = json!({ "sessionId": "s-media", "path": "out/huge.png" });
+            if let Some(off) = next_offset {
+                params["offset"] = json!(off);
+            }
+            let reply = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", params).unwrap();
+            assert_eq!(reply["mediaType"], "image/png");
+            assert_eq!(reply["sizeBytes"], huge_payload.len());
+            assembled.extend_from_slice(&general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+            chunk_count += 1;
+            if reply["hasMore"].as_bool() != Some(true) {
+                break;
+            }
+            next_offset = reply["nextOffset"].as_u64();
+        }
+        assert!(chunk_count > 1);
+        assert_eq!(assembled, huge_payload);
 
-        // Tight wire budget (e.g. non-fragmented Relay limit) rejected with `too_large`.
+        // Tight wire budget (e.g. non-fragmented Relay limit) chunks cleanly instead of failing.
+        let mut relay_assembled = Vec::new();
+        let mut relay_offset: Option<u64> = None;
+        let mut relay_chunks = 0usize;
+        loop {
+            let reply = read_session_media_preview_chunk("s-media", "out/chart.png", relay_offset, None, 600).unwrap();
+            relay_assembled.extend_from_slice(&general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+            relay_chunks += 1;
+            if reply["hasMore"].as_bool() != Some(true) {
+                break;
+            }
+            relay_offset = reply["nextOffset"].as_u64();
+        }
+        assert!(relay_chunks >= 1);
+        assert_eq!(relay_assembled, png);
+
+        // Impossibly tiny wire budget (cannot fit even the JSON envelope) still fails cleanly with `too_large`.
         let err = read_session_media_preview("s-media", "out/chart.png", 128).unwrap_err();
         assert_eq!(super::super::error_response("1", &err)["error"]["code"], "too_large");
     }

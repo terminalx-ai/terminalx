@@ -7,9 +7,16 @@ import { useVideoPlayer, VideoView } from "expo-video";
 
 /** Native players need a seekable local file. Keep the copy private and only while open. */
 export default function VideoPreview({ uri, mediaType }: { uri: string; mediaType: string }) {
-  const [source, setSource] = useState<string | null>(null);
+  const isDataUri = uri.startsWith("data:");
+  const [source, setSource] = useState<string | null>(() => (isDataUri ? null : uri));
   const [error, setError] = useState(false);
   useEffect(() => {
+    setError(false);
+    if (!isDataUri) {
+      setSource(uri);
+      return;
+    }
+    setSource(null);
     const ext = mediaType === "video/quicktime" ? "mov" : mediaType === "video/webm" ? "webm" : "mp4";
     const file = new File(Paths.cache, `preview-${randomUUID()}.${ext}`);
     let active = true;
@@ -20,7 +27,7 @@ export default function VideoPreview({ uri, mediaType }: { uri: string; mediaTyp
       const remove = () => { if (file.exists) file.delete(); };
       void write.then(remove, remove).catch(() => { /* The OS also purges cache files. */ });
     };
-  }, [uri, mediaType]);
+  }, [uri, mediaType, isDataUri]);
   if (error) return <Text style={styles.message}>Could not save this video for playback.</Text>;
   return source ? <Player source={source} /> : <ActivityIndicator color="white" />;
 }
