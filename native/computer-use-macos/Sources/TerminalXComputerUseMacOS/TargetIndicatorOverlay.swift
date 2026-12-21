@@ -143,6 +143,37 @@ func appKitFrameFromCoreGraphicsRect(_ cgRect: CGRect) -> CGRect {
     )
 }
 
+/// Look up the live on-screen CoreGraphics bounds for `windowId`.
+/// Returns `nil` when the window no longer exists, is hidden/minimized,
+/// is on another Space (not on-screen), or has invalid bounds.
+func liveOnScreenWindowBounds(for windowId: CGWindowID) -> CGRect? {
+    guard let infos = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]],
+          let info = infos.first
+    else {
+        return nil
+    }
+    let isOnScreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false
+    guard isOnScreen else {
+        return nil
+    }
+    let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+    guard alpha > 0.01 else {
+        return nil
+    }
+    guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+          let bounds = CGRect(dictionaryRepresentation: boundsDict),
+          bounds.origin.x.isFinite,
+          bounds.origin.y.isFinite,
+          bounds.size.width.isFinite,
+          bounds.size.height.isFinite,
+          bounds.size.width > 0,
+          bounds.size.height > 0
+    else {
+        return nil
+    }
+    return bounds
+}
+
 /// Borderless, click-through, non-activating floating panel that never steals
 /// key or main focus from the user's active app.
 @MainActor
@@ -150,7 +181,7 @@ private final class NonActivatingIndicatorPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init(contentRect: NSRect) {
+    init(contentRect: NSRect, anchoredToWindow: Bool) {
         super.init(
             contentRect: contentRect,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -169,7 +200,13 @@ private final class NonActivatingIndicatorPanel: NSPanel {
         isReleasedWhenClosed = false
         animationBehavior = .none
         level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        if anchoredToWindow {
+            // Anchored to a specific window on one Space: stay on that Space only
+            // so the rim never floats over unrelated Spaces.
+            collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+        } else {
+            collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        }
     }
 }
 
@@ -279,8 +316,24 @@ private final class TargetIndicatorRuntime: NSObject, NSApplicationDelegate {
             return
         }
 
-        let panelFrame = appKitFrameFromCoreGraphicsRect(args.cgRect)
-        let panel = NonActivatingIndicatorPanel(contentRect: panelFrame)
+        let targetCgRect: CGRect
+        if let windowId = args.windowId {
+            // Validate the target window still exists on screen and use its live
+            // CoreGraphics bounds; exit cleanly if it is closed or on another Space.
+            guard let liveBounds = liveOnScreenWindowBounds(for: windowId) else {
+                terminateCleanly()
+                return
+            }
+            targetCgRect = liveBounds
+        } else {
+            targetCgRect = args.cgRect
+        }
+
+        let panelFrame = appKitFrameFromCoreGraphicsRect(targetCgRect)
+        let panel = NonActivatingIndicatorPanel(
+            contentRect: panelFrame,
+            anchoredToWindow: args.windowId != nil
+        )
         let rimView = TargetIndicatorRimView(
             frame: NSRect(origin: .zero, size: panelFrame.size),
             rimWidth: args.rimWidth,
@@ -291,6 +344,25 @@ private final class TargetIndicatorRuntime: NSObject, NSApplicationDelegate {
 
         // Non-activating presentation ONLY: never call makeKeyAndOrderFront or NSApp.activate.
         panel.orderFrontRegardless()
+        emitReadyAck()
+    }
+
+    private func emitReadyAck() {
+        let ack = "READY\n"
+        ack.withCString { ptr in
+            let len = strlen(ptr)
+            var written = 0
+            while written < len {
+                let n = Darwin.write(STDOUT_FILENO, ptr.advanced(by: written), len - written)
+                if n > 0 {
+                    written += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -364,7 +436,7 @@ private final class TargetIndicatorRuntime: NSObject, NSApplicationDelegate {
                     NSApp.terminate(nil)
                 }
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(250)) {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(50)) {
                 _exit(0)
             }
         }
@@ -375,6 +447,12 @@ private final class TargetIndicatorRuntime: NSObject, NSApplicationDelegate {
         terminating = true
         teardown()
         NSApp.terminate(nil)
+        // NSApp.terminate(nil) can defer if invoked during applicationDidFinishLaunching
+        // before the main run loop begins; guarantee a clean status-0 exit.
+        DispatchQueue.main.async {
+            NSApp.terminate(nil)
+            exit(0)
+        }
     }
 
     private func teardown() {

@@ -123,7 +123,7 @@ pub fn has_explicit_window_id(params: &Value) -> bool {
             .is_some_and(|s| !s.is_empty())
 }
 
-fn extract_window_id_from_entry(entry: &Value) -> Option<(String, Option<u64>)> {
+pub(crate) fn extract_window_id_from_entry(entry: &Value) -> Option<(String, Option<u64>)> {
     for key in ["id", "windowId"] {
         if let Some(id) = entry.get(key).and_then(Value::as_u64) {
             return Some((id.to_string(), Some(id)));
@@ -222,9 +222,10 @@ fn select_window_from_list<'a>(windows_response: &'a Value, params: &Value) -> O
                 || w.get("isFrontmost").and_then(Value::as_bool) == Some(true)
         })
         .or_else(|| {
-            windows
-                .iter()
-                .find(|w| w.get("isOnScreen").and_then(Value::as_bool) == Some(true))
+            windows.iter().find(|w| {
+                w.get("isOnScreen").and_then(Value::as_bool) == Some(true)
+                    || w.get("isOffscreen").and_then(Value::as_bool) == Some(false)
+            })
         })
         .or_else(|| windows.first())
 }
