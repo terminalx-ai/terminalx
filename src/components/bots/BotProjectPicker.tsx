@@ -24,10 +24,7 @@ export function BotProjectPicker({
 }) {
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
-  const [placement, setPlacement] = useState<{ side: "bottom" | "top"; maxHeight: number }>({
-    side: "bottom",
-    maxHeight: 340,
-  });
+  const [maxHeight, setMaxHeight] = useState<number>(320);
   const containerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -35,12 +32,7 @@ export function BotProjectPicker({
     if (!open || !containerRef.current || typeof window === "undefined") return;
     const rect = containerRef.current.getBoundingClientRect();
     const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 16);
-    const spaceAbove = Math.max(0, rect.top - 16);
-    if (spaceBelow < 300 && spaceAbove > spaceBelow) {
-      setPlacement({ side: "top", maxHeight: Math.max(190, Math.min(spaceAbove, 340)) });
-    } else {
-      setPlacement({ side: "bottom", maxHeight: Math.max(190, Math.min(spaceBelow, 340)) });
-    }
+    setMaxHeight(Math.max(190, Math.min(spaceBelow, 340)));
   }, [open, projects.length]);
 
   const activeProjects = useMemo(
@@ -144,10 +136,7 @@ export function BotProjectPicker({
       {open && (
         <div
           data-new-bot-popover
-          className={cn(
-            "absolute left-0 z-40 flex w-72 flex-col rounded-xl border border-hairline-strong bg-popover shadow-elevated",
-            placement.side === "top" ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]",
-          )}
+          className="absolute left-0 top-[calc(100%+6px)] z-40 flex w-72 flex-col rounded-xl border border-hairline-strong bg-popover shadow-elevated"
           data-testid="new-bot-project-menu"
         >
           {activeProjects.length === 0 ? (
@@ -178,7 +167,7 @@ export function BotProjectPicker({
                 role="listbox"
                 aria-label="Projects"
                 style={{
-                  maxHeight: `${Math.max(100, placement.maxHeight - 136)}px`,
+                  maxHeight: `${Math.max(100, maxHeight - 136)}px`,
                 }}
                 className="flex flex-col gap-0.5 overflow-y-auto p-1.5 scrollbar-thin"
               >

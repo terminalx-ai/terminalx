@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   loadBotTemplates: vi.fn(),
   moveBot: vi.fn(),
   reconnectMachine: vi.fn(),
-  openNewCloudWorkspace: vi.fn(),
   openBot: vi.fn(),
   openFolderDialog: vi.fn(),
   attachProject: vi.fn(),
@@ -18,11 +17,14 @@ const mocks = vi.hoisted(() => ({
   harnesses: [
     { id: "claude", name: "Claude Code" },
     { id: "codex", name: "Codex" },
+    { id: "antigravity", name: "Antigravity" },
   ],
   models: [
     { harness: "claude", id: "claude-opus-4-6", label: "Claude Opus 4.6" },
     { harness: "claude", id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
     { harness: "codex", id: "gpt-5.4", label: "GPT-5.4" },
+    { harness: "antigravity", id: "gemini-4-neon", label: "Gemini 4 Neon" },
+    { harness: "antigravity", id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
   ],
   machines: {
     ready: true,
@@ -41,7 +43,6 @@ const mocks = vi.hoisted(() => ({
       }[];
     }
   >,
-  signedIn: true,
 }));
 
 vi.mock("@/lib/bots", () => ({
@@ -70,12 +71,6 @@ vi.mock("@/lib/cloudCatalog", () => ({
   useCloudCatalog: () => ({ orgs: mocks.cloudOrgs }),
 }));
 
-vi.mock("@/lib/account", () => ({
-  useAccount: () => ({
-    status: mocks.signedIn ? { state: "signed-in" } : { state: "signed-out" },
-  }),
-}));
-
 vi.mock("@/lib/models", () => ({
   useModels: () => mocks.models,
   prettyModelId: (id: string) => id,
@@ -95,20 +90,6 @@ vi.mock("@/lib/projectStart", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: (...args: unknown[]) => mocks.openFolderDialog(...args),
-}));
-
-vi.mock("@/components/cloud/NewCloudWorkspaceDialog", () => ({
-  openNewCloudWorkspace: (...args: unknown[]) => mocks.openNewCloudWorkspace(...args),
-}));
-
-vi.mock("@/components/machines/OpenSshHostDialog", () => ({
-  OpenSshHostDialog: ({ open }: { open: boolean }) =>
-    open ? <div data-testid="mock-ssh-dialog">SSH Dialog</div> : null,
-}));
-
-vi.mock("@/components/machines/AddMachineDialog", () => ({
-  AddMachineDialog: ({ open }: { open: boolean }) =>
-    open ? <div data-testid="mock-add-machine-dialog">Add Machine Dialog</div> : null,
 }));
 
 import { NewBotModal } from "./NewBotModal";
@@ -198,7 +179,6 @@ describe("NewBotModal", () => {
     mocks.loadBotTemplates.mockReset().mockResolvedValue(SAMPLE_TEMPLATES);
     mocks.moveBot.mockReset();
     mocks.reconnectMachine.mockReset().mockResolvedValue(undefined);
-    mocks.openNewCloudWorkspace.mockReset();
     mocks.openBot.mockReset();
     mocks.openFolderDialog.mockReset();
     mocks.attachProject.mockReset();
@@ -208,12 +188,16 @@ describe("NewBotModal", () => {
     cleanup();
   });
 
-  it("renders readable host options, groups unavailable hosts with Reconnect, and opens Add host submenu", async () => {
+  it("renders readable host options below trigger, groups unavailable hosts with Reconnect, and shows only Manage hosts", async () => {
     const onManageHosts = vi.fn();
     render(<NewBotModal open onClose={vi.fn()} onManageHosts={onManageHosts} />);
 
     fireEvent.click(screen.getByTestId("new-bot-host-trigger"));
     const menu = screen.getByTestId("new-bot-host-menu");
+
+    // Opens below the trigger (never flipped above)
+    expect(menu.className).toContain("top-[calc(100%+6px)]");
+    expect(menu.className).not.toContain("bottom-[calc(100%+6px)]");
 
     // Full host names and calm sleeping copy (never move-specific wording)
     expect(menu.textContent).toContain("dev-backend-vm");
@@ -228,14 +212,11 @@ describe("NewBotModal", () => {
     // Reconnecting keeps host menu open
     expect(screen.getByTestId("new-bot-host-menu")).toBeTruthy();
 
-    // Add host opens a real nested submenu instead of jumping straight to Manage hosts
-    fireEvent.click(screen.getByTestId("new-bot-add-host-trigger"));
-    expect(screen.getByTestId("new-bot-add-host-submenu")).toBeTruthy();
-    expect(onManageHosts).not.toHaveBeenCalled();
-
-    // Clicking Add SSH host launches OpenSshHostDialog directly
-    fireEvent.click(screen.getByTestId("new-bot-add-ssh-host"));
-    expect(screen.getByTestId("mock-ssh-dialog")).toBeTruthy();
+    // Footer shows only Manage hosts (no Add host entry)
+    expect(screen.queryByTestId("new-bot-add-host-trigger")).toBeNull();
+    expect(screen.getByTestId("new-bot-manage-hosts")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("new-bot-manage-hosts"));
+    expect(onManageHosts).toHaveBeenCalledTimes(1);
   });
 
   it("moves newly created bot to selected remote host and persists bound project and fast mode", async () => {
@@ -371,24 +352,42 @@ describe("NewBotModal", () => {
     expect(onManageHosts).toHaveBeenCalled();
   });
 
-  it("keeps Add host submenu open on hover+click and wires Add remote machine and New cloud workspace", () => {
+  it("shows Antigravity alongside Claude Code and Codex below trigger and creates Antigravity bots", async () => {
+    const created = makeBot("b-agy", "Orion");
+    mocks.createBot.mockResolvedValue({ ...created, harness: "antigravity", model: "gemini-4-neon" });
     render(<NewBotModal open onClose={vi.fn()} />);
 
-    fireEvent.click(screen.getByTestId("new-bot-host-trigger"));
-    const addTrigger = screen.getByTestId("new-bot-add-host-trigger");
-    // Simulate real pointer hover immediately followed by click
-    fireEvent.mouseEnter(addTrigger.parentElement!);
-    fireEvent.click(addTrigger);
-    expect(screen.getByTestId("new-bot-add-host-submenu")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("bots-hire-name"), { target: { value: "Orion" } });
+    fireEvent.click(screen.getByTestId("new-bot-agent-trigger"));
 
-    fireEvent.click(screen.getByTestId("new-bot-add-remote-machine"));
-    expect(screen.getByTestId("mock-add-machine-dialog")).toBeTruthy();
+    const menu = screen.getByTestId("new-bot-agent-menu");
+    expect(menu.className).toContain("top-[calc(100%+6px)]");
+    expect(menu.className).not.toContain("bottom-[calc(100%+6px)]");
 
-    // Re-open host menu and trigger New cloud workspace
-    fireEvent.click(screen.getByTestId("new-bot-host-trigger"));
-    fireEvent.click(screen.getByTestId("new-bot-add-host-trigger"));
-    fireEvent.click(screen.getByTestId("new-bot-add-cloud-workspace"));
-    expect(mocks.openNewCloudWorkspace).toHaveBeenCalledWith(true);
+    // All three agents present on the rail
+    expect(screen.getByTestId("new-bot-agent-rail-claude")).toBeTruthy();
+    expect(screen.getByTestId("new-bot-agent-rail-codex")).toBeTruthy();
+    expect(screen.getByTestId("new-bot-agent-rail-antigravity")).toBeTruthy();
+
+    // Select Antigravity and pick Gemini 4 Neon
+    fireEvent.click(screen.getByTestId("new-bot-agent-rail-antigravity"));
+    expect(screen.getByTestId("new-bot-model-default-antigravity").textContent).toContain(
+      "Antigravity default",
+    );
+    fireEvent.click(screen.getByTestId("new-bot-model-gemini-4-neon"));
+    expect(screen.getByTestId("new-bot-agent-trigger").textContent).toContain("Gemini 4 Neon");
+
+    fireEvent.click(screen.getByTestId("bots-hire-submit"));
+    await waitFor(() =>
+      expect(mocks.createBot).toHaveBeenCalledWith(
+        "cto",
+        "Orion",
+        expect.objectContaining({
+          harness: "antigravity",
+          model: "gemini-4-neon",
+        }),
+      ),
+    );
   });
 
   it("supports avatar carousel, grid toggle, color swatches, and custom upload reset", async () => {
@@ -458,6 +457,9 @@ describe("NewBotModal", () => {
     render(<NewBotModal open onClose={vi.fn()} onManageProjects={onManageProjects} />);
 
     fireEvent.click(screen.getByTestId("new-bot-link-project"));
+    const projectMenu = screen.getByTestId("new-bot-project-menu");
+    expect(projectMenu.className).toContain("top-[calc(100%+6px)]");
+    expect(projectMenu.className).not.toContain("bottom-[calc(100%+6px)]");
     fireEvent.change(screen.getByTestId("new-bot-project-search"), { target: { value: "beta" } });
     expect(screen.getAllByTestId("new-bot-project-option")).toHaveLength(1);
     fireEvent.click(screen.getByTestId("new-bot-project-option"));

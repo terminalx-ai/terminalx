@@ -95,7 +95,13 @@ const MEMORY_UPKEEP_TIMES = [
 const COMPOSIO_STORAGE_KEY = "terminalx.bots.composioKey.v1";
 
 /** Agents the runtime currently supports for bots (role, memory & access enforcement). */
-const BOT_SUPPORTED_HARNESSES = new Set(["claude", "codex"]);
+const BOT_SUPPORTED_HARNESSES = new Set(["claude", "codex", "antigravity"]);
+
+const DEFAULT_BOT_HARNESSES: readonly { id: string; name: string }[] = [
+  { id: "claude", name: "Claude Code" },
+  { id: "codex", name: "Codex" },
+  { id: "antigravity", name: "Antigravity" },
+];
 
 const DEFAULT_HARNESS_TOOLS = [
   "Gemini api docs",
@@ -395,12 +401,14 @@ export function BotDetailSettings({
   const totalToolsCount = activeHarnessToolsCount + connectedCatalogItems.length + appsState.custom.length;
 
   const harnessChoices = useMemo(() => {
-    const supported = sessions.harnesses.filter((h) => BOT_SUPPORTED_HARNESSES.has(h.id.toLowerCase()));
-    if (supported.length > 0) return supported;
-    return [
-      { id: "claude", name: "Claude Code" },
-      { id: "codex", name: "Codex" },
-    ];
+    const byId = new Map<string, { id: string; name: string }>();
+    for (const h of sessions.harnesses) {
+      const id = h.id.toLowerCase();
+      if (BOT_SUPPORTED_HARNESSES.has(id) && !byId.has(id)) {
+        byId.set(id, { id, name: h.name });
+      }
+    }
+    return DEFAULT_BOT_HARNESSES.map((fallback) => byId.get(fallback.id) ?? fallback);
   }, [sessions.harnesses]);
 
   const supportedModels = useMemo(

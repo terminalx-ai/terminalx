@@ -685,7 +685,7 @@ pub fn create_with_options(sink: &dyn EventSink, role_template_id: &str, name: &
         Some(harness) => {
             let harness = harness.trim().to_owned();
             refuse_unless!(crate::harness::binary_of(&harness).is_some(), "Unknown agent {harness}.");
-            refuse_unless!(chat::takes_bot_instructions(&harness), "A bot runs on Claude Code or Codex for now: {harness} cannot be given its role and memory.");
+            refuse_unless!(chat::takes_bot_instructions(&harness), "A bot runs on Claude Code, Codex, or Antigravity for now: {harness} cannot be given its role and memory.");
             harness
         }
         None => DEFAULT_HARNESS.into(),
@@ -865,7 +865,7 @@ pub fn update_as(sink: &dyn EventSink, id: &str, patch: BotPatch, by_person: boo
         }
         if let Some(harness) = &patch.harness {
             refuse_unless!(crate::harness::binary_of(harness).is_some(), "Unknown agent {harness}.");
-            refuse_unless!(chat::takes_bot_instructions(harness), "A bot runs on Claude Code or Codex for now: {harness} cannot be given its role and memory.");
+            refuse_unless!(chat::takes_bot_instructions(harness), "A bot runs on Claude Code, Codex, or Antigravity for now: {harness} cannot be given its role and memory.");
             if *harness != bot.harness {
                 // A model and an effort belong to the agent they were chosen for.
                 bot.model = String::new();

@@ -260,7 +260,7 @@ pub fn refuses_mode(entry: &SessionEntry, tab: Option<&TabEntry>, mode: &str) ->
 
 /// Why a bot's work does not run on `harness`, which cannot be given its rules.
 fn unheld_agent(name: &str, harness: &str) -> String {
-    format!("{name} runs on {harness}, which cannot be given a bot's role and memory yet. Choose Claude Code or Codex for it.")
+    format!("{name} runs on {harness}, which cannot be given a bot's role and memory yet. Choose Claude Code, Codex, or Antigravity for it.")
 }
 
 /// Refused at launch: a session that works for a listed bot, on an agent
@@ -281,7 +281,7 @@ pub fn refuse_unheld_launch(entry: &SessionEntry, harness: &str) -> Result<()> {
 
 /// Whether `harness` can be given a bot's rules, role and memory at launch.
 pub fn takes_bot_instructions(harness: &str) -> bool {
-    matches!(harness, "claude" | "codex")
+    matches!(harness, "claude" | "codex" | "antigravity")
 }
 
 /// The permission mode a bot's chat starts in: full access runs as the

@@ -18,7 +18,13 @@ import { prettyModelId } from "@/lib/models";
 import type { BotAccess } from "@/types/bots";
 
 /** Agents the runtime currently supports for bots (role, memory & access enforcement). */
-export const BOT_SUPPORTED_HARNESSES = new Set(["claude", "codex"]);
+export const BOT_SUPPORTED_HARNESSES = new Set(["claude", "codex", "antigravity"]);
+
+const DEFAULT_BOT_HARNESSES: readonly { id: string; name: string }[] = [
+  { id: "claude", name: "Claude Code" },
+  { id: "codex", name: "Codex" },
+  { id: "antigravity", name: "Antigravity" },
+];
 
 const EFFORT_OPTIONS: { value: string; label: string }[] = [
   { value: "", label: "Default" },
@@ -63,6 +69,12 @@ const FALLBACK_MODELS: Record<string, { id: string; label: string }[]> = {
     { id: "gpt-5.4", label: "GPT-5.4" },
     { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
   ],
+  antigravity: [
+    { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+    { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+    { id: "gemini-4-argon", label: "Gemini 4 Argon" },
+    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+  ],
 };
 
 function shortModelLabel(id: string, displayName?: string): string {
@@ -106,12 +118,14 @@ export function BotAgentPicker({
   onChange: (next: BotAgentValue) => void;
 }) {
   const harnessChoices = useMemo(() => {
-    const supported = harnesses.filter((h) => BOT_SUPPORTED_HARNESSES.has(h.id.toLowerCase()));
-    if (supported.length > 0) return supported;
-    return [
-      { id: "claude", name: "Claude Code" },
-      { id: "codex", name: "Codex" },
-    ];
+    const byId = new Map<string, { id: string; name: string }>();
+    for (const h of harnesses) {
+      const id = h.id.toLowerCase();
+      if (BOT_SUPPORTED_HARNESSES.has(id) && !byId.has(id)) {
+        byId.set(id, { id, name: h.name });
+      }
+    }
+    return DEFAULT_BOT_HARNESSES.map((fallback) => byId.get(fallback.id) ?? fallback);
   }, [harnesses]);
 
   const [activeHarness, setActiveHarness] = useState<string>(
@@ -119,16 +133,15 @@ export function BotAgentPicker({
   );
   const [search, setSearch] = useState("");
   const [permissionsOpen, setPermissionsOpen] = useState(false);
-  const [side, setSide] = useState<"bottom" | "top">("bottom");
+  const [bodyMaxHeight, setBodyMaxHeight] = useState<number>(240);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || typeof window === "undefined") return;
     const rect = triggerRef.current.getBoundingClientRect();
-    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 14);
-    const spaceAbove = Math.max(0, rect.top - 14);
-    setSide(spaceBelow < 410 && spaceAbove > spaceBelow ? "top" : "bottom");
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 16);
+    setBodyMaxHeight(Math.max(150, Math.min(spaceBelow - 148, 250)));
   }, [open]);
 
   useEffect(() => {
@@ -199,7 +212,13 @@ export function BotAgentPicker({
 
   const summary = useMemo(() => {
     if (value.useDefault) return "Chat default";
-    const hName = harnessNames.get(value.harness) ?? (value.harness === "codex" ? "Codex" : "Claude Code");
+    const hName =
+      harnessNames.get(value.harness) ??
+      (value.harness === "codex"
+        ? "Codex"
+        : value.harness === "antigravity"
+          ? "Antigravity"
+          : "Claude Code");
     const found = value.model ? allModels.find((m) => m.id === value.model) : undefined;
     const parts: string[] = [];
     if (value.model) {
@@ -260,10 +279,7 @@ export function BotAgentPicker({
       {open && (
         <div
           data-new-bot-popover
-          className={cn(
-            "absolute right-0 z-40 w-[min(470px,calc(100vw-2rem))] rounded-xl border border-hairline-strong bg-popover shadow-elevated",
-            side === "top" ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]",
-          )}
+          className="absolute right-0 top-[calc(100%+6px)] z-40 w-[min(470px,calc(100vw-2rem))] rounded-xl border border-hairline-strong bg-popover shadow-elevated"
           data-testid="new-bot-agent-menu"
         >
           {/* Chat default row */}
@@ -309,7 +325,10 @@ export function BotAgentPicker({
           </div>
 
           {/* 3-pane Agent rail + Models + Effort/Fast */}
-          <div className="flex min-h-[224px] px-2.5 pb-2.5">
+          <div
+            style={{ maxHeight: `${bodyMaxHeight}px` }}
+            className="flex min-h-[150px] px-2.5 pb-2.5"
+          >
             {/* Agent icon rail */}
             <div className="flex w-10 shrink-0 flex-col items-center gap-1.5 pr-2">
               {harnessChoices.map((harness) => {
@@ -347,7 +366,7 @@ export function BotAgentPicker({
             </div>
 
             {/* Model list */}
-            <div className="flex max-h-56 min-w-0 flex-1 flex-col gap-0.5 overflow-y-auto rounded-xl border border-hairline bg-card/50 p-1.5 scrollbar-thin">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5 overflow-y-auto rounded-xl border border-hairline bg-card/50 p-1.5 scrollbar-thin">
               {!search.trim() && (
                 <button
                   type="button"
@@ -419,7 +438,7 @@ export function BotAgentPicker({
             </div>
 
             {/* Effort + Fast */}
-            <div className="ml-2 flex w-36 shrink-0 flex-col rounded-xl border border-hairline bg-card/50 p-1.5">
+            <div className="ml-2 flex min-h-0 w-36 shrink-0 flex-col overflow-y-auto rounded-xl border border-hairline bg-card/50 p-1.5 scrollbar-thin">
               <span className="px-2 pb-1 pt-0.5 text-2xs font-medium text-faint">Effort</span>
               <div className="flex flex-col gap-0.5">
                 {EFFORT_OPTIONS.map((opt) => {

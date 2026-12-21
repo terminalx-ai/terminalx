@@ -2,23 +2,18 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   Cloud,
   Loader2,
   Monitor,
-  Plus,
   Search,
   Server,
   ServerOff,
   Settings,
-  SquareTerminal,
 } from "@/icons";
 import { cn } from "@/lib/cn";
 import { reconnectMachine } from "@/lib/machineConnections";
 import type { BotCreateHostOption } from "./botHostOptions";
-
-export type AddHostAction = "ssh" | "machine" | "cloud";
 
 const SEARCH_THRESHOLD = 4;
 
@@ -43,10 +38,8 @@ export function BotHostPicker({
   open,
   disabled = false,
   invalid = false,
-  showCloudAdd = true,
   onOpenChange,
   onSelect,
-  onAddHost,
   onManageHosts,
 }: {
   options: readonly BotCreateHostOption[];
@@ -54,19 +47,13 @@ export function BotHostPicker({
   open: boolean;
   disabled?: boolean;
   invalid?: boolean;
-  showCloudAdd?: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (key: string) => void;
-  onAddHost?: (action: AddHostAction) => void;
   onManageHosts?: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [addSubmenuOpen, setAddSubmenuOpen] = useState(false);
   const [reconnectingIds, setReconnectingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [placement, setPlacement] = useState<{ side: "bottom" | "top"; maxHeight: number }>({
-    side: "bottom",
-    maxHeight: 360,
-  });
+  const [maxHeight, setMaxHeight] = useState<number>(360);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -74,12 +61,7 @@ export function BotHostPicker({
     if (!open || !triggerRef.current || typeof window === "undefined") return;
     const rect = triggerRef.current.getBoundingClientRect();
     const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 16);
-    const spaceAbove = Math.max(0, rect.top - 16);
-    if (spaceBelow < 340 && spaceAbove > spaceBelow) {
-      setPlacement({ side: "top", maxHeight: Math.max(200, Math.min(spaceAbove, 390)) });
-    } else {
-      setPlacement({ side: "bottom", maxHeight: Math.max(200, Math.min(spaceBelow, 390)) });
-    }
+    setMaxHeight(Math.max(210, Math.min(spaceBelow, 390)));
   }, [open, options.length]);
 
   const selected = options.find((opt) => opt.key === selectedKey) ?? options[0]!;
@@ -88,7 +70,6 @@ export function BotHostPicker({
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setAddSubmenuOpen(false);
       return;
     }
     if (searchable) {
@@ -177,10 +158,7 @@ export function BotHostPicker({
       {open && (
         <div
           data-new-bot-popover
-          className={cn(
-            "absolute left-0 z-40 flex w-[min(22rem,calc(100vw-2rem))] flex-col rounded-xl border border-hairline-strong bg-popover shadow-elevated",
-            placement.side === "top" ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]",
-          )}
+          className="absolute left-0 top-[calc(100%+6px)] z-40 flex w-[min(22rem,calc(100vw-2rem))] flex-col rounded-xl border border-hairline-strong bg-popover shadow-elevated"
           data-testid="new-bot-host-menu"
         >
           {searchable && (
@@ -205,7 +183,7 @@ export function BotHostPicker({
             role="listbox"
             aria-label="Host"
             style={{
-              maxHeight: `${Math.max(120, placement.maxHeight - (searchable ? 52 : 0) - (onAddHost || onManageHosts ? 96 : 0))}px`,
+              maxHeight: `${Math.max(100, maxHeight - (searchable ? 52 : 0) - (onManageHosts ? 56 : 0))}px`,
             }}
             className="flex flex-col gap-0.5 overflow-y-auto p-1.5 scrollbar-thin"
           >
@@ -222,7 +200,6 @@ export function BotHostPicker({
                       role="option"
                       aria-selected={active}
                       title={item.hint ?? item.label}
-                      onMouseEnter={() => setAddSubmenuOpen(false)}
                       onClick={() => {
                         onSelect(item.key);
                         onOpenChange(false);
@@ -270,7 +247,6 @@ export function BotHostPicker({
                         <div
                           key={item.key}
                           title={item.hint ?? item.label}
-                          onMouseEnter={() => setAddSubmenuOpen(false)}
                           className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left opacity-80"
                           data-testid="new-bot-host-unavailable"
                           data-host-key={item.key}
@@ -310,133 +286,20 @@ export function BotHostPicker({
             )}
           </div>
 
-          {(onAddHost || onManageHosts) && (
+          {onManageHosts && (
             <div className="shrink-0 border-t border-hairline p-1.5">
-              {onAddHost && (
-                <div
-                  className="relative"
-                  onMouseEnter={() => setAddSubmenuOpen(true)}
-                  onMouseLeave={() => setAddSubmenuOpen(false)}
-                >
-                  <button
-                    type="button"
-                    aria-haspopup="menu"
-                    aria-expanded={addSubmenuOpen}
-                    onClick={() => setAddSubmenuOpen(true)}
-                    onKeyDown={(event) => {
-                      if (event.key === "ArrowRight") {
-                        event.preventDefault();
-                        setAddSubmenuOpen(true);
-                      } else if (event.key === "ArrowLeft") {
-                        event.preventDefault();
-                        setAddSubmenuOpen(false);
-                      }
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-hover",
-                      addSubmenuOpen && "bg-surface-hover",
-                    )}
-                    data-testid="new-bot-add-host-trigger"
-                  >
-                    <Plus className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1">Add host</span>
-                    <ChevronRight className="size-3.5 shrink-0 text-faint" />
-                  </button>
-
-                  {addSubmenuOpen && (
-                    <div
-                      role="menu"
-                      aria-label="Add host"
-                      className="mt-1 flex flex-col gap-0.5 rounded-xl border border-hairline-strong bg-popover p-1.5 shadow-elevated sm:absolute sm:bottom-0 sm:left-[calc(100%+6px)] sm:mt-0 sm:w-64 sm:before:absolute sm:before:-left-2 sm:before:inset-y-0 sm:before:w-2 sm:before:content-['']"
-                      data-testid="new-bot-add-host-submenu"
-                    >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAddSubmenuOpen(false);
-                          onOpenChange(false);
-                          onAddHost("ssh");
-                        }}
-                        className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-hover"
-                        data-testid="new-bot-add-ssh-host"
-                      >
-                        <SquareTerminal className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-sm font-medium leading-tight text-foreground">
-                            Add SSH host
-                          </span>
-                          <span className="mt-0.5 block text-2xs text-faint">
-                            Connect over SSH
-                          </span>
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setAddSubmenuOpen(false);
-                          onOpenChange(false);
-                          onAddHost("machine");
-                        }}
-                        className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-hover"
-                        data-testid="new-bot-add-remote-machine"
-                      >
-                        <Server className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-sm font-medium leading-tight text-foreground">
-                            Add remote machine
-                          </span>
-                          <span className="mt-0.5 block text-2xs text-faint">
-                            Pair another computer or server
-                          </span>
-                        </span>
-                      </button>
-
-                      {showCloudAdd && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setAddSubmenuOpen(false);
-                            onOpenChange(false);
-                            onAddHost("cloud");
-                          }}
-                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-hover"
-                          data-testid="new-bot-add-cloud-workspace"
-                        >
-                          <Cloud className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                          <span className="min-w-0 flex-1">
-                            <span className="block text-sm font-medium leading-tight text-foreground">
-                              New cloud workspace
-                            </span>
-                            <span className="mt-0.5 block text-2xs text-faint">
-                              Launch a managed cloud host
-                            </span>
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {onManageHosts && (
-                <button
-                  type="button"
-                  onMouseEnter={() => setAddSubmenuOpen(false)}
-                  onClick={() => {
-                    onOpenChange(false);
-                    onManageHosts();
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-hover"
-                  data-testid="new-bot-manage-hosts"
-                >
-                  <Settings className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1">Manage hosts</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenChange(false);
+                  onManageHosts();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-hover"
+                data-testid="new-bot-manage-hosts"
+              >
+                <Settings className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1">Manage hosts</span>
+              </button>
             </div>
           )}
         </div>

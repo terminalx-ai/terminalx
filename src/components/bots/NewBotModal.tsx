@@ -6,12 +6,8 @@ import {
   Loader2,
   X,
 } from "@/icons";
-import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
-import { AddMachineDialog } from "@/components/machines/AddMachineDialog";
 import { MachineHostError } from "@/components/machines/MachineHostError";
-import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
 import { Button } from "@/components/ui/button";
-import { useAccount } from "@/lib/account";
 import { errorMessage } from "@/lib/api";
 import { moveBot, type MoveStep } from "@/lib/botMove";
 import { patchBotPrefs } from "@/lib/botPrefs";
@@ -20,14 +16,13 @@ import { cn } from "@/lib/cn";
 import { useModels } from "@/lib/models";
 import { isMac } from "@/lib/platform";
 import { openBot, useSessionStore } from "@/lib/sessions";
-import {
-  machinePlace,
-  type Bot,
-  type BotCreateOptions,
-  type BotRoleTemplate,
+import type {
+  Bot,
+  BotCreateOptions,
+  BotRoleTemplate,
 } from "@/types/bots";
 import { BotAgentPicker, type BotAgentValue } from "./BotAgentPicker";
-import { BotHostPicker, type AddHostAction } from "./BotHostPicker";
+import { BotHostPicker } from "./BotHostPicker";
 import {
   avatarTintColor,
   defaultAvatarForRole,
@@ -94,7 +89,6 @@ export function NewBotModal({
 }) {
   const botStore = useBotStore();
   const sessions = useSessionStore();
-  const account = useAccount();
   const allModels = useModels();
   const hostOptions = useBotCreateHosts();
 
@@ -120,7 +114,6 @@ export function NewBotModal({
   const [linkedProjectPath, setLinkedProjectPath] = useState<string | null>(null);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
-  const [addHostDialog, setAddHostDialog] = useState<null | "ssh" | "machine">(null);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<null | {
     label: string;
     run: () => void;
@@ -193,7 +186,6 @@ export function NewBotModal({
     setLinkedProjectPath(null);
     setOpenMenu(null);
     setTemplatesModalOpen(false);
-    setAddHostDialog(null);
     setPendingLeaveAction(null);
     setSubmitted(false);
     setNameTakenError(null);
@@ -219,7 +211,7 @@ export function NewBotModal({
 
   // Close on Escape (first close any open popover, then leave prompt, then modal).
   useEffect(() => {
-    if (!open || templatesModalOpen || addHostDialog) return;
+    if (!open || templatesModalOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -230,7 +222,7 @@ export function NewBotModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, openMenu, templatesModalOpen, addHostDialog, pendingLeaveAction, busy, onClose]);
+  }, [open, openMenu, templatesModalOpen, pendingLeaveAction, busy, onClose]);
 
   // Close popovers on outside click inside modal.
   useEffect(() => {
@@ -324,16 +316,6 @@ export function NewBotModal({
   const clearTemplate = () => {
     setAppliedTemplateId(null);
     setRoleTemplateId(templates?.[0]?.id ?? "cto");
-  };
-
-  const handleAddHost = (action: AddHostAction) => {
-    if (action === "ssh") {
-      setAddHostDialog("ssh");
-    } else if (action === "machine") {
-      setAddHostDialog("machine");
-    } else if (action === "cloud") {
-      openNewCloudWorkspace(true);
-    }
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
@@ -431,7 +413,6 @@ export function NewBotModal({
 
   const bandColor = avatarTintColor(avatar);
   const showTemplateButton = !activeTemplate;
-  const showCloudAdd = account.status.state === "signed-in";
 
   return (
     <>
@@ -632,13 +613,11 @@ export function NewBotModal({
                 open={openMenu === "host"}
                 disabled={busy}
                 invalid={submitted && hostBlocked}
-                showCloudAdd={showCloudAdd}
                 onOpenChange={(next) => setOpenMenu(next ? "host" : null)}
                 onSelect={(key) => {
                   userEditedRef.current = true;
                   setHostKey(key);
                 }}
-                onAddHost={handleAddHost}
                 onManageHosts={
                   onManageHosts
                     ? () => requestLeave("Manage hosts", onManageHosts)
@@ -788,30 +767,6 @@ export function NewBotModal({
           clearTemplate();
           setTemplatesModalOpen(false);
           window.setTimeout(() => nameRef.current?.focus(), 20);
-        }}
-      />
-
-      {/* Add SSH Host dialog launched directly from Host -> Add host -> Add SSH host */}
-      <OpenSshHostDialog
-        open={addHostDialog === "ssh"}
-        onOpenChange={(next) => {
-          if (!next) setAddHostDialog(null);
-        }}
-        onPaired={(machine) => {
-          setAddHostDialog(null);
-          setHostKey(machinePlace(machine.machineId).key);
-        }}
-      />
-
-      {/* Add Remote Machine dialog launched directly from Host -> Add host -> Add remote machine */}
-      <AddMachineDialog
-        open={addHostDialog === "machine"}
-        onOpenChange={(next) => {
-          if (!next) setAddHostDialog(null);
-        }}
-        onPaired={(machine) => {
-          setAddHostDialog(null);
-          setHostKey(machinePlace(machine.machineId).key);
         }}
       />
     </>
