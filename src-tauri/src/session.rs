@@ -4492,10 +4492,6 @@ impl SessionManager {
                 (a, b) => a.or(b),
             };
             let quiet = latest_out.map_or(silent, |t| now.saturating_duration_since(t).min(silent));
-            // A CLI the reader started by hand answers its own questions in
-            // its own screen, and nothing says when it is doing so: silence
-            // there is not a stall the app can call.
-            let by_hand = matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some());
             // An in-flight tool execution (e.g. `gh pr checks --watch`, test
             // suite, long build) or active provider subagents on a live agent
             // process are active work, not a silent stall with unknown outcome.
@@ -4509,44 +4505,17 @@ impl SessionManager {
                 {
                     rt.incidents.progress("semantic_progress");
                     self.stall_disproved(&mut rt);
-                } else if rt.turn_open
-                    && !by_hand
-                    && !rt.awaiting_answer()
-                    && !active_work_in_flight
-                    && quiet >= crate::cloud_activity::MAX_TURN_SILENCE
-                {
-                    // Completely silent past the 60m silence cutoff: close the
-                    // hung turn as failed instead of leaving it open forever.
-                    let kind = match rt.recovery {
-                        Some(RecoveryKind::DeliveryUnconfirmed) => RecoveryKind::DeliveryUnconfirmed,
-                        _ => RecoveryKind::Timeout,
-                    };
-                    rt.stalled_at = None;
-                    let completed = PtyCompletion {
-                        result: Err(kind),
-                        generation: rt.turn_generation,
-                        started_at: rt.turn_started_at,
-                        finished: chrono::Utc::now(),
-                    };
-                    let (status, text) = completed.boundary(false);
-                    self.end_open_turn(&mut rt, status, text);
-                    self.after_turn_completed(&rt_arc, rt, completed);
                 }
                 continue;
             }
-            if !by_hand
-                && !active_work_in_flight
-                && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
+            if !active_work_in_flight
+                && !rt.awaiting_answer()
+                && recovery::is_stale(
+                    rt.turn_open && rt.status == TabStatus::InProgress,
+                    quiet,
+                    self.stall_timeout(&rt, patience),
+                )
             {
-                // Codex can reason silently for several minutes between tools.
-                // Give a confirmed turn one extra interval, measured from the
-                // same last output so a hung server still reaches the deadline.
-                if quiet < patience.stall * 2
-                    && matches!(rt.engine, Engine::StructuredStdio(_))
-                    && self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id)
-                {
-                    continue;
-                }
                 let kind = if matches!(&rt.engine, Engine::Cli(p) if p.awaiting_delivery.is_some()) {
                     RecoveryKind::DeliveryUnconfirmed
                 } else {
@@ -4555,20 +4524,39 @@ impl SessionManager {
                 recovery::diagnose_stall(&rt.diagnostics_path(), rt.turn_opener, quiet);
                 let source = if kind == RecoveryKind::Timeout { crate::recovery_log::Source::Watcher } else { crate::recovery_log::Source::Delivery };
                 self.needs_recovery(&mut rt, kind, source);
-                if !rt.awaiting_answer() && quiet >= crate::cloud_activity::MAX_TURN_SILENCE {
-                    let completed = PtyCompletion {
-                        result: Err(kind),
-                        generation: rt.turn_generation,
-                        started_at: rt.turn_started_at,
-                        finished: chrono::Utc::now(),
-                    };
-                    let (status, text) = completed.boundary(false);
-                    self.end_open_turn(&mut rt, status, text);
-                    self.after_turn_completed(&rt_arc, rt, completed);
-                    continue;
-                }
                 rt.stalled_at = Some(now);
             }
+        }
+    }
+
+    /// Mid-turn silence threshold before the watcher raises a non-destructive
+    /// `RecoveryKind::Timeout` warning, or `None` when a live structured provider
+    /// owns its own turn lifecycle and should not be timed out for silence.
+    fn stall_timeout(&self, rt: &TabRuntime, patience: recovery::Patience) -> Option<Duration> {
+        match &rt.engine {
+            Engine::StructuredStdio(state) => {
+                if !self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id) {
+                    // Bounded wait while a structured provider is still starting up,
+                    // finishing its handshake (`initialize` / `session/new` / `system/init`),
+                    // awaiting `turn/start` confirmation on a warm pooled server, or if
+                    // its child exited without delivering an exit callback.
+                    return Some(patience.stall);
+                }
+                // Healthy confirmed structured turns (Claude, Codex, Pi, OpenCode, etc.)
+                // return `None` — their turns end via protocol frames, process exit, or
+                // explicit Stop. Only dialects with an opt-in quirk (e.g. Antigravity at
+                // 15m) warn on mid-turn silence.
+                state.provider.turn_inactivity_timeout()
+            }
+            // A CLI the reader started by hand answers its own questions in
+            // its own screen, and nothing says when it is doing so: silence
+            // there is not a stall the app can call.
+            Engine::Cli(p) if p.by_hand.is_some() => None,
+            Engine::Cli(_)
+            | Engine::CodexStdio(_)
+            | Engine::Acp(_)
+            | Engine::OpenCode(_)
+            | Engine::None => Some(patience.stall),
         }
     }
 
@@ -6603,7 +6591,9 @@ impl SessionManager {
                 && runtime.turn_open
                 && runtime.pending.is_empty()
                 && runtime.stalled_at.is_some()
-                && runtime.recovery == Some(RecoveryKind::Timeout);
+                && runtime.recovery == Some(RecoveryKind::Timeout)
+                && (!matches!(&runtime.engine, Engine::StructuredStdio(_))
+                    || self.structured_chat.has_confirmed_live_turn(&runtime.session_id, &runtime.tab_id));
             // An agent sitting at its sign-in screen is not working, whatever
             // its tab says (PRO-78): it must not hold off the idle suspend.
             let turn = running

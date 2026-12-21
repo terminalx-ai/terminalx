@@ -493,7 +493,8 @@ pub fn startup_failure(agent: &str, exit: &EarlyExit) -> String {
 /// How long the session watcher waits before it says anything about a turn.
 #[derive(Debug, Clone, Copy)]
 pub struct Patience {
-    /// Base silence interval. A confirmed live Codex turn gets a second interval.
+    /// Base silence interval for legacy PTY tabs, unconfirmed warm-server turns,
+    /// and fallback detection when no live structured process owns the turn.
     pub stall: std::time::Duration,
     /// How long the hooks get to close a turn the transcript says has ended.
     pub settle: std::time::Duration,
@@ -504,8 +505,8 @@ impl Patience {
 }
 
 /// Silence is an unknown outcome, never proof that a command failed or exited.
-pub fn is_stale(working: bool, quiet: std::time::Duration, patience: Patience) -> bool {
-    working && quiet >= patience.stall
+pub fn is_stale(working: bool, quiet: std::time::Duration, limit: Option<std::time::Duration>) -> bool {
+    working && limit.is_some_and(|limit| quiet >= limit)
 }
 
 /// Restore attention after a restart without resurrecting a running claim.
@@ -810,9 +811,11 @@ mod lifecycle_tests {
     }
     fn silence_only_pauses_work_and_never_expires_a_permission() {
         use std::time::Duration;
-        assert!(!is_stale(true, Duration::from_secs(299), Patience::DEFAULT));
-        assert!(is_stale(true, Duration::from_secs(300), Patience::DEFAULT));
-        assert!(!is_stale(false, Duration::from_secs(3600), Patience::DEFAULT));
+        let stall = Some(Patience::DEFAULT.stall);
+        assert!(!is_stale(true, Duration::from_secs(299), stall));
+        assert!(is_stale(true, Duration::from_secs(300), stall));
+        assert!(!is_stale(false, Duration::from_secs(3600), stall));
+        assert!(!is_stale(true, Duration::from_secs(3600), None));
     }
     fn unconfirmed_withdrawal_does_not_restore_a_legacy_unsent_claim() {
         let events = vec![

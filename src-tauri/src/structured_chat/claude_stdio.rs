@@ -391,6 +391,13 @@ impl ClaudeStreamParser {
         self.provider_session_id.as_deref()
     }
 
+    /// True once Claude has acknowledged the session (`system/init` or any
+    /// frame with `session_id`) and a prompt/turn is currently in flight.
+    pub fn has_confirmed_turn(&self) -> bool {
+        self.provider_session_id.is_some()
+            && (self.prompts_in_flight > 0 || self.begun_current_turn)
+    }
+
     pub fn take_pending_control(&mut self, request_id: &str) -> Option<PendingClaudeControl> {
         self.pending_controls.remove(request_id)
     }
@@ -1484,6 +1491,13 @@ impl StructuredProvider for ClaudeStdioDriver {
 
     fn child_pid(&self) -> Option<u32> {
         self.is_alive().then_some(self.child.pid)
+    }
+
+    fn has_confirmed_turn(&self) -> bool {
+        self.parser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_confirmed_turn()
     }
 
     #[cfg(unix)]

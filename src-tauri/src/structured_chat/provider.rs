@@ -162,6 +162,22 @@ impl ProviderKind {
         }
     }
 
+    /// Opt-in mid-turn silence timeout for providers known to occasionally leave
+    /// a prompt open without updates (paused while tools, subagents, or approvals
+    /// are active).
+    ///
+    /// Healthy structured providers (Claude, Codex, Pi, OpenCode, etc.) return
+    /// `None`: their turn lifecycle is governed by protocol frames, process exit,
+    /// and explicit user cancellation rather than an arbitrary silence cutoff.
+    pub fn turn_inactivity_timeout(&self) -> Option<Duration> {
+        match self {
+            // Antigravity ACP can leave a prompt open without updates; matches
+            // t3code's AntigravityAdapterV2 (`promptInactivityTimeout: "15 minutes"`).
+            Self::Antigravity => Some(Duration::from_secs(15 * 60)),
+            _ => None,
+        }
+    }
+
     /// Human-readable display label.
     pub fn display_name(&self) -> &str {
         match self {
@@ -2721,5 +2737,29 @@ mod retire_tests {
             wait_rc, -1,
             "child pid {pid} must already be reaped by InitCleanupGuard"
         );
+    }
+}
+
+#[cfg(test)]
+mod provider_kind_tests {
+    use super::*;
+
+    #[test]
+    fn turn_inactivity_timeout_is_opt_in_for_antigravity_only() {
+        assert_eq!(
+            ProviderKind::Antigravity.turn_inactivity_timeout(),
+            Some(Duration::from_secs(15 * 60))
+        );
+        for provider in ProviderKind::built_ins() {
+            if provider == ProviderKind::Antigravity {
+                continue;
+            }
+            assert_eq!(
+                provider.turn_inactivity_timeout(),
+                None,
+                "{provider:?} must not impose an arbitrary mid-turn silence timeout"
+            );
+        }
+        assert_eq!(ProviderKind::Acp("custom".into()).turn_inactivity_timeout(), None);
     }
 }

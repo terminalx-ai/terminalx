@@ -108,6 +108,11 @@ impl PiProtocol {
         self.session_id.as_deref()
     }
 
+    /// True once Pi has confirmed an active turn via `agent_start`.
+    pub fn has_confirmed_turn(&self) -> bool {
+        self.turn_active
+    }
+
     pub fn build_prompt(&mut self, prompt: &str) -> Value {
         self.build_prompt_with_images(prompt, &[])
     }
@@ -558,6 +563,13 @@ impl StructuredProvider for PiRpcDriver {
 
     fn child_pid(&self) -> Option<u32> {
         self.is_alive().then_some(self.child.pid)
+    }
+
+    fn has_confirmed_turn(&self) -> bool {
+        self.protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_confirmed_turn()
     }
 
     #[cfg(unix)]
