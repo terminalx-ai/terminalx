@@ -1631,6 +1631,8 @@ pub fn run() {
             store::settings::file::reset_user_setting,
             commands::get_notifications_enabled,
             commands::set_notifications_enabled,
+            commands::get_mobile_push_settings,
+            commands::set_mobile_push_settings,
             keep_awake::keep_awake_status,
             keep_awake::set_keep_awake_agents,
             keep_awake::set_agents_working,
@@ -2103,6 +2105,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "create_settings_file"
             | "reset_user_setting"
             | "set_notifications_enabled"
+            | "set_mobile_push_settings"
             | "set_keep_awake_agents"
             | "open_full_disk_access_settings"
             | "pairing_set_remote_control"

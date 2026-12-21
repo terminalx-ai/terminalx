@@ -15,7 +15,10 @@ use anyhow::{anyhow, Result};
 use chrono::Utc;
 use subtle::ConstantTimeEq;
 
-use crate::local_runtime::mobile::model::{AccountMirror, DeviceEntry, DeviceFile, DeviceProvenance, DeviceScope, PairingTransport};
+use crate::local_runtime::mobile::model::{
+    AccountMirror, DeviceEntry, DeviceFile, DeviceNotificationFilter, DeviceProvenance,
+    DeviceScope, PairingTransport,
+};
 use crate::relay_e2ee::token_hash;
 
 const FILE: &str = "devices.json";
@@ -190,34 +193,54 @@ impl DeviceRegistry {
         })
     }
 
-    /// Active paired devices with a registered E2EE push public key and
-    /// `relayDeviceId`, scoped to `user_id` (when given) plus explicit pairings.
-    pub fn push_recipients(&self, user_id: Option<&str>) -> Vec<(String, String)> {
+    /// Saves the paired phone's notification preferences (`enabled` and optional
+    /// filter) so this Mac suppresses unwanted APNs/FCM cloud pushes while the
+    /// phone is offline or in a multi-device setup.
+    pub fn set_notification_preferences(
+        &self,
+        device_id: &str,
+        enabled: bool,
+        filter: Option<DeviceNotificationFilter>,
+    ) -> Result<()> {
+        self.update(device_id, |device| {
+            device.notifications_enabled = Some(enabled);
+            if enabled {
+                device.notification_filter = filter;
+            } else if let Some(filter) = filter {
+                device.notification_filter = Some(filter);
+            }
+            Ok(())
+        })
+    }
+
+    /// Evaluates active paired devices against `event` using each device's
+    /// persisted `notifications_enabled` and `notification_filter`.
+    pub(crate) fn evaluate_push_targets(
+        &self,
+        user_id: Option<&str>,
+        event: &super::cloud_push::CloudPushEvent,
+    ) -> PushTargetDecision {
         let Ok(devices) = self.list() else {
-            return Vec::new();
+            return PushTargetDecision::default();
         };
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for device in devices {
-            if device.scope == DeviceScope::Session {
-                continue;
-            }
-            if let (Some(uid), Some(bound)) = (user_id, device.bound_user_id.as_deref()) {
-                if bound != uid {
-                    continue;
-                }
-            }
-            let (Some(relay_device_id), Some(push_public_key)) = (
-                device.installation_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                device.push_public_key.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            ) else {
-                continue;
-            };
-            if seen.insert(relay_device_id.to_string()) {
-                out.push((relay_device_id.to_string(), push_public_key.to_string()));
-            }
-        }
-        out
+        evaluate_push_targets_for_devices(&devices, user_id, event)
+    }
+
+    /// Returns whether any paired device NOT in `live_device_ids` wants `event`.
+    pub(crate) fn has_offline_push_targets(
+        &self,
+        user_id: Option<&str>,
+        live_device_ids: &[String],
+        event: &super::cloud_push::CloudPushEvent,
+    ) -> bool {
+        let Ok(devices) = self.list() else {
+            return false;
+        };
+        let offline: Vec<DeviceEntry> = devices
+            .into_iter()
+            .filter(|device| !live_device_ids.iter().any(|live| live == &device.id))
+            .collect();
+        evaluate_push_targets_for_devices(&offline, user_id, event).any_admitted
     }
 
     fn update(&self, device_id: &str, change: impl FnOnce(&mut DeviceEntry) -> Result<()>) -> Result<()> {
@@ -261,6 +284,92 @@ impl DeviceRegistry {
                 && device.created_request_id.as_deref() == Some(request_id)
         }).collect())
     }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PushTargetDecision {
+    /// Admitted devices that have registered an E2EE push public key: `(relay_device_id, push_public_key)`.
+    pub(crate) recipients: Vec<(String, String)>,
+    /// Explicitly rejected devices' `relay_device_id`s to exclude on the push server.
+    pub(crate) excluded_device_ids: Vec<String>,
+    /// True when at least one non-session paired device exists for this user on this Mac.
+    pub(crate) has_known_devices: bool,
+    /// True when at least one paired device admitted `event`.
+    pub(crate) any_admitted: bool,
+}
+
+pub(crate) fn evaluate_push_targets_for_devices(
+    devices: &[DeviceEntry],
+    user_id: Option<&str>,
+    event: &super::cloud_push::CloudPushEvent,
+) -> PushTargetDecision {
+    let mut decision = PushTargetDecision::default();
+    let mut seen_recipients = std::collections::HashSet::new();
+    let mut seen_excluded = std::collections::HashSet::new();
+    let mut admitted_relay_ids = std::collections::HashSet::new();
+
+    for device in devices {
+        if device.scope == DeviceScope::Session {
+            continue;
+        }
+        // Skip unclaimed pairing offers (consistent with `has_paired_phone`).
+        if device.approved_at.is_none() && device.last_seen_at.is_none() {
+            continue;
+        }
+        if let (Some(uid), Some(bound)) = (user_id, device.bound_user_id.as_deref()) {
+            if bound != uid {
+                continue;
+            }
+        }
+        decision.has_known_devices = true;
+
+        let admitted = device.notifications_enabled != Some(false)
+            && device.notification_filter.as_ref().is_none_or(|filter| {
+                filter.admits(
+                    event.notice_kind_name,
+                    event.needs_me,
+                    event.global_scope,
+                    event.session_id.as_deref(),
+                )
+            });
+
+        let relay_device_id = device
+            .installation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if admitted {
+            decision.any_admitted = true;
+            if let Some(rid) = relay_device_id {
+                admitted_relay_ids.insert(rid.to_string());
+                if let Some(push_pk) = device
+                    .push_public_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if seen_recipients.insert(rid.to_string()) {
+                        decision
+                            .recipients
+                            .push((rid.to_string(), push_pk.to_string()));
+                    }
+                }
+            }
+        } else if let Some(rid) = relay_device_id {
+            if seen_excluded.insert(rid.to_string()) {
+                decision.excluded_device_ids.push(rid.to_string());
+            }
+        }
+    }
+
+    // If duplicate device rows share the same relay_device_id and one admitted it,
+    // never exclude that relay_device_id.
+    decision
+        .excluded_device_ids
+        .retain(|rid| !admitted_relay_ids.contains(rid));
+
+    decision
 }
 
 /// The paired phones in the store at `root` (`terminalx-serve devices --data-dir`).
@@ -313,6 +422,8 @@ mod tests {
             connection: None,
             last_seen_transport: None,
             push_public_key: None,
+            notifications_enabled: None,
+            notification_filter: None,
         }
     }
 
@@ -395,5 +506,108 @@ mod tests {
         assert_eq!(listed.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), ["phone"], "the revoke stays");
         assert!(listed[0].last_seen_at.is_some(), "and so does the runtime's touch");
         assert!(runtime.find_by_token("two", None).unwrap().is_none(), "a revoked device is refused at once");
+    }
+
+    #[test]
+    fn evaluates_per_device_push_preferences_for_multi_device_setups() {
+        use crate::local_runtime::mobile::model::{
+            DeviceNotificationFilter, DeviceNotificationSessionOverride,
+            DeviceNotificationSessionScope,
+        };
+        use crate::phone::cloud_push::{CloudPushEvent, CloudPushEventKind};
+
+        let mut iphone = device("iphone", "tok-1", DeviceProvenance::Automatic);
+        iphone.last_seen_at = Some(Utc::now().to_rfc3339());
+        iphone.installation_id = Some("relay-iphone".into());
+        iphone.push_public_key = Some("pk-iphone".into());
+        iphone.notifications_enabled = Some(true);
+        iphone.notification_filter = Some(DeviceNotificationFilter {
+            kinds: Some(vec!["approval".into(), "question".into()]),
+            sessions: Some(DeviceNotificationSessionScope::All),
+            overrides: std::collections::HashMap::from([(
+                "sess-muted".into(),
+                DeviceNotificationSessionOverride::Mute,
+            )]),
+        });
+
+        let mut ipad = device("ipad", "tok-2", DeviceProvenance::Automatic);
+        ipad.last_seen_at = Some(Utc::now().to_rfc3339());
+        ipad.installation_id = Some("relay-ipad".into());
+        ipad.push_public_key = Some("pk-ipad".into());
+        ipad.notifications_enabled = Some(true);
+        ipad.notification_filter = Some(DeviceNotificationFilter {
+            kinds: Some(vec!["approval".into(), "question".into(), "finished".into()]),
+            sessions: Some(DeviceNotificationSessionScope::All),
+            overrides: std::collections::HashMap::new(),
+        });
+
+        let mut muted_phone = device("muted", "tok-3", DeviceProvenance::Automatic);
+        muted_phone.last_seen_at = Some(Utc::now().to_rfc3339());
+        muted_phone.installation_id = Some("relay-muted".into());
+        muted_phone.push_public_key = Some("pk-muted".into());
+        muted_phone.notifications_enabled = Some(false);
+
+        // Unclaimed pairing offer must be ignored when evaluating push targets.
+        let unclaimed_offer = device("unclaimed", "tok-4", DeviceProvenance::Explicit);
+
+        let devices = vec![iphone, ipad, muted_phone, unclaimed_offer];
+
+        // 1. Finished: only iPad admits it; iPhone and muted_phone are excluded.
+        let finished = CloudPushEvent {
+            kind: CloudPushEventKind::Finished,
+            notice_kind_name: "finished",
+            needs_me: false,
+            global_scope: false,
+            session_id: Some("sess-1".into()),
+            tab_id: None,
+            title: "Done".into(),
+            body: "All green".into(),
+            session_title: None,
+        };
+        let decision = evaluate_push_targets_for_devices(&devices, Some("user"), &finished);
+        assert!(decision.has_known_devices);
+        assert!(decision.any_admitted);
+        assert_eq!(decision.recipients, vec![("relay-ipad".into(), "pk-ipad".into())]);
+        assert_eq!(
+            decision.excluded_device_ids,
+            vec!["relay-iphone".to_string(), "relay-muted".to_string()]
+        );
+
+        // 2. Approval on sess-muted: iPhone muted this session, iPad admits it.
+        let approval_muted = CloudPushEvent {
+            kind: CloudPushEventKind::Approval,
+            notice_kind_name: "approval",
+            needs_me: true,
+            global_scope: false,
+            session_id: Some("sess-muted".into()),
+            tab_id: None,
+            title: "Approve".into(),
+            body: "Run cmd".into(),
+            session_title: None,
+        };
+        let decision2 = evaluate_push_targets_for_devices(&devices, Some("user"), &approval_muted);
+        assert!(decision2.any_admitted);
+        assert_eq!(decision2.recipients, vec![("relay-ipad".into(), "pk-ipad".into())]);
+        assert_eq!(
+            decision2.excluded_device_ids,
+            vec!["relay-iphone".to_string(), "relay-muted".to_string()]
+        );
+
+        // 3. UsageLimit: nobody wants it -> any_admitted is false so desktop skips API call.
+        let usage_limit = CloudPushEvent {
+            kind: CloudPushEventKind::UsageLimit,
+            notice_kind_name: "usage_limit",
+            needs_me: false,
+            global_scope: false,
+            session_id: Some("sess-1".into()),
+            tab_id: None,
+            title: "Limit".into(),
+            body: "Reached".into(),
+            session_title: None,
+        };
+        let decision3 = evaluate_push_targets_for_devices(&devices, Some("user"), &usage_limit);
+        assert!(decision3.has_known_devices);
+        assert!(!decision3.any_admitted);
+        assert!(decision3.recipients.is_empty());
     }
 }

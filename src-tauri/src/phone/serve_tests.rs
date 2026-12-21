@@ -91,6 +91,8 @@ fn device() -> DeviceEntry {
         connection: None,
         last_seen_transport: None,
         push_public_key: None,
+        notifications_enabled: None,
+        notification_filter: None,
     }
 }
 

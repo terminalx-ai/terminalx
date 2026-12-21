@@ -153,6 +153,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "general.sendKey",
   "general.followUps",
   "general.notifications",
+  "notifications.mobilePush",
   "general.mentionNotifications",
   "general.sounds",
   "general.hideSycophanticOpener",

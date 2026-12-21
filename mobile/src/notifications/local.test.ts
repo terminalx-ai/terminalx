@@ -378,6 +378,21 @@ describe("a bot's question", () => {
     expect(shown.content.title).toBe("Sentry asks");
     expect(shown.content.data).toMatchObject({ kind: "bot_question", botId: "b1", number: 4, question: "q1", answers: ["Fix it now", "File an issue"], recommended: 0, sessionId: "home" });
   });
+
+  it("notifies the Mac via notifications.setPreferences when notifications are turned off for that Mac", async () => {
+    const { local, store } = await modules();
+    const state = mac({ notificationFilters: 1 });
+    await local.enableLocalNotifications(state.connection, "mac");
+    await flush();
+
+    await store.setMachineNotifications("mac", false);
+    await flush();
+    await flush();
+
+    expect(state.connection.request).toHaveBeenCalledWith("notifications.setPreferences", {
+      enabled: false,
+    });
+  });
 });
 
 describe("foreground remote APNs push deduplication and active target matching", () => {

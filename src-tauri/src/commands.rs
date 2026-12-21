@@ -5933,6 +5933,34 @@ pub async fn set_notifications_enabled(app: AppHandle, window: tauri::WebviewWin
     Ok(saved)
 }
 
+/// Which notifications this Mac is allowed to push to mobile devices (`settings.json#mobilePush`).
+#[tauri::command]
+pub fn get_mobile_push_settings() -> crate::store::settings::MobilePushSettings {
+    crate::store::settings::load().mobile_push
+}
+
+/// Persist `settings.json#mobilePush` and broadcast the new value to every window.
+#[tauri::command]
+pub async fn set_mobile_push_settings(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    mobile_push: crate::store::settings::MobilePushSettings,
+) -> CmdResult<crate::store::settings::MobilePushSettings> {
+    require_main_window(&window)?;
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = crate::store::settings::load();
+        settings.mobile_push = mobile_push;
+        crate::store::settings::save(&settings)?;
+        Ok::<crate::store::settings::MobilePushSettings, anyhow::Error>(settings.mobile_push)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    let _ = app.emit("mobile_push_settings_changed", &saved);
+    let _ = app.emit("settings_file_changed", ());
+    Ok(saved)
+}
+
 // ------------------------------------------------------------------ dictation
 
 #[tauri::command]
