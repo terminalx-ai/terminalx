@@ -4492,10 +4492,6 @@ impl SessionManager {
                 (a, b) => a.or(b),
             };
             let quiet = latest_out.map_or(silent, |t| now.saturating_duration_since(t).min(silent));
-            // A CLI the reader started by hand answers its own questions in
-            // its own screen, and nothing says when it is doing so: silence
-            // there is not a stall the app can call.
-            let by_hand = matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some());
             // An in-flight tool execution (e.g. `gh pr checks --watch`, test
             // suite, long build) or active provider subagents on a live agent
             // process are active work, not a silent stall with unknown outcome.
@@ -4512,8 +4508,8 @@ impl SessionManager {
                 }
                 continue;
             }
-            if !by_hand
-                && !active_work_in_flight
+            if !active_work_in_flight
+                && !rt.awaiting_answer()
                 && recovery::is_stale(
                     rt.turn_open && rt.status == TabStatus::InProgress,
                     quiet,
@@ -4539,25 +4535,22 @@ impl SessionManager {
     fn stall_timeout(&self, rt: &TabRuntime, patience: recovery::Patience) -> Option<Duration> {
         match &rt.engine {
             Engine::StructuredStdio(state) => {
-                if !self.tab_process_alive(rt) {
-                    // Fallback if a structured turn somehow remained open after
-                    // its child exited without delivering an exit event.
+                if !self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id) {
+                    // Bounded wait while a structured provider is still starting up,
+                    // finishing its handshake (`initialize` / `session/new` / `system/init`),
+                    // awaiting `turn/start` confirmation on a warm pooled server, or if
+                    // its child exited without delivering an exit callback.
                     return Some(patience.stall);
                 }
-                // A pooled Codex app-server can be warm and alive without having
-                // acknowledged `turn/start` for this tab yet; keep a bounded wait
-                // until the turn is confirmed live.
-                if state.provider == crate::structured_chat::provider::ProviderKind::Codex
-                    && !self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id)
-                {
-                    return Some(patience.stall);
-                }
-                // Healthy live structured providers (Claude, confirmed Codex, Pi,
-                // OpenCode, etc.) return `None` — their turns end via protocol
-                // frames, process exit, or explicit Stop. Only dialects with an
-                // opt-in quirk (e.g. Antigravity at 15m) warn on silence.
+                // Healthy confirmed structured turns (Claude, Codex, Pi, OpenCode, etc.)
+                // return `None` — their turns end via protocol frames, process exit, or
+                // explicit Stop. Only dialects with an opt-in quirk (e.g. Antigravity at
+                // 15m) warn on mid-turn silence.
                 state.provider.turn_inactivity_timeout()
             }
+            // A CLI the reader started by hand answers its own questions in
+            // its own screen, and nothing says when it is doing so: silence
+            // there is not a stall the app can call.
             Engine::Cli(p) if p.by_hand.is_some() => None,
             Engine::Cli(_)
             | Engine::CodexStdio(_)
@@ -6598,7 +6591,9 @@ impl SessionManager {
                 && runtime.turn_open
                 && runtime.pending.is_empty()
                 && runtime.stalled_at.is_some()
-                && runtime.recovery == Some(RecoveryKind::Timeout);
+                && runtime.recovery == Some(RecoveryKind::Timeout)
+                && (!matches!(&runtime.engine, Engine::StructuredStdio(_))
+                    || self.structured_chat.has_confirmed_live_turn(&runtime.session_id, &runtime.tab_id));
             // An agent sitting at its sign-in screen is not working, whatever
             // its tab says (PRO-78): it must not hold off the idle suspend.
             let turn = running

@@ -2738,6 +2738,11 @@ mod retire_tests {
             "child pid {pid} must already be reaped by InitCleanupGuard"
         );
     }
+}
+
+#[cfg(test)]
+mod provider_kind_tests {
+    use super::*;
 
     #[test]
     fn turn_inactivity_timeout_is_opt_in_for_antigravity_only() {

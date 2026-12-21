@@ -512,6 +512,13 @@ impl StructuredProvider for AcpStdioDriver {
         self.is_alive().then_some(self.child.pid)
     }
 
+    fn has_confirmed_turn(&self) -> bool {
+        self.protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_confirmed_turn()
+    }
+
     #[cfg(unix)]
     fn freeze_for_handover(
         &self,
