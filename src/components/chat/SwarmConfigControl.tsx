@@ -405,16 +405,10 @@ export function SwarmConfigControl({
             value={currentTargetToken}
             onChange={(e) => {
               const v = e.target.value;
-              const inheritedRemote =
-                resolved.sources.machineTarget === "project" ||
-                resolved.sources.machineTarget === "global";
               setSwarmStickyConfig(
                 scopeKey,
                 {
-                  machineTarget:
-                    v === "local" && !inheritedRemote
-                      ? null
-                      : (parseMachineTargetToken(v) ?? null),
+                  machineTarget: parseMachineTargetToken(v) ?? null,
                 },
                 remoteTarget,
               );

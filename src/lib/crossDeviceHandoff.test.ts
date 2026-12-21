@@ -251,6 +251,7 @@ describe("continueSessionOnDevice", () => {
       expect.objectContaining({
         includeSessionArtifacts: true,
         includeConversation: true,
+        skipHandoffNavigation: true,
       }),
     );
     expect(createAgentTab).toHaveBeenCalledWith(
@@ -260,6 +261,7 @@ describe("continueSessionOnDevice", () => {
         effort: "medium",
         projectId: "proj-42",
         useWorktree: false,
+        cwd: "/srv/terminalx-app",
       }),
     );
     expect(mocks.selectCloudSession).toHaveBeenCalledWith("machine:studio-1:proj-42:remote-sess-9");
@@ -268,20 +270,25 @@ describe("continueSessionOnDevice", () => {
 
   it("uses backend sessions_handoff_device command directly when available", async () => {
     mocks.listTransferTargets.mockReturnValue([]);
-    mocks.invoke.mockResolvedValueOnce({
-      status: "completed",
-      targetToken: "cloud:org-1:ws-7",
-      targetLabel: "GPU Sandbox",
-      destinationKind: "cloud",
-      sessionId: "cloud-sess-7",
-      tabId: "cloud-tab-7",
-      projectName: "terminalx-app",
-      worktreePath: "/workspace/terminalx-app",
-      branch: "feat/handoff",
-      agent: "codex",
-      model: "gpt-6",
-      effort: "high",
-      conversationCarried: true,
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "sessions_handoff_device") {
+        return {
+          status: "completed",
+          targetToken: "cloud:org-1:ws-7",
+          targetLabel: "GPU Sandbox",
+          destinationKind: "cloud",
+          sessionId: "cloud-sess-7",
+          tabId: "cloud-tab-7",
+          projectName: "terminalx-app",
+          worktreePath: "/workspace/terminalx-app",
+          branch: "feat/handoff",
+          agent: "codex",
+          model: "gpt-6",
+          effort: "high",
+          conversationCarried: true,
+        };
+      }
+      return { ok: true };
     });
 
     const result = await continueSessionOnDevice({
@@ -407,20 +414,24 @@ describe("continueSessionOnDevice", () => {
     const fakeBearer = ["tok", "test", "abcdef1234567890"].join("_");
     const fakeOpenAi = ["sk", "proj", "a".repeat(28)].join("-");
     const fakeGh = ["ghp", "b".repeat(36)].join("_");
+    const fakeJsonSecret = ["pw", "secret", "value999"].join("_");
     const sample = [
       `Authorization: Bearer ${fakeBearer}`,
       `OPENAI_API_KEY=${fakeOpenAi}`,
       `GH_TOKEN=${fakeGh}`,
+      `{"api_key": "${fakeJsonSecret}", "password": "${fakeJsonSecret}", "access_token": "${fakeJsonSecret}", "safe": "ok"}`,
       "Safe line: keep this context.",
     ].join("\n");
     const scrubbed = scrubHandoffPromptText(sample);
     expect(scrubbed).not.toContain(fakeBearer);
     expect(scrubbed).not.toContain(fakeOpenAi);
     expect(scrubbed).not.toContain(fakeGh);
+    expect(scrubbed).not.toContain(fakeJsonSecret);
+    expect(scrubbed).toContain('"safe": "ok"');
     expect(scrubbed).toContain("[REDACTED]");
     expect(scrubbed).toContain("Safe line: keep this context.");
 
-    mocks.invoke.mockRejectedValueOnce(new Error("unknown command sessions_handoff_device"));
+    mocks.invoke.mockRejectedValueOnce(new Error("unknown command sessions_handoff_fence"));
     mocks.agentStop.mockRejectedValueOnce(new Error("source runtime unreachable"));
     await expect(
       continueSessionOnDevice({
@@ -428,6 +439,37 @@ describe("continueSessionOnDevice", () => {
         target: "machine:studio-1",
       }),
     ).rejects.toThrow(/source runtime unreachable/);
+    expect(isSourceTabFenced("tab-1")).toBe(false);
+  });
+
+  it("preserves the first handoff fence when a concurrent second handoff is rejected", async () => {
+    mocks.listTransferTargets.mockReturnValue([]);
+    mocks.invoke.mockRejectedValue(new Error("unknown command sessions_handoff_fence"));
+    let releaseFirstStop: () => void = () => {};
+    mocks.agentStop.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFirstStop = resolve;
+        }),
+    );
+    const firstPromise = continueSessionOnDevice({
+      source: LOCAL_SOURCE,
+      target: "machine:missing",
+    });
+    await Promise.resolve();
+    expect(isSourceTabFenced("tab-1")).toBe(true);
+
+    await expect(
+      continueSessionOnDevice({
+        source: LOCAL_SOURCE,
+        target: "machine:missing",
+      }),
+    ).rejects.toThrow(/already in progress/);
+    // Rejecting the concurrent caller must NOT unfence the active first handoff.
+    expect(isSourceTabFenced("tab-1")).toBe(true);
+
+    releaseFirstStop();
+    await expect(firstPromise).rejects.toThrow(/not connected/);
     expect(isSourceTabFenced("tab-1")).toBe(false);
   });
 });

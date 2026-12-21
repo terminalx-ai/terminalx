@@ -265,7 +265,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "automationPrecheckTry" => return Ok(serde_json::to_value(crate::automations::precheck::try_precheck(serde_json::from_value(params["input"].clone())?)?)?),
         "automationRun" => return Ok(serde_json::to_value(crate::automations::precheck::run_now(&manager.automation_host(), string(&params, "id")?)?)?),
         "paneAgents" => return Ok(serde_json::to_value(manager.pane_agents())?),
-        "addTab" => return Ok(serde_json::to_value(manager.add_tab_on(string(&params, "sessionId")?, &serde_json::from_value(params["tab"].clone())?, params["account"].as_str())?)?),
+        "addTab" => return Ok(serde_json::to_value(manager.add_tab_on_with_cwd(string(&params, "sessionId")?, &serde_json::from_value(params["tab"].clone())?, params["account"].as_str(), params["cwd"].as_str())?)?),
         "resourceOverview" => return Ok(serde_json::to_value(manager.resource_overview())?),
         "resourceSample" => return Ok(serde_json::to_value(manager.resource_sample()?)?),
         "resourceKill" => return Ok(serde_json::to_value(manager.resource_kill(string(&params, "paneId")?, params["confirmed"].as_bool().context("confirmed must be a boolean")?)?)?),
@@ -402,6 +402,8 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
                     let now_ms = params["nowMs"]
                         .as_u64()
                         .unwrap_or_else(crate::cloud_agents::now_ms);
+                    // Serialize fence acquisition with per-tab send admission so no in-flight send can race past fencing.
+                    let _admission = crate::issue_pipeline::admission::lock_for(session, tab);
                     manager.handoff_fences().try_fence(
                         session,
                         tab,

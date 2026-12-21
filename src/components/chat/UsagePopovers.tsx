@@ -157,18 +157,20 @@ export function LongContextWarningBar({
   }, [sessionKey]);
 
   useEffect(() => {
-    // Only reset dismissal when a real post-compaction token reading drops below
-    // warning threshold — never clear dismissal due to transiently missing usage data.
+    // Only reset dismissal when a real post-compaction token reading (with a known window)
+    // drops below warning threshold — never clear dismissal due to transiently missing usage/max data.
     if (
       !evaluation &&
       typeof used === "number" &&
       used > 0 &&
+      typeof max === "number" &&
+      max > 0 &&
       dismissedLongContextBySession.has(sessionKey)
     ) {
       dismissedLongContextBySession.delete(sessionKey);
       setDismissedTier(null);
     }
-  }, [evaluation, used, sessionKey]);
+  }, [evaluation, used, max, sessionKey]);
 
   if (!evaluation) return null;
   if (

@@ -220,7 +220,7 @@ export type SwarmRpcClient = Pick<
   | "killSwarmWorker"
   | "onSwarmEvent"
 > &
-  Partial<Pick<WorkspaceRpcClient, "getSwarmSticky" | "setSwarmSticky">>;
+  Partial<Pick<WorkspaceRpcClient, "getSwarmSticky" | "setSwarmSticky" | "switchSwarmWorkerModel">>;
 
 export interface SwarmRemoteOptions {
   target?: WorkspaceTarget | null;
@@ -422,6 +422,8 @@ function normalizeRuntimeSwarmEvent(
         swarmId: event.swarmId || fallbackSwarmId || "",
         name: event.name,
         model: event.model,
+        ...(typeof event.agent === "string" ? { agent: event.agent } : {}),
+        ...(typeof event.effort === "string" ? { effort: event.effort } : {}),
         ...(event.desiredModel !== undefined ? { desiredModel: event.desiredModel } : {}),
         ...(event.appliedModel !== undefined ? { appliedModel: event.appliedModel } : {}),
       };
@@ -452,7 +454,9 @@ export async function createSwarm(
       title: input.title,
       goal: input.goal,
       ...(input.rootDir !== undefined ? { rootDir: input.rootDir } : {}),
+      ...(input.coordinatorAgent !== undefined ? { coordinatorAgent: input.coordinatorAgent } : {}),
       ...(input.coordinatorModel !== undefined ? { coordinatorModel: input.coordinatorModel } : {}),
+      ...(input.coordinatorEffort !== undefined ? { coordinatorEffort: input.coordinatorEffort } : {}),
       ...(sessionId !== undefined ? { sessionId } : {}),
       ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
       ...(projectId !== undefined ? { projectId } : {}),
@@ -668,18 +672,15 @@ export async function switchSwarmWorkerModel(
   if (options?.effort !== undefined) payload.effort = options.effort;
   const remoteCtx = await resolveRemoteSwarmClient(remote);
   if (remoteCtx) {
-    const rpcClient = remoteCtx.client as unknown as {
-      request?: <T>(method: string, params: Record<string, unknown>) => Promise<T>;
-    };
-    if (typeof rpcClient.request === "function") {
-      const resp = await rpcClient.request<{ member?: SwarmMember } | SwarmMember>(
-        "swarm.switchModel",
-        payload,
-      );
-      if (resp && typeof resp === "object" && "member" in resp && resp.member) {
-        return resp.member;
-      }
-      return resp as SwarmMember;
+    if (typeof remoteCtx.client.switchSwarmWorkerModel === "function") {
+      const member = await remoteCtx.client.switchSwarmWorkerModel({
+        swarmId,
+        name,
+        model,
+        ...(options?.agent !== undefined ? { agent: options.agent } : {}),
+        ...(options?.effort !== undefined ? { effort: options.effort } : {}),
+      });
+      return member as SwarmMember;
     }
     throw new Error("Remote host does not support swarm.switchModel RPC.");
   }

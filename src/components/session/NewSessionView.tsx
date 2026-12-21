@@ -1337,13 +1337,16 @@ export function NewSessionView({
         prompt = bootstrapped.prompt;
         title = bootstrapped.title;
       }
-      const nativeCodex = (await experimental.nativeCodexFor(harness.id)) || undefined;
+      const launchAgent = parsedSwarm?.coordinatorAgent?.trim() || harness.id;
+      const launchModel = parsedSwarm?.coordinatorModel?.trim() || modelId;
+      const launchEffort = parsedSwarm?.coordinatorEffort?.trim() || effort;
+      const nativeCodex = (await experimental.nativeCodexFor(launchAgent)) || undefined;
       const made = await createMachineSession(client, {
         machineId: machine.machineId,
         projectId,
-        agent: harness.id,
-        model: modelId,
-        effort,
+        agent: launchAgent,
+        model: launchModel,
+        effort: launchEffort,
         mode,
         prompt,
         title,
@@ -1683,10 +1686,14 @@ export function NewSessionView({
         };
         optimisticHost.rollback(optId, rollback);
       };
+      const launchAgent = parsedSwarm?.coordinatorAgent?.trim() || harness.id;
+      const launchModel = parsedSwarm?.coordinatorModel?.trim() || modelId;
+      const launchEffort = parsedSwarm?.coordinatorEffort?.trim() || effort;
+      const launchHarnessObj = harnesses.find((h) => h.id === launchAgent) ?? harness;
       let s: SessionEntry;
       try {
-        const checked = await readiness.refreshAgent(harness.id);
-        const blocked = checked && readinessBlock(harness.name, checked);
+        const checked = await readiness.refreshAgent(launchAgent);
+        const blocked = checked && readinessBlock(launchHarnessObj.name, checked);
         if (blocked) {
           rollBack(blocked);
           return;
@@ -1702,7 +1709,7 @@ export function NewSessionView({
           ...(pickedPr ? { checkoutPr: pickedPr.number } : {}),
           baseRef: !chosenPresetCwd && useWorktree ? chosenBaseRef : null,
           cwd: chosenPresetCwd,
-          tab: { harness: harness.id, model: modelId, effort, permissionMode: mode },
+          tab: { harness: launchAgent, model: launchModel, effort: launchEffort, permissionMode: mode },
           ...onAccount,
           ...(orchestrate ? { orchestrate: true } : {}),
         });

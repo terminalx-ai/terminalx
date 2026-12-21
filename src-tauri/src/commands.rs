@@ -10708,12 +10708,61 @@ pub async fn fleet_placement_preview(
     .map_err(err)?
 }
 
+/// Authoritative backend runtime fencing for cross-device handoffs (including remote transfers).
+#[tauri::command]
+pub async fn sessions_handoff_fence(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    op: String,
+    handoff_id: String,
+    target_host_id: Option<String>,
+) -> CmdResult<serde_json::Value> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || match op.trim() {
+        "tryFence" => {
+            let target = target_host_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("remote");
+            let now_ms = crate::cloud_agents::now_ms();
+            sessions
+                .try_fence_handoff(&session_id, &tab_id, &handoff_id, target, now_ms)
+                .map_err(err)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "markHandedOff" => {
+            sessions
+                .mark_handoff_complete(&session_id, &tab_id, &handoff_id)
+                .map_err(err)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "markIndeterminate" => {
+            sessions
+                .mark_handoff_indeterminate(&session_id, &tab_id, &handoff_id)
+                .map_err(err)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "unfence" => {
+            let removed = sessions
+                .unfence_handoff(&session_id, &tab_id, &handoff_id)
+                .map_err(err)?;
+            Ok(serde_json::json!({ "removed": removed }))
+        }
+        other => Err(format!("Unsupported handoff fence operation '{other}'.")),
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Live cross-device session handoff entry point.
 ///
 /// Remote paired-machine and Cloud VM handoffs use the frontend's authenticated
-/// `WorkspaceRpcClient` transport (`src/lib/crossDeviceHandoff.ts`), while local
-/// sessions enforce source-tab fencing via `SessionManager::handoff_fences()`,
-/// confirm stop, carry recent conversation context, and launch a continued tab.
+/// `WorkspaceRpcClient` transport (`src/lib/crossDeviceHandoff.ts`) alongside
+/// `sessions_handoff_fence`, while local sessions enforce source-tab fencing via
+/// `SessionManager::handoff_fences()`, confirm stop, carry scrubbed conversation
+/// context, preserve working directory overrides, and confirm prompt delivery.
 #[tauri::command]
 pub async fn sessions_handoff_device(
     state: State<'_, AppState>,
@@ -10796,11 +10845,12 @@ pub async fn sessions_handoff_device(
             .map_err(err)?;
 
         if let Err(stop_err) = sessions.stop(&entry.id, &active_tab.id) {
-            sessions.unfence_handoff(&entry.id, &active_tab.id, &handoff_id);
+            let _ = sessions.unfence_handoff(&entry.id, &active_tab.id, &handoff_id);
             return Err(err(stop_err));
         }
 
         let effective_cwd = active_tab.effective_cwd(&entry.cwd).to_string();
+        let tab_cwd_override = (effective_cwd != entry.cwd).then_some(effective_cwd.as_str());
         let recent_context = crate::store::log_path(&entry.id, &active_tab.id)
             .ok()
             .and_then(|path| crate::store::read_lines::<crate::events::AgentEvent>(&path).ok())
@@ -10810,10 +10860,14 @@ pub async fn sessions_handoff_device(
                     .iter()
                     .filter_map(|ev| match &ev.payload {
                         crate::events::Payload::UserMessage { text, .. } if !text.trim().is_empty() => {
-                            Some(format!("User: {}", text.trim().chars().take(400).collect::<String>()))
+                            let (scrubbed, _) =
+                                crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
+                            Some(format!("User: {}", scrubbed.chars().take(400).collect::<String>()))
                         }
                         crate::events::Payload::AssistantText { text, .. } if !text.trim().is_empty() => {
-                            Some(format!("Assistant: {}", text.trim().chars().take(400).collect::<String>()))
+                            let (scrubbed, _) =
+                                crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
+                            Some(format!("Assistant: {}", scrubbed.chars().take(400).collect::<String>()))
                         }
                         _ => None,
                     })
@@ -10864,18 +10918,20 @@ pub async fn sessions_handoff_device(
             permission_mode: Some(active_tab.permission_mode.clone()),
         };
         crate::session_ops::select_default_chat_transport(&mut new_tab, false);
-        let added = match sessions.add_tab(&entry.id, &new_tab) {
+        let added = match sessions.add_tab_with_cwd(&entry.id, &new_tab, tab_cwd_override) {
             Ok(tab) => tab,
             Err(add_err) => {
-                sessions.unfence_handoff(&entry.id, &active_tab.id, &handoff_id);
+                let _ = sessions.unfence_handoff(&entry.id, &active_tab.id, &handoff_id);
                 return Err(err(add_err));
             }
         };
-        if let Err(send_err) = sessions.send(&entry.id, &added.id, continuation_prompt.clone(), Vec::new()) {
-            sessions.mark_handoff_indeterminate(&entry.id, &active_tab.id, &handoff_id);
+        if let Err(send_err) = sessions.send_confirmed(&entry.id, &added.id, continuation_prompt.clone()) {
+            let _ = sessions.mark_handoff_indeterminate(&entry.id, &active_tab.id, &handoff_id);
             return Err(err(send_err));
         }
-        sessions.mark_handoff_complete(&entry.id, &active_tab.id, &handoff_id);
+        sessions
+            .mark_handoff_complete(&entry.id, &active_tab.id, &handoff_id)
+            .map_err(err)?;
         Ok(serde_json::json!({
             "handoffId": handoff_id,
             "status": "completed",
@@ -10885,6 +10941,7 @@ pub async fn sessions_handoff_device(
             "destinationSessionId": entry.id,
             "destinationTabId": added.id,
             "targetProjectPath": effective_cwd,
+            "worktreePath": effective_cwd,
             "branch": entry.branch,
             "continuationPrompt": continuation_prompt,
             "message": "Continued live session locally.",

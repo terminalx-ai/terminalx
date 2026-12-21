@@ -415,19 +415,23 @@ pub fn apply_transfer_payload_to_path(
 
     // Validate session artifact archive digest and manifest BEFORE mutating the destination workspace.
     if let Some(archive_path) = payload.artifacts_archive_path.as_deref() {
-        if let Some(expected_digest) = payload.artifacts_archive_sha256.as_deref() {
-            let bytes = std::fs::read(archive_path).with_context(|| {
-                format!(
-                    "read session artifacts archive at {}",
-                    archive_path.display()
-                )
-            })?;
-            let actual_digest = format!("{:x}", Sha256::digest(&bytes));
-            ensure!(
-                actual_digest == expected_digest,
-                "session artifacts archive SHA-256 mismatch"
-            );
-        }
+        let expected_digest = payload
+            .artifacts_archive_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("session artifacts archive requires a SHA-256 digest"))?;
+        let bytes = std::fs::read(archive_path).with_context(|| {
+            format!(
+                "read session artifacts archive at {}",
+                archive_path.display()
+            )
+        })?;
+        let actual_digest = format!("{:x}", Sha256::digest(&bytes));
+        ensure!(
+            actual_digest == expected_digest,
+            "session artifacts archive SHA-256 mismatch"
+        );
         validate_session_artifacts_archive(archive_path, payload.artifacts_manifest.as_ref())?;
     }
 
@@ -522,9 +526,11 @@ pub fn build_continuation_prompt(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let (scrubbed_summary, _) =
+            crate::transfer::session_artifacts::scrub_transcript_secrets(summary);
         lines.push(String::new());
         lines.push("Continuation summary:".to_string());
-        lines.push(summary.to_string());
+        lines.push(scrubbed_summary);
     }
     match request.context_mode {
         HandoffContextMode::Focused => {

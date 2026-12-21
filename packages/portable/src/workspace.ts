@@ -211,6 +211,7 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "swarm.postMessage": "swarm/1",
   "swarm.addWorker": "swarm/1",
   "swarm.killWorker": "swarm/1",
+  "swarm.switchModel": "swarm/1",
   "swarm.getSticky": "swarm/1",
   "swarm.setSticky": "swarm/1",
 };
@@ -288,6 +289,7 @@ export const MUTATING_METHODS = new Set([
   "swarm.postMessage",
   "swarm.addWorker",
   "swarm.killWorker",
+  "swarm.switchModel",
   "swarm.setSticky",
 ]);
 
@@ -1928,6 +1930,8 @@ export class WorkspaceRpcClient {
     projectId?: string;
     /** `session-base/1` (PRO-348): the branch the new worktree is cut from; the project's default branch without it. */
     baseRef?: string | null;
+    /** Optional validated checkout/worktree directory inside the workspace/project to launch in directly (e.g. post-transfer handoff). */
+    cwd?: string | null;
     /**
      * The create's idempotency id, when the caller keeps it: pressing Create
      * again after the connection gave up is then the same request, and the
@@ -2484,7 +2488,9 @@ export class WorkspaceRpcClient {
       title: string;
       goal: string;
       rootDir?: string;
+      coordinatorAgent?: string;
       coordinatorModel?: string;
+      coordinatorEffort?: string;
       sessionId?: string;
       tabId?: string;
       projectId?: string;
@@ -2521,7 +2527,9 @@ export class WorkspaceRpcClient {
       name: string;
       brief: string;
       role?: string;
+      agent?: string;
       model?: string;
+      effort?: string;
       workspaceMode?: RuntimeSwarmWorkspaceMode;
       machineTarget?: RuntimeSwarmMachineTarget;
       ownedSlice?: string;
@@ -2535,6 +2543,21 @@ export class WorkspaceRpcClient {
     clientRequestId?: string,
   ): Promise<RuntimeSwarmMember> {
     const result = await this.mutate<{ member: RuntimeSwarmMember }>("swarm.addWorker", { ...params }, clientRequestId);
+    return result.member;
+  }
+
+  /** `swarm/1`: switch a member's model, agent (provider), and/or effort. */
+  async switchSwarmWorkerModel(
+    params: {
+      swarmId: string;
+      name: string;
+      model?: string;
+      agent?: string | null;
+      effort?: string | null;
+    },
+    clientRequestId?: string,
+  ): Promise<RuntimeSwarmMember> {
+    const result = await this.mutate<{ member: RuntimeSwarmMember }>("swarm.switchModel", { ...params }, clientRequestId);
     return result.member;
   }
 
@@ -2563,8 +2586,12 @@ export class WorkspaceRpcClient {
       reset?: boolean;
       enabled?: boolean;
       workers?: number | null;
+      coordinatorAgent?: string | null;
       coordinatorModel?: string | null;
+      coordinatorEffort?: string | null;
+      workerAgent?: string | null;
       workerModel?: string | null;
+      workerEffort?: string | null;
       workspaceMode?: RuntimeSwarmWorkspaceMode | null;
       machineTarget?: RuntimeSwarmMachineTarget | null;
     },

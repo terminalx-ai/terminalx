@@ -257,6 +257,8 @@ export interface TransferProjectOptions {
   destination: TransferDestination;
   includeConversation?: boolean;
   includeSessionArtifacts?: boolean;
+  /** When true, skips staging drafts and navigating to New Session (used by live cross-device handoff). */
+  skipHandoffNavigation?: boolean;
   signal?: AbortSignal;
   onProgress?: (progress: TransferProgress) => void;
 }
@@ -421,6 +423,7 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
     destination,
     includeConversation = false,
     includeSessionArtifacts = false,
+    skipHandoffNavigation = false,
     signal,
     onProgress,
   } = opts;
@@ -632,25 +635,27 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
       }
     }
 
-    if (destination.kind === "local" && outcome.localProjectPath) {
-      if (continuationPrompt) {
-        setDraft(`transfer:${outcome.localProjectPath}`, continuationPrompt);
-      }
-      startSessionIn(outcome.localProjectPath, outcome.worktreePath);
-    } else if (destination.kind === "machine" && outcome.machineProject) {
-      if (continuationPrompt) {
-        openMachineDraft(destination.machineId, { prompt: continuationPrompt });
-      }
-      startMachineSessionIn(destination.machineId, outcome.machineProject.projectId, {
-        useWorktree: !outcome.hasUncommitted,
-      });
-    } else if (destination.kind === "cloud") {
-      const item = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
-      const repoIdentity = item?.workspace.repositories?.[0]?.identity ?? null;
-      if (repoIdentity) {
-        startCloudSessionIn(cloudProjectKey(destination.orgId, repoIdentity));
-      } else {
-        openCloudWorkspace(cloudWorkspaceKey(destination.orgId, destination.workspaceId));
+    if (!skipHandoffNavigation) {
+      if (destination.kind === "local" && outcome.localProjectPath) {
+        if (continuationPrompt) {
+          setDraft(`transfer:${outcome.localProjectPath}`, continuationPrompt);
+        }
+        startSessionIn(outcome.localProjectPath, outcome.worktreePath);
+      } else if (destination.kind === "machine" && outcome.machineProject) {
+        if (continuationPrompt) {
+          openMachineDraft(destination.machineId, { prompt: continuationPrompt });
+        }
+        startMachineSessionIn(destination.machineId, outcome.machineProject.projectId, {
+          useWorktree: !outcome.hasUncommitted,
+        });
+      } else if (destination.kind === "cloud") {
+        const item = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
+        const repoIdentity = item?.workspace.repositories?.[0]?.identity ?? null;
+        if (repoIdentity) {
+          startCloudSessionIn(cloudProjectKey(destination.orgId, repoIdentity));
+        } else {
+          openCloudWorkspace(cloudWorkspaceKey(destination.orgId, destination.workspaceId));
+        }
       }
     }
 

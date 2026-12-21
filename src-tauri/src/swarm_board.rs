@@ -69,8 +69,8 @@ pub fn normalize_swarm_effort(raw: &str) -> Result<String> {
     }
 }
 
-/// Normalize an optional agent/harness identifier (strict `[A-Za-z0-9._-]`, max 64 chars,
-/// rejecting path traversal, slashes, spaces, and control characters).
+/// Normalize an optional agent/harness identifier (strict `[A-Za-z0-9._:-]`, max 64 chars,
+/// supporting `acp:<id>` while rejecting path traversal, slashes, spaces, and control characters).
 pub fn normalize_swarm_agent(raw: &str) -> Result<Option<String>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -78,12 +78,15 @@ pub fn normalize_swarm_agent(raw: &str) -> Result<Option<String>> {
     }
     if trimmed.len() > 64
         || trimmed.starts_with('.')
+        || trimmed.starts_with(':')
+        || trimmed.ends_with(':')
         || trimmed.contains("..")
+        || trimmed.contains("::")
         || !trimmed
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
     {
-        bail!("agent identifier must be 1 to 64 safe identifier characters ([A-Za-z0-9._-])");
+        bail!("agent identifier must be 1 to 64 safe identifier characters ([A-Za-z0-9._:-])");
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -3285,6 +3288,9 @@ impl SwarmManager {
                 member.desired_model = m;
                 member.applied_model.clear();
                 member.sync_model();
+                if switching_agent && next_effort.is_none() {
+                    member.effort = None;
+                }
             } else if switching_agent {
                 // Switching to a different provider without an explicit model resets
                 // the prior provider's model (and effort if unspecified) rather than
@@ -4780,6 +4786,51 @@ impl SwarmManager {
         .map(|killed| killed.member)
     }
 
+    /// Permanently kill a worker ONLY if the current slot still matches `expected_member_id`,
+    /// preventing rollback of a failed spawn from killing a concurrently replaced worker.
+    pub fn kill_worker_if_member_id(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        expected_member_id: &str,
+    ) -> Result<Option<SwarmMember>> {
+        let handle = normalize_handle(name);
+        if handle == "coordinator" {
+            bail!("cannot kill the swarm coordinator");
+        }
+        let now = Utc::now().to_rfc3339();
+        let killed = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle) else {
+                return Ok(None);
+            };
+            if member.id != expected_member_id || !member.is_live() {
+                return Ok(None);
+            }
+            member.mark_killed();
+            member.last_active_at = Some(now.clone());
+            let updated = member.clone();
+            inst.pending.remove(&handle);
+            inst.leased.remove(&handle);
+            inst.refresh_host_busy_flag();
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
+            (updated, inst.tx.clone())
+        };
+        self.emit_event(
+            Some(&killed.1),
+            SwarmBoardEvent::MemberKilled {
+                swarm_id: swarm_id.to_string(),
+                name: killed.0.name.clone(),
+            },
+        );
+        Ok(Some(killed.0))
+    }
+
     /// [`Self::kill_worker`], running `stop` once the worker is marked `killed` (so no wake
     /// reaches it) and before its worktree is checked: whatever `stop` ends cannot write there
     /// after the check. `stop` answers why the worker may still run when it could not end
@@ -4981,8 +5032,6 @@ fn apply_swarm_sticky_patch(
     for (field, slot) in [
         ("coordinatorModel", &mut entry.coordinator_model),
         ("workerModel", &mut entry.worker_model),
-        ("coordinatorEffort", &mut entry.coordinator_effort),
-        ("workerEffort", &mut entry.worker_effort),
     ] {
         if let Some(val) = patch_obj.get(field) {
             match val {
@@ -4995,6 +5044,25 @@ fn apply_swarm_sticky_patch(
                         bail!("{field} must be 1 to 256 printable characters");
                     } else {
                         *slot = Some(trimmed.to_string());
+                    }
+                }
+                _ => bail!("{field} must be a string or null"),
+            }
+        }
+    }
+    for (field, slot) in [
+        ("coordinatorEffort", &mut entry.coordinator_effort),
+        ("workerEffort", &mut entry.worker_effort),
+    ] {
+        if let Some(val) = patch_obj.get(field) {
+            match val {
+                Value::Null => *slot = None,
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        *slot = None;
+                    } else {
+                        *slot = Some(normalize_swarm_effort(trimmed)?);
                     }
                 }
                 _ => bail!("{field} must be a string or null"),
@@ -5524,7 +5592,9 @@ pub mod commands {
         title: String,
         goal: String,
         root_dir: String,
+        coordinator_agent: Option<String>,
         coordinator_model: Option<String>,
+        coordinator_effort: Option<String>,
         session_id: Option<String>,
         tab_id: Option<String>,
         new_task: Option<bool>,
@@ -5534,7 +5604,9 @@ pub mod commands {
             "title": title,
             "goal": goal,
             "rootDir": root_dir,
+            "coordinatorAgent": coordinator_agent,
             "coordinatorModel": coordinator_model,
+            "coordinatorEffort": coordinator_effort,
             "sessionId": session_id,
             "tabId": tab_id,
             "newTask": new_task,
@@ -5549,28 +5621,67 @@ pub mod commands {
             };
             let sid = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let tid = tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            match (sid, tid) {
+            let mut snap = match (sid, tid) {
                 (Some(s), Some(t)) if start_new_task => mgr.start_new_task_on_coordinator(
                     s,
                     t,
                     root_dir,
                     title,
                     goal,
-                    coordinator_model,
+                    coordinator_model.clone(),
                     force_supersede,
-                ),
-                (Some(s), Some(t)) => {
-                    mgr.register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model)
-                }
+                )?,
+                (Some(s), Some(t)) => mgr.register_or_get_coordinator(
+                    s,
+                    t,
+                    root_dir,
+                    title,
+                    goal,
+                    coordinator_model.clone(),
+                )?,
                 _ => mgr.create_swarm_with_options(
                     title,
                     goal,
                     root_dir,
-                    coordinator_model,
+                    coordinator_model.clone(),
                     session_id,
                     tab_id,
-                ),
+                )?,
+            };
+            if coordinator_agent.is_some() || coordinator_effort.is_some() {
+                let _ = mgr.switch_model_with_options(
+                    &snap.swarm_id,
+                    "coordinator",
+                    coordinator_model,
+                    coordinator_agent,
+                    coordinator_effort,
+                )?;
+                snap = mgr.get_swarm_snapshot(&snap.swarm_id)?;
             }
+            Ok(snap)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn swarm_remote_turn_completed(
+        app_state: tauri::State<'_, crate::AppState>,
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+        session_id: String,
+        tab_id: String,
+        summary: Option<String>,
+        failed: Option<bool>,
+        error: Option<String>,
+    ) -> Result<serde_json::Value, String> {
+        let params = json!({
+            "sessionId": session_id,
+            "tabId": tab_id,
+            "summary": summary,
+            "failed": failed.unwrap_or(false),
+            "error": error,
+        });
+        run_or_fallback(app_state, manager, "remoteTurnCompleted", params, move |_mgr| {
+            Ok(json!({ "relayed": false }))
         })
         .await
     }

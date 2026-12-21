@@ -277,6 +277,19 @@ impl Sessions {
         self.call("runtime.session.addTab", add_tab_params(session, tab))
     }
 
+    pub fn add_tab_with_cwd(
+        &self,
+        session: &str,
+        tab: &crate::session_ops::NewTab,
+        cwd: Option<&str>,
+    ) -> Result<crate::store::index::TabEntry> {
+        let mut params = add_tab_params(session, tab);
+        if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            params["cwd"] = json!(dir);
+        }
+        self.call("runtime.session.addTab", params)
+    }
+
     /// [`Self::add_tab`] on agent account `account` (#980); see [`Self::create_on`].
     pub fn add_tab_on(&self, session: &str, tab: &crate::session_ops::NewTab, account: Option<&str>) -> Result<crate::store::index::TabEntry> {
         let Some(account) = account else { return self.add_tab(session, tab) };
@@ -653,36 +666,41 @@ impl Sessions {
             }),
         ) {
             Ok(_) => Ok(()),
-            Err(error) if unsupported(&error) => Ok(()),
+            Err(error) if unsupported(&error) => anyhow::bail!(
+                "The running local runtime does not support source-tab handoff fencing; restart TerminalX to update it before handing off."
+            ),
             Err(error) => Err(error),
         }
     }
 
-    pub fn mark_handoff_complete(&self, session: &str, tab: &str, handoff_id: &str) {
-        let _ = self.tab::<Value>(
+    pub fn mark_handoff_complete(&self, session: &str, tab: &str, handoff_id: &str) -> Result<()> {
+        let _: Value = self.tab(
             "handoffFence",
             session,
             tab,
             json!({ "op": "markHandedOff", "handoffId": handoff_id }),
-        );
+        )?;
+        Ok(())
     }
 
-    pub fn mark_handoff_indeterminate(&self, session: &str, tab: &str, handoff_id: &str) {
-        let _ = self.tab::<Value>(
+    pub fn mark_handoff_indeterminate(&self, session: &str, tab: &str, handoff_id: &str) -> Result<()> {
+        let _: Value = self.tab(
             "handoffFence",
             session,
             tab,
             json!({ "op": "markIndeterminate", "handoffId": handoff_id }),
-        );
+        )?;
+        Ok(())
     }
 
-    pub fn unfence_handoff(&self, session: &str, tab: &str, handoff_id: &str) {
-        let _ = self.tab::<Value>(
+    pub fn unfence_handoff(&self, session: &str, tab: &str, handoff_id: &str) -> Result<bool> {
+        let removed: Value = self.tab(
             "handoffFence",
             session,
             tab,
             json!({ "op": "unfence", "handoffId": handoff_id }),
-        );
+        )?;
+        Ok(removed.as_bool().unwrap_or(false))
     }
 
     pub fn to_terminal(&self, session: &str, tab: &str, transition_id: Option<uuid::Uuid>) -> Result<bool> {

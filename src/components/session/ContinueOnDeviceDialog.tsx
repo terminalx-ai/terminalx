@@ -341,7 +341,7 @@ export function ContinueOnDeviceDialog({
 
   const abortRef = useRef<AbortController | null>(null);
   const previewGenRef = useRef(0);
-  const pendingConflictTabRef = useRef<string | null>(null);
+  const pendingConflictRef = useRef<{ tabId: string; sessionId: string } | null>(null);
   const ownToken = useMemo(() => sourceTargetToken(source), [source]);
   const effectiveAgent = modelSelection.agent?.trim() || source.currentAgent;
 
@@ -372,9 +372,12 @@ export function ContinueOnDeviceDialog({
       previewGenRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
-      if (pendingConflictTabRef.current) {
-        cancelCrossDeviceHandoffConflict(pendingConflictTabRef.current);
-        pendingConflictTabRef.current = null;
+      if (pendingConflictRef.current) {
+        cancelCrossDeviceHandoffConflict(
+          pendingConflictRef.current.tabId,
+          pendingConflictRef.current.sessionId,
+        );
+        pendingConflictRef.current = null;
       }
       return;
     }
@@ -389,9 +392,12 @@ export function ContinueOnDeviceDialog({
       previewGenRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
-      if (pendingConflictTabRef.current) {
-        cancelCrossDeviceHandoffConflict(pendingConflictTabRef.current);
-        pendingConflictTabRef.current = null;
+      if (pendingConflictRef.current) {
+        cancelCrossDeviceHandoffConflict(
+          pendingConflictRef.current.tabId,
+          pendingConflictRef.current.sessionId,
+        );
+        pendingConflictRef.current = null;
       }
     };
   }, []);
@@ -438,8 +444,8 @@ export function ContinueOnDeviceDialog({
   const handleClose = () => {
     if (running) return;
     if (phaseState.kind === "conflict") {
-      cancelCrossDeviceHandoffConflict(source.tabId);
-      pendingConflictTabRef.current = null;
+      cancelCrossDeviceHandoffConflict(source.tabId, source.sessionId);
+      pendingConflictRef.current = null;
     }
     abortRef.current?.abort();
     abortRef.current = null;
@@ -447,8 +453,8 @@ export function ContinueOnDeviceDialog({
   };
 
   const handleCancelConflict = () => {
-    cancelCrossDeviceHandoffConflict(source.tabId);
-    pendingConflictTabRef.current = null;
+    cancelCrossDeviceHandoffConflict(source.tabId, source.sessionId);
+    pendingConflictRef.current = null;
     setPhaseState({ kind: "idle" });
   };
 
@@ -499,7 +505,7 @@ export function ContinueOnDeviceDialog({
       abortRef.current = null;
 
       if (result.status === "conflict") {
-        pendingConflictTabRef.current = source.tabId;
+        pendingConflictRef.current = { tabId: source.tabId, sessionId: source.sessionId };
         setPhaseState({
           kind: "conflict",
           targetToken: result.targetToken,
@@ -509,7 +515,7 @@ export function ContinueOnDeviceDialog({
         return;
       }
 
-      pendingConflictTabRef.current = null;
+      pendingConflictRef.current = null;
       setPhaseState({ kind: "done", result });
       onCompleted?.(result);
       onClose();

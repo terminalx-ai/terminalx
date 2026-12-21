@@ -4051,6 +4051,9 @@ impl WorkspaceRpc {
             /// from, as `git.branches` lists it; the default branch without it.
             #[serde(default)]
             base_ref: Option<String>,
+            /// Optional validated working directory inside the project or one of its git worktrees.
+            #[serde(default)]
+            cwd: Option<String>,
         }
         let mut p: Params = parse(params)?;
         let base_ref = p.base_ref.take().filter(|_| p.use_worktree).map(|base| check_base_ref(&base)).transpose()?;
@@ -4114,6 +4117,46 @@ impl WorkspaceRpc {
         if first_tab.transport == crate::store::index::AgentTransport::Pty {
             crate::session_ops::select_default_chat_transport(&mut first_tab, background);
         }
+        let validated_cwd = match p.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw_cwd) => {
+                let candidate = std::path::PathBuf::from(raw_cwd);
+                let canon_cwd = std::fs::canonicalize(&candidate)
+                    .map_err(|_| RpcError::invalid("requested cwd does not exist"))?;
+                if !canon_cwd.is_dir() {
+                    return Err(RpcError::invalid("requested cwd is not a directory"));
+                }
+                let canon_project = std::fs::canonicalize(&project).unwrap_or_else(|_| project.clone());
+                let inside_project = canon_cwd.starts_with(&canon_project);
+                let inside_workspace = workspace_root
+                    .as_ref()
+                    .and_then(|w| std::fs::canonicalize(w).ok())
+                    .is_some_and(|w| canon_cwd.starts_with(&w));
+                let same_git_common = if !inside_project && !inside_workspace {
+                    let common = |dir: &std::path::Path| -> Option<std::path::PathBuf> {
+                        let out = std::process::Command::new("git")
+                            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                            .current_dir(dir)
+                            .output()
+                            .ok()?;
+                        if !out.status.success() {
+                            return None;
+                        }
+                        let s = String::from_utf8(out.stdout).ok()?;
+                        std::fs::canonicalize(s.trim()).ok()
+                    };
+                    common(&canon_project)
+                        .zip(common(&canon_cwd))
+                        .is_some_and(|(a, b)| a == b)
+                } else {
+                    false
+                };
+                if !inside_project && !inside_workspace && !same_git_common {
+                    return Err(RpcError::forbidden("requested cwd is outside the project and its git worktrees"));
+                }
+                Some(canon_cwd.to_string_lossy().into_owned())
+            }
+            None => None,
+        };
         let entry = crate::session_ops::create_session_blocking(
             &*self.sink,
             crate::session_ops::NewSession {
@@ -4121,15 +4164,15 @@ impl WorkspaceRpc {
                 section_id: None,
                 project_path: root,
                 title: p.title,
-                use_worktree: p.use_worktree,
-                on_main: !p.use_worktree,
+                use_worktree: validated_cwd.is_none() && p.use_worktree,
+                on_main: validated_cwd.is_none() && !p.use_worktree,
                 base_ref,
                 checkout_branch: None,
                 checkout_pr: None,
-                worktree_name: p.worktree_name.filter(|_| p.use_worktree),
+                worktree_name: p.worktree_name.filter(|_| validated_cwd.is_none() && p.use_worktree),
                 issue: p.issue.clone(),
                 automation: None,
-                cwd: None,
+                cwd: validated_cwd,
                 tab: Some(first_tab),
                 orchestrate: false,
             },
@@ -4652,8 +4695,20 @@ impl WorkspaceRpc {
         };
 
         let root_dir = self.resolve_swarm_create_root(peer, &params, visible_session.as_ref())?;
+        let coordinator_agent = params
+            .get("coordinatorAgent")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let coordinator_model = params
             .get("coordinatorModel")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let coordinator_effort = params
+            .get("coordinatorEffort")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -4662,19 +4717,34 @@ impl WorkspaceRpc {
         let force = params.get("force").and_then(Value::as_bool).unwrap_or(false);
 
         let host = self.swarm_host()?;
-        let snap = match (session_id.as_deref(), tab_id.as_deref()) {
+        let mut snap = match (session_id.as_deref(), tab_id.as_deref()) {
             (Some(s), Some(t)) if new_task => host
-                .start_new_task_coordinator(s, t, root_dir, title, goal, coordinator_model, force)
+                .start_new_task_coordinator(s, t, root_dir, title, goal, coordinator_model.clone(), force)
                 .map_err(Self::swarm_error)?,
             (Some(s), Some(t)) => host
                 .manager()
-                .register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model)
+                .register_or_get_coordinator(s, t, root_dir, title, goal, coordinator_model.clone())
                 .map_err(Self::swarm_error)?,
             _ => host
                 .manager()
-                .create_swarm_with_options(title, goal, root_dir, coordinator_model, session_id, tab_id)
+                .create_swarm_with_options(title, goal, root_dir, coordinator_model.clone(), session_id, tab_id)
                 .map_err(Self::swarm_error)?,
         };
+        if coordinator_agent.is_some() || coordinator_effort.is_some() {
+            host.manager()
+                .switch_model_with_options(
+                    &snap.swarm_id,
+                    "coordinator",
+                    coordinator_model,
+                    coordinator_agent,
+                    coordinator_effort,
+                )
+                .map_err(Self::swarm_error)?;
+            snap = host
+                .manager()
+                .get_swarm_snapshot(&snap.swarm_id)
+                .map_err(Self::swarm_error)?;
+        }
         Ok(json!({ "snapshot": snap }))
     }
 

@@ -318,7 +318,7 @@ describe("ContinueOnDeviceDialog", () => {
     expect(await screen.findByTestId("handoff-conflict-panel")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("handoff-conflict-cancel"));
-    expect(mocks.cancelCrossDeviceHandoffConflict).toHaveBeenCalledWith("tab-1");
+    expect(mocks.cancelCrossDeviceHandoffConflict).toHaveBeenCalledWith("tab-1", "session-1");
     expect(screen.queryByTestId("handoff-conflict-panel")).toBeNull();
   });
 });

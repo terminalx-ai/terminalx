@@ -197,8 +197,17 @@ export function useFencedTab(tabId: string): boolean {
 }
 
 /** Unfences the source tab when the user cancels out of an anti-clobber conflict prompt. */
-export function cancelCrossDeviceHandoffConflict(tabId: string): void {
+export function cancelCrossDeviceHandoffConflict(tabId: string, sessionId?: string): void {
+  const existingOpId = fencedTabs.get(tabId);
   unfenceSourceTab(tabId);
+  if (existingOpId && sessionId && typeof invoke === "function") {
+    void invoke("sessions_handoff_fence", {
+      sessionId,
+      tabId,
+      op: "unfence",
+      handoffId: existingOpId,
+    }).catch(() => undefined);
+  }
 }
 
 // ---- Helpers ---------------------------------------------------------------
@@ -274,15 +283,65 @@ async function stopActiveSourceTurn(source: HandoffSource): Promise<void> {
   if (typeof source.client.closeAgentTab === "function") {
     await source.client.closeAgentTab(source.sessionId, source.tabId, false);
   }
+  // Confirm remote tab is no longer actively running before transferring its workspace.
+  if (typeof source.client.listAgentTabs === "function") {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const tabs = await source.client.listAgentTabs().catch(() => null);
+      if (!Array.isArray(tabs)) break;
+      const current = tabs.find((t) => t.tabId === source.tabId && t.sessionId === source.sessionId);
+      if (!current || current.status !== "in_progress") break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
 }
 
-/** Scrub common credential patterns before sending continuation prompts across devices/providers. */
+/**
+ * Scrub credentials (PEM keys, provider tokens, Bearer headers, and both JSON
+ * structured fields and unquoted key/value assignments) before sending
+ * continuation prompts across devices or providers.
+ */
 export function scrubHandoffPromptText(text: string): string {
   return text
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "[REDACTED_SECRET]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "Bearer [REDACTED_TOKEN]")
-    .replace(/(\b[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|PASSWORD|PASSWD)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi, "$1[REDACTED]");
+    // JSON / structured quoted key-value pairs: "api_key": "...", "password": "...", "access_token": "..."
+    .replace(
+      /("(?:[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|authorization|credential))[A-Za-z0-9_.-]*"\s*:\s*)"(?:[^"\\]|\\.)*"/gi,
+      '$1"[REDACTED]"',
+    )
+    // Single-quoted structured key-value pairs
+    .replace(
+      /('(?:[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|authorization|credential))[A-Za-z0-9_.-]*'\s*:\s*)'(?:[^'\\]|\\.)*'/gi,
+      "$1'[REDACTED]'",
+    )
+    // Unquoted / env-style key=value or key: value assignments
+    .replace(
+      /(\b[A-Za-z0-9_.-]*(?:secret|token|api[_-]?key|password|passwd|private[_-]?key|credential)\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)/gi,
+      "$1[REDACTED]",
+    );
+}
+
+async function callBackendHandoffFence(
+  source: HandoffSource,
+  op: "tryFence" | "markHandedOff" | "markIndeterminate" | "unfence",
+  handoffId: string,
+  targetHostId?: string,
+): Promise<void> {
+  if (source.kind !== "local" || typeof invoke !== "function") return;
+  try {
+    await invoke("sessions_handoff_fence", {
+      sessionId: source.sessionId,
+      tabId: source.tabId,
+      op,
+      handoffId,
+      ...(targetHostId ? { targetHostId } : {}),
+    });
+  } catch (err) {
+    if (isCommandUnavailableError(err)) return;
+    if (op === "tryFence") throw err;
+  }
 }
 
 interface BackendHandoffResponse {
@@ -458,6 +517,7 @@ async function launchDestinationSession(params: {
     if (!projectId || typeof destination.client.createAgentTab !== "function") {
       throw new Error("Destination machine does not expose remote session creation for this project.");
     }
+    const launchInTransferredCheckout = Boolean(outcome.worktreePath);
     const created = await destination.client.createAgentTab({
       agent: effectiveAgent,
       ...(effectiveModel ? { model: effectiveModel } : {}),
@@ -465,7 +525,8 @@ async function launchDestinationSession(params: {
       mode,
       title,
       ...(prompt ? { prompt } : {}),
-      useWorktree: !outcome.hasUncommitted,
+      useWorktree: launchInTransferredCheckout ? false : !outcome.hasUncommitted,
+      ...(launchInTransferredCheckout ? { cwd: outcome.worktreePath } : {}),
       ...(outcome.branch ? { baseRef: outcome.branch } : {}),
       projectId,
     });
@@ -489,6 +550,7 @@ async function launchDestinationSession(params: {
   }
   const cloudItem = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
   const repoIdentity = cloudItem?.workspace.repositories?.[0]?.identity ?? undefined;
+  const launchInTransferredCheckout = Boolean(outcome.worktreePath);
   const created = await destination.client.createAgentTab({
     agent: effectiveAgent,
     ...(effectiveModel ? { model: effectiveModel } : {}),
@@ -496,7 +558,8 @@ async function launchDestinationSession(params: {
     mode,
     title,
     ...(prompt ? { prompt } : {}),
-    useWorktree: !outcome.hasUncommitted,
+    useWorktree: launchInTransferredCheckout ? false : !outcome.hasUncommitted,
+    ...(launchInTransferredCheckout ? { cwd: outcome.worktreePath } : {}),
     ...(outcome.branch ? { baseRef: outcome.branch } : {}),
     ...(repoIdentity ? { repositoryIdentity: repoIdentity } : {}),
   } as Parameters<typeof destination.client.createAgentTab>[0]);
@@ -568,6 +631,8 @@ export async function continueSessionOnDevice(
         : (source.currentEffort ?? null);
 
   let keepFenced = false;
+  let ownsFence = false;
+  let backendFenceAcquired = false;
   let fenceOpId: string | undefined;
 
   try {
@@ -582,8 +647,13 @@ export async function continueSessionOnDevice(
     if (forceOverwrite && isSourceTabFenced(source.tabId)) {
       // Re-entry after an explicit anti-clobber conflict confirmation reuses the pending conflict fence.
       fenceOpId = fencedTabs.get(source.tabId);
+      ownsFence = Boolean(fenceOpId);
+      backendFenceAcquired = Boolean(fenceOpId && source.kind === "local");
     } else {
       fenceOpId = tryAcquireSourceTabFence(source.tabId);
+      ownsFence = true;
+      await callBackendHandoffFence(source, "tryFence", fenceOpId, opts.target);
+      backendFenceAcquired = source.kind === "local";
     }
     await stopActiveSourceTurn(source);
     checkAborted(signal);
@@ -775,6 +845,7 @@ export async function continueSessionOnDevice(
         destination,
         includeConversation: true,
         includeSessionArtifacts: contextMode === "full",
+        skipHandoffNavigation: true,
         signal,
         onProgress: (progress) => {
           emit(mapTransferProgress(progress, resolvedTargetToken, resolvedLabel));
@@ -814,17 +885,29 @@ export async function continueSessionOnDevice(
 
     const prompt = await buildContinuationPromptForHandoff(source, contextMode, outcome);
     checkAborted(signal);
-    const launched = await launchDestinationSession({
-      source,
-      destination,
-      outcome,
-      effectiveAgent,
-      effectiveModel,
-      effectiveEffort,
-      prompt,
-    });
+    let launched: { sessionId: string | null; tabId: string | null };
+    try {
+      launched = await launchDestinationSession({
+        source,
+        destination,
+        outcome,
+        effectiveAgent,
+        effectiveModel,
+        effectiveEffort,
+        prompt,
+      });
+    } catch (launchErr) {
+      if (backendFenceAcquired && fenceOpId) {
+        await callBackendHandoffFence(source, "markIndeterminate", fenceOpId);
+        keepFenced = true;
+      }
+      throw launchErr;
+    }
 
     keepFenced = true;
+    if (backendFenceAcquired && fenceOpId) {
+      await callBackendHandoffFence(source, "markHandedOff", fenceOpId);
+    }
     emit({
       phase: "done",
       message: `Continued session on ${resolvedLabel}`,
@@ -852,8 +935,11 @@ export async function continueSessionOnDevice(
       ...(placementExplanation ? { placementExplanation } : {}),
     };
   } finally {
-    if (!keepFenced) {
+    if (ownsFence && !keepFenced && fenceOpId) {
       unfenceSourceTab(source.tabId, fenceOpId);
+      if (backendFenceAcquired) {
+        void callBackendHandoffFence(source, "unfence", fenceOpId);
+      }
     }
   }
 }

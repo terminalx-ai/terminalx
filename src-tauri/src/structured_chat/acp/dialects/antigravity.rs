@@ -442,10 +442,13 @@ fn is_bare_invalid_request_line(line: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    // Require a provider diagnostic prefix with structured error delimiter (`:`, `(`, `code`)
-    // so ordinary concluding prose mentioning "HTTP 400" is never misclassified as a failed turn.
-    lower.starts_with("invalid_argument")
-        || lower.starts_with("invalid_request_error")
+    // Require a provider diagnostic prefix with structured error delimiter (`:`, `(`)
+    // so ordinary concluding prose mentioning "INVALID_ARGUMENT" or "HTTP 400" is never
+    // misclassified as a failed turn.
+    lower.starts_with("invalid_argument:")
+        || lower.starts_with("invalid_argument (")
+        || lower.starts_with("invalid_request_error:")
+        || lower.starts_with("invalid_request_error (")
         || lower.starts_with("request contains an invalid argument")
         || ((lower.starts_with("error 400:") || lower.starts_with("http 400:"))
             && (lower.contains("invalid") || lower.contains("argument") || lower.contains("payload")))
@@ -469,7 +472,7 @@ const API_ERROR_STATUS_CODES: &[&str] = &[
 /// `INVALID_ARGUMENT (code 400): ...`, `INTERNAL (code 500): ...`).
 fn is_api_error_warning_line(warning: &str) -> bool {
     if is_corrupted_thought_signature(warning)
-        || is_invalid_request_error(warning)
+        || is_bare_invalid_request_line(warning)
         || is_placeholder_model_error(warning)
         || is_entity_not_found_error(warning)
     {

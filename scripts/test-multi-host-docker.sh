@@ -218,7 +218,8 @@ wait_for_container() {
     local ctr="$1"
     local attempts=30
     while [[ "${attempts}" -gt 0 ]]; do
-        if docker exec "${ctr}" /usr/local/bin/terminalx-serve --self-test --data-dir /var/lib/terminalx >/dev/null 2>&1; then
+        if [[ "$(docker inspect -f '{{.State.Running}}' "${ctr}" 2>/dev/null || true)" == "true" ]] \
+            && docker exec "${ctr}" sh -c 'kill -0 1' >/dev/null 2>&1; then
             return 0
         fi
         sleep 1

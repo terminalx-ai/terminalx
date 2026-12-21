@@ -74,10 +74,10 @@ const AUTH_DETAIL_PATTERN =
   /api key not valid|invalid api key|please pass a valid api key|unauthenticated/i;
 
 const CONTEXT_LIMIT_PATTERN =
-  /prompt is too long|context[_\s-]?length[_\s-]?exceeded|maximum context length|context window.*(full|exceeded|limit)|conversation is too long|input is too long|exceeds.*context|context limit/i;
+  /prompt is too long|context[_\s-]?length[_\s-]?exceeded|maximum context length|context window (?:is )?(?:full|exceeded|limit)|conversation is too long|input is too long|exceeds (?:the |maximum )?context|context limit/i;
 
 const INVALID_REQUEST_DIRECT_PATTERN =
-  /\binvalid_argument\b|request contains an invalid argument|\binvalid_request_error\b|\b(?:code|error|http|status(?:\s+code)?)\s*:?\s*400\b|\b400\s+bad\s+request\b/i;
+  /\binvalid_argument\b|request contains an invalid argument|\binvalid_request_error\b|\b(?:code|error|http|status(?:\s+code)?)(?::\s*|\s+)400\b|\b400\s+bad\s+request\b/i;
 
 const INVALID_REQUEST_KEYWORD_PATTERN =
   /\b(?:invalid|payload|request|argument|tool)\b/i;

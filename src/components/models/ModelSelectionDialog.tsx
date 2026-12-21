@@ -79,8 +79,7 @@ function resolveCatalogModel(
 ): ModelInfo | undefined {
   if (!modelId) return undefined;
   if (agent) {
-    const exact = catalog.find((m) => m.harness.toLowerCase() === agent && m.id === modelId);
-    if (exact) return exact;
+    return catalog.find((m) => m.harness.toLowerCase() === agent && m.id === modelId);
   }
   return catalog.find((m) => m.id === modelId);
 }

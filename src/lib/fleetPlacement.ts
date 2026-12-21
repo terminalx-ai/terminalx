@@ -549,7 +549,7 @@ function filterPreviewExclusions(
   return scored;
 }
 
-async function buildClientFallbackPreview(
+export async function buildClientFallbackPreview(
   opts: FetchFleetPlacementOptions,
 ): Promise<FleetPlacementPreview> {
   const nowMs = Date.now();
