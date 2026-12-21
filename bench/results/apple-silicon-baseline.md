@@ -1,6 +1,6 @@
 # TerminalX Benchmark Suite Report
 
-Generated `2026-12-21T13:06:02.393Z` | Mode: `synthetic` | Runs: `5` (+ `1` warmup excluded)
+Generated `2026-12-21T14:19:54.271Z` | Mode: `synthetic` | Runs: `5` (+ `1` warmup excluded)
 
 ## Environment
 
@@ -10,27 +10,27 @@ Generated `2026-12-21T13:06:02.393Z` | Mode: `synthetic` | Runs: `5` (+ `1` warm
 | CPU | Apple M3 Max (16 logical cores) |
 | Memory | 131072 MB |
 | Runtime | Node.js `v24.20.0` |
-| Git Commit | `d6c5d02794d3` (dirty) |
+| Git Commit | `367d9ea4a1ca` |
 | Suite Schema | `1.0.0` |
 
 ## Summary
 
 | Scenario | Metric | Unit | Min | p50 | p95 | p99 | Mean | StdDev |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cold-start` | `cold_start_ms` | ms | 28.94 | **29.61** | 30.10 | 30.11 | 29.65 | 0.48 |
-| `memory` | `idle_rss_mb` | MB | 47.11 | **47.18** | 47.19 | 47.20 | 47.16 | 0.0400 |
-| `memory` | `active_rss_mb` | MB | 65.60 | **65.74** | 65.93 | 65.93 | 65.78 | 0.14 |
-| `memory` | `rss_delta_mb` | MB | 18.49 | **18.55** | 18.76 | 18.76 | 18.62 | 0.13 |
-| `memory` | `peak_rss_mb` | MB | 65.86 | **66.00** | 66.20 | 66.20 | 66.05 | 0.14 |
-| `first-word` | `cold_first_word_ms` | ms | 28.64 | **29.35** | 29.60 | 29.60 | 29.17 | 0.47 |
-| `first-word` | `warm_first_word_ms` | ms | 0.38 | **0.43** | 0.57 | 0.57 | 0.47 | 0.08 |
-| `first-word` | `standby_speedup_ms` | ms | 28.25 | **28.92** | 29.03 | 29.03 | 28.70 | 0.40 |
-| `first-word` | `standby_speedup_ratio` | x | 51.80 | **67.18** | 73.81 | 74.81 | 63.49 | 9.90 |
-| `diff-render` | `parse_index_50f_ms` | ms | 0.48 | **0.49** | 2.11 | 2.32 | 0.97 | 0.82 |
-| `diff-render` | `parse_index_200f_ms` | ms | 1.76 | **3.24** | 4.78 | 4.99 | 3.13 | 1.36 |
-| `diff-render` | `throughput_lines_per_sec` | lines/s | 4,997,190 | **7,775,978** | 14,142,368 | 14,312,381 | 9,439,532 | 4,141,069 |
-| `diff-render` | `virtual_frame_p95_ms` | ms | 0.0006 | **0.0010** | 0.0013 | 0.0014 | 0.0010 | 0.0003 |
-| `survival` | `handoff_ms` | ms | 60.82 | **72.71** | 76.56 | 77.31 | 71.25 | 6.20 |
+| `cold-start` | `cold_start_ms` | ms | 29.56 | **30.96** | 34.44 | 34.74 | 31.71 | 2.15 |
+| `memory` | `idle_rss_mb` | MB | 47.07 | **47.09** | 47.24 | 47.26 | 47.14 | 0.08 |
+| `memory` | `active_rss_mb` | MB | 65.59 | **65.73** | 65.91 | 65.93 | 65.74 | 0.15 |
+| `memory` | `rss_delta_mb` | MB | 18.48 | **18.52** | 18.74 | 18.75 | 18.60 | 0.13 |
+| `memory` | `peak_rss_mb` | MB | 65.84 | **66.00** | 66.18 | 66.20 | 66.00 | 0.15 |
+| `first-word` | `cold_first_word_ms` | ms | 29.93 | **32.26** | 36.78 | 37.36 | 33.04 | 2.87 |
+| `first-word` | `warm_first_word_ms` | ms | 0.55 | **0.69** | 0.80 | 0.80 | 0.70 | 0.10 |
+| `first-word` | `standby_speedup_ms` | ms | 29.13 | **31.70** | 36.08 | 36.68 | 32.34 | 2.89 |
+| `first-word` | `standby_speedup_ratio` | x | 37.28 | **46.04** | 57.79 | 58.20 | 48.12 | 8.76 |
+| `diff-render` | `parse_index_50f_ms` | ms | 0.45 | **0.69** | 2.96 | 3.09 | 1.41 | 1.23 |
+| `diff-render` | `parse_index_200f_ms` | ms | 1.83 | **2.07** | 4.73 | 4.88 | 2.93 | 1.42 |
+| `diff-render` | `throughput_lines_per_sec` | lines/s | 5,123,860 | **12,155,076** | 13,713,101 | 13,756,504 | 10,178,397 | 4,123,194 |
+| `diff-render` | `virtual_frame_p95_ms` | ms | 0.0010 | **0.0011** | 0.0014 | 0.0014 | 0.0012 | 0.0002 |
+| `survival` | `handoff_ms` | ms | 76.80 | **90.09** | 124.07 | 129.25 | 95.26 | 21.41 |
 | `survival` | `dropped_sequences` | count | 0.00 | **0.00** | 0.00 | 0.00 | 0.00 | 0.00 |
 | `survival` | `duplicate_sequences` | count | 0.00 | **0.00** | 0.00 | 0.00 | 0.00 | 0.00 |
 | `survival` | `orphan_pids` | count | 0.00 | **0.00** | 0.00 | 0.00 | 0.00 | 0.00 |
@@ -45,7 +45,7 @@ Measures cold process spawn to ready-marker latency with an isolated temporary T
 | :--- | :--- | :--- |
 | Zero orphan processes after teardown | PASS | 0 orphan PID(s) across 6 cold starts |
 
-- p50 cold start: 29.61 ms (p95: 30.10 ms, min: 28.94 ms)
+- p50 cold start: 30.96 ms (p95: 34.44 ms, min: 29.56 ms)
 
 ### Memory Footprint (Idle vs Active RSS) (`memory`)
 
@@ -53,11 +53,11 @@ Samples OS Resident Set Size (RSS) via /proc/<pid>/status (Linux), ps (macOS), o
 
 | Check | Status | Details |
 | :--- | :--- | :--- |
-| RSS sampling valid (active load measurable) | PASS | Platform darwin, source: process.memoryUsage().rss (libuv kernel RSS fallback), idle=47.18 MB -> active=65.74 MB |
+| RSS sampling valid (active load measurable) | PASS | Platform darwin, source: process.memoryUsage().rss (libuv kernel RSS fallback), idle=47.09 MB -> active=65.73 MB |
 | Zero orphan processes after teardown | PASS | 0 orphan PID(s) across 6 runs |
 
-- Idle RSS p50: 47.18 MB | Active RSS p50: 65.74 MB (delta: +18.55 MB)
-- Node breakdown (latest run): idle heap 4.53 MB -> active heap 4.89 MB
+- Idle RSS p50: 47.09 MB | Active RSS p50: 65.73 MB (delta: +18.52 MB)
+- Node breakdown (latest run): idle heap 4.53 MB -> active heap 4.9 MB
 
 ### First-Word Streaming Latency (Cold vs Standby) (`first-word`)
 
@@ -65,10 +65,10 @@ Compares prompt submit -> first streamed token delta latency for a cold provider
 
 | Check | Status | Details |
 | :--- | :--- | :--- |
-| Standby pre-warm faster than cold launch | PASS | warm p50=0.43 ms vs cold p50=29.35 ms (67.2x faster) |
+| Standby pre-warm faster than cold launch | PASS | warm p50=0.69 ms vs cold p50=32.26 ms (46.0x faster) |
 | Zero orphan provider processes | PASS | 0 orphan PID(s) across 12 provider spawns |
 
-- Cold launch p50: 29.35 ms -> Standby pre-warm p50: 0.43 ms (67.2x speedup, -28.92 ms)
+- Cold launch p50: 32.26 ms -> Standby pre-warm p50: 0.69 ms (46.0x speedup, -31.70 ms)
 
 ### Diff Parse, Index & Virtualized Render Budget (`diff-render`)
 
@@ -76,11 +76,11 @@ Generates deterministic multi-file unified diffs (50 files / 5,000 lines and 200
 
 | Check | Status | Details |
 | :--- | :--- | :--- |
-| Within 60 fps frame budget (16.67 ms) | PASS | virtual window p95=0.0013 ms vs 16.67 ms target |
+| Within 60 fps frame budget (16.67 ms) | PASS | virtual window p95=0.0014 ms vs 16.67 ms target |
 | Exact multi-file diff parse integrity | PASS | medium=50f/5000L, large=200f/20000L |
 
-- 200 files / 20,000 changed lines (25200 total rows) parsed & indexed in p50=3.24 ms (7,775,978 lines/sec)
-- Virtualized 60-row viewport scroll slice p95: 0.0013 ms (well within 16.67 ms 60 fps budget)
+- 200 files / 20,000 changed lines (25200 total rows) parsed & indexed in p50=2.07 ms (12,155,076 lines/sec)
+- Virtualized 60-row viewport scroll slice p95: 0.0014 ms (well within 16.67 ms 60 fps budget)
 
 ### Daemon Restart & Session Survival (`survival`)
 
@@ -88,11 +88,11 @@ Verifies session stream continuity across a runtime restart / exec() handover, m
 
 | Check | Status | Details |
 | :--- | :--- | :--- |
-| Zero dropped or duplicate sequence numbers | PASS | 0 dropped, 0 duplicate across 74 frames in 6 handovers |
-| Zero orphan/ghost child PIDs after teardown | PASS | 0 orphan PID(s) out of 24 spawned processes |
+| Zero dropped or duplicate sequence numbers | PASS | 0 dropped, 0 duplicate across 78 frames (39 pre-restart, 39 post-restart) in 6 handovers |
+| Zero orphan/ghost child PIDs after teardown | PASS | 0 orphan PID(s)/process group(s) out of 24 spawned processes |
 | Daemon generation transitioned cleanly | PASS | gen 1 -> gen 2 verified on every run |
 
-- Handover p50: 72.71 ms (p95: 76.56 ms) with 0 dropped / 0 duplicate frames across 74 observed frames and 0 orphan PIDs
+- Handover p50: 90.09 ms (p95: 124.07 ms) with 0 dropped / 0 duplicate frames across 78 observed frames and 0 orphan PIDs
 
 ## Reproduction
 

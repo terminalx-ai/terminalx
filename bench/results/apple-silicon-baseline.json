@@ -9,10 +9,10 @@
     "cpuCount": 16,
     "totalMemoryMb": 131072,
     "nodeVersion": "v24.20.0",
-    "gitSha": "d6c5d02794d3f8bedeeee9379f96ed30219bcc63",
-    "gitShortSha": "d6c5d02794d3",
-    "gitDirty": true,
-    "timestamp": "2026-12-21T13:06:02.393Z"
+    "gitSha": "367d9ea4a1ca02ba1f949d13fdee02a204e381f6",
+    "gitShortSha": "367d9ea4a1ca",
+    "gitDirty": false,
+    "timestamp": "2026-12-21T14:19:54.271Z"
   },
   "config": {
     "mode": "synthetic",
@@ -26,9 +26,13 @@
       "survival"
     ],
     "hasCustomTarget": false,
-    "hasSequenceProbe": false
+    "targetType": null,
+    "hasReadyMarker": false,
+    "hasExtraArgs": false,
+    "hasSequenceProbe": false,
+    "probeFlagStyle": null
   },
-  "durationMs": 3009.07,
+  "durationMs": 3572.77,
   "allChecksPassed": true,
   "scenarios": {
     "cold-start": {
@@ -41,22 +45,22 @@
           "unit": "ms",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 28.936,
-          "max": 30.106,
-          "mean": 29.646,
-          "stddev": 0.484,
-          "p50": 29.608,
-          "p95": 30.102,
-          "p99": 30.105,
+          "min": 29.56,
+          "max": 34.813,
+          "mean": 31.711,
+          "stddev": 2.147,
+          "p50": 30.961,
+          "p95": 34.441,
+          "p99": 34.739,
           "samples": [
-            29.489,
-            29.608,
-            30.106,
-            28.936,
-            30.089
+            29.56,
+            32.954,
+            30.961,
+            34.813,
+            30.266
           ],
           "warmupSamples": [
-            29.687
+            36.24
           ]
         }
       },
@@ -68,18 +72,18 @@
         }
       ],
       "highlights": [
-        "p50 cold start: 29.61 ms (p95: 30.10 ms, min: 28.94 ms)"
+        "p50 cold start: 30.96 ms (p95: 34.44 ms, min: 29.56 ms)"
       ],
       "metadata": {
         "isolatedHomePerRun": true,
         "trackedPidsCount": 6,
         "trackedPids": [
-          99794,
-          99795,
-          99796,
-          99797,
-          99798,
-          99799
+          83024,
+          83027,
+          83030,
+          83031,
+          83069,
+          83070
         ],
         "orphanPids": 0
       }
@@ -94,41 +98,41 @@
           "unit": "MB",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 47.11,
-          "max": 47.2,
-          "mean": 47.16,
-          "stddev": 0.04,
-          "p50": 47.18,
-          "p95": 47.19,
-          "p99": 47.2,
+          "min": 47.07,
+          "max": 47.26,
+          "mean": 47.14,
+          "stddev": 0.08,
+          "p50": 47.09,
+          "p95": 47.24,
+          "p99": 47.26,
           "samples": [
-            47.18,
-            47.2,
-            47.11,
-            47.16,
+            47.09,
+            47.07,
+            47.26,
+            47.09,
             47.19
           ],
           "warmupSamples": [
-            47.2
+            47.32
           ]
         },
         "active_rss_mb": {
           "unit": "MB",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 65.6,
+          "min": 65.59,
           "max": 65.93,
-          "mean": 65.78,
-          "stddev": 0.14,
-          "p50": 65.74,
-          "p95": 65.93,
+          "mean": 65.74,
+          "stddev": 0.15,
+          "p50": 65.73,
+          "p95": 65.91,
           "p99": 65.93,
           "samples": [
-            65.93,
-            65.74,
-            65.6,
-            65.92,
-            65.73
+            65.83,
+            65.59,
+            65.73,
+            65.61,
+            65.93
           ],
           "warmupSamples": [
             65.93
@@ -138,19 +142,19 @@
           "unit": "MB",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 18.49,
-          "max": 18.76,
-          "mean": 18.62,
+          "min": 18.48,
+          "max": 18.75,
+          "mean": 18.6,
           "stddev": 0.13,
-          "p50": 18.55,
-          "p95": 18.76,
-          "p99": 18.76,
+          "p50": 18.52,
+          "p95": 18.74,
+          "p99": 18.75,
           "samples": [
-            18.75,
-            18.55,
-            18.49,
-            18.76,
-            18.55
+            18.74,
+            18.52,
+            18.48,
+            18.52,
+            18.75
           ],
           "warmupSamples": []
         },
@@ -158,19 +162,19 @@
           "unit": "MB",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 65.86,
+          "min": 65.84,
           "max": 66.2,
-          "mean": 66.05,
-          "stddev": 0.14,
+          "mean": 66,
+          "stddev": 0.15,
           "p50": 66,
-          "p95": 66.2,
+          "p95": 66.18,
           "p99": 66.2,
           "samples": [
-            66.2,
+            66.08,
+            65.84,
             66,
-            65.86,
-            66.17,
-            66
+            65.88,
+            66.2
           ],
           "warmupSamples": []
         }
@@ -179,7 +183,7 @@
         {
           "name": "RSS sampling valid (active load measurable)",
           "passed": true,
-          "detail": "Platform darwin, source: process.memoryUsage().rss (libuv kernel RSS fallback), idle=47.18 MB -> active=65.74 MB"
+          "detail": "Platform darwin, source: process.memoryUsage().rss (libuv kernel RSS fallback), idle=47.09 MB -> active=65.73 MB"
         },
         {
           "name": "Zero orphan processes after teardown",
@@ -188,8 +192,8 @@
         }
       ],
       "highlights": [
-        "Idle RSS p50: 47.18 MB | Active RSS p50: 65.74 MB (delta: +18.55 MB)",
-        "Node breakdown (latest run): idle heap 4.53 MB -> active heap 4.89 MB"
+        "Idle RSS p50: 47.09 MB | Active RSS p50: 65.73 MB (delta: +18.52 MB)",
+        "Node breakdown (latest run): idle heap 4.53 MB -> active heap 4.9 MB"
       ],
       "metadata": {
         "sampleCount": 3,
@@ -199,16 +203,16 @@
         "nodeMemoryBreakdown": {
           "idleRssMb": 47.19,
           "idleHeapUsedMb": 4.53,
-          "activeRssMb": 65.73,
-          "activeHeapUsedMb": 4.89
+          "activeRssMb": 65.93,
+          "activeHeapUsedMb": 4.9
         },
         "trackedPids": [
-          99800,
-          113,
-          325,
-          928,
-          1155,
-          1372
+          83072,
+          83298,
+          83536,
+          83769,
+          84106,
+          84421
         ],
         "orphanPids": 0
       }
@@ -223,63 +227,63 @@
           "unit": "ms",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 28.636,
-          "max": 29.605,
-          "mean": 29.172,
-          "stddev": 0.465,
-          "p50": 29.349,
-          "p95": 29.596,
-          "p99": 29.603,
+          "min": 29.933,
+          "max": 37.506,
+          "mean": 33.036,
+          "stddev": 2.869,
+          "p50": 32.256,
+          "p95": 36.779,
+          "p99": 37.361,
           "samples": [
-            29.558,
-            29.605,
-            28.713,
-            29.349,
-            28.636
+            31.615,
+            32.256,
+            37.506,
+            29.933,
+            33.868
           ],
           "warmupSamples": [
-            28.673
+            42.349
           ]
         },
         "warm_first_word_ms": {
           "unit": "ms",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 0.382,
-          "max": 0.572,
-          "mean": 0.47,
-          "stddev": 0.082,
-          "p50": 0.427,
-          "p95": 0.566,
-          "p99": 0.57,
+          "min": 0.553,
+          "max": 0.803,
+          "mean": 0.7,
+          "stddev": 0.1,
+          "p50": 0.687,
+          "p95": 0.799,
+          "p99": 0.802,
           "samples": [
-            0.542,
-            0.572,
-            0.427,
-            0.426,
-            0.382
+            0.687,
+            0.553,
+            0.673,
+            0.803,
+            0.783
           ],
           "warmupSamples": [
-            0.495
+            0.628
           ]
         },
         "standby_speedup_ms": {
           "unit": "ms",
           "direction": "higher_is_better",
           "count": 5,
-          "min": 28.255,
-          "max": 29.034,
-          "mean": 28.703,
-          "stddev": 0.397,
-          "p50": 28.923,
-          "p95": 29.03,
-          "p99": 29.033,
+          "min": 29.13,
+          "max": 36.833,
+          "mean": 32.336,
+          "stddev": 2.892,
+          "p50": 31.703,
+          "p95": 36.084,
+          "p99": 36.683,
           "samples": [
-            29.016,
-            29.034,
-            28.286,
-            28.923,
-            28.255
+            30.928,
+            31.703,
+            36.833,
+            29.13,
+            33.085
           ],
           "warmupSamples": []
         },
@@ -287,19 +291,19 @@
           "unit": "x",
           "direction": "higher_is_better",
           "count": 5,
-          "min": 51.8,
-          "max": 75.05,
-          "mean": 63.49,
-          "stddev": 9.9,
-          "p50": 67.18,
-          "p95": 73.81,
-          "p99": 74.81,
+          "min": 37.28,
+          "max": 58.3,
+          "mean": 48.12,
+          "stddev": 8.76,
+          "p50": 46.04,
+          "p95": 57.79,
+          "p99": 58.2,
           "samples": [
-            54.57,
-            51.8,
-            67.18,
-            68.85,
-            75.05
+            46.04,
+            58.3,
+            55.71,
+            37.28,
+            43.25
           ],
           "warmupSamples": []
         }
@@ -308,7 +312,7 @@
         {
           "name": "Standby pre-warm faster than cold launch",
           "passed": true,
-          "detail": "warm p50=0.43 ms vs cold p50=29.35 ms (67.2x faster)"
+          "detail": "warm p50=0.69 ms vs cold p50=32.26 ms (46.0x faster)"
         },
         {
           "name": "Zero orphan provider processes",
@@ -317,23 +321,23 @@
         }
       ],
       "highlights": [
-        "Cold launch p50: 29.35 ms -> Standby pre-warm p50: 0.43 ms (67.2x speedup, -28.92 ms)"
+        "Cold launch p50: 32.26 ms -> Standby pre-warm p50: 0.69 ms (46.0x speedup, -31.70 ms)"
       ],
       "metadata": {
         "protocol": "stream-json-v1",
         "trackedPids": [
-          1641,
-          1643,
-          1644,
-          1647,
-          1654,
-          1661,
-          1668,
-          1670,
-          1672,
-          1673,
-          1674,
-          1675
+          84858,
+          84876,
+          84900,
+          84917,
+          84941,
+          84961,
+          85003,
+          85005,
+          85017,
+          85018,
+          85030,
+          85062
         ],
         "orphanPids": 0
       }
@@ -348,63 +352,63 @@
           "unit": "ms",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 0.478,
-          "max": 2.373,
-          "mean": 0.974,
-          "stddev": 0.82,
-          "p50": 0.486,
-          "p95": 2.109,
-          "p99": 2.32,
+          "min": 0.447,
+          "max": 3.126,
+          "mean": 1.412,
+          "stddev": 1.228,
+          "p50": 0.69,
+          "p95": 2.962,
+          "p99": 3.093,
           "samples": [
-            1.051,
-            2.373,
-            0.483,
-            0.486,
-            0.478
+            0.69,
+            3.126,
+            2.303,
+            0.447,
+            0.494
           ],
           "warmupSamples": [
-            1.38
+            3.731
           ]
         },
         "parse_index_200f_ms": {
           "unit": "ms",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 1.756,
-          "max": 5.043,
-          "mean": 3.131,
-          "stddev": 1.363,
-          "p50": 3.241,
-          "p95": 4.778,
-          "p99": 4.99,
+          "min": 1.83,
+          "max": 4.918,
+          "mean": 2.932,
+          "stddev": 1.423,
+          "p50": 2.073,
+          "p95": 4.728,
+          "p99": 4.88,
           "samples": [
-            3.241,
-            5.043,
-            1.756,
-            1.896,
-            3.718
+            4.918,
+            3.969,
+            1.83,
+            1.867,
+            2.073
           ],
           "warmupSamples": [
-            4.321
+            4.026
           ]
         },
         "throughput_lines_per_sec": {
           "unit": "lines/s",
           "direction": "higher_is_better",
           "count": 5,
-          "min": 4997190,
-          "max": 14354885,
-          "mean": 9439532,
-          "stddev": 4141069,
-          "p50": 7775978,
-          "p95": 14142368,
-          "p99": 14312381,
+          "min": 5123860,
+          "max": 13767355,
+          "mean": 10178397,
+          "stddev": 4123194,
+          "p50": 12155076,
+          "p95": 13713101,
+          "p99": 13756504,
           "samples": [
-            7775978,
-            4997190,
-            14354885,
-            13292303,
-            6777305
+            5123860,
+            6349606,
+            13767355,
+            13496086,
+            12155076
           ],
           "warmupSamples": []
         },
@@ -412,19 +416,19 @@
           "unit": "ms",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 0.0006,
+          "min": 0.001,
           "max": 0.0014,
-          "mean": 0.001,
-          "stddev": 0.0003,
-          "p50": 0.001,
-          "p95": 0.0013,
+          "mean": 0.0012,
+          "stddev": 0.0002,
+          "p50": 0.0011,
+          "p95": 0.0014,
           "p99": 0.0014,
           "samples": [
+            0.0013,
             0.0014,
             0.001,
-            0.0007,
-            0.0006,
-            0.0011
+            0.0011,
+            0.001
           ],
           "warmupSamples": []
         }
@@ -433,7 +437,7 @@
         {
           "name": "Within 60 fps frame budget (16.67 ms)",
           "passed": true,
-          "detail": "virtual window p95=0.0013 ms vs 16.67 ms target"
+          "detail": "virtual window p95=0.0014 ms vs 16.67 ms target"
         },
         {
           "name": "Exact multi-file diff parse integrity",
@@ -442,8 +446,8 @@
         }
       ],
       "highlights": [
-        "200 files / 20,000 changed lines (25200 total rows) parsed & indexed in p50=3.24 ms (7,775,978 lines/sec)",
-        "Virtualized 60-row viewport scroll slice p95: 0.0013 ms (well within 16.67 ms 60 fps budget)"
+        "200 files / 20,000 changed lines (25200 total rows) parsed & indexed in p50=2.07 ms (12,155,076 lines/sec)",
+        "Virtualized 60-row viewport scroll slice p95: 0.0014 ms (well within 16.67 ms 60 fps budget)"
       ],
       "metadata": {
         "frameBudgetMs": 16.67,
@@ -473,22 +477,22 @@
           "unit": "ms",
           "direction": "lower_is_better",
           "count": 5,
-          "min": 60.823,
-          "max": 77.495,
-          "mean": 71.251,
-          "stddev": 6.198,
-          "p50": 72.708,
-          "p95": 76.557,
-          "p99": 77.307,
+          "min": 76.795,
+          "max": 130.546,
+          "mean": 95.259,
+          "stddev": 21.409,
+          "p50": 90.095,
+          "p95": 124.07,
+          "p99": 129.251,
           "samples": [
-            72.708,
-            60.823,
-            72.424,
-            77.495,
-            72.804
+            76.795,
+            80.691,
+            90.095,
+            130.546,
+            98.167
           ],
           "warmupSamples": [
-            74.49
+            104.882
           ]
         },
         "dropped_sequences": {
@@ -557,12 +561,12 @@
           "name": "Zero dropped or duplicate sequence numbers",
           "supported": true,
           "passed": true,
-          "detail": "0 dropped, 0 duplicate across 74 frames in 6 handovers"
+          "detail": "0 dropped, 0 duplicate across 78 frames (39 pre-restart, 39 post-restart) in 6 handovers"
         },
         {
           "name": "Zero orphan/ghost child PIDs after teardown",
           "passed": true,
-          "detail": "0 orphan PID(s) out of 24 spawned processes"
+          "detail": "0 orphan PID(s)/process group(s) out of 24 spawned processes"
         },
         {
           "name": "Daemon generation transitioned cleanly",
@@ -571,44 +575,63 @@
         }
       ],
       "highlights": [
-        "Handover p50: 72.71 ms (p95: 76.56 ms) with 0 dropped / 0 duplicate frames across 74 observed frames and 0 orphan PIDs"
+        "Handover p50: 90.09 ms (p95: 124.07 ms) with 0 dropped / 0 duplicate frames across 78 observed frames and 0 orphan PIDs"
       ],
       "metadata": {
         "sequenceContinuity": {
           "supported": true,
           "source": "synthetic-daemon"
         },
-        "framesObserved": 74,
+        "framesObserved": 78,
+        "framesBeforeRestart": 39,
+        "framesAfterRestart": 39,
         "droppedSequences": 0,
         "duplicateSequences": 0,
         "totalDroppedSequences": 0,
         "totalDuplicateSequences": 0,
+        "supportedIterations": 6,
+        "unsupportedIterations": 0,
+        "failedIterations": [],
         "totalOrphanPids": 0,
         "trackedPids": [
-          1676,
-          1677,
-          1678,
-          1679,
-          1681,
-          1682,
-          1683,
-          1684,
-          1685,
-          1686,
-          1687,
-          1688,
-          1689,
-          1690,
-          1705,
-          1714,
-          1737,
-          1744,
-          1753,
-          1754,
-          1764,
-          1765,
-          1766,
-          1767
+          85118,
+          85140,
+          85196,
+          85220,
+          85277,
+          85297,
+          85353,
+          85375,
+          85440,
+          85454,
+          85544,
+          85553,
+          85591,
+          85593,
+          85598,
+          85601,
+          85608,
+          85609,
+          85610,
+          85613,
+          85621,
+          85623,
+          85631,
+          85635
+        ],
+        "trackedProcessGroups": [
+          85118,
+          85196,
+          85277,
+          85353,
+          85440,
+          85544,
+          85591,
+          85598,
+          85608,
+          85610,
+          85621,
+          85631
         ]
       }
     }

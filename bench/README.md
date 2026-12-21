@@ -94,11 +94,11 @@ Real-machine reproducible baseline artifacts live in [`bench/results/`](./result
 
 | Scenario (Synthetic) | Key Metric | p50 | p95 | Verification |
 | :--- | :--- | ---: | ---: | :--- |
-| `cold-start` | `cold_start_ms` | **29.61 ms** | 30.10 ms | PASS (0 orphan PIDs) |
-| `memory` | `idle_rss_mb` -> `active_rss_mb` | **47.18 -> 65.74 MB** | 47.19 -> 65.93 MB | PASS (+18.55 MB delta, 0 orphans) |
-| `first-word` | `cold` -> `warm` (`standby_speedup_ratio`) | **29.35 -> 0.43 ms (67.18x)** | 29.60 -> 0.57 ms | PASS (0 orphan providers) |
-| `diff-render` | `parse_index_200f_ms` / `virtual_frame_p95_ms` | **3.24 ms** / **0.0010 ms** | 4.78 ms / **0.0013 ms** | PASS (7.78M lines/s; well within 16.67 ms 60 fps budget) |
-| `survival` | `handoff_ms` (`dropped_sequences` / `duplicate_sequences`) | **72.71 ms** (`0` / `0`) | 76.56 ms | PASS (74 frames observed, 0 orphans) |
+| `cold-start` | `cold_start_ms` | **30.96 ms** | 34.44 ms | PASS (0 orphan PIDs) |
+| `memory` | `idle_rss_mb` -> `active_rss_mb` | **47.09 -> 65.73 MB** | 47.24 -> 65.91 MB | PASS (+18.52 MB delta, 0 orphans) |
+| `first-word` | `cold` -> `warm` (`standby_speedup_ratio`) | **32.26 -> 0.69 ms (46.04x)** | 36.78 -> 0.80 ms | PASS (0 orphan providers) |
+| `diff-render` | `parse_index_200f_ms` / `virtual_frame_p95_ms` | **2.07 ms** / **0.0011 ms** | 4.73 ms / **0.0014 ms** | PASS (12.16M lines/s; well within 16.67 ms 60 fps budget) |
+| `survival` | `handoff_ms` (`dropped_sequences` / `duplicate_sequences`) | **90.09 ms** (`0` / `0`) | 124.07 ms | PASS (78 frames: 39 pre / 39 post, 0 orphans) |
 
 ### Reproduce and Compare Against the Published Baseline
 
