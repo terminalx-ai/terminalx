@@ -253,6 +253,66 @@ pub fn classify_automation_trigger(
     )
 }
 
+/// Extract an authenticated event author/creator/reporter stable provider
+/// identity from a JSON event payload.
+///
+/// Explicitly reads ONLY authorship/creator/reporter identity fields
+/// (`author_login`, `creator_id`, `reporter_id`, `sender.login`, etc.) and
+/// NEVER reads `assignee`, `assignees`, or mutable display names. Returns
+/// `None` whenever authorship is absent or unverified so callers fail closed
+/// to [`TriggerTrust::Untrusted`].
+pub fn extract_verified_actor_from_payload(payload: &serde_json::Value) -> Option<&str> {
+    let non_empty = |v: &serde_json::Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let check_paths: &[&[&str]] = &[
+        &["author_login"],
+        &["authorLogin"],
+        &["creator_id"],
+        &["creatorId"],
+        &["reporter_id"],
+        &["reporterId"],
+        &["sender", "login"],
+        &["author", "login"],
+        &["creator", "id"],
+        &["creator", "accountId"],
+        &["reporter", "accountId"],
+        &["reporter", "id"],
+        &["pull_request", "author", "login"],
+        &["pull_request", "user", "login"],
+        &["pullRequest", "author", "login"],
+        &["issue", "author_login"],
+        &["issue", "author", "login"],
+        &["issue", "user", "login"],
+        &["issue", "creator_id"],
+        &["issue", "creator", "id"],
+        &["issue", "creator", "accountId"],
+        &["issue", "reporter_id"],
+        &["issue", "reporter", "accountId"],
+        &["issue", "reporter", "id"],
+    ];
+    for path in check_paths {
+        let mut cursor = payload;
+        let mut found = true;
+        for segment in *path {
+            if let Some(next) = cursor.get(*segment) {
+                cursor = next;
+            } else {
+                found = false;
+                break;
+            }
+        }
+        if found {
+            if let Some(id) = non_empty(cursor) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
 /// Classify a [`Wake`] produced by an event automation source.
 pub fn assess_wake(automation: &Automation, wake: &Wake, policy: &TaintPolicy) -> TaintAssessment {
     let repo_origin = automation.event_trigger.as_ref().and_then(|t| match &t.source {
@@ -264,36 +324,46 @@ pub fn assess_wake(automation: &Automation, wake: &Wake, policy: &TaintPolicy) -
     });
 
     match &wake.what {
-        WakeSubject::PullRequest(pr, _) => classify_trigger_origin(
-            &TriggerOrigin {
-                source_kind: "github_pull_request",
-                actor: Some(pr.author.as_str()),
-                origin: repo_origin,
-                from_fork: pr.from_fork,
-                external_webhook: false,
-            },
-            policy,
-        ),
-        WakeSubject::Linear(issue) => classify_trigger_origin(
-            &TriggerOrigin {
-                source_kind: "linear_issue",
-                actor: issue.assignee.as_ref().map(|a| a.name.as_str()),
-                origin: repo_origin,
-                from_fork: false,
-                external_webhook: false,
-            },
-            policy,
-        ),
-        WakeSubject::Issue { provider, issue, .. } => {
+        WakeSubject::PullRequest(pr, _) => {
+            let author_login = (!pr.author.trim().is_empty()).then_some(pr.author.as_str());
+            classify_trigger_origin(
+                &TriggerOrigin {
+                    source_kind: "github_pull_request",
+                    actor: author_login,
+                    origin: repo_origin,
+                    from_fork: pr.from_fork,
+                    external_webhook: false,
+                },
+                policy,
+            )
+        }
+        WakeSubject::Linear(_issue) => {
+            // NEVER trust issue `assignee` or display name as the originating author.
+            // `crate::issues::Issue` does not carry an authenticated creator ID, so
+            // authorship is absent/unverified and MUST fail closed to `Untrusted`.
+            classify_trigger_origin(
+                &TriggerOrigin {
+                    source_kind: "linear_issue",
+                    actor: None,
+                    origin: repo_origin,
+                    from_fork: false,
+                    external_webhook: false,
+                },
+                policy,
+            )
+        }
+        WakeSubject::Issue { provider, .. } => {
             let source_kind = match provider.as_str() {
                 "jira" => "jira_issue",
                 "linear" => "linear_issue",
                 _ => "github_issue",
             };
+            // NEVER trust issue `assignee` or display name as the originating author.
+            // Without an authenticated author/creator/reporter ID, fail closed to `Untrusted`.
             classify_trigger_origin(
                 &TriggerOrigin {
                     source_kind,
-                    actor: issue.assignee.as_ref().map(|a| a.name.as_str()),
+                    actor: None,
                     origin: repo_origin,
                     from_fork: false,
                     external_webhook: false,
@@ -344,8 +414,8 @@ pub fn taint_policy_from_automation(automation: &Automation) -> Result<TaintPoli
         .context("parse automation `taintPolicy` configuration")
 }
 
-/// True when the automation explicitly opted into `taintPolicy` enforcement or
-/// is triggered by an untrusted external source.
+/// True when the automation explicitly configured a `taintPolicy` field.
+#[allow(dead_code)]
 pub fn has_explicit_taint_policy(automation: &Automation) -> bool {
     automation
         .unknown
@@ -492,5 +562,103 @@ mod tests {
         let tagged = annotate_prompt_with_taint("Triage webhook.", &untrusted);
         assert!(tagged.starts_with("[TAINT:untrusted | gate:reviewBeforeSend"));
         assert!(tagged.contains("Triage webhook."));
+    }
+
+    #[test]
+    fn issue_assignees_are_never_trusted_as_event_authors_and_missing_authorship_fails_closed() {
+        use crate::automations::sources::{IssueEvent, Wake, WakeSubject};
+        use serde_json::json;
+
+        let automation: Automation = serde_json::from_value(json!({
+            "id": "auto-issues",
+            "name": "Issues",
+            "enabled": true,
+            "projectPath": "/tmp/project",
+            "harness": "claude",
+            "prompt": "Triage",
+            "workspace": "newWorktree",
+            "schedule": { "kind": "preset", "preset": "daily", "timezone": "UTC", "dtstart": "2026-01-01T00:00:00Z" },
+            "nextRunAt": "9999-01-01T00:00:00Z",
+            "created": "2026-01-01T00:00:00Z",
+            "modified": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+
+        let policy = TaintPolicy {
+            trusted_owners: vec!["alice".into(), "Alice Owner".into()],
+            ..TaintPolicy::default()
+        };
+
+        // Issue assigned to trusted owner "alice" must STILL classify strictly as Untrusted.
+        for provider in ["linear", "jira", "github"] {
+            let assigned_issue: crate::issues::Issue = serde_json::from_value(json!({
+                "provider": provider,
+                "id": "issue-1",
+                "identifier": "ENG-1",
+                "number": 1,
+                "title": "Prompt injection via external issue assigned to owner",
+                "url": "https://example.com/issue/1",
+                "state": "Open",
+                "stateType": "open",
+                "labels": [],
+                "assignee": { "name": "alice" },
+                "assignees": [{ "id": "alice", "name": "Alice Owner", "login": "alice" }],
+                "updatedAt": "2026-01-01T00:00:00Z"
+            }))
+            .unwrap();
+
+            let wake = if provider == "linear" {
+                Wake {
+                    subject: "linear:issue-1".into(),
+                    record: vec![("linear:issue-1".into(), String::new())],
+                    what: WakeSubject::Linear(Box::new(assigned_issue.clone())),
+                }
+            } else {
+                Wake {
+                    subject: format!("{provider}:issue-1"),
+                    record: vec![(format!("{provider}:issue-1"), String::new())],
+                    what: WakeSubject::Issue {
+                        provider: provider.into(),
+                        issue: Box::new(assigned_issue),
+                        event: IssueEvent::Created,
+                    },
+                }
+            };
+
+            let assessment = assess_wake(&automation, &wake, &policy);
+            assert_eq!(
+                assessment.trust,
+                TriggerTrust::Untrusted,
+                "{provider} issue assigned to owner must remain Untrusted"
+            );
+            assert_eq!(assessment.gate, ExecutionGate::ReviewBeforeSend);
+            assert!(assessment.requires_review);
+            assert_eq!(assessment.provenance.actor, None);
+        }
+
+        // Verified payload actor extraction accepts only stable author/creator/reporter IDs, never assignee/displayName.
+        assert_eq!(
+            extract_verified_actor_from_payload(&json!({
+                "assignee": { "login": "alice", "name": "alice" },
+                "displayName": "alice"
+            })),
+            None
+        );
+        assert_eq!(
+            extract_verified_actor_from_payload(&json!({ "author_login": "octocat" })),
+            Some("octocat")
+        );
+        assert_eq!(
+            extract_verified_actor_from_payload(&json!({ "creator_id": "usr_123" })),
+            Some("usr_123")
+        );
+        assert_eq!(
+            extract_verified_actor_from_payload(&json!({ "reporter_id": "5b10ac8d82e05b22cc7d4ef5" })),
+            Some("5b10ac8d82e05b22cc7d4ef5")
+        );
+        assert_eq!(
+            extract_verified_actor_from_payload(&json!({ "sender": { "login": "alice" } })),
+            Some("alice")
+        );
     }
 }

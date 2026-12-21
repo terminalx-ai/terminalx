@@ -8,17 +8,25 @@
 //! agent runs.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::automations::Automation;
 
 /// Maximum tracked throttle keys retained in memory before oldest entries are evicted.
 const MAX_TRACKED_THROTTLE_KEYS: usize = 4096;
+/// Maximum UTF-8 bytes expanded from a single `{{...}}` template segment.
+pub const MAX_THROTTLE_SEGMENT_BYTES: usize = 256;
+/// Maximum UTF-8 bytes retained in a rendered throttle template string.
+pub const MAX_THROTTLE_RENDERED_BYTES: usize = 1024;
+/// Maximum UTF-8 bytes returned as a diagnostic preview in `ThrottleDecision`.
+pub const MAX_THROTTLE_PREVIEW_BYTES: usize = 128;
 
 fn default_true() -> bool {
     true
@@ -248,38 +256,148 @@ impl ThrottleDecision {
     }
 }
 
+/// Truncate `input` to at most `max_bytes` bytes on a valid UTF-8 char boundary.
+fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+/// Bounded writer that retains at most `limit` bytes without allocating more
+/// than `limit` bytes even when serializing large JSON arrays or objects.
+struct CappedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+}
+
+impl CappedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(limit.min(256)),
+            limit,
+        }
+    }
+
+    fn into_utf8_string(self) -> String {
+        let mut end = self.buf.len();
+        while end > 0 {
+            if let Ok(valid) = std::str::from_utf8(&self.buf[..end]) {
+                return valid.to_string();
+            }
+            // Strip at most 3 trailing bytes of a split multi-byte UTF-8 char.
+            if self.buf.len() - end >= 3 {
+                break;
+            }
+            end -= 1;
+        }
+        String::from_utf8_lossy(&self.buf).into_owned()
+    }
+}
+
+impl Write for CappedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let remaining = self.limit.saturating_sub(self.buf.len());
+        if remaining > 0 {
+            let take = remaining.min(data.len());
+            self.buf.extend_from_slice(&data[..take]);
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn format_bounded_segment(value: &Value, max_bytes: usize) -> String {
+    match value {
+        Value::String(s) => truncate_utf8(s, max_bytes).to_string(),
+        Value::Number(n) => {
+            let text = n.to_string();
+            truncate_utf8(&text, max_bytes).to_string()
+        }
+        Value::Bool(b) => (if *b { "true" } else { "false" }).to_string(),
+        Value::Null => String::new(),
+        other => {
+            let mut writer = CappedWriter::new(max_bytes);
+            let _ = serde_json::to_writer(&mut writer, other);
+            let text = writer.into_utf8_string();
+            truncate_utf8(&text, max_bytes).to_string()
+        }
+    }
+}
+
 /// Interpolate `{{$.path}}` or `{{path}}` placeholders in `template` using `payload`.
+///
+/// Each interpolated segment is bounded to [`MAX_THROTTLE_SEGMENT_BYTES`] (256 bytes)
+/// and the full rendered string is bounded to [`MAX_THROTTLE_RENDERED_BYTES`] (1024 bytes)
+/// so arbitrarily large webhook payloads can never cause unbounded key retention.
 pub fn render_throttle_key(template: &str, payload: &Value) -> String {
-    let mut out = String::with_capacity(template.len());
+    let mut out = String::with_capacity(template.len().min(MAX_THROTTLE_RENDERED_BYTES));
     let mut rest = template;
     while let Some(open) = rest.find("{{") {
-        out.push_str(&rest[..open]);
+        let literal = &rest[..open];
+        let room = MAX_THROTTLE_RENDERED_BYTES.saturating_sub(out.len());
+        if room == 0 {
+            return out;
+        }
+        out.push_str(truncate_utf8(literal, room));
+        if out.len() >= MAX_THROTTLE_RENDERED_BYTES {
+            return out;
+        }
         let after_open = &rest[open + 2..];
         let Some(close) = after_open.find("}}") else {
-            out.push_str(&rest[open..]);
+            let room = MAX_THROTTLE_RENDERED_BYTES.saturating_sub(out.len());
+            out.push_str(truncate_utf8(&rest[open..], room));
             return out;
         };
         let expr = after_open[..close].trim();
         let extracted = extract_json_path(payload, expr);
         if let Some(first) = extracted.first() {
-            match first {
-                Value::String(s) => out.push_str(s),
-                Value::Number(n) => out.push_str(&n.to_string()),
-                Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-                Value::Null => {}
-                other => out.push_str(&other.to_string()),
-            }
+            let segment = format_bounded_segment(first, MAX_THROTTLE_SEGMENT_BYTES);
+            let room = MAX_THROTTLE_RENDERED_BYTES.saturating_sub(out.len());
+            out.push_str(truncate_utf8(&segment, room));
         }
         rest = &after_open[close + 2..];
     }
-    out.push_str(rest);
+    let room = MAX_THROTTLE_RENDERED_BYTES.saturating_sub(out.len());
+    out.push_str(truncate_utf8(rest, room));
     out
+}
+
+/// Fixed-size 64-char SHA-256 hex digest identifying one throttle bucket,
+/// preventing unbounded memory retention from raw payload strings.
+pub fn throttle_bucket_id(scope: &str, config: &ThrottleConfig, payload: &Value) -> String {
+    let rendered = render_throttle_key(&config.throttle_key, payload);
+    throttle_bucket_id_from_rendered(scope, &rendered)
+}
+
+fn throttle_bucket_id_from_rendered(scope: &str, rendered: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(scope.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(rendered.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// Bounded (<= 128 byte) diagnostic preview of a rendered throttle key.
+pub fn throttle_key_preview(rendered: &str) -> String {
+    truncate_utf8(rendered, MAX_THROTTLE_PREVIEW_BYTES).to_string()
 }
 
 #[derive(Debug, Clone, Default)]
 struct BucketState {
     last_seen_ms: Option<u64>,
     last_allowed_ms: Option<u64>,
+    /// Version identifier of the event currently being debounced.
+    pending_event_version: Option<String>,
+    /// Epoch-ms deadline after which the debounced event is eligible for delivery.
+    deliver_after_ms: Option<u64>,
 }
 
 /// Deterministic in-memory debounce and cooldown tracker preventing webhook
@@ -294,52 +412,82 @@ impl DebounceThrottleTracker {
         Self::default()
     }
 
-    /// Evaluate and update debounce/cooldown state at wall-clock `now_ms`.
-    ///
-    /// Semantics:
-    /// 1. If `cooldown_ms > 0` and the key was allowed fewer than `cooldown_ms`
-    ///    ago, returns [`ThrottleDecision::Throttled`].
-    /// 2. If `debounce_ms > 0`:
-    ///    - If no prior event was seen for this key (or the previous event was
-    ///      fewer than `debounce_ms` ago), updates `last_seen_ms = now_ms` and
-    ///      returns [`ThrottleDecision::Debounced`].
-    ///    - Once `now_ms - last_seen_ms >= debounce_ms`, clears the debounce
-    ///      burst, records `last_allowed_ms = now_ms`, and returns [`ThrottleDecision::Allow`].
-    /// 3. Otherwise records `last_allowed_ms = now_ms` and returns [`ThrottleDecision::Allow`].
-    pub fn evaluate_at(
+    #[cfg(test)]
+    pub(crate) fn bucket_ids(&self) -> Vec<String> {
+        let map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        map.keys().cloned().collect()
+    }
+
+    /// Seed persisted pending debounce state (for example after a restart)
+    /// without resetting an earlier deadline for the same event version.
+    pub fn seed_pending_debounce(
         &self,
         scope: &str,
         config: &ThrottleConfig,
         payload: &Value,
-        now_ms: u64,
-    ) -> ThrottleDecision {
-        let rendered = render_throttle_key(&config.throttle_key, payload);
-        let bucket_key = if scope.is_empty() {
-            rendered.clone()
-        } else {
-            format!("{scope}:{rendered}")
-        };
-
+        event_version: &str,
+        first_seen_ms: u64,
+        deliver_after_ms: u64,
+    ) {
+        let bucket_id = throttle_bucket_id(scope, config, payload);
         let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_TRACKED_THROTTLE_KEYS && !map.contains_key(&bucket_key) {
-            // Evict the oldest bucket deterministically to bound memory.
-            if let Some(oldest_key) = map
+        if map.len() >= MAX_TRACKED_THROTTLE_KEYS && !map.contains_key(&bucket_id) {
+            if let Some(oldest_id) = map
                 .iter()
                 .min_by_key(|(_, st)| st.last_seen_ms.or(st.last_allowed_ms).unwrap_or(0))
                 .map(|(k, _)| k.clone())
             {
-                map.remove(&oldest_key);
+                map.remove(&oldest_id);
+            }
+        }
+        let entry = map.entry(bucket_id).or_default();
+        if entry.last_seen_ms.is_none()
+            || entry.pending_event_version.as_deref() != Some(event_version)
+        {
+            entry.last_seen_ms = Some(first_seen_ms);
+            entry.deliver_after_ms = Some(deliver_after_ms);
+            entry.pending_event_version = Some(event_version.to_string());
+        }
+    }
+
+    /// Evaluate and update debounce/cooldown state at wall-clock `now_ms`.
+    ///
+    /// When `event_version` is supplied and matches the version already waiting
+    /// in the debounce bucket, rediscovering the exact same event version does
+    /// NOT reset `last_seen_ms` or `deliver_after_ms`; only a genuinely newer
+    /// event version resets the quiet window.
+    pub fn evaluate_versioned_at(
+        &self,
+        scope: &str,
+        config: &ThrottleConfig,
+        payload: &Value,
+        event_version: Option<&str>,
+        now_ms: u64,
+    ) -> ThrottleDecision {
+        let rendered = render_throttle_key(&config.throttle_key, payload);
+        let bucket_id = throttle_bucket_id_from_rendered(scope, &rendered);
+        let preview = throttle_key_preview(&rendered);
+
+        let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_TRACKED_THROTTLE_KEYS && !map.contains_key(&bucket_id) {
+            // Evict the oldest bucket deterministically to bound memory.
+            if let Some(oldest_id) = map
+                .iter()
+                .min_by_key(|(_, st)| st.last_seen_ms.or(st.last_allowed_ms).unwrap_or(0))
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_id);
             }
         }
 
-        let entry = map.entry(bucket_key).or_default();
+        let entry = map.entry(bucket_id).or_default();
 
         if config.cooldown_ms > 0 {
             if let Some(last_allowed) = entry.last_allowed_ms {
                 let elapsed = now_ms.saturating_sub(last_allowed);
                 if elapsed < config.cooldown_ms {
                     return ThrottleDecision::Throttled {
-                        key: rendered,
+                        key: preview,
                         retry_after_ms: config.cooldown_ms - elapsed,
                     };
                 }
@@ -350,27 +498,64 @@ impl DebounceThrottleTracker {
             match entry.last_seen_ms {
                 None => {
                     entry.last_seen_ms = Some(now_ms);
+                    entry.deliver_after_ms = Some(now_ms.saturating_add(config.debounce_ms));
+                    entry.pending_event_version = event_version.map(str::to_string);
                     return ThrottleDecision::Debounced {
-                        key: rendered,
+                        key: preview,
                         retry_after_ms: config.debounce_ms,
                     };
                 }
                 Some(last_seen) => {
-                    let quiet_elapsed = now_ms.saturating_sub(last_seen);
-                    if quiet_elapsed < config.debounce_ms {
-                        entry.last_seen_ms = Some(now_ms);
-                        return ThrottleDecision::Debounced {
-                            key: rendered,
-                            retry_after_ms: config.debounce_ms,
-                        };
+                    let same_version = event_version.is_some()
+                        && entry.pending_event_version.as_deref() == event_version;
+                    let deliver_after = entry
+                        .deliver_after_ms
+                        .unwrap_or_else(|| last_seen.saturating_add(config.debounce_ms));
+                    if same_version {
+                        // Rediscovering the exact same event version must NEVER
+                        // reset `last_seen_ms` or push back `deliver_after_ms`.
+                        if now_ms < deliver_after {
+                            return ThrottleDecision::Debounced {
+                                key: preview,
+                                retry_after_ms: deliver_after.saturating_sub(now_ms),
+                            };
+                        }
+                        entry.last_seen_ms = None;
+                        entry.deliver_after_ms = None;
+                        entry.pending_event_version = None;
+                    } else {
+                        let quiet_elapsed = now_ms.saturating_sub(last_seen);
+                        if quiet_elapsed < config.debounce_ms {
+                            entry.last_seen_ms = Some(now_ms);
+                            entry.deliver_after_ms =
+                                Some(now_ms.saturating_add(config.debounce_ms));
+                            entry.pending_event_version = event_version.map(str::to_string);
+                            return ThrottleDecision::Debounced {
+                                key: preview,
+                                retry_after_ms: config.debounce_ms,
+                            };
+                        }
+                        entry.last_seen_ms = None;
+                        entry.deliver_after_ms = None;
+                        entry.pending_event_version = None;
                     }
-                    entry.last_seen_ms = None;
                 }
             }
         }
 
         entry.last_allowed_ms = Some(now_ms);
         ThrottleDecision::Allow
+    }
+
+    /// Evaluate and update debounce/cooldown state at wall-clock `now_ms`.
+    pub fn evaluate_at(
+        &self,
+        scope: &str,
+        config: &ThrottleConfig,
+        payload: &Value,
+        now_ms: u64,
+    ) -> ThrottleDecision {
+        self.evaluate_versioned_at(scope, config, payload, None, now_ms)
     }
 
     /// Convenience wrapper using the current system timestamp.
@@ -416,9 +601,12 @@ pub fn throttle_config_from_automation(automation: &Automation) -> Result<Option
     if raw.is_null() {
         return Ok(None);
     }
-    serde_json::from_value::<ThrottleConfig>(raw.clone())
-        .context("parse automation `throttle` configuration")
-        .map(Some)
+    let config = serde_json::from_value::<ThrottleConfig>(raw.clone())
+        .context("parse automation `throttle` configuration")?;
+    if config.throttle_key.trim().is_empty() {
+        bail!("automation `throttle.throttleKey` must not be empty");
+    }
+    Ok(Some(config))
 }
 
 #[cfg(test)]
@@ -551,5 +739,110 @@ mod tests {
             tracker.evaluate_at("auto-2", &debounce_cfg, &payload, 12_000),
             ThrottleDecision::Throttled { retry_after_ms: 1_600, .. }
         ));
+    }
+
+    #[test]
+    fn versioned_debounce_does_not_reset_on_rediscovery_of_same_version() {
+        let tracker = DebounceThrottleTracker::new();
+        let cfg = ThrottleConfig {
+            throttle_key: "{{$.repo}}#{{$.number}}".into(),
+            debounce_ms: 5_000,
+            cooldown_ms: 0,
+        };
+        let payload = json!({ "repo": "acme/app", "number": 99 });
+
+        // First discovery of v1 at t=10_000 -> deliver_after = 15_000.
+        assert!(matches!(
+            tracker.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v1"), 10_000),
+            ThrottleDecision::Debounced { retry_after_ms: 5_000, .. }
+        ));
+
+        // Rediscovering exact same v1 at t=13_000 must NOT reset deadline; remaining is 2_000ms.
+        assert!(matches!(
+            tracker.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v1"), 13_000),
+            ThrottleDecision::Debounced { retry_after_ms: 2_000, .. }
+        ));
+
+        // At t=15_000 (original deadline), v1 is delivered!
+        assert_eq!(
+            tracker.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v1"), 15_000),
+            ThrottleDecision::Allow
+        );
+
+        // Now start a new burst with v2 at t=20_000 -> deliver_after = 25_000.
+        assert!(matches!(
+            tracker.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v2"), 20_000),
+            ThrottleDecision::Debounced { retry_after_ms: 5_000, .. }
+        ));
+        // A genuinely newer version v3 at t=23_000 DOES reset the quiet window -> deliver_after = 28_000.
+        assert!(matches!(
+            tracker.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v3"), 23_000),
+            ThrottleDecision::Debounced { retry_after_ms: 5_000, .. }
+        ));
+        // At t=25_000, v3 is still waiting (3_000ms left).
+        assert!(matches!(
+            tracker.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v3"), 25_000),
+            ThrottleDecision::Debounced { retry_after_ms: 3_000, .. }
+        ));
+        // At t=28_000, v3 delivers.
+        assert_eq!(
+            tracker.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v3"), 28_000),
+            ThrottleDecision::Allow
+        );
+
+        // Fresh tracker seeded from persisted state honors the original deadline.
+        let restarted = DebounceThrottleTracker::new();
+        restarted.seed_pending_debounce("auto-v", &cfg, &payload, "v4", 30_000, 35_000);
+        assert!(matches!(
+            restarted.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v4"), 34_000),
+            ThrottleDecision::Debounced { retry_after_ms: 1_000, .. }
+        ));
+        assert_eq!(
+            restarted.evaluate_versioned_at("auto-v", &cfg, &payload, Some("v4"), 35_000),
+            ThrottleDecision::Allow
+        );
+    }
+
+    #[test]
+    fn throttle_keys_are_bounded_and_stored_as_fixed_sha256_bucket_ids() {
+        let tracker = DebounceThrottleTracker::new();
+        let huge = "A".repeat(100_000);
+        let payload = json!({
+            "huge": huge,
+            "blob": { "nested": "B".repeat(50_000), "items": [1, 2, 3, 4, 5] }
+        });
+
+        let rendered_str = render_throttle_key("{{$.huge}}", &payload);
+        assert_eq!(rendered_str.len(), MAX_THROTTLE_SEGMENT_BYTES);
+
+        let rendered_obj = render_throttle_key("{{$.blob}}", &payload);
+        assert!(rendered_obj.len() <= MAX_THROTTLE_SEGMENT_BYTES);
+
+        let cfg = ThrottleConfig {
+            throttle_key: "prefix-{{$.huge}}-{{$.blob}}".into(),
+            debounce_ms: 0,
+            cooldown_ms: 60_000,
+        };
+        assert_eq!(
+            tracker.evaluate_at("auto-bounded", &cfg, &payload, 1_000),
+            ThrottleDecision::Allow
+        );
+
+        let decision = tracker.evaluate_at("auto-bounded", &cfg, &payload, 2_000);
+        match decision {
+            ThrottleDecision::Throttled { key, .. } => {
+                assert!(
+                    key.len() <= MAX_THROTTLE_PREVIEW_BYTES,
+                    "diagnostic preview must be <= {MAX_THROTTLE_PREVIEW_BYTES} bytes, got {}",
+                    key.len()
+                );
+            }
+            other => panic!("expected Throttled, got {other:?}"),
+        }
+
+        let ids = tracker.bucket_ids();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(ids[0].len(), 64, "bucket key must be fixed 64-char SHA-256 hex digest");
+        assert!(ids[0].chars().all(|c| c.is_ascii_hexdigit()));
     }
 }

@@ -185,6 +185,16 @@ fn own_app_protected() -> ComputerError {
     )
 }
 
+fn check_confirmation_gate() -> Result<(), ComputerError> {
+    if crate::cloud_control::confirming() {
+        return Err(ComputerError::new(
+            "confirmation_pending",
+            "TerminalX is asking the person to confirm a request. Computer use cannot click, type or press keys until they have answered it themselves.",
+        ));
+    }
+    Ok(())
+}
+
 /// A failure the agent can act on: `code` is one of the guide's error codes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputerError {
@@ -550,11 +560,8 @@ impl ComputerService {
         // click, key or text goes anywhere until they have answered it: a key
         // sent "to another app" lands on whatever is in front, and that may
         // be the question. Looking (lists, app state) is not an action.
-        if ActionMethod::from_wire(method).is_some() && crate::cloud_control::confirming() {
-            return Err(ComputerError::new(
-                "confirmation_pending",
-                "TerminalX is asking the person to confirm a request. Computer use cannot click, type or press keys until they have answered it themselves.",
-            ));
+        if ActionMethod::from_wire(method).is_some() {
+            check_confirmation_gate()?;
         }
         // TerminalX's own windows are the person's to operate, always, not
         // only while a question is open (PRO-90). Reject actions as well as
@@ -627,8 +634,14 @@ impl ComputerService {
                     "phases": 2,
                     "redactionMarker": password_guard::REDACTED_SECURE_FIELD,
                 });
+                let indicator_available = self.indicator.target_window_indicator_available();
+                capabilities["supports"]["safety"]["target_window_indicator_available"] =
+                    json!(indicator_available);
                 capabilities["supports"]["safety"]["targetIndicator"] = json!({
-                    "enabled": self.indicator.is_enabled(),
+                    "available": indicator_available,
+                    "target_window_indicator_available": indicator_available,
+                    "enabled": self.indicator.is_enabled() && indicator_available,
+                    "configuredEnabled": self.indicator.is_enabled(),
                     "nonActivating": self.indicator.contract().non_activating,
                 });
                 capabilities
@@ -647,7 +660,9 @@ impl ComputerService {
                 Some(action) => {
                     validation::validate_action_params(action, &params)?;
                     password_guard::check_pre_read_params(&params)?;
-                    let window_key = window_lease::window_key_from_params(&params);
+                    let window_key = window_lease::resolve_window_key(&params, |app_name| {
+                        provider.list_windows(json!({ "app": app_name })).ok()
+                    });
                     let _lease = if window_lease::requires_window_lease(action) {
                         Some(window_lease::WindowLease::acquire_with_config(
                             &window_key,
@@ -659,6 +674,11 @@ impl ComputerService {
                     if hid_gate::is_hid_injecting_action(action) {
                         self.hid_gate.wait_until_quiet()?;
                     }
+                    // Recheck the human-confirmation boundary immediately before
+                    // dispatching the provider action so a dialog opened while
+                    // waiting on the mutex, window lease, or HID quiet gate is
+                    // never crossed.
+                    check_confirmation_gate()?;
                     let _indicator_guard = self.indicator.activate(
                         window_key,
                         indicator::WindowBounds::from_params(&params),
@@ -1166,5 +1186,177 @@ mod tests {
             .call("typeText", json!({ "app": "Safari", "text": "hello" }), "req-5")
             .unwrap_err();
         assert_eq!(typing_err.code, hid_gate::USER_ACTIVELY_TYPING_CODE);
+    }
+
+    #[test]
+    fn rechecks_confirmation_gate_after_lease_and_hid_wait_before_provider_action() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingProvider {
+            action_calls: Arc<AtomicUsize>,
+        }
+        impl ComputerProvider for CountingProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "windows": [{ "index": 0, "id": 555 }] }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                self.action_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({ "action": { "path": "synthetic" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        struct ConfirmDuringWaitProbe {
+            held_confirm: Mutex<Option<crate::cloud_control::Confirming>>,
+        }
+        impl hid_gate::HidIdleProbe for ConfirmDuringWaitProbe {
+            fn idle_duration(&self) -> Option<Duration> {
+                let mut slot = self.held_confirm.lock().unwrap();
+                if slot.is_none() {
+                    *slot = Some(crate::cloud_control::Confirming::begin());
+                }
+                Some(Duration::from_millis(2000))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lease_cfg = window_lease::LeaseConfig {
+            lock_dir: dir.path().join("locks"),
+            wait_timeout: Duration::from_millis(30),
+            poll_interval: Duration::from_millis(5),
+        };
+        let probe = Arc::new(ConfirmDuringWaitProbe {
+            held_confirm: Mutex::new(None),
+        });
+        let action_calls = Arc::new(AtomicUsize::new(0));
+        let service = ComputerService::with_test_harness(
+            Box::new(CountingProvider {
+                action_calls: action_calls.clone(),
+            }),
+            lease_cfg,
+            Arc::new(hid_gate::HidTypingGate::new(
+                probe.clone(),
+                hid_gate::HidGateConfig::default(),
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                true,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+
+        let err = service
+            .call("click", json!({ "app": "Safari", "windowId": 555, "elementIndex": 1 }), "req-confirm")
+            .unwrap_err();
+        assert_eq!(err.code, "confirmation_pending");
+        assert_eq!(
+            action_calls.load(Ordering::SeqCst),
+            0,
+            "provider action must never run once confirmation opened during wait"
+        );
+        // Clean up confirmation guard.
+        drop(probe.held_confirm.lock().unwrap().take());
+    }
+
+    #[test]
+    fn canonical_window_id_lease_contends_across_window_id_and_app_index_and_capabilities_honest() {
+        struct MultiWindowProvider;
+        impl ComputerProvider for MultiWindowProvider {
+            fn capabilities(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "protocolVersion": 1, "supports": { "safety": {} } }))
+            }
+            fn list_apps(&mut self) -> Result<Value, ComputerError> {
+                Ok(json!({ "apps": [] }))
+            }
+            fn list_windows(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({
+                    "app": { "name": "Safari" },
+                    "windows": [
+                        { "index": 0, "id": 555, "title": "Primary" },
+                        { "index": 1, "id": 777, "title": "Secondary" }
+                    ]
+                }))
+            }
+            fn snapshot(&mut self, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({}))
+            }
+            fn action(&mut self, _method: ActionMethod, _params: Value) -> Result<Value, ComputerError> {
+                Ok(json!({ "action": { "path": "accessibility" } }))
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lease_cfg = window_lease::LeaseConfig {
+            lock_dir: dir.path().join("locks"),
+            wait_timeout: Duration::from_millis(30),
+            poll_interval: Duration::from_millis(5),
+        };
+        let service = ComputerService::with_test_harness(
+            Box::new(MultiWindowProvider),
+            lease_cfg.clone(),
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(Some(Duration::from_millis(2000)))),
+                hid_gate::HidGateConfig::default(),
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                true,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+
+        // Capabilities honestly reports unavailable visual rim even when configured enabled.
+        let caps = service.call("capabilities", json!({}), "req-caps").unwrap();
+        assert_eq!(
+            caps["supports"]["safety"]["target_window_indicator_available"],
+            json!(false)
+        );
+        assert_eq!(
+            caps["supports"]["safety"]["targetIndicator"]["available"],
+            json!(false)
+        );
+        assert_eq!(
+            caps["supports"]["safety"]["targetIndicator"]["enabled"],
+            json!(false)
+        );
+
+        // Holding lease on canonical windowId 555 blocks `app` + `windowIndex: 0` (and implicit index 0).
+        let held = window_lease::WindowLease::acquire_with_config("555", &lease_cfg).unwrap();
+        let err_idx = service
+            .call(
+                "click",
+                json!({ "app": "Safari", "windowIndex": 0, "elementIndex": 1 }),
+                "req-idx0",
+            )
+            .unwrap_err();
+        assert_eq!(err_idx.code, window_lease::WINDOW_BUSY_CODE);
+
+        let err_default = service
+            .call(
+                "click",
+                json!({ "app": "Safari", "elementIndex": 1 }),
+                "req-default-idx",
+            )
+            .unwrap_err();
+        assert_eq!(err_default.code, window_lease::WINDOW_BUSY_CODE);
+
+        // Different physical window (windowIndex 1 -> id 777) does NOT contend with 555.
+        let ok_other = service
+            .call(
+                "click",
+                json!({ "app": "Safari", "windowIndex": 1, "elementIndex": 1 }),
+                "req-idx1",
+            )
+            .unwrap();
+        assert_eq!(ok_other["action"]["path"], "accessibility");
+        drop(held);
     }
 }

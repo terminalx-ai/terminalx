@@ -40,6 +40,7 @@ fn stored(source: AutomationEventSource) -> Automation {
         "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "weekdays": [], "timezone": "UTC", "dtstart": "2026-09-01T09:00:00Z" },
         "nextRunAt": "9999-01-01T00:00:00Z", "created": "2026-11-20T09:00:00Z", "modified": "2026-11-20T09:00:00Z",
         "eventTrigger": { "source": source, "pollIntervalMinutes": 5, "maxRunsPerTick": 3 },
+        "taintPolicy": { "untrustedGate": "autoExecute" },
     });
     let automation: Automation = serde_json::from_value(value).unwrap();
     automation_store::save(std::slice::from_ref(&automation)).unwrap();
@@ -1393,4 +1394,218 @@ fn issue_and_pr_lifecycle_events_plan_created_updated_deleted_and_closed() {
     let pclosed = plan(&pr_src, &pulls(vec![p1]), &pr_state, &ctx);
     assert_eq!(pclosed.wakes.len(), 1);
     assert!(matches!(&pclosed.wakes[0].what, WakeSubject::PullRequest(_, PullRequestEvent::Closed)));
+}
+
+#[test]
+fn review_before_send_blocks_prechecks_and_autonomous_dispatch_until_approved_including_bot_duties() {
+    let _home = crate::store::temp_home();
+    // Automation with NO explicit `taintPolicy` inherits default `ReviewBeforeSend` for untrusted triggers.
+    let mut automation: Automation = serde_json::from_value(json!({
+        "id": "auto-review-gate", "name": "Review Gate", "enabled": true, "projectPath": "/project", "harness": "codex",
+        "prompt": "Work on {{title}}.", "workspace": "newWorktree",
+        "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "weekdays": [], "timezone": "UTC", "dtstart": "2026-09-01T09:00:00Z" },
+        "nextRunAt": "9999-01-01T00:00:00Z", "created": "2026-11-20T09:00:00Z", "modified": "2026-11-20T09:00:00Z",
+        "eventTrigger": { "source": pr_source(&[PullRequestEvent::Opened]), "pollIntervalMinutes": 5, "maxRunsPerTick": 3 },
+    }))
+    .unwrap();
+    automation_store::save(std::slice::from_ref(&automation)).unwrap();
+
+    // Baseline poll.
+    tick(&automation, 0, pulls(vec![]));
+
+    // Untrusted external PR arrives: precheck and start MUST NOT run.
+    let gate_calls = Cell::new(0usize);
+    let start_calls = Cell::new(0usize);
+    let mut ext_pr = pr(42, "deadbeef");
+    ext_pr.author = "external-contributor".into();
+    ext_pr.from_fork = false;
+    poll(
+        &host(),
+        &automation,
+        at(5),
+        |_, _, _, _| Ok(complete(pulls(vec![ext_pr.clone()]))),
+        |_| {
+            gate_calls.set(gate_calls.get() + 1);
+            Ok(true)
+        },
+        |wake| insert_run(&automation, wake),
+        |_, run| {
+            start_calls.set(start_calls.get() + 1);
+            Ok(run)
+        },
+    )
+    .unwrap();
+    assert_eq!(gate_calls.get(), 0, "precheck must not execute for unapproved ReviewBeforeSend event");
+    assert_eq!(start_calls.get(), 0, "start must not execute autonomously for ReviewBeforeSend event");
+
+    let pending = list_pending_reviews(&automation.id).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(!pending[0].approved);
+    let review_id = pending[0].review_id.clone();
+    assert!(
+        seen(&automation)
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("reviewBeforeSend")),
+        "status notice should mention pending human approval"
+    );
+
+    // Defense in depth: even calling `start()` directly on a bot duty with an unapproved
+    // ReviewBeforeSend event must NOT call `start_run` (Host::sessions() would bail if called).
+    automation
+        .unknown
+        .insert(crate::bots::duties::AUTOMATION_KEY.into(), json!({ "id": "bot-argus", "reportsTo": "terminalx" }));
+    assert!(crate::bots::duties::is_duty(&automation));
+    let direct_wake = Wake {
+        subject: "pr:42".into(),
+        record: vec![("pr:42:opened".into(), String::new())],
+        what: WakeSubject::PullRequest(Box::new(ext_pr.clone()), PullRequestEvent::Opened),
+    };
+    let direct_run = insert_run(&automation, &direct_wake).unwrap();
+    let held_run = start(&host(), &automation, &direct_wake, direct_run).unwrap();
+    assert_eq!(held_run.unknown["awaitingHumanApproval"], json!(true));
+    assert!(held_run.session_id.is_none());
+    automation.unknown.remove(crate::bots::duties::AUTOMATION_KEY);
+
+    // Explicit human approval authorizes that exact event version to dispatch on the next poll.
+    approve_pending_review(&automation.id, &review_id).unwrap();
+    assert!(due(&automation, at(6)), "approved review should make automation due immediately");
+
+    poll(
+        &host(),
+        &automation,
+        at(6),
+        |_, _, _, _| Ok(complete(pulls(vec![ext_pr.clone()]))),
+        |_| {
+            gate_calls.set(gate_calls.get() + 1);
+            Ok(true)
+        },
+        |wake| insert_run(&automation, wake),
+        |_, run| {
+            start_calls.set(start_calls.get() + 1);
+            Ok(run)
+        },
+    )
+    .unwrap();
+    assert_eq!(gate_calls.get(), 1);
+    assert_eq!(start_calls.get(), 1);
+    assert!(list_pending_reviews(&automation.id).unwrap().is_empty());
+
+    // Rejecting a second untrusted PR marks it seen so it never re-queues or dispatches.
+    let mut ext_pr2 = pr(43, "cafebabe");
+    ext_pr2.author = "other-stranger".into();
+    tick(&automation, 15, pulls(vec![ext_pr2.clone()]));
+    let pending2 = list_pending_reviews(&automation.id).unwrap();
+    assert_eq!(pending2.len(), 1);
+    assert!(reject_pending_review(&automation.id, &pending2[0].review_id).unwrap());
+    assert!(list_pending_reviews(&automation.id).unwrap().is_empty());
+    assert!(tick(&automation, 20, pulls(vec![ext_pr2])).is_empty());
+    assert!(list_pending_reviews(&automation.id).unwrap().is_empty());
+}
+
+#[test]
+fn invalid_policy_fails_closed_retains_events_and_surfaces_diagnostic() {
+    let _home = crate::store::temp_home();
+    let mut automation = stored(linear_source());
+    tick(&automation, 0, Snapshot::Linear(vec![]));
+    let cursor_before = seen(&automation).last_read_at.clone();
+
+    // Corrupt `when` filter policy.
+    automation.unknown.insert("when".into(), json!({ "op": "bogusOp" }));
+    resave(&automation);
+
+    let gate_calls = Cell::new(0usize);
+    let start_calls = Cell::new(0usize);
+    poll(
+        &host(),
+        &automation,
+        at(5),
+        |_, _, _, _| Ok(complete(Snapshot::Linear(vec![issue("99")]))),
+        |_| {
+            gate_calls.set(gate_calls.get() + 1);
+            Ok(true)
+        },
+        |wake| insert_run(&automation, wake),
+        |_, run| {
+            start_calls.set(start_calls.get() + 1);
+            Ok(run)
+        },
+    )
+    .unwrap();
+
+    assert_eq!(gate_calls.get(), 0);
+    assert_eq!(start_calls.get(), 0);
+    let state = seen(&automation);
+    assert!(!state.events.contains_key("linear:99"), "pending event must be retained unseen");
+    assert_eq!(state.last_read_at, cursor_before, "cursor must not advance past retained event");
+    assert!(
+        state
+            .last_poll_error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("when")),
+        "diagnostic error must be surfaced: {:?}",
+        state.last_poll_error
+    );
+    let runs = automation_store::list_runs(&automation.id).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, AutomationRunStatus::SkippedUnavailable);
+
+    // Fix the invalid policy -> retained event now dispatches cleanly.
+    automation.unknown.remove("when");
+    resave(&automation);
+    let woken = tick(&automation, 10, Snapshot::Linear(vec![issue("99")]));
+    assert_eq!(woken.len(), 1);
+    assert_eq!(seen(&automation).last_poll_error, None);
+}
+
+#[test]
+fn debounced_event_persists_holds_cursor_does_not_reset_on_rediscovery_and_delivers() {
+    let _home = crate::store::temp_home();
+    let mut automation = stored(linear_source());
+    automation.id = "auto-debounce-persist".into();
+    automation.unknown.insert(
+        "throttle".into(),
+        json!({
+            "throttleKey": "{{$.issue.id}}",
+            "debounceMs": 600_000,
+            "cooldownMs": 0
+        }),
+    );
+    resave(&automation);
+
+    // Baseline at t=0 (09:00:00Z).
+    tick(&automation, 0, Snapshot::Linear(vec![]));
+    let baseline_cursor = seen(&automation).last_read_at.clone();
+
+    // New issue arrives at t=5m (09:05:00Z) with updated_at=09:04:00Z -> debounced until 09:15:00Z.
+    let mut ev = issue("700");
+    ev.updated_at = "2026-11-20T09:04:00Z".into();
+    assert!(tick(&automation, 5, Snapshot::Linear(vec![ev.clone()])).is_empty());
+    let state1 = seen(&automation);
+    assert!(!state1.events.contains_key("linear:700"), "debounced event must remain unseen");
+    assert_eq!(state1.pending_debounces.len(), 1);
+    let deadline_1 = state1.pending_debounces.values().next().unwrap().deliver_after_ms;
+    assert_eq!(
+        state1.last_read_at, baseline_cursor,
+        "read cursor must not advance past undelivered debounced event"
+    );
+
+    // Rediscovering exact same event version at t=10m (09:10:00Z) must NOT reset deliver_after_ms.
+    assert!(tick(&automation, 10, Snapshot::Linear(vec![ev.clone()])).is_empty());
+    let state2 = seen(&automation);
+    assert_eq!(state2.pending_debounces.len(), 1);
+    assert_eq!(
+        state2.pending_debounces.values().next().unwrap().deliver_after_ms,
+        deadline_1,
+        "rediscovering same event version must not reset debounce deadline"
+    );
+    assert_eq!(state2.last_read_at, baseline_cursor);
+
+    // At t=15m (09:15:00Z), debounce deadline is reached -> event is delivered and cursor advances!
+    let woken = tick(&automation, 15, Snapshot::Linear(vec![ev.clone()]));
+    assert_eq!(woken, vec![WakeSubject::Linear(Box::new(ev))]);
+    let state3 = seen(&automation);
+    assert!(state3.pending_debounces.is_empty());
+    assert!(state3.events.contains_key("linear:700"));
+    assert_eq!(state3.last_read_at.as_deref(), Some(stamp(at(15)).as_str()));
 }

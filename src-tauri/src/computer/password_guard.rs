@@ -85,17 +85,46 @@ const SENSITIVE_FIELD_PHRASES: &[&str] = &[
     "master key",
 ];
 
-/// Value-bearing property names scrubbed during Phase 2 post-read sanitization.
-const VALUE_FIELDS: &[&str] = &[
+/// Value-bearing property names (matched case-insensitively) scrubbed directly
+/// on any secure node during Phase 2 post-read sanitization.
+const VALUE_FIELDS_LOWER: &[&str] = &[
     "value",
-    "axValue",
+    "axvalue",
     "text",
-    "selectedText",
-    "rawValue",
-    "displayValue",
+    "selectedtext",
+    "axselectedtext",
+    "rawvalue",
+    "displayvalue",
     "content",
-    "valueDescription",
+    "valuedescription",
+    "axvaluedescription",
+    "stringvalue",
+    "axstringvalue",
+    "attributedstring",
+    "axattributedstring",
+    "attributedtext",
+    "innertext",
+    "textcontent",
+    "defaultvalue",
 ];
+
+/// Additional value-bearing property names (matched case-insensitively) scrubbed
+/// inside attribute containers (`attributes`, `domAttributes`, `axAttributes`,
+/// `meta`) belonging to a secure node.
+const CONTAINER_EXTRA_VALUE_FIELDS_LOWER: &[&str] = &[
+    "title",
+    "axtitle",
+    "description",
+    "axdescription",
+    "help",
+    "axhelp",
+    "placeholdervalue",
+    "axplaceholdervalue",
+];
+
+/// Attribute container keys on accessibility/DOM nodes that must inherit secure
+/// sanitization context when attached to a secure node.
+const ATTR_CONTAINER_KEYS: &[&str] = &["attributes", "domAttributes", "axAttributes", "meta"];
 
 /// Summary of Phase 2 sanitization applied to a provider payload.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +138,20 @@ fn normalized_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Opt
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+fn nested_attr_bool(obj: &serde_json::Map<String, Value>, attr_name: &str) -> bool {
+    if obj.get(attr_name).and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    for container in ATTR_CONTAINER_KEYS {
+        if let Some(map) = obj.get(*container).and_then(Value::as_object) {
+            if map.get(attr_name).and_then(Value::as_bool) == Some(true) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn has_token(haystack_lower: &str, token: &str) -> bool {
@@ -128,17 +171,17 @@ fn label_looks_sensitive(text: &str) -> bool {
 }
 
 fn is_input_like_node(obj: &serde_json::Map<String, Value>) -> bool {
-    for key in ["role", "axRole", "controlType", "tagName", "tag"] {
-        if let Some(val) = normalized_str(obj, key) {
+    for key in ["role", "axRole", "AXRole", "controlType", "tagName", "tag"] {
+        if let Some(val) = nested_attr_str(obj, key) {
             let lower = val.to_ascii_lowercase();
             if TEXT_INPUT_ROLES.contains(&lower.as_str()) {
                 return true;
             }
         }
     }
-    obj.get("editable").and_then(Value::as_bool) == Some(true)
-        || obj.get("settable").and_then(Value::as_bool) == Some(true)
-        || obj.get("isEditable").and_then(Value::as_bool) == Some(true)
+    nested_attr_bool(obj, "editable")
+        || nested_attr_bool(obj, "settable")
+        || nested_attr_bool(obj, "isEditable")
 }
 
 fn nested_attr_str<'a>(
@@ -148,8 +191,8 @@ fn nested_attr_str<'a>(
     if let Some(direct) = normalized_str(obj, attr_name) {
         return Some(direct);
     }
-    for container in ["attributes", "domAttributes", "axAttributes", "meta"] {
-        if let Some(map) = obj.get(container).and_then(Value::as_object) {
+    for container in ATTR_CONTAINER_KEYS {
+        if let Some(map) = obj.get(*container).and_then(Value::as_object) {
             if let Some(val) = normalized_str(map, attr_name) {
                 return Some(val);
             }
@@ -158,22 +201,25 @@ fn nested_attr_str<'a>(
     None
 }
 
-/// Phase 1 detector: returns `true` when an accessibility or DOM node object
-/// represents a password / secure input field whose value must never be read.
-pub fn is_secure_field_node(node: &Value) -> bool {
-    let Some(obj) = node.as_object() else {
-        return false;
-    };
-
-    // 1. Explicit boolean secure flags.
+fn is_secure_field_node_map(obj: &serde_json::Map<String, Value>) -> bool {
+    // 1. Explicit boolean secure flags (direct or nested in attribute containers).
     for flag in ["isSecure", "secure", "isPassword", "protected"] {
-        if obj.get(flag).and_then(Value::as_bool) == Some(true) {
+        if nested_attr_bool(obj, flag) {
             return true;
         }
     }
 
     // 2. Explicit secure role / subrole / input type.
-    for key in ["role", "axRole", "subrole", "axSubrole", "inputType", "type"] {
+    for key in [
+        "role",
+        "axRole",
+        "AXRole",
+        "subrole",
+        "axSubrole",
+        "AXSubrole",
+        "inputType",
+        "type",
+    ] {
         if let Some(val) = nested_attr_str(obj, key) {
             let lower = val.to_ascii_lowercase();
             if SECURE_ROLES.contains(&lower.as_str()) {
@@ -205,6 +251,7 @@ pub fn is_secure_field_node(node: &Value) -> bool {
             "ariaLabel",
             "placeholder",
             "placeholderValue",
+            "AXPlaceholderValue",
             "description",
             "help",
             "identifier",
@@ -219,6 +266,12 @@ pub fn is_secure_field_node(node: &Value) -> bool {
     }
 
     false
+}
+
+/// Phase 1 detector: returns `true` when an accessibility or DOM node object
+/// represents a password / secure input field whose value must never be read.
+pub fn is_secure_field_node(node: &Value) -> bool {
+    node.as_object().is_some_and(is_secure_field_node_map)
 }
 
 /// Phase 1 pre-read gate for a single accessibility node.
@@ -238,7 +291,7 @@ pub fn read_node_value_checked(node: &Value) -> Result<Option<String>, ComputerE
     let Some(obj) = node.as_object() else {
         return Ok(None);
     };
-    for key in ["value", "axValue", "text"] {
+    for key in ["value", "axValue", "AXValue", "text"] {
         if let Some(val) = obj.get(key).and_then(Value::as_str) {
             return Ok(Some(val.to_string()));
         }
@@ -275,52 +328,84 @@ pub fn check_pre_read_params(params: &Value) -> Result<(), ComputerError> {
 }
 
 /// Phase 2 post-read output sanitizer: recursively walks `value` and scrubs
-/// any value attached to a secure-role accessibility node in place.
+/// any value attached to a secure-role accessibility node in place, including
+/// values nested inside `attributes`, `domAttributes`, `axAttributes`, and `meta`.
 pub fn sanitize_snapshot(value: &mut Value) -> SanitizationReport {
     let mut report = SanitizationReport::default();
-    sanitize_recursive(value, &mut report);
+    let _ = sanitize_recursive(value, false, false, &mut report);
     report
 }
 
-fn sanitize_recursive(value: &mut Value, report: &mut SanitizationReport) {
+fn should_redact_key(key: &str, slot: &Value, in_attr_container: bool) -> bool {
+    if slot.is_null() {
+        return false;
+    }
+    let lower = key.to_ascii_lowercase();
+    if VALUE_FIELDS_LOWER.contains(&lower.as_str()) {
+        return true;
+    }
+    if in_attr_container && CONTAINER_EXTRA_VALUE_FIELDS_LOWER.contains(&lower.as_str()) {
+        if matches!(lower.as_str(), "placeholdervalue" | "axplaceholdervalue") {
+            return match slot {
+                Value::String(s) => !s.trim().is_empty(),
+                _ => true,
+            };
+        }
+        return true;
+    }
+    false
+}
+
+fn is_attr_container_key(key: &str) -> bool {
+    ATTR_CONTAINER_KEYS
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(key))
+}
+
+fn sanitize_recursive(
+    value: &mut Value,
+    in_secure_node: bool,
+    in_attr_container: bool,
+    report: &mut SanitizationReport,
+) -> bool {
     match value {
         Value::Array(items) => {
+            let mut scrubbed_any = false;
             for item in items {
-                sanitize_recursive(item, report);
+                if sanitize_recursive(item, in_secure_node, in_attr_container, report) {
+                    scrubbed_any = true;
+                }
             }
+            scrubbed_any
         }
         Value::Object(map) => {
-            let secure = is_secure_field_node(&Value::Object(map.clone()));
-            if secure {
+            let node_is_secure = is_secure_field_node_map(map);
+            let effective_secure = in_secure_node || node_is_secure;
+            if node_is_secure && !in_attr_container {
                 report.secure_nodes_seen += 1;
-                let mut scrubbed_any = false;
-                for key in VALUE_FIELDS {
-                    if let Some(slot) = map.get_mut(*key) {
-                        if !slot.is_null() {
-                            *slot = Value::String(REDACTED_SECURE_FIELD.to_string());
-                            report.redacted_fields += 1;
-                            scrubbed_any = true;
-                        }
-                    }
-                }
-                if scrubbed_any {
-                    map.insert("redacted".to_string(), Value::Bool(true));
-                }
             }
+            let mut scrubbed_any = false;
             for (k, child) in map.iter_mut() {
-                if secure
-                    && (VALUE_FIELDS.contains(&k.as_str())
-                        || matches!(
-                            k.as_str(),
-                            "attributes" | "domAttributes" | "axAttributes" | "meta"
-                        ))
-                {
+                if effective_secure && should_redact_key(k, child, in_attr_container) {
+                    *child = Value::String(REDACTED_SECURE_FIELD.to_string());
+                    report.redacted_fields += 1;
+                    scrubbed_any = true;
                     continue;
                 }
-                sanitize_recursive(child, report);
+                let child_in_attr_container =
+                    in_attr_container || (effective_secure && is_attr_container_key(k));
+                let child_scrubbed =
+                    sanitize_recursive(child, effective_secure, child_in_attr_container, report);
+                if child_scrubbed && effective_secure && is_attr_container_key(k) {
+                    scrubbed_any = true;
+                }
             }
+            if effective_secure && scrubbed_any && !in_attr_container {
+                map.insert("redacted".to_string(), Value::Bool(true));
+            }
+            scrubbed_any
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -463,5 +548,84 @@ mod tests {
             payload["snapshot"]["elements"][2]["children"][0]["value"],
             REDACTED_SECURE_FIELD
         );
+    }
+
+    #[test]
+    fn phase2_propagates_secure_context_into_attribute_containers() {
+        // Exact regression test for nested axAttributes on AXSecureTextField.
+        let mut ax_node = json!({
+            "role": "AXSecureTextField",
+            "axAttributes": {
+                "value": "secret",
+                "AXValue": "secret2"
+            }
+        });
+        let report = sanitize_snapshot(&mut ax_node);
+        assert_eq!(report.secure_nodes_seen, 1);
+        assert_eq!(report.redacted_fields, 2);
+        assert_eq!(ax_node["axAttributes"]["value"], REDACTED_SECURE_FIELD);
+        assert_eq!(ax_node["axAttributes"]["AXValue"], REDACTED_SECURE_FIELD);
+        assert_eq!(ax_node["redacted"], true);
+
+        // Covers attributes, domAttributes, axAttributes, and meta including nested objects.
+        let mut full = json!({
+            "role": "AXSecureTextField",
+            "attributes": {
+                "text": "leaked-text",
+                "title": "leaked-title",
+                "description": "leaked-desc",
+                "selectedText": "leaked-sel",
+                "placeholderValue": "secret-placeholder",
+                "roleDescription": "secure text field"
+            },
+            "domAttributes": {
+                "value": "dom-secret",
+                "autocomplete": "current-password"
+            },
+            "axAttributes": {
+                "AXSelectedText": "ax-sel-secret",
+                "nested": {
+                    "AXValue": "deep-nested-secret"
+                }
+            },
+            "meta": {
+                "axValue": "meta-secret",
+                "title": "meta-title"
+            }
+        });
+        let full_report = sanitize_snapshot(&mut full);
+        assert_eq!(full_report.secure_nodes_seen, 1);
+        assert_eq!(full["attributes"]["text"], REDACTED_SECURE_FIELD);
+        assert_eq!(full["attributes"]["title"], REDACTED_SECURE_FIELD);
+        assert_eq!(full["attributes"]["description"], REDACTED_SECURE_FIELD);
+        assert_eq!(full["attributes"]["selectedText"], REDACTED_SECURE_FIELD);
+        assert_eq!(full["attributes"]["placeholderValue"], REDACTED_SECURE_FIELD);
+        // Non-value metadata like roleDescription / autocomplete remain intact.
+        assert_eq!(full["attributes"]["roleDescription"], "secure text field");
+        assert_eq!(full["domAttributes"]["autocomplete"], "current-password");
+        assert_eq!(full["domAttributes"]["value"], REDACTED_SECURE_FIELD);
+        assert_eq!(full["axAttributes"]["AXSelectedText"], REDACTED_SECURE_FIELD);
+        assert_eq!(
+            full["axAttributes"]["nested"]["AXValue"],
+            REDACTED_SECURE_FIELD
+        );
+        assert_eq!(full["meta"]["axValue"], REDACTED_SECURE_FIELD);
+        assert_eq!(full["meta"]["title"], REDACTED_SECURE_FIELD);
+        assert_eq!(full["redacted"], true);
+        let serialized = full.to_string();
+        for leaked in [
+            "leaked-text",
+            "leaked-title",
+            "leaked-desc",
+            "leaked-sel",
+            "secret-placeholder",
+            "dom-secret",
+            "ax-sel-secret",
+            "deep-nested-secret",
+            "meta-secret",
+            "meta-title",
+        ] {
+            assert!(!serialized.contains(leaked), "secret survived sanitization: {leaked}");
+        }
     }
 }

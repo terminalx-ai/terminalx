@@ -103,6 +103,12 @@ pub struct IndicatorState {
 
 /// Platform rendering backend for [`TargetWindowIndicator`].
 pub trait IndicatorBackend: Send + Sync {
+    /// Whether this backend renders an actual visible non-activating overlay
+    /// window on screen. Stub/no-op backends MUST return `false` so capability
+    /// reporting never falsely advertises a visual rim that is not rendered.
+    fn is_visual_overlay_available(&self) -> bool {
+        false
+    }
     fn show(&self, state: &IndicatorState);
     fn hide(&self, window_key: &str);
 }
@@ -112,25 +118,34 @@ pub trait IndicatorBackend: Send + Sync {
 pub struct NoopIndicatorBackend;
 
 impl IndicatorBackend for NoopIndicatorBackend {
+    fn is_visual_overlay_available(&self) -> bool {
+        false
+    }
     fn show(&self, _state: &IndicatorState) {}
     fn hide(&self, _window_key: &str) {}
 }
 
-/// macOS non-activating overlay hook metadata adapter.
+/// macOS non-activating overlay hook metadata adapter (stub/logging-only).
 ///
 /// Enforces the `NSWindowStyleMaskBorderless` + `ignoresMouseEvents = true`
-/// contract before forwarding or logging overlay state transitions without ever
-/// activating the host app or blocking worker threads.
+/// contract before logging overlay state transitions without ever activating
+/// the host app or blocking worker threads. Until a real non-activating
+/// `NSWindow` overlay is wired, [`IndicatorBackend::is_visual_overlay_available`]
+/// returns `false`.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacosNonActivatingBackend;
 
 #[cfg(target_os = "macos")]
 impl IndicatorBackend for MacosNonActivatingBackend {
+    fn is_visual_overlay_available(&self) -> bool {
+        false
+    }
+
     fn show(&self, state: &IndicatorState) {
         debug_assert!(state.contract.is_safe_non_activating());
         log::debug!(
-            "computer-use indicator rim active for window '{}' (borderless={}, ignoresMouseEvents={}, nonActivating={})",
+            "computer-use indicator rim state tracked (no visual NSWindow backend yet) for window '{}' (borderless={}, ignoresMouseEvents={}, nonActivating={})",
             state.window_key,
             state.contract.borderless,
             state.contract.ignores_mouse_events,
@@ -193,6 +208,12 @@ impl TargetWindowIndicator {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
+    }
+
+    /// Whether the active backend actually renders a visible target-window
+    /// overlay (`false` for stub/no-op backends).
+    pub fn target_window_indicator_available(&self) -> bool {
+        self.backend.is_visual_overlay_available()
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -332,6 +353,18 @@ mod tests {
         assert_eq!(
             *backend.events.lock().unwrap(),
             vec!["show:42".to_string(), "hide:42".to_string()]
+        );
+    }
+
+    #[test]
+    fn stub_and_noop_backends_report_indicator_unavailable() {
+        let noop = TargetWindowIndicator::new(true, Arc::new(NoopIndicatorBackend));
+        assert!(!noop.target_window_indicator_available());
+
+        let default_indicator = TargetWindowIndicator::opt_in_default();
+        assert!(
+            !default_indicator.target_window_indicator_available(),
+            "default stub backend must not falsely advertise a rendered visual rim"
         );
     }
 }

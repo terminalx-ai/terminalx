@@ -80,7 +80,10 @@ pub fn is_hid_injecting_action(method: ActionMethod) -> bool {
 /// On macOS, queries CoreGraphics `CGEventSourceSecondsSinceLastEventType`
 /// against `kCGEventSourceStateHIDSystemState` (physical hardware HID events,
 /// ignoring synthetic events posted by background automation) across
-/// `kCGEventKeyDown`, `kCGEventMouseMoved`, and `kCGEventLeftMouseDown`.
+/// `kCGEventKeyDown`, `kCGEventMouseMoved`, `kCGEventLeftMouseDown`,
+/// `kCGEventLeftMouseDragged`, `kCGEventRightMouseDown`,
+/// `kCGEventRightMouseDragged`, `kCGEventOtherMouseDown`,
+/// `kCGEventOtherMouseDragged`, and `kCGEventScrollWheel`.
 /// On Linux and Windows, returns `None` (no-op fallback).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemHidIdleProbe;
@@ -93,10 +96,36 @@ mod macos_cg {
     const CG_EVENT_SOURCE_STATE_HID_SYSTEM: i32 = 1;
     /// `kCGEventLeftMouseDown` (`CGEventTypes.h`).
     const CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    /// `kCGEventRightMouseDown` (`CGEventTypes.h`).
+    const CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
     /// `kCGEventMouseMoved` (`CGEventTypes.h`).
     const CG_EVENT_MOUSE_MOVED: u32 = 5;
+    /// `kCGEventLeftMouseDragged` (`CGEventTypes.h`).
+    const CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+    /// `kCGEventRightMouseDragged` (`CGEventTypes.h`).
+    const CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
     /// `kCGEventKeyDown` (`CGEventTypes.h`).
     const CG_EVENT_KEY_DOWN: u32 = 10;
+    /// `kCGEventScrollWheel` (`CGEventTypes.h`).
+    const CG_EVENT_SCROLL_WHEEL: u32 = 22;
+    /// `kCGEventOtherMouseDown` (`CGEventTypes.h`).
+    const CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
+    /// `kCGEventOtherMouseDragged` (`CGEventTypes.h`).
+    const CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
+
+    /// All physical keyboard, mouse button, drag, move, and scroll wheel HID
+    /// event types monitored to determine minimum host idle duration.
+    pub(super) const MONITORED_CG_EVENT_TYPES: [u32; 9] = [
+        CG_EVENT_KEY_DOWN,
+        CG_EVENT_MOUSE_MOVED,
+        CG_EVENT_LEFT_MOUSE_DOWN,
+        CG_EVENT_LEFT_MOUSE_DRAGGED,
+        CG_EVENT_RIGHT_MOUSE_DOWN,
+        CG_EVENT_RIGHT_MOUSE_DRAGGED,
+        CG_EVENT_OTHER_MOUSE_DOWN,
+        CG_EVENT_OTHER_MOUSE_DRAGGED,
+        CG_EVENT_SCROLL_WHEEL,
+    ];
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -106,20 +135,10 @@ mod macos_cg {
         ) -> f64;
     }
 
-    pub(super) fn physical_idle_duration() -> Option<Duration> {
+    pub(super) fn min_idle_duration(query: impl Fn(u32) -> f64) -> Option<Duration> {
         let mut min_secs: Option<f64> = None;
-        for event_type in [
-            CG_EVENT_KEY_DOWN,
-            CG_EVENT_MOUSE_MOVED,
-            CG_EVENT_LEFT_MOUSE_DOWN,
-        ] {
-            // SAFETY: Pure CoreGraphics C query with fixed enum constants; no pointers or mutable state.
-            let secs = unsafe {
-                CGEventSourceSecondsSinceLastEventType(
-                    CG_EVENT_SOURCE_STATE_HID_SYSTEM,
-                    event_type,
-                )
-            };
+        for event_type in MONITORED_CG_EVENT_TYPES {
+            let secs = query(event_type);
             if secs.is_finite() && secs >= 0.0 {
                 min_secs = Some(match min_secs {
                     Some(current) => current.min(secs),
@@ -128,6 +147,18 @@ mod macos_cg {
             }
         }
         min_secs.map(Duration::from_secs_f64)
+    }
+
+    pub(super) fn physical_idle_duration() -> Option<Duration> {
+        min_idle_duration(|event_type| {
+            // SAFETY: Pure CoreGraphics C query with fixed enum constants; no pointers or mutable state.
+            unsafe {
+                CGEventSourceSecondsSinceLastEventType(
+                    CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+                    event_type,
+                )
+            }
+        })
     }
 }
 
@@ -308,5 +339,34 @@ mod tests {
             },
         );
         assert!(gate.wait_until_quiet().is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_idle_calculation_covers_drag_scroll_and_other_mouse_events() {
+        let expected = [1u32, 3, 5, 6, 7, 10, 22, 25, 27];
+        for event_type in expected {
+            assert!(
+                macos_cg::MONITORED_CG_EVENT_TYPES.contains(&event_type),
+                "missing CGEventType {event_type} from macOS HID idle probe"
+            );
+        }
+
+        // Ongoing scroll wheel (22) or drag (6, 7, 27) or right/other click (3, 25)
+        // must pull the minimum idle time down even when keyDown (10) / mouseMoved (5) are idle.
+        for active_event in [3u32, 6, 7, 22, 25, 27] {
+            let idle = macos_cg::min_idle_duration(|ev| {
+                if ev == active_event {
+                    0.12
+                } else {
+                    30.0
+                }
+            })
+            .expect("should report finite idle duration");
+            assert!(
+                idle < Duration::from_millis(200),
+                "event type {active_event} did not reduce idle duration: {idle:?}"
+            );
+        }
     }
 }
