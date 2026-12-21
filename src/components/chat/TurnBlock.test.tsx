@@ -1985,6 +1985,15 @@ describe("HTTP 400 invalid_request smart failure card", () => {
     expect(countConsecutiveInvalidRequestFailures([bad1, bad2, ctx])).toBe(0);
     expect(countConsecutiveInvalidRequestFailures([bad1, bad2, other])).toBe(0);
     expect(countConsecutiveInvalidRequestFailures([ok, bad1, bad2, ok], 2)).toBe(2);
+
+    const compactedBad = {
+      ...makeFailedTurn("t6", 11, "INVALID_ARGUMENT (code 400): Request contains an invalid argument."),
+      work: [
+        { kind: "compaction", key: "cmp-1", seq: 11, tokens: 12000 },
+        { kind: "error", key: "e-11", seq: 12, text: "INVALID_ARGUMENT (code 400): Request contains an invalid argument." },
+      ],
+    } as unknown as Turn;
+    expect(countConsecutiveInvalidRequestFailures([bad1, compactedBad])).toBe(1);
   });
 
   it("warns about payload rejection and surfaces Compact now + Continue in a new chat ahead of Retry", () => {
@@ -2070,5 +2079,30 @@ describe("HTTP 400 invalid_request smart failure card", () => {
     expect(onCompact).toHaveBeenCalledOnce();
     fireEvent.click(buttons[2]);
     expect(onRetry).toHaveBeenCalledWith(5);
+  });
+
+  it("prefers dedicated onContinueInNewChat handoff callback over onRetryInNewChat on HTTP 400", () => {
+    const failed = makeFailedTurn(
+      "t-400-handoff",
+      7,
+      "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    );
+    const onContinueInNewChat = vi.fn();
+    const onRetryInNewChat = vi.fn();
+    render(
+      <TurnBlock
+        turn={failed}
+        sessionId="s"
+        stream={[]}
+        working={false}
+        consecutiveInvalidRequestCount={2}
+        onContinueInNewChat={onContinueInNewChat}
+        onRetryInNewChat={onRetryInNewChat}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("invalid-request-continue-recommended"));
+    expect(onContinueInNewChat).toHaveBeenCalledOnce();
+    expect(onRetryInNewChat).not.toHaveBeenCalled();
   });
 });

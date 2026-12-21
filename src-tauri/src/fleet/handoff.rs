@@ -26,12 +26,16 @@ use uuid::Uuid;
 use crate::transfer::git_bundle::{
     apply_workspace, pack_workspace, ApplyWorkspaceOptions, ApplyWorkspaceResult,
 };
+use crate::transfer::session_artifacts::{
+    restore_session_artifacts_archive_checked, validate_session_artifacts_archive,
+};
 use crate::transfer::{
     collect_session_artifacts, compute_working_tree_fingerprint,
-    discover_session_artifact_sources, restore_session_artifacts_archive,
-    verify_target_not_clobbered, write_session_artifacts_archive, AntiClobberConflict,
-    SessionArtifactSources, SessionArtifactsManifest, TransferKind, WorkingTreeFingerprint,
+    discover_session_artifact_sources, verify_target_not_clobbered,
+    write_session_artifacts_archive, AntiClobberConflict, SessionArtifactSources,
+    SessionArtifactsManifest, TransferKind, WorkingTreeFingerprint,
 };
+use sha2::{Digest, Sha256};
 
 fn default_true() -> bool {
     true
@@ -61,6 +65,9 @@ pub enum HandoffStatus {
 pub enum FenceState {
     InProgress,
     HandedOff,
+    /// Destination launch outcome was ambiguous after workspace transfer succeeded;
+    /// retain the fence until operator or destination status resolves ownership.
+    Indeterminate,
 }
 
 /// Active fence protecting a source `(session_id, tab_id)` from concurrent edits.
@@ -139,6 +146,17 @@ impl SessionFenceRegistry {
         );
         fence.state = FenceState::HandedOff;
         Ok(())
+    }
+
+    /// Transition an active fence to `Indeterminate` when destination launch outcome is ambiguous.
+    pub fn mark_indeterminate(&self, session_id: &str, tab_id: &str, handoff_id: &str) {
+        let key = (session_id.to_string(), tab_id.to_string());
+        let mut guard = self.fences.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(fence) = guard.get_mut(&key) {
+            if fence.handoff_id == handoff_id {
+                fence.state = FenceState::Indeterminate;
+            }
+        }
     }
 
     /// Roll back and release a fence if it still belongs to `handoff_id`.
@@ -309,6 +327,7 @@ pub struct HandoffTransferPayload {
     pub force_overwrite: bool,
     pub artifacts_manifest: Option<SessionArtifactsManifest>,
     pub artifacts_archive_path: Option<PathBuf>,
+    pub artifacts_archive_sha256: Option<String>,
 }
 
 /// Outcome returned after applying workspace bundle + optional session artifacts on destination.
@@ -394,6 +413,24 @@ pub fn apply_transfer_payload_to_path(
         }
     }
 
+    // Validate session artifact archive digest and manifest BEFORE mutating the destination workspace.
+    if let Some(archive_path) = payload.artifacts_archive_path.as_deref() {
+        if let Some(expected_digest) = payload.artifacts_archive_sha256.as_deref() {
+            let bytes = std::fs::read(archive_path).with_context(|| {
+                format!(
+                    "read session artifacts archive at {}",
+                    archive_path.display()
+                )
+            })?;
+            let actual_digest = format!("{:x}", Sha256::digest(&bytes));
+            ensure!(
+                actual_digest == expected_digest,
+                "session artifacts archive SHA-256 mismatch"
+            );
+        }
+        validate_session_artifacts_archive(archive_path, payload.artifacts_manifest.as_ref())?;
+    }
+
     let apply_opts = ApplyWorkspaceOptions {
         transfer_id: payload.handoff_id.clone(),
         kind: payload.kind,
@@ -423,7 +460,11 @@ pub fn apply_transfer_payload_to_path(
                 .join(".terminalx-handoff")
                 .join(&payload.handoff_id),
         };
-        let report = restore_session_artifacts_archive(archive_path, &restore_dir)?;
+        let report = restore_session_artifacts_archive_checked(
+            archive_path,
+            &restore_dir,
+            payload.artifacts_manifest.as_ref(),
+        )?;
         restored_paths = report.restored_paths;
         extra_scrubbed = report.total_scrubbed_secrets;
     }
@@ -583,7 +624,9 @@ impl SessionHandoffEngine {
             now_ms,
         )?;
 
-        // Roll back the fence on any early error or conflict; disarmed only after handoff completes.
+        // Track whether destination transfer succeeded so an ambiguous launch failure
+        // retains an `Indeterminate` fence instead of blindly releasing source writes.
+        let mut launch_attempted = false;
         let result = self.execute_while_fenced(
             &handoff_id,
             request,
@@ -592,6 +635,7 @@ impl SessionHandoffEngine {
             effective_model,
             effective_effort,
             driver,
+            &mut launch_attempted,
         );
 
         match result {
@@ -607,8 +651,13 @@ impl SessionHandoffEngine {
                 Ok(outcome)
             }
             Err(err) => {
-                self.fences
-                    .unfence(source_session_id, source_tab_id, &handoff_id);
+                if launch_attempted {
+                    self.fences
+                        .mark_indeterminate(source_session_id, source_tab_id, &handoff_id);
+                } else {
+                    self.fences
+                        .unfence(source_session_id, source_tab_id, &handoff_id);
+                }
                 Err(err)
             }
         }
@@ -624,6 +673,7 @@ impl SessionHandoffEngine {
         effective_model: Option<String>,
         effective_effort: Option<String>,
         driver: &dyn HandoffDestinationDriver,
+        launch_attempted: &mut bool,
     ) -> Result<DeviceHandoffResult> {
         driver.stop_source_turn(&request.source_session_id, &request.source_tab_id)?;
 
@@ -635,7 +685,7 @@ impl SessionHandoffEngine {
 
         // Collect & scrub optional session artifacts into a temporary gzipped archive.
         let _artifacts_temp_dir;
-        let (artifacts_manifest, artifacts_archive_path) = if request.include_session_artifacts {
+        let (artifacts_manifest, artifacts_archive_path, artifacts_archive_sha256) = if request.include_session_artifacts {
             let sources = match request.explicit_artifact_sources.as_ref() {
                 Some(explicit) => SessionArtifactSources {
                     claude_transcripts: explicit.claude_transcripts.clone(),
@@ -652,21 +702,21 @@ impl SessionHandoffEngine {
             let package = collect_session_artifacts(&sources)?;
             if package.items.is_empty() {
                 _artifacts_temp_dir = None;
-                (Some(package.manifest), None)
+                (Some(package.manifest), None, None)
             } else {
                 let dir = tempfile::Builder::new()
                     .prefix("terminalx-handoff-artifacts-")
                     .tempdir()
                     .context("create temporary handoff artifacts staging dir")?;
                 let archive_path = dir.path().join("session-artifacts.json.gz");
-                let _digest = write_session_artifacts_archive(&package, &archive_path)?;
+                let digest = write_session_artifacts_archive(&package, &archive_path)?;
                 let manifest = package.manifest;
                 _artifacts_temp_dir = Some(dir);
-                (Some(manifest), Some(archive_path))
+                (Some(manifest), Some(archive_path), Some(digest))
             }
         } else {
             _artifacts_temp_dir = None;
-            (None, None)
+            (None, None, None)
         };
 
         let payload = HandoffTransferPayload {
@@ -687,6 +737,7 @@ impl SessionHandoffEngine {
             force_overwrite: request.force_overwrite,
             artifacts_manifest,
             artifacts_archive_path,
+            artifacts_archive_sha256,
         };
 
         let apply_outcome = match driver.apply_workspace_and_artifacts(&payload) {
@@ -728,6 +779,7 @@ impl SessionHandoffEngine {
             effective_effort.as_deref(),
         );
 
+        *launch_attempted = true;
         let launch = driver.launch_destination_session(&DestinationSessionLaunchRequest {
             handoff_id: handoff_id.to_string(),
             target_token: resolved.target_token.clone(),

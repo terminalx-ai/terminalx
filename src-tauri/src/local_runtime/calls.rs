@@ -393,6 +393,38 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "setUnread" => { manager.set_tab_unread(session, tab, params["unread"].as_bool().context("unread must be a boolean")?)?; Value::Null }
         "markRead" => { manager.mark_read(session, tab)?; Value::Null }
         "handoff" => serde_json::to_value(manager.handoff(session, tab)?)?,
+        "handoffFence" => {
+            let op = string(&params, "op")?;
+            let handoff_id = string(&params, "handoffId")?;
+            match op {
+                "tryFence" => {
+                    let target_host_id = string(&params, "targetHostId")?;
+                    let now_ms = params["nowMs"]
+                        .as_u64()
+                        .unwrap_or_else(crate::cloud_agents::now_ms);
+                    manager.handoff_fences().try_fence(
+                        session,
+                        tab,
+                        handoff_id,
+                        target_host_id,
+                        now_ms,
+                    )?;
+                    Value::Null
+                }
+                "markHandedOff" => {
+                    manager.handoff_fences().mark_handed_off(session, tab, handoff_id)?;
+                    Value::Null
+                }
+                "markIndeterminate" => {
+                    manager.handoff_fences().mark_indeterminate(session, tab, handoff_id);
+                    Value::Null
+                }
+                "unfence" => {
+                    json!(manager.handoff_fences().unfence(session, tab, handoff_id))
+                }
+                _ => bail!("unsupported handoffFence operation"),
+            }
+        }
         "toTerminal" => {
             let ready = manager.codex_stdio_to_terminal_reported(session, tab, serde_json::from_value(params["transitionId"].clone())?)?;
             if params["deferUntilIdle"] == true { json!(ready) } else {

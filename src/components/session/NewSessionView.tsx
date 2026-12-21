@@ -269,13 +269,17 @@ async function bootstrapNewSessionSwarm(
   },
 ): Promise<{ prompt: string; title: string }> {
   const remoteClient = options?.remoteClient ?? null;
+  const coordinatorAgent = parsedSwarm.coordinatorAgent ?? undefined;
   const coordinatorModel = parsedSwarm.coordinatorModel ?? (modelId.trim() || undefined);
+  const coordinatorEffort = parsedSwarm.coordinatorEffort ?? undefined;
   const snapshot = await createSwarm(
     {
       title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
       goal: parsedSwarm.goal,
       ...(rootDir !== undefined ? { rootDir } : {}),
+      ...(coordinatorAgent ? { coordinatorAgent } : {}),
       ...(coordinatorModel ? { coordinatorModel } : {}),
+      ...(coordinatorEffort ? { coordinatorEffort } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(tabId ? { tabId } : {}),
       ...(options?.projectId ? { projectId: options.projectId } : {}),
@@ -297,7 +301,9 @@ async function bootstrapNewSessionSwarm(
     title: snapshot.title,
     prompt: buildSwarmCoordinatorPrompt(parsedSwarm, {
       swarmId: snapshot.swarmId,
+      tabAgent: coordinatorAgent ?? null,
       tabModel: coordinatorModel ?? null,
+      tabEffort: coordinatorEffort ?? null,
       title: snapshot.title,
       rootDir: snapshot.rootDir || rootDir,
     }),

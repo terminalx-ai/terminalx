@@ -931,6 +931,20 @@ impl OrchestratorSettings {
                         .map(|(_, v)| v)
                 })
             });
+        let coord_agent_overridden = project
+            .and_then(|p| p.swarm_coordinator_agent.as_deref())
+            .is_some_and(|pa| {
+                self.swarm_coordinator_agent
+                    .as_deref()
+                    .is_none_or(|ga| !ga.eq_ignore_ascii_case(pa))
+            });
+        let worker_agent_overridden = project
+            .and_then(|p| p.swarm_worker_agent.as_deref())
+            .is_some_and(|pa| {
+                self.swarm_worker_agent
+                    .as_deref()
+                    .is_none_or(|ga| !ga.eq_ignore_ascii_case(pa))
+            });
         ResolvedSwarmDefaults {
             enabled_by_default: project
                 .and_then(|p| p.swarm_enabled_by_default)
@@ -943,19 +957,19 @@ impl OrchestratorSettings {
                 .or_else(|| self.swarm_coordinator_agent.clone()),
             coordinator_model: project
                 .and_then(|p| p.swarm_coordinator_model.clone())
-                .or_else(|| self.swarm_coordinator_model.clone()),
+                .or_else(|| (!coord_agent_overridden).then(|| self.swarm_coordinator_model.clone()).flatten()),
             coordinator_effort: project
                 .and_then(|p| p.swarm_coordinator_effort.clone())
-                .or_else(|| self.swarm_coordinator_effort.clone()),
+                .or_else(|| (!coord_agent_overridden).then(|| self.swarm_coordinator_effort.clone()).flatten()),
             worker_agent: project
                 .and_then(|p| p.swarm_worker_agent.clone())
                 .or_else(|| self.swarm_worker_agent.clone()),
             worker_model: project
                 .and_then(|p| p.swarm_worker_model.clone())
-                .or_else(|| self.swarm_worker_model.clone()),
+                .or_else(|| (!worker_agent_overridden).then(|| self.swarm_worker_model.clone()).flatten()),
             worker_effort: project
                 .and_then(|p| p.swarm_worker_effort.clone())
-                .or_else(|| self.swarm_worker_effort.clone()),
+                .or_else(|| (!worker_agent_overridden).then(|| self.swarm_worker_effort.clone()).flatten()),
             workspace_mode: project
                 .and_then(|p| p.swarm_workspace_mode.clone())
                 .unwrap_or_else(|| self.swarm_workspace_mode.clone()),
@@ -2447,10 +2461,11 @@ mod tests {
 
         let proj_resolved = reloaded.orchestrator.resolved_swarm_for_project(Some("/repo/hetero"));
         assert_eq!(proj_resolved.coordinator_agent.as_deref(), Some("antigravity"));
-        assert_eq!(proj_resolved.coordinator_model.as_deref(), Some("claude-opus-4-6"));
+        // Switching project agent away from global provider must NOT inherit incompatible global model.
+        assert_eq!(proj_resolved.coordinator_model, None);
         assert_eq!(proj_resolved.coordinator_effort.as_deref(), Some("max"));
         assert_eq!(proj_resolved.worker_agent.as_deref(), Some("claude"));
-        assert_eq!(proj_resolved.worker_model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(proj_resolved.worker_model, None);
         assert_eq!(proj_resolved.worker_effort.as_deref(), Some("xhigh"));
         assert_eq!(proj_resolved.default_target.as_deref(), Some("cloud:acme:ws-9"));
 

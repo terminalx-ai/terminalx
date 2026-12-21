@@ -291,21 +291,35 @@ impl SwarmSessionDriver for crate::session::SessionManager {
         } else {
             target_harness
         };
-        let initial_transport = if req.transport == AgentTransport::ExperimentalCodexStdio
-            && !target_harness.eq_ignore_ascii_case("codex")
+        let offered = crate::harness::offered();
+        let known_harness = offered
+            .iter()
+            .find(|h| h.id.eq_ignore_ascii_case(target_harness))
+            .ok_or_else(|| {
+                anyhow!(
+                    "worker agent '{target_harness}' is not an offered/configured harness on this host"
+                )
+            })?;
+        let canonical_harness = known_harness.id.clone();
+        let same_harness = canonical_harness.eq_ignore_ascii_case(req.harness.trim());
+        let initial_transport = if !same_harness
+            && req.transport == AgentTransport::ExperimentalCodexStdio
+            && !canonical_harness.eq_ignore_ascii_case("codex")
         {
             AgentTransport::Pty
         } else {
             req.transport
         };
         let mut new_tab = crate::session_ops::NewTab {
-            harness: target_harness.to_string(),
+            harness: canonical_harness,
             transport: initial_transport,
             model: req.model.clone(),
             effort: req.effort.clone(),
             permission_mode: req.permission_mode.clone(),
         };
-        crate::session_ops::select_default_chat_transport(&mut new_tab, false);
+        if !same_harness || new_tab.transport == AgentTransport::Pty {
+            crate::session_ops::select_default_chat_transport(&mut new_tab, false);
+        }
         // Titled `@name`, marked as the worker's, and in the background: the
         // coordinator's tab stays the session's active one.
         // Set the worker's actual working directory before dispatch and fail if
@@ -783,21 +797,8 @@ impl SwarmHost {
             .or_else(|| coord_harness.clone())
             .unwrap_or_else(|| "claude".to_string());
 
-        // Effort resolution: explicit request -> project/global swarm_worker_effort -> coordinator effort.
-        let resolved_effort = match input.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(raw) => Some(normalize_swarm_effort(raw)?),
-            None => project_swarm
-                .worker_effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(normalize_swarm_effort)
-                .transpose()?
-                .or_else(|| coordinator.and_then(|c| c.effort.clone())),
-        };
-
-        // Model resolution: explicit request -> project/global swarm_worker_model (when compatible
-        // with resolved agent) -> coordinator tab/member model (only when using the same agent).
+        // Effort resolution: explicit request -> project/global swarm_worker_effort (only when
+        // compatible with resolved agent) -> coordinator effort (only when same agent as coordinator).
         let same_agent_as_coord = coord_harness
             .as_deref()
             .is_none_or(|ch| ch.eq_ignore_ascii_case(&resolved_agent));
@@ -806,6 +807,32 @@ impl SwarmHost {
                 .worker_agent
                 .as_deref()
                 .is_some_and(|wa| wa.eq_ignore_ascii_case(&resolved_agent));
+        let resolved_effort = match input.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(normalize_swarm_effort(raw)?),
+            None => {
+                let from_project = if use_project_worker_model {
+                    project_swarm
+                        .worker_effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(normalize_swarm_effort)
+                        .transpose()?
+                } else {
+                    None
+                };
+                from_project.or_else(|| {
+                    if same_agent_as_coord {
+                        coordinator.and_then(|c| c.effort.clone())
+                    } else {
+                        None
+                    }
+                })
+            }
+        };
+
+        // Model resolution: explicit request -> project/global swarm_worker_model (when compatible
+        // with resolved agent) -> coordinator tab/member model (only when using the same agent).
         let resolved_model = input
             .model
             .as_deref()
@@ -950,16 +977,28 @@ impl SwarmHost {
                 cwd: input.cwd.clone(),
                 base_ref: input.base_ref.clone(),
             };
+            let spawned_member_id = member.id.clone();
             match dispatcher.spawn_remote_worker(&remote_req) {
                 Ok(binding) => {
-                    member = self.manager.bind_remote_worker(
+                    match self.manager.bind_remote_worker_if_member_id(
                         swarm_id,
                         &member.name,
-                        binding.session_id,
-                        binding.tab_id,
-                        binding.machine_target,
+                        &spawned_member_id,
+                        binding.session_id.clone(),
+                        binding.tab_id.clone(),
+                        binding.machine_target.clone(),
                         binding.worktree_path,
-                    )?;
+                    ) {
+                        Ok(bound) => member = bound,
+                        Err(bind_err) => {
+                            let _ = dispatcher.cancel_remote_turn(
+                                &binding.machine_target,
+                                &binding.session_id,
+                                &binding.tab_id,
+                            );
+                            return Err(bind_err);
+                        }
+                    }
                 }
                 Err(err) => {
                     let _ = self.manager.record_host_tool_event(

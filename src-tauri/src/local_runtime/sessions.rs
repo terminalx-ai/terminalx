@@ -633,6 +633,58 @@ impl Sessions {
         self.tab("handoff", session, tab, json!({}))
     }
 
+    pub fn try_fence_handoff(
+        &self,
+        session: &str,
+        tab: &str,
+        handoff_id: &str,
+        target_host_id: &str,
+        now_ms: u64,
+    ) -> Result<()> {
+        match self.tab::<Value>(
+            "handoffFence",
+            session,
+            tab,
+            json!({
+                "op": "tryFence",
+                "handoffId": handoff_id,
+                "targetHostId": target_host_id,
+                "nowMs": now_ms,
+            }),
+        ) {
+            Ok(_) => Ok(()),
+            Err(error) if unsupported(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn mark_handoff_complete(&self, session: &str, tab: &str, handoff_id: &str) {
+        let _ = self.tab::<Value>(
+            "handoffFence",
+            session,
+            tab,
+            json!({ "op": "markHandedOff", "handoffId": handoff_id }),
+        );
+    }
+
+    pub fn mark_handoff_indeterminate(&self, session: &str, tab: &str, handoff_id: &str) {
+        let _ = self.tab::<Value>(
+            "handoffFence",
+            session,
+            tab,
+            json!({ "op": "markIndeterminate", "handoffId": handoff_id }),
+        );
+    }
+
+    pub fn unfence_handoff(&self, session: &str, tab: &str, handoff_id: &str) {
+        let _ = self.tab::<Value>(
+            "handoffFence",
+            session,
+            tab,
+            json!({ "op": "unfence", "handoffId": handoff_id }),
+        );
+    }
+
     pub fn to_terminal(&self, session: &str, tab: &str, transition_id: Option<uuid::Uuid>) -> Result<bool> {
         // Older local runtimes returned null for a completed handoff.
         let ready: Option<bool> = self.tab("toTerminal", session, tab, json!({"transitionId":transition_id,"deferUntilIdle":true}))?;

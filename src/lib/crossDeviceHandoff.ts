@@ -4,7 +4,6 @@ import { continuationPrompt } from "@terminalx/portable/continuation";
 import { applyEvent } from "@/lib/agentEvents";
 import { agent, api, invoke } from "@/lib/api";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
-import { setDraft } from "@/lib/drafts";
 import {
   fetchFleetPlacementPreview,
   type FleetPlacementPreview,
@@ -22,19 +21,13 @@ import {
   type TransferTarget,
 } from "@/lib/projectTransfer";
 import {
-  openCloudWorkspace,
   selectCloudSession,
   selectSession,
-  startCloudSessionIn,
-  startMachineSessionIn,
-  startSessionIn,
   upsertSession,
 } from "@/lib/sessions";
 import { selectSessionTab } from "@/lib/terminal";
 import {
-  cloudProjectKey,
   cloudSessionKey,
-  cloudWorkspaceKey,
   machineSessionKey,
 } from "@/types/target";
 
@@ -139,25 +132,47 @@ export type CrossDeviceHandoffResult =
       fencedSourceTabId: string;
     };
 
-// ---- Source tab fencing store ----------------------------------------------
+// ---- Source tab fencing store (operation-owned) ----------------------------
 
-const fencedTabs = new Set<string>();
+const fencedTabs = new Map<string, string>();
 const fencedListeners = new Set<() => void>();
+let fenceOpSeq = 0;
 
 function notifyFencedListeners(): void {
   for (const listener of [...fencedListeners]) listener();
 }
 
+function nextFenceOpId(): string {
+  fenceOpSeq += 1;
+  return `fence-${Date.now()}-${fenceOpSeq}`;
+}
+
+/** Acquires an exclusive operation-owned fence on `tabId`, rejecting concurrent handoffs. */
+function tryAcquireSourceTabFence(tabId: string): string {
+  if (!tabId) throw new Error("Source tab ID is required for handoff fencing.");
+  if (fencedTabs.has(tabId)) {
+    throw new Error("A cross-device handoff is already in progress for this tab.");
+  }
+  const opId = nextFenceOpId();
+  fencedTabs.set(tabId, opId);
+  notifyFencedListeners();
+  return opId;
+}
+
 /** Marks a source tab as fenced so concurrent local/remote edits are blocked during handoff. */
 export function fenceSourceTab(tabId: string): void {
   if (!tabId || fencedTabs.has(tabId)) return;
-  fencedTabs.add(tabId);
+  fencedTabs.set(tabId, nextFenceOpId());
   notifyFencedListeners();
 }
 
-/** Releases a previously fenced source tab (e.g. when a handoff or conflict prompt is cancelled). */
-export function unfenceSourceTab(tabId: string): void {
-  if (!tabId || !fencedTabs.delete(tabId)) return;
+/** Releases a previously fenced source tab (optionally checking operation ownership). */
+export function unfenceSourceTab(tabId: string, ownerOpId?: string): void {
+  if (!tabId) return;
+  const current = fencedTabs.get(tabId);
+  if (!current) return;
+  if (ownerOpId && current !== ownerOpId) return;
+  fencedTabs.delete(tabId);
   notifyFencedListeners();
 }
 
@@ -249,16 +264,25 @@ function checkAborted(signal?: AbortSignal): void {
 
 async function stopActiveSourceTurn(source: HandoffSource): Promise<void> {
   if (source.stopSourceTab) {
-    await source.stopSourceTab().catch(() => undefined);
+    await source.stopSourceTab();
     return;
   }
   if (source.kind === "local") {
-    await agent.stop(source.sessionId, source.tabId).catch(() => undefined);
+    await agent.stop(source.sessionId, source.tabId);
     return;
   }
   if (typeof source.client.closeAgentTab === "function") {
-    await source.client.closeAgentTab(source.sessionId, source.tabId, false).catch(() => undefined);
+    await source.client.closeAgentTab(source.sessionId, source.tabId, false);
   }
+}
+
+/** Scrub common credential patterns before sending continuation prompts across devices/providers. */
+export function scrubHandoffPromptText(text: string): string {
+  return text
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "[REDACTED_SECRET]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "Bearer [REDACTED_TOKEN]")
+    .replace(/(\b[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|PASSWORD|PASSWD)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi, "$1[REDACTED]");
 }
 
 interface BackendHandoffResponse {
@@ -364,12 +388,13 @@ async function buildContinuationPromptForHandoff(
       const header = outcome.hasUncommitted
         ? `Continued from ${sourceOriginLabel(source)} with unpushed commits and uncommitted changes.`
         : `Continued from ${sourceOriginLabel(source)} with synced workspace state.`;
-      return `${header}\n\n${built}`;
+      return scrubHandoffPromptText(`${header}\n\n${built}`);
     }
   } catch {
     // Fall back to the prompt captured by transferProject if available.
   }
-  return outcome.continuationPrompt?.trim() || null;
+  const fallback = outcome.continuationPrompt?.trim() || null;
+  return fallback ? scrubHandoffPromptText(fallback) : null;
 }
 
 async function launchDestinationSession(params: {
@@ -395,111 +420,98 @@ async function launchDestinationSession(params: {
 
   if (destination.kind === "local") {
     const projectPath = outcome.localProjectPath;
-    if (projectPath) {
-      try {
-        const created = await api.createSession({
-          projectPath,
-          cwd: outcome.worktreePath,
-          title,
-          useWorktree: false,
-          onMain: true,
-          tab: {
-            harness: effectiveAgent,
-            model: effectiveModel ?? "",
-            effort: effectiveEffort,
-            permissionMode: mode,
-          },
-        });
-        if (created?.id) {
-          upsertSession(created);
-          selectSession(created.id);
-          const firstTab = created.tabs?.[0] ?? null;
-          if (firstTab?.id) {
-            selectSessionTab(created.id, { kind: "agent", id: firstTab.id });
-            if (prompt) {
-              try {
-                const sent = await agent.send(created.id, firstTab.id, prompt, undefined, true);
-                for (const ev of sent?.events ?? []) applyEvent(ev);
-              } catch {
-                setDraft(firstTab.id, prompt);
-              }
-            }
-          }
-          return { sessionId: created.id, tabId: firstTab?.id ?? null };
-        }
-      } catch {
-        // Fallback to opening the new-session composer pre-populated with the handoff prompt.
-      }
-      if (prompt) setDraft(`transfer:${projectPath}`, prompt);
-      startSessionIn(projectPath, outcome.worktreePath);
+    if (!projectPath) {
+      throw new Error("Local handoff destination path was not returned after transfer.");
     }
-    return { sessionId: null, tabId: null };
+    const created = await api.createSession({
+      projectPath,
+      cwd: outcome.worktreePath,
+      title,
+      useWorktree: false,
+      onMain: true,
+      tab: {
+        harness: effectiveAgent,
+        model: effectiveModel ?? "",
+        effort: effectiveEffort,
+        permissionMode: mode,
+      },
+    });
+    if (!created?.id) {
+      throw new Error("Failed to create continued session on local destination.");
+    }
+    upsertSession(created);
+    selectSession(created.id);
+    const firstTab = created.tabs?.[0] ?? null;
+    if (!firstTab?.id) {
+      throw new Error("Created local session did not include an active agent tab.");
+    }
+    selectSessionTab(created.id, { kind: "agent", id: firstTab.id });
+    if (prompt) {
+      const sent = await agent.send(created.id, firstTab.id, prompt, undefined, true);
+      for (const ev of sent?.events ?? []) applyEvent(ev);
+    }
+    return { sessionId: created.id, tabId: firstTab.id };
   }
 
   if (destination.kind === "machine") {
     const projectId = outcome.machineProject?.projectId ?? destination.targetProjectId ?? null;
-    if (projectId && typeof destination.client.createAgentTab === "function") {
-      try {
-        const created = await destination.client.createAgentTab({
-          agent: effectiveAgent,
-          ...(effectiveModel ? { model: effectiveModel } : {}),
-          ...(effectiveEffort ? { effort: effectiveEffort } : {}),
-          mode,
-          title,
-          ...(prompt ? { prompt } : {}),
-          useWorktree: !outcome.hasUncommitted,
-          projectId,
-        });
-        if (created?.sessionId) {
-          const key = machineSessionKey(destination.machineId, projectId, created.sessionId);
-          selectCloudSession(key);
-          if (created.tabId) {
-            selectSessionTab(key, { kind: "agent", id: created.tabId });
-          }
-          return { sessionId: created.sessionId, tabId: created.tabId ?? null };
-        }
-      } catch {
-        // Fall back to opening the machine new-session view.
-      }
+    if (!projectId || typeof destination.client.createAgentTab !== "function") {
+      throw new Error("Destination machine does not expose remote session creation for this project.");
     }
-    startMachineSessionIn(destination.machineId, projectId, {
+    const created = await destination.client.createAgentTab({
+      agent: effectiveAgent,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
+      ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+      mode,
+      title,
+      ...(prompt ? { prompt } : {}),
       useWorktree: !outcome.hasUncommitted,
+      ...(outcome.branch ? { baseRef: outcome.branch } : {}),
+      projectId,
     });
-    return { sessionId: null, tabId: null };
+    if ((created as { startError?: string | null } | null)?.startError) {
+      throw new Error(String((created as { startError?: string }).startError));
+    }
+    if (!created?.sessionId) {
+      throw new Error("Destination machine did not return a created session ID.");
+    }
+    const key = machineSessionKey(destination.machineId, projectId, created.sessionId);
+    selectCloudSession(key);
+    if (created.tabId) {
+      selectSessionTab(key, { kind: "agent", id: created.tabId });
+    }
+    return { sessionId: created.sessionId, tabId: created.tabId ?? null };
   }
 
   // Cloud destination
-  if (typeof destination.client.createAgentTab === "function") {
-    try {
-      const created = await destination.client.createAgentTab({
-        agent: effectiveAgent,
-        ...(effectiveModel ? { model: effectiveModel } : {}),
-        ...(effectiveEffort ? { effort: effectiveEffort } : {}),
-        mode,
-        title,
-        ...(prompt ? { prompt } : {}),
-        useWorktree: !outcome.hasUncommitted,
-      });
-      if (created?.sessionId) {
-        const key = cloudSessionKey(destination.orgId, destination.workspaceId, created.sessionId);
-        selectCloudSession(key);
-        if (created.tabId) {
-          selectSessionTab(key, { kind: "agent", id: created.tabId });
-        }
-        return { sessionId: created.sessionId, tabId: created.tabId ?? null };
-      }
-    } catch {
-      // Fall back to opening the cloud workspace composer.
-    }
+  if (typeof destination.client.createAgentTab !== "function") {
+    throw new Error("Destination Cloud VM does not expose remote session creation.");
   }
-  const item = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
-  const repoIdentity = item?.workspace.repositories?.[0]?.identity ?? null;
-  if (repoIdentity) {
-    startCloudSessionIn(cloudProjectKey(destination.orgId, repoIdentity));
-  } else {
-    openCloudWorkspace(cloudWorkspaceKey(destination.orgId, destination.workspaceId));
+  const cloudItem = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
+  const repoIdentity = cloudItem?.workspace.repositories?.[0]?.identity ?? undefined;
+  const created = await destination.client.createAgentTab({
+    agent: effectiveAgent,
+    ...(effectiveModel ? { model: effectiveModel } : {}),
+    ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+    mode,
+    title,
+    ...(prompt ? { prompt } : {}),
+    useWorktree: !outcome.hasUncommitted,
+    ...(outcome.branch ? { baseRef: outcome.branch } : {}),
+    ...(repoIdentity ? { repositoryIdentity: repoIdentity } : {}),
+  } as Parameters<typeof destination.client.createAgentTab>[0]);
+  if ((created as { startError?: string | null } | null)?.startError) {
+    throw new Error(String((created as { startError?: string }).startError));
   }
-  return { sessionId: null, tabId: null };
+  if (!created?.sessionId) {
+    throw new Error("Destination Cloud VM did not return a created session ID.");
+  }
+  const key = cloudSessionKey(destination.orgId, destination.workspaceId, created.sessionId);
+  selectCloudSession(key);
+  if (created.tabId) {
+    selectSessionTab(key, { kind: "agent", id: created.tabId });
+  }
+  return { sessionId: created.sessionId, tabId: created.tabId ?? null };
 }
 
 function mapTransferProgress(
@@ -556,17 +568,23 @@ export async function continueSessionOnDevice(
         : (source.currentEffort ?? null);
 
   let keepFenced = false;
+  let fenceOpId: string | undefined;
 
   try {
     checkAborted(signal);
 
-    // Step 1: Fence source tab & stop active turn
+    // Step 1: Acquire exclusive source-tab fence & confirm stop of active turn
     emit({
       phase: "fencing",
       message: "Pausing source session and fencing edits…",
       percent: 8,
     });
-    fenceSourceTab(source.tabId);
+    if (forceOverwrite && isSourceTabFenced(source.tabId)) {
+      // Re-entry after an explicit anti-clobber conflict confirmation reuses the pending conflict fence.
+      fenceOpId = fencedTabs.get(source.tabId);
+    } else {
+      fenceOpId = tryAcquireSourceTabFence(source.tabId);
+    }
     await stopActiveSourceTurn(source);
     checkAborted(signal);
 
@@ -734,7 +752,10 @@ export async function continueSessionOnDevice(
 
     const destination: TransferDestination = {
       ...matchedTarget.destination,
-      createWorktree: false,
+      // Default to an isolated worktree when applying into an existing repository
+      // so unrelated branches or unpushed commits are never displaced unless the user
+      // explicitly confirmed an overwrite against the exact inspected fingerprint.
+      createWorktree: !forceOverwrite,
       ...(forceOverwrite ? { forceOverwrite: true } : {}),
       ...(expectedTargetFingerprint !== null ? { expectedTargetFingerprint } : {}),
     };
@@ -753,7 +774,7 @@ export async function continueSessionOnDevice(
         source: transferSource,
         destination,
         includeConversation: true,
-        includeSessionArtifacts: true,
+        includeSessionArtifacts: contextMode === "full",
         signal,
         onProgress: (progress) => {
           emit(mapTransferProgress(progress, resolvedTargetToken, resolvedLabel));
@@ -792,6 +813,7 @@ export async function continueSessionOnDevice(
     });
 
     const prompt = await buildContinuationPromptForHandoff(source, contextMode, outcome);
+    checkAborted(signal);
     const launched = await launchDestinationSession({
       source,
       destination,
@@ -831,7 +853,7 @@ export async function continueSessionOnDevice(
     };
   } finally {
     if (!keepFenced) {
-      unfenceSourceTab(source.tabId);
+      unfenceSourceTab(source.tabId, fenceOpId);
     }
   }
 }

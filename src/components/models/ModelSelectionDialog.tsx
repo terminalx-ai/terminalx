@@ -247,7 +247,12 @@ export function ModelSelectionDialog({
       supported = [];
     }
 
-    if (draftEffort && !supported.includes(draftEffort)) {
+    // Never show an unsupported effort when a known catalog model defines an explicit effort list.
+    if (
+      draftEffort &&
+      !supported.includes(draftEffort) &&
+      (!selectedCatalogModel || (selectedCatalogModel.efforts?.length ?? 0) === 0)
+    ) {
       supported = [...supported, draftEffort];
     }
 
@@ -291,8 +296,15 @@ export function ModelSelectionDialog({
   const handleApply = () => {
     const modelId = draftModel?.trim() || null;
     if (!modelId) return;
-    const matched = resolveCatalogModel(draftAgent, modelId, catalog);
-    const resolvedAgent = matched?.harness.toLowerCase() ?? draftAgent ?? null;
+    // Restrict catalog lookup strictly to the explicitly selected provider so a custom
+    // model ID can never silently switch providers to another harness.
+    const normalizedProvider = draftAgent?.trim().toLowerCase() || null;
+    const matched = normalizedProvider
+      ? catalog.find(
+          (m) => m.harness.toLowerCase() === normalizedProvider && m.id === modelId,
+        ) ?? null
+      : resolveCatalogModel(null, modelId, catalog);
+    const resolvedAgent = normalizedProvider ?? matched?.harness.toLowerCase() ?? null;
     const validEffort =
       draftEffort && (!matched || matched.efforts.length === 0 || matched.efforts.includes(draftEffort))
         ? matched && matched.efforts.length === 0

@@ -10655,6 +10655,7 @@ pub async fn fleet_placement_preview(
     state: State<'_, AppState>,
     required_agent: Option<String>,
     preferred_target: Option<String>,
+    remote_candidates: Option<Vec<crate::fleet::FleetHostCandidate>>,
 ) -> CmdResult<crate::fleet::FleetPlacementPreview> {
     let sessions = state.sessions().ok();
     tauri::async_runtime::spawn_blocking(move || {
@@ -10684,10 +10685,15 @@ pub async fn fleet_placement_preview(
             active_turns,
             local_agents,
         )];
+        if let Some(remotes) = remote_candidates {
+            candidates.extend(remotes);
+        }
         if let Some(pref) = preferred_target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(local) = candidates.first_mut() {
-                if pref.eq_ignore_ascii_case("local") {
-                    local.weight = 1.25;
+            for candidate in &mut candidates {
+                if candidate.target_token.eq_ignore_ascii_case(pref)
+                    || candidate.host_id.eq_ignore_ascii_case(pref)
+                {
+                    candidate.weight = (candidate.weight * 1.25).max(1.25);
                 }
             }
         }
@@ -10706,7 +10712,8 @@ pub async fn fleet_placement_preview(
 ///
 /// Remote paired-machine and Cloud VM handoffs use the frontend's authenticated
 /// `WorkspaceRpcClient` transport (`src/lib/crossDeviceHandoff.ts`), while local
-/// sessions can validate fencing and request structure directly.
+/// sessions enforce source-tab fencing via `SessionManager::handoff_fences()`,
+/// confirm stop, carry recent conversation context, and launch a continued tab.
 #[tauri::command]
 pub async fn sessions_handoff_device(
     state: State<'_, AppState>,
@@ -10728,47 +10735,127 @@ pub async fn sessions_handoff_device(
     let sessions = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
         let entry = crate::store::index::get(&session_id).map_err(err)?;
-        let active_tab = tab_id
-            .as_deref()
-            .and_then(|id| entry.tab(id))
-            .or_else(|| entry.tabs.first())
-            .ok_or_else(|| "Source tab not found for handoff.".to_string())?;
-        let harness = target_agent
+        let active_tab = match tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit_id) => entry
+                .tab(explicit_id)
+                .ok_or_else(|| "Requested source tab was not found for handoff.".to_string())?,
+            None => entry
+                .tabs
+                .first()
+                .ok_or_else(|| "Source tab not found for handoff.".to_string())?,
+        };
+        let requested_agent = target_agent
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&active_tab.harness)
-            .to_string();
+            .filter(|s| !s.is_empty());
+        let harness = match requested_agent {
+            Some(agent) => {
+                let offered = crate::harness::offered();
+                offered
+                    .iter()
+                    .find(|h| h.id.eq_ignore_ascii_case(agent))
+                    .map(|h| h.id.clone())
+                    .ok_or_else(|| format!("Target agent '{agent}' is not available on this host."))?
+            }
+            None => active_tab.harness.clone(),
+        };
+        let same_harness = harness.eq_ignore_ascii_case(&active_tab.harness);
         let model = target_model
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(&active_tab.model)
-            .to_string();
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if same_harness {
+                    active_tab.model.clone()
+                } else {
+                    String::new()
+                }
+            });
         let effort = target_effort
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .or_else(|| active_tab.effort.clone());
+            .or_else(|| {
+                if same_harness {
+                    active_tab.effort.clone()
+                } else {
+                    None
+                }
+            });
         let mode = match context_mode.as_deref().map(str::trim) {
             Some(s) if s.eq_ignore_ascii_case("full") => crate::fleet::HandoffContextMode::Full,
             _ => crate::fleet::HandoffContextMode::Focused,
         };
-        let _ = sessions.stop(&entry.id, &active_tab.id);
-        let continuation_prompt = format!(
-            "Live session handoff ({:?} context) into local workspace `{}`{}.\nActive runtime configuration: agent={}, model={}, effort={}.\nContinue the in-progress task seamlessly without duplicating prior work.",
-            mode,
-            entry.cwd,
-            entry
-                .branch
-                .as_deref()
-                .map(|b| format!(" on branch `{b}`"))
-                .unwrap_or_default(),
-            harness,
-            if model.is_empty() { "default" } else { model.as_str() },
-            effort.as_deref().unwrap_or("default"),
-        );
+
+        let handoff_id = format!("handoff-{}", uuid::Uuid::new_v4().simple());
+        let now_ms = crate::cloud_agents::now_ms();
+        sessions
+            .try_fence_handoff(&entry.id, &active_tab.id, &handoff_id, "local", now_ms)
+            .map_err(err)?;
+
+        if let Err(stop_err) = sessions.stop(&entry.id, &active_tab.id) {
+            sessions.unfence_handoff(&entry.id, &active_tab.id, &handoff_id);
+            return Err(err(stop_err));
+        }
+
+        let effective_cwd = active_tab.effective_cwd(&entry.cwd).to_string();
+        let recent_context = crate::store::log_path(&entry.id, &active_tab.id)
+            .ok()
+            .and_then(|path| crate::store::read_lines::<crate::events::AgentEvent>(&path).ok())
+            .map(|events| {
+                let max_items = if mode == crate::fleet::HandoffContextMode::Full { 16 } else { 6 };
+                let mut snippets: Vec<String> = events
+                    .iter()
+                    .filter_map(|ev| match &ev.payload {
+                        crate::events::Payload::UserMessage { text, .. } if !text.trim().is_empty() => {
+                            Some(format!("User: {}", text.trim().chars().take(400).collect::<String>()))
+                        }
+                        crate::events::Payload::AssistantText { text, .. } if !text.trim().is_empty() => {
+                            Some(format!("Assistant: {}", text.trim().chars().take(400).collect::<String>()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if snippets.len() > max_items {
+                    snippets = snippets.split_off(snippets.len() - max_items);
+                }
+                snippets.join("\n")
+            })
+            .unwrap_or_default();
+
+        let continuation_prompt = if recent_context.trim().is_empty() {
+            format!(
+                "Live session handoff ({:?} context) into local workspace `{}`{}.\nActive runtime configuration: agent={}, model={}, effort={}.\nContinue the in-progress task seamlessly without duplicating prior work.",
+                mode,
+                effective_cwd,
+                entry
+                    .branch
+                    .as_deref()
+                    .map(|b| format!(" on branch `{b}`"))
+                    .unwrap_or_default(),
+                harness,
+                if model.is_empty() { "default" } else { model.as_str() },
+                effort.as_deref().unwrap_or("default"),
+            )
+        } else {
+            format!(
+                "Live session handoff ({:?} context) into local workspace `{}`{}.\nActive runtime configuration: agent={}, model={}, effort={}.\n\nRecent conversation context:\n{}\n\nContinue the in-progress task seamlessly without duplicating prior work.",
+                mode,
+                effective_cwd,
+                entry
+                    .branch
+                    .as_deref()
+                    .map(|b| format!(" on branch `{b}`"))
+                    .unwrap_or_default(),
+                harness,
+                if model.is_empty() { "default" } else { model.as_str() },
+                effort.as_deref().unwrap_or("default"),
+                recent_context,
+            )
+        };
+
         let mut new_tab = crate::session_ops::NewTab {
             harness,
             transport: crate::store::index::AgentTransport::Pty,
@@ -10777,19 +10864,27 @@ pub async fn sessions_handoff_device(
             permission_mode: Some(active_tab.permission_mode.clone()),
         };
         crate::session_ops::select_default_chat_transport(&mut new_tab, false);
-        let added = sessions
-            .add_tab(&entry.id, &new_tab)
-            .map_err(err)?;
-        sessions
-            .send(&entry.id, &added.id, continuation_prompt.clone(), Vec::new())
-            .map_err(err)?;
+        let added = match sessions.add_tab(&entry.id, &new_tab) {
+            Ok(tab) => tab,
+            Err(add_err) => {
+                sessions.unfence_handoff(&entry.id, &active_tab.id, &handoff_id);
+                return Err(err(add_err));
+            }
+        };
+        if let Err(send_err) = sessions.send(&entry.id, &added.id, continuation_prompt.clone(), Vec::new()) {
+            sessions.mark_handoff_indeterminate(&entry.id, &active_tab.id, &handoff_id);
+            return Err(err(send_err));
+        }
+        sessions.mark_handoff_complete(&entry.id, &active_tab.id, &handoff_id);
         Ok(serde_json::json!({
-            "handoffId": format!("handoff-{}", uuid::Uuid::new_v4().simple()),
+            "handoffId": handoff_id,
             "status": "completed",
             "target": "local",
+            "sessionId": entry.id,
+            "tabId": added.id,
             "destinationSessionId": entry.id,
             "destinationTabId": added.id,
-            "targetProjectPath": entry.cwd,
+            "targetProjectPath": effective_cwd,
             "branch": entry.branch,
             "continuationPrompt": continuation_prompt,
             "message": "Continued live session locally.",

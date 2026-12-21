@@ -513,6 +513,7 @@ pub const METHODS: &[Method] = &[
     method("swarm.create", "swarm/1", Manage, true, Served),
     method("swarm.postMessage", "swarm/1", Participate, true, Served),
     method("swarm.addWorker", "swarm/1", Manage, true, Served),
+    method("swarm.switchModel", "swarm/1", Manage, true, Served),
     method("swarm.killWorker", "swarm/1", Manage, true, Served),
     method("swarm.getSticky", "swarm/1", Participate, false, Served),
     method("swarm.setSticky", "swarm/1", Manage, true, Served),

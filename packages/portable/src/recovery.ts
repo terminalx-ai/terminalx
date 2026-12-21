@@ -76,8 +76,16 @@ const AUTH_DETAIL_PATTERN =
 const CONTEXT_LIMIT_PATTERN =
   /prompt is too long|context[_\s-]?length[_\s-]?exceeded|maximum context length|context window.*(full|exceeded|limit)|conversation is too long|input is too long|exceeds.*context|context limit/i;
 
-const INVALID_REQUEST_PATTERN =
-  /\binvalid_argument\b|request contains an invalid argument|\binvalid_request_error\b|\b(?:code|error|http|status(?:\s+code)?)\s*:?\s*400\b|\b400\s+bad\s+request\b|(?:invalid|payload|request|argument|tool).*\(400\)|\(400\).*(?:invalid|payload|request|argument|tool)/i;
+const INVALID_REQUEST_DIRECT_PATTERN =
+  /\binvalid_argument\b|request contains an invalid argument|\binvalid_request_error\b|\b(?:code|error|http|status(?:\s+code)?)\s*:?\s*400\b|\b400\s+bad\s+request\b/i;
+
+const INVALID_REQUEST_KEYWORD_PATTERN =
+  /\b(?:invalid|payload|request|argument|tool)\b/i;
+
+function matchesInvalidRequestText(text: string): boolean {
+  if (INVALID_REQUEST_DIRECT_PATTERN.test(text)) return true;
+  return text.includes("(400)") && INVALID_REQUEST_KEYWORD_PATTERN.test(text);
+}
 
 /** True when a failure message or agent detail reports hitting the model's context window limit. */
 export function isContextLimitError(message: string, detail?: string): boolean {
@@ -94,7 +102,7 @@ export function isInvalidRequestError(message: string, detail?: string): boolean
   if (SIGNED_OUT_PATTERN.test(combined) || AUTH_DETAIL_PATTERN.test(combined) || CONTEXT_LIMIT_PATTERN.test(combined)) {
     return false;
   }
-  return INVALID_REQUEST_PATTERN.test(message) || (!!detail && INVALID_REQUEST_PATTERN.test(detail));
+  return matchesInvalidRequestText(message) || (!!detail && matchesInvalidRequestText(detail));
 }
 
 /** Never echo arbitrary IPC/provider errors in recovery controls. */

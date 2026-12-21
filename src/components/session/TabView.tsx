@@ -2388,6 +2388,7 @@ export function TabView({
       firstMessage={local && !readOnly && log.firstMessage && <FirstMessage message={log.firstMessage} session={session} agent={agentLabel} setup={setup} />}
       onReset={canReset ? handleReset : undefined}
       onRetryInNewChat={onRetryInNewChat}
+      onContinueInNewChat={continueElsewhere}
       signIn={signInAgent ? { label: "Sign in again", onSignIn: () => void requestSignIn(), disabledReason: signInBlockedReason ?? undefined } : cloudSignIn}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
@@ -2576,7 +2577,7 @@ export function TabView({
             mentionExtras,
           }}
         />
-        {deviceHandoffSource && (
+        {deviceHandoffSource && !readOnly && !(gate && !gate.mayConfigure) && (
           <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center justify-end px-6 pb-2 @max-[520px]:px-3.5">
             <Button
               type="button"

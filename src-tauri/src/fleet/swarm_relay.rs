@@ -985,6 +985,9 @@ impl FleetSwarmRelay {
     }
 
     /// Query whether a remote worker tab is currently executing a turn.
+    ///
+    /// Fails closed (`true`) when status cannot be positively confirmed idle,
+    /// preventing premature wake delivery or falsely confirmed cancellation.
     pub fn is_remote_busy(
         &self,
         target: &SwarmMachineTarget,
@@ -992,7 +995,7 @@ impl FleetSwarmRelay {
         tab_id: &str,
     ) -> bool {
         let Ok((target_token, rpc_kind)) = Self::classify_remote_target(target) else {
-            return false;
+            return true;
         };
         match self.transport.rpc_call(
             &target_token,
@@ -1002,8 +1005,8 @@ impl FleetSwarmRelay {
                 "tabId": tab_id,
             }),
         ) {
-            Ok(resp) => resp["busy"].as_bool().unwrap_or(false),
-            Err(_) => false,
+            Ok(resp) => resp["busy"].as_bool().unwrap_or(true),
+            Err(_) => true,
         }
     }
 

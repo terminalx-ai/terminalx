@@ -542,7 +542,9 @@ export async function addSwarmWorker(
       name: input.name,
       brief: input.brief,
       ...(input.role !== undefined ? { role: input.role } : {}),
+      ...(input.agent !== undefined ? { agent: input.agent } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.effort !== undefined ? { effort: input.effort } : {}),
       ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
       ...(input.machineTarget !== undefined
         ? { machineTarget: input.machineTarget as unknown as RuntimeSwarmMachineTarget }
@@ -655,6 +657,7 @@ export async function switchSwarmWorkerModel(
   name: string,
   model: string,
   options?: { agent?: string | null; effort?: string | null },
+  remote?: SwarmTransportTarget,
 ): Promise<SwarmMember> {
   const payload: Record<string, unknown> = {
     swarmId,
@@ -663,6 +666,23 @@ export async function switchSwarmWorkerModel(
   };
   if (options?.agent !== undefined) payload.agent = options.agent;
   if (options?.effort !== undefined) payload.effort = options.effort;
+  const remoteCtx = await resolveRemoteSwarmClient(remote);
+  if (remoteCtx) {
+    const rpcClient = remoteCtx.client as unknown as {
+      request?: <T>(method: string, params: Record<string, unknown>) => Promise<T>;
+    };
+    if (typeof rpcClient.request === "function") {
+      const resp = await rpcClient.request<{ member?: SwarmMember } | SwarmMember>(
+        "swarm.switchModel",
+        payload,
+      );
+      if (resp && typeof resp === "object" && "member" in resp && resp.member) {
+        return resp.member;
+      }
+      return resp as SwarmMember;
+    }
+    throw new Error("Remote host does not support swarm.switchModel RPC.");
+  }
   return invoke<SwarmMember>("swarm_switch_model", payload);
 }
 
@@ -1114,10 +1134,13 @@ export function useLiveSwarmBoard(
       options?: { agent?: string | null; effort?: string | null },
     ): Promise<SwarmMember | null> => {
       if (!swarmId || !model.trim()) return null;
-      if (remoteFlag) {
-        throw new Error("Switching worker model directly is not supported over swarm/1 remote RPC.");
-      }
-      const member = await switchSwarmWorkerModel(swarmId, name, model.trim(), options);
+      const member = await switchSwarmWorkerModel(
+        swarmId,
+        name,
+        model.trim(),
+        options,
+        remoteRef.current,
+      );
       setSnapshot((prev) =>
         prev
           ? applySwarmBoardEvent(prev, {
@@ -1142,7 +1165,7 @@ export function useLiveSwarmBoard(
       );
       return member;
     },
-    [swarmId, remoteFlag],
+    [swarmId],
   );
 
   const publishOverview = useCallback(

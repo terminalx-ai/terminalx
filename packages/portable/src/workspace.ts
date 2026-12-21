@@ -1102,8 +1102,12 @@ export interface RuntimeSwarmSnapshot {
 export interface RuntimeSwarmStickyConfig {
   enabled?: boolean;
   workers?: number | null;
+  coordinatorAgent?: string | null;
   coordinatorModel?: string | null;
+  coordinatorEffort?: string | null;
+  workerAgent?: string | null;
   workerModel?: string | null;
+  workerEffort?: string | null;
   workspaceMode?: RuntimeSwarmWorkspaceMode | null;
   machineTarget?: RuntimeSwarmMachineTarget | null;
 }
@@ -1116,7 +1120,7 @@ export type RuntimeSwarmBoardEvent =
   | { kind: "memberKilled"; swarmId: string; name: string }
   | { kind: "planUpdated"; swarmId: string; goal: string; tasks: RuntimeSwarmPlanTask[]; threads: RuntimeSwarmThread[] }
   | { kind: "overviewPublished"; swarmId: string; overview: Record<string, unknown> }
-  | { kind: "memberModelSwitched"; swarmId: string; name: string; model: string; desiredModel?: string; appliedModel?: string }
+  | { kind: "memberModelSwitched"; swarmId: string; name: string; model: string; agent?: string | null; effort?: string | null; desiredModel?: string; appliedModel?: string }
   | { kind: "hostStatsUpdated"; swarmId: string; hostStats: Record<string, unknown> }
   | { kind: "stickyUpdated"; scopeKey: string; config: RuntimeSwarmStickyConfig };
 

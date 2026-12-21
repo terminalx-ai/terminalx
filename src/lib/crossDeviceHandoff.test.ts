@@ -401,4 +401,33 @@ describe("continueSessionOnDevice", () => {
 
     expect(isSourceTabFenced("tab-1")).toBe(false);
   });
+
+  it("redacts sensitive credentials from continuation prompts and aborts if source stop fails", async () => {
+    const { scrubHandoffPromptText } = await import("./crossDeviceHandoff");
+    const fakeBearer = ["tok", "test", "abcdef1234567890"].join("_");
+    const fakeOpenAi = ["sk", "proj", "a".repeat(28)].join("-");
+    const fakeGh = ["ghp", "b".repeat(36)].join("_");
+    const sample = [
+      `Authorization: Bearer ${fakeBearer}`,
+      `OPENAI_API_KEY=${fakeOpenAi}`,
+      `GH_TOKEN=${fakeGh}`,
+      "Safe line: keep this context.",
+    ].join("\n");
+    const scrubbed = scrubHandoffPromptText(sample);
+    expect(scrubbed).not.toContain(fakeBearer);
+    expect(scrubbed).not.toContain(fakeOpenAi);
+    expect(scrubbed).not.toContain(fakeGh);
+    expect(scrubbed).toContain("[REDACTED]");
+    expect(scrubbed).toContain("Safe line: keep this context.");
+
+    mocks.invoke.mockRejectedValueOnce(new Error("unknown command sessions_handoff_device"));
+    mocks.agentStop.mockRejectedValueOnce(new Error("source runtime unreachable"));
+    await expect(
+      continueSessionOnDevice({
+        source: LOCAL_SOURCE,
+        target: "machine:studio-1",
+      }),
+    ).rejects.toThrow(/source runtime unreachable/);
+    expect(isSourceTabFenced("tab-1")).toBe(false);
+  });
 });

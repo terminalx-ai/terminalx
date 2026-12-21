@@ -496,7 +496,6 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | nul
 async function probeClientTelemetry(
   client: WorkspaceRpcClient,
   timeoutMs: number,
-  fallbackAgents: string[],
 ): Promise<{ resources: RuntimeResources | null; agents: string[] }> {
   const resourcesPromise = withTimeout(runtimeResources(client), timeoutMs);
   const agentsPromise =
@@ -514,7 +513,8 @@ async function probeClientTelemetry(
   const [resources, agents] = await Promise.all([resourcesPromise, agentsPromise]);
   return {
     resources,
-    agents: agents && agents.length > 0 ? agents : fallbackAgents,
+    // Do not fabricate remote harness availability from the local computer's installed agents.
+    agents: agents ?? [],
   };
 }
 
@@ -620,14 +620,14 @@ async function buildClientFallbackPreview(
       online,
       route,
       activeTurns,
-      availableAgents: online ? localAgents : [],
+      availableAgents: [],
       observedAtMs: online ? nowMs : null,
       weight: 1.0,
     };
 
     if (online && client) {
       remoteProbes.push(
-        probeClientTelemetry(client, timeoutMs, localAgents).then(({ resources, agents }) => ({
+        probeClientTelemetry(client, timeoutMs).then(({ resources, agents }) => ({
           ...baseCandidate,
           cores: resources?.cpu?.cores ?? null,
           cpuUsage: resources?.cpu?.usage ?? null,
@@ -666,14 +666,14 @@ async function buildClientFallbackPreview(
         online,
         route: "relay",
         activeTurns,
-        availableAgents: online ? localAgents : [],
+        availableAgents: [],
         observedAtMs: online ? nowMs : null,
         weight: 1.0,
       };
 
       if (online && client) {
         remoteProbes.push(
-          probeClientTelemetry(client, timeoutMs, localAgents).then(({ resources, agents }) => ({
+          probeClientTelemetry(client, timeoutMs).then(({ resources, agents }) => ({
             ...baseCandidate,
             cores: resources?.cpu?.cores ?? null,
             cpuUsage: resources?.cpu?.usage ?? null,
@@ -720,12 +720,38 @@ export async function fetchFleetPlacementPreview(
       const raw = await invoke<unknown>("fleet_placement_preview", payload);
       const parsed = normalizeBackendPreview(raw);
       if (parsed) {
-        return filterPreviewExclusions(
-          parsed,
-          opts.excludeTargets,
-          opts.requiredAgent,
-          opts.preferredTarget,
-        );
+        const hasRemoteHosts = parsed.candidates.some((c) => c.kind !== "local");
+        if (hasRemoteHosts) {
+          return filterPreviewExclusions(
+            parsed,
+            opts.excludeTargets,
+            opts.requiredAgent,
+            opts.preferredTarget,
+          );
+        }
+        // When backend preview only observed the local host, merge its live OS
+        // telemetry with client-probed paired machines & connected Cloud VMs so
+        // cross-device Auto placement always sees the full fleet.
+        const fallback = await buildClientFallbackPreview(opts);
+        const backendLocal = parsed.candidates.find((c) => c.kind === "local");
+        if (backendLocal) {
+          const merged = [
+            backendLocal,
+            ...fallback.candidates.filter((c) => c.kind !== "local"),
+          ];
+          return filterPreviewExclusions(
+            scoreFleetCandidates(
+              merged,
+              parsed.computedAtMs,
+              opts.requiredAgent,
+              opts.preferredTarget,
+            ),
+            opts.excludeTargets,
+            opts.requiredAgent,
+            opts.preferredTarget,
+          );
+        }
+        return fallback;
       }
     } catch {
       // Backend command not yet registered or unavailable (e.g. browser/unit tests): fall back.

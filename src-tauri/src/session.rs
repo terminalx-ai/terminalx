@@ -1941,6 +1941,8 @@ pub struct SessionManager {
     /// Live Swarm host runtime (PRO-623), lazily opened on first Swarm access
     /// or eagerly initialized by the headless/local runtime on boot.
     swarm_host: Arc<std::sync::OnceLock<Arc<crate::swarm_host::SwarmHost>>>,
+    /// Active cross-device handoff fences blocking concurrent sends on fenced source tabs.
+    handoff_fences: Arc<crate::fleet::SessionFenceRegistry>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -4376,6 +4378,7 @@ impl SessionManager {
             test_screens: Arc::default(),
             resume_fallback_tried: Arc::default(),
             swarm_host: Arc::new(std::sync::OnceLock::new()),
+            handoff_fences: Arc::new(crate::fleet::SessionFenceRegistry::new()),
         };
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,
@@ -6155,6 +6158,11 @@ impl SessionManager {
         !self.pipeline_idle(session_id, tab_id)
     }
 
+    /// Access the live cross-device handoff fence registry for this runtime.
+    pub fn handoff_fences(&self) -> &Arc<crate::fleet::SessionFenceRegistry> {
+        &self.handoff_fences
+    }
+
     /// Access (or lazily open) this runtime's live [`SwarmHost`](crate::swarm_host::SwarmHost).
     pub fn swarm_host(&self) -> Arc<crate::swarm_host::SwarmHost> {
         self.swarm_host
@@ -6919,6 +6927,7 @@ impl SessionManager {
         files: Vec<FileRef>,
         request_id: Option<uuid::Uuid>,
     ) -> Result<SendOutcome> {
+        self.handoff_fences.ensure_writable(session_id, tab_id)?;
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
             self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None)

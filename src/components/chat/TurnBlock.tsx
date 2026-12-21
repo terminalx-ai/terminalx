@@ -148,6 +148,8 @@ interface TurnProps {
   onRetry?: (seq: number) => void;
   /** Take a failed turn's prompt to a new chat. */
   onRetryInNewChat?: (turn: Turn) => void;
+  /** Open the summarized continuation / handoff flow for context-limit or HTTP 400 recovery. */
+  onContinueInNewChat?: () => void;
   /** Compact the conversation in place when a turn fails with a context-limit or HTTP 400 invalid-request error (PRO-232). */
   onCompact?: () => void;
   /** Consecutive trailing turns in this tab that failed with HTTP 400 (`invalid_request`). */
@@ -208,6 +210,7 @@ function TurnBody({
   workingSince,
   onRetry,
   onRetryInNewChat,
+  onContinueInNewChat,
   onCompact,
   consecutiveInvalidRequestCount,
   forkUnavailable,
@@ -823,6 +826,7 @@ function TurnBody({
           linkContext={linkContext}
           onRetry={onRetry}
           onRetryInNewChat={onRetryInNewChat}
+          onContinueInNewChat={onContinueInNewChat}
           onCompact={onCompact}
           consecutiveInvalidRequestCount={consecutiveInvalidRequestCount}
           retryInNewChatUnavailable={retryInNewChatUnavailable}
@@ -915,8 +919,16 @@ export function countConsecutiveInvalidRequestFailures(
   const start = Math.min(endIndex, turns.length - 1);
   let count = 0;
   for (let i = start; i >= 0; i--) {
-    const failure = failureOf(turns[i]);
+    const turn = turns[i];
+    const failure = failureOf(turn);
     if (!failure) break;
+    // Stop counting if compaction happened within this turn.
+    if (turn.work.some((item) => item.kind === "compaction")) {
+      if (!isContextLimitError(failure.text, failure.detail) && isInvalidRequestError(failure.text, failure.detail)) {
+        count += 1;
+      }
+      break;
+    }
     if (!isContextLimitError(failure.text, failure.detail) && isInvalidRequestError(failure.text, failure.detail)) {
       count += 1;
     } else {
@@ -947,6 +959,7 @@ function FailureCard({
   linkContext,
   onRetry,
   onRetryInNewChat,
+  onContinueInNewChat,
   onCompact,
   consecutiveInvalidRequestCount,
   retryInNewChatUnavailable,
@@ -957,6 +970,7 @@ function FailureCard({
   linkContext?: { sessionId: string; cwd: string };
   onRetry?: (seq: number) => void;
   onRetryInNewChat?: (turn: Turn) => void;
+  onContinueInNewChat?: () => void;
   onCompact?: () => void;
   consecutiveInvalidRequestCount?: number;
   retryInNewChatUnavailable?: string;
@@ -987,12 +1001,14 @@ function FailureCard({
     onRetry(seq);
   } : undefined;
   const fresh = onRetryInNewChat && turn.prompt ? () => onRetryInNewChat(turn) : undefined;
+  const continueFresh = onContinueInNewChat ?? fresh;
   // Not offered here: the control stays, off, with why (#1289).
   const freshOff = !fresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
+  const continueFreshOff = !continueFresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
   // Signed out, retrying only fails again: the way to sign in comes first.
   const signedOut = !contextLimit && !invalidRequest && classifyRecovery(failure.text) === "signed_out" ? signIn : undefined;
   const hasActions = contextLimit || invalidRequest
-    ? !!(onCompact || fresh || freshOff || retry)
+    ? !!(onCompact || continueFresh || continueFreshOff || retry)
     : !!(signedOut?.onSignIn || retry || fresh || freshOff);
   const invalidRequestRawDetail = failure.detail || (failure.text.trim() !== INVALID_REQUEST_MESSAGE ? failure.text : undefined);
   return (
@@ -1042,15 +1058,15 @@ function FailureCard({
       {hasActions && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-6">
           {contextLimit ? (
-            <ContextLimitActions onCompact={onCompact} onContinueInNewSession={fresh} continueUnavailable={freshOff} />
+            <ContextLimitActions onCompact={onCompact} onContinueInNewSession={continueFresh} continueUnavailable={continueFreshOff} />
           ) : invalidRequest ? (
             repeatedInvalidRequest ? (
               <>
-                {fresh && (
+                {continueFresh && (
                   <Button
                     size="xs"
                     variant="accent"
-                    onClick={fresh}
+                    onClick={continueFresh}
                     data-testid="invalid-request-continue-recommended"
                     data-recommended="true"
                   >
@@ -1058,9 +1074,9 @@ function FailureCard({
                     <span className="ml-0.5 rounded-full bg-accent-foreground/15 px-1.5 py-0.5 text-3xs font-medium">Recommended</span>
                   </Button>
                 )}
-                {freshOff && (
-                  <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
-                    <Button size="xs" variant="outline" disabled aria-label={`Continue in a new chat: ${freshOff}`}>Continue in a new chat</Button>
+                {continueFreshOff && (
+                  <span title={continueFreshOff} data-testid="retry-in-new-chat-unavailable">
+                    <Button size="xs" variant="outline" disabled aria-label={`Continue in a new chat: ${continueFreshOff}`}>Continue in a new chat</Button>
                   </span>
                 )}
                 {onCompact && (
@@ -1081,14 +1097,14 @@ function FailureCard({
                     <Shrink /> Compact now
                   </Button>
                 )}
-                {fresh && (
-                  <Button size="xs" variant={onCompact ? "secondary" : "default"} onClick={fresh}>
+                {continueFresh && (
+                  <Button size="xs" variant={onCompact ? "secondary" : "default"} onClick={continueFresh}>
                     Continue in a new chat
                   </Button>
                 )}
-                {freshOff && (
-                  <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
-                    <Button size="xs" variant="outline" disabled aria-label={`Continue in a new chat: ${freshOff}`}>Continue in a new chat</Button>
+                {continueFreshOff && (
+                  <span title={continueFreshOff} data-testid="retry-in-new-chat-unavailable">
+                    <Button size="xs" variant="outline" disabled aria-label={`Continue in a new chat: ${continueFreshOff}`}>Continue in a new chat</Button>
                   </span>
                 )}
                 {retry && (

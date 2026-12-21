@@ -69,14 +69,21 @@ pub fn normalize_swarm_effort(raw: &str) -> Result<String> {
     }
 }
 
-/// Normalize an optional agent/harness identifier (trimmed, printable, max 128 chars).
+/// Normalize an optional agent/harness identifier (strict `[A-Za-z0-9._-]`, max 64 chars,
+/// rejecting path traversal, slashes, spaces, and control characters).
 pub fn normalize_swarm_agent(raw: &str) -> Result<Option<String>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
-    if trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
-        bail!("agent identifier must be 1 to 128 printable characters");
+    if trimmed.len() > 64
+        || trimmed.starts_with('.')
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        bail!("agent identifier must be 1 to 64 safe identifier characters ([A-Za-z0-9._-])");
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -1150,9 +1157,17 @@ pub struct SwarmStickyConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinator_agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub coordinator_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinator_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_mode: Option<SwarmWorkspaceMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1164,8 +1179,12 @@ impl SwarmStickyConfig {
     pub fn is_empty(&self) -> bool {
         self.enabled.is_none()
             && self.workers.is_none()
+            && self.coordinator_agent.is_none()
             && self.coordinator_model.is_none()
+            && self.coordinator_effort.is_none()
+            && self.worker_agent.is_none()
             && self.worker_model.is_none()
+            && self.worker_effort.is_none()
             && self.workspace_mode.is_none()
             && self.machine_target.is_none()
     }
@@ -2730,6 +2749,54 @@ impl SwarmManager {
         Ok(updated)
     }
 
+    /// Bind a remote worker's `(session_id, tab_id)` only if the live member still matches
+    /// `expected_member_id`, preventing stale bindings after a concurrent kill/replacement.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_remote_worker_if_member_id(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        expected_member_id: &str,
+        session_id: impl Into<String>,
+        tab_id: impl Into<String>,
+        machine_target: SwarmMachineTarget,
+        worktree_path: Option<String>,
+    ) -> Result<SwarmMember> {
+        let handle = normalize_handle(name);
+        let session_id = session_id.into().trim().to_string();
+        let tab_id = tab_id.into().trim().to_string();
+        if session_id.is_empty() || tab_id.is_empty() {
+            bail!("session_id and tab_id cannot be empty");
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let member = inst
+            .plan
+            .members
+            .iter_mut()
+            .find(|m| m.name == handle && m.id == expected_member_id && m.is_live())
+            .ok_or_else(|| {
+                anyhow!("live member '@{handle}' no longer matches original spawn identity")
+            })?;
+        member.session_id = Some(session_id);
+        member.tab_id = Some(tab_id);
+        member.machine_target = machine_target;
+        if let Some(wt) = worktree_path
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+        {
+            member.worktree_path = Some(wt);
+        }
+        member.last_active_at = Some(now.clone());
+        let updated = member.clone();
+        inst.plan.updated_at = now;
+        inst.persist_state_files()?;
+        Ok(updated)
+    }
+
     /// Populate a member's `agent` and/or `effort` metadata when currently unset.
     pub fn set_member_agent_and_effort_if_unset(
         &self,
@@ -3208,10 +3275,26 @@ impl SwarmManager {
             if !member.is_live() {
                 bail!("cannot switch model of killed member '@{handle}'");
             }
+            let switching_agent = next_agent.as_deref().is_some_and(|next| {
+                member
+                    .agent
+                    .as_deref()
+                    .is_some_and(|prev| !prev.eq_ignore_ascii_case(next))
+            });
             if let Some(m) = requested_model {
                 member.desired_model = m;
                 member.applied_model.clear();
                 member.sync_model();
+            } else if switching_agent {
+                // Switching to a different provider without an explicit model resets
+                // the prior provider's model (and effort if unspecified) rather than
+                // carrying incompatible model/effort values across providers.
+                member.desired_model.clear();
+                member.applied_model.clear();
+                member.sync_model();
+                if next_effort.is_none() {
+                    member.effort = None;
+                }
             } else if next_agent.is_none() && next_effort.is_none() {
                 member.desired_model = if handle != "coordinator" {
                     coord_model
@@ -4877,8 +4960,29 @@ fn apply_swarm_sticky_patch(
         }
     }
     for (field, slot) in [
+        ("coordinatorAgent", &mut entry.coordinator_agent),
+        ("workerAgent", &mut entry.worker_agent),
+    ] {
+        if let Some(val) = patch_obj.get(field) {
+            match val {
+                Value::Null => *slot = None,
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        *slot = None;
+                    } else {
+                        *slot = normalize_swarm_agent(trimmed)?;
+                    }
+                }
+                _ => bail!("{field} must be a string or null"),
+            }
+        }
+    }
+    for (field, slot) in [
         ("coordinatorModel", &mut entry.coordinator_model),
         ("workerModel", &mut entry.worker_model),
+        ("coordinatorEffort", &mut entry.coordinator_effort),
+        ("workerEffort", &mut entry.worker_effort),
     ] {
         if let Some(val) = patch_obj.get(field) {
             match val {
@@ -8374,10 +8478,10 @@ mod sticky_tests {
             ("cloud:acme:ws-42", SwarmMachineKind::CloudVm, "acme:ws-42"),
             ("cloud-vm:vm-eu-1", SwarmMachineKind::CloudVm, "vm-eu-1"),
         ];
-        for (token, expected_kind, expected_host) in cases {
-            let parsed = parse_machine_target_token(token).unwrap();
-            assert_eq!(parsed.kind, expected_kind, "token={token}");
-            assert_eq!(parsed.host_id, expected_host, "token={token}");
+        for (target_spec, expected_kind, expected_host) in cases {
+            let parsed = parse_machine_target_token(target_spec).unwrap();
+            assert_eq!(parsed.kind, expected_kind);
+            assert_eq!(parsed.host_id, expected_host);
             let serialized = serde_json::to_string(&parsed).unwrap();
             let roundtripped: SwarmMachineTarget = serde_json::from_str(&serialized).unwrap();
             assert_eq!(roundtripped, parsed);

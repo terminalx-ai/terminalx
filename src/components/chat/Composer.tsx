@@ -1309,7 +1309,9 @@ export function Composer({
       const launchScopeKey = sessionId ?? `tab:${tab.id}`;
       const launchSwarm = async (forceNewTask = false) => {
         try {
+          const coordinatorAgent = parsedSwarm.coordinatorAgent ?? (tab.harness?.trim() || undefined);
           const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
+          const coordinatorEffort = parsedSwarm.coordinatorEffort ?? (tab.effort?.trim() || undefined);
           const localRootDir = parsedSwarm.rootDir || cwd || ".";
           const explicitRemoteRootDir = parsedSwarm.rootDir?.trim() || undefined;
           const snapshot = await createSwarm(
@@ -1321,7 +1323,9 @@ export function Composer({
                   ? { rootDir: explicitRemoteRootDir }
                   : {}
                 : { rootDir: localRootDir }),
+              ...(coordinatorAgent ? { coordinatorAgent } : {}),
               ...(coordinatorModel ? { coordinatorModel } : {}),
+              ...(coordinatorEffort ? { coordinatorEffort } : {}),
               ...(sessionId ? { sessionId } : {}),
               ...(projectId ? { projectId } : {}),
               tabId: tab.id,
@@ -1343,7 +1347,9 @@ export function Composer({
           const effectiveRootDir = snapshot.rootDir || (remoteSwarmClient ? explicitRemoteRootDir : localRootDir);
           const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
             swarmId: snapshot.swarmId,
+            tabAgent: coordinatorAgent ?? null,
             tabModel: coordinatorModel ?? null,
+            tabEffort: coordinatorEffort ?? null,
             title: snapshot.title,
             rootDir: effectiveRootDir,
           });
@@ -1904,7 +1910,7 @@ export function Composer({
         requested={tab.requestedFastMode}
         onDismiss={onDismissFastModeNotice}
       />
-      {!disabled && (
+      {!disabled && !planOpen && (
         <LongContextWarningBar
           sessionKey={sendScope}
           used={contextUsed}

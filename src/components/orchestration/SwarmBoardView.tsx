@@ -1301,10 +1301,9 @@ export function SwarmBoardView({
     if (!name || !brief || !effectiveAddWorker) return;
     setAddBusy(true);
     try {
-      const parsedTarget =
-        newWorkerTargetToken && newWorkerTargetToken !== "local"
-          ? parseMachineTargetToken(newWorkerTargetToken)
-          : undefined;
+      const parsedTarget = newWorkerTargetToken
+        ? parseMachineTargetToken(newWorkerTargetToken)
+        : undefined;
       await effectiveAddWorker({
         name,
         brief,

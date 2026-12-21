@@ -969,6 +969,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
       brief: "Verify auth module",
       model: "worker-custom",
       workspaceMode: "branch",
+      machineTarget: { kind: "local", hostId: "local" },
     });
   });
 

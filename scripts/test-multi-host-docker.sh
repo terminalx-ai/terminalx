@@ -183,7 +183,7 @@ docker run -d \
     -v "${WORK_DIR}/transfer-exchange:/exchange" \
     "${IMAGE_TAG}" \
     --data-dir /var/lib/terminalx \
-    --listen 0.0.0.0:6768 >/dev/null
+    --runtime-kind local >/dev/null
 
 # Host B (Paired Linux Box): 2 CPUs, 512 MiB RAM (tighter memory limit)
 docker run -d \
@@ -197,7 +197,7 @@ docker run -d \
     -v "${WORK_DIR}/transfer-exchange:/exchange" \
     "${IMAGE_TAG}" \
     --data-dir /var/lib/terminalx \
-    --listen 0.0.0.0:6768 >/dev/null
+    --runtime-kind local >/dev/null
 
 # Host C (Cloud VM Profile): 4 CPUs, 2 GiB RAM (highest placement headroom)
 docker run -d \
@@ -211,13 +211,14 @@ docker run -d \
     -v "${WORK_DIR}/transfer-exchange:/exchange" \
     "${IMAGE_TAG}" \
     --data-dir /var/lib/terminalx \
-    --listen 0.0.0.0:6768 >/dev/null
+    --runtime-kind cloud-workspace \
+    --project-root /workspaces >/dev/null
 
 wait_for_container() {
     local ctr="$1"
     local attempts=30
     while [[ "${attempts}" -gt 0 ]]; do
-        if docker exec "${ctr}" /usr/local/bin/terminalx-serve --version >/dev/null 2>&1; then
+        if docker exec "${ctr}" /usr/local/bin/terminalx-serve --self-test --data-dir /var/lib/terminalx >/dev/null 2>&1; then
             return 0
         fi
         sleep 1
