@@ -5,6 +5,7 @@ import { floatingWindow } from "@/lib/api";
 import { inAppWindow, isFloatingWindow } from "@/lib/appWindow";
 import { isMac } from "@/lib/platform";
 import { cn } from "@/lib/cn";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * The window's own Minimize, Maximize and Close on Windows and Linux, where the window has no system title bar
@@ -52,21 +53,23 @@ export function WindowControls({ mac = isMac }: { mac?: boolean }) {
 }
 
 function ControlButton({ label, close, onClick, children }: { label: string; close?: boolean; onClick: () => void; children: React.ReactNode }) {
+  // Named in the app's own tooltip, like every other title strip button, not the system's.
   return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      // Not a drag handle: a press here is the button's, and a double press does not maximize.
-      onDoubleClick={(event) => event.stopPropagation()}
-      className={cn(
-        "flex h-7 w-8.5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-3.5",
-        close ? "hover:bg-destructive hover:text-destructive-foreground" : "hover:bg-surface-hover hover:text-foreground",
-      )}
-    >
-      {children}
-    </button>
+    <WithTooltip label={label}>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={onClick}
+        // Not a drag handle: a press here is the button's, and a double press does not maximize.
+        onDoubleClick={(event) => event.stopPropagation()}
+        className={cn(
+          "flex h-7 w-8.5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-3.5",
+          close ? "hover:bg-destructive hover:text-destructive-foreground" : "hover:bg-surface-hover hover:text-foreground",
+        )}
+      >
+        {children}
+      </button>
+    </WithTooltip>
   );
 }
 

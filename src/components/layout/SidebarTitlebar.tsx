@@ -39,6 +39,7 @@ import { TITLEBAR_INSET } from "./AppShell";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
 import { AppMenu } from "./AppMenu";
+import { HEADER_ICON_BUTTON } from "./HeaderChrome";
 
 /**
  * The sidebar's titlebar, the same in every layout: AppMenu (Win/Linux), then compact Home and Search icon
@@ -76,12 +77,7 @@ export function SidebarTitlebar({
                   if (event.detail > 0) event.currentTarget.blur();
                   onOpenHome();
                 }}
-                className={cn(
-                  "rounded-lg transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
-                  homeActive
-                    ? "bg-selected text-foreground shadow-hairline"
-                    : "text-faint hover:bg-surface-hover hover:text-foreground",
-                )}
+                className={cn(HEADER_ICON_BUTTON, homeActive && "bg-selected text-foreground shadow-hairline hover:bg-selected")}
               >
                 <Home />
               </Button>
@@ -99,7 +95,7 @@ export function SidebarTitlebar({
                   if (event.detail > 0) event.currentTarget.blur();
                   onSearch();
                 }}
-                className="rounded-lg text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
+                className={HEADER_ICON_BUTTON}
               >
                 <Search />
               </Button>
@@ -117,7 +113,7 @@ export function SidebarTitlebar({
             if (event.detail > 0) event.currentTarget.blur();
             onHide();
           }}
-          className="rounded-lg text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
+          className={HEADER_ICON_BUTTON}
         >
           <PanelLeft />
         </Button>

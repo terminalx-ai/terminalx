@@ -10,7 +10,7 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
+import { ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightClose, Server, SessionContinue, SquareTerminal, Terminal } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -97,6 +97,7 @@ import { MachineBranchButton, MachineDiffSize, useMachineBranch } from "./Machin
 import { SessionCost } from "./SessionCost";
 import { RunMenu, RunRestartOffer, offersRunMenu } from "./RunMenu";
 import { WindowControls } from "@/components/layout/WindowControls";
+import { HEADER_ICON_BUTTON, HeaderPanelToggle } from "@/components/layout/HeaderChrome";
 import { AppMenu } from "@/components/layout/AppMenu";
 import { NavigationButtons } from "@/components/layout/NavigationButtons";
 import { ZenModeBar } from "@/components/layout/ZenModeHint";
@@ -328,15 +329,17 @@ function CloudPanelPlaceholder({
       </div>
       <div
         data-tauri-drag-region="deep"
-        className="flex h-(--titlebar-h) shrink-0 items-center justify-end gap-0.5 border-b border-hairline bg-background px-1.5"
+        className="flex h-(--titlebar-h) shrink-0 items-center justify-end gap-0.5 border-b border-hairline bg-background pl-1.5 pr-2"
       >
-        <WithTooltip label="Close panel">
+        {/* The panel's own toggle, last at the corner spot, where a session's panel header has Hide panel too. */}
+        <WithTooltip label="Hide panel" shortcut="app.togglePanel">
           <Button
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             data-testid="right-panel-close"
-            aria-label="Close panel"
-            className="text-muted-foreground hover:text-foreground"
+            aria-label="Hide panel"
+            aria-pressed
+            className={HEADER_ICON_BUTTON}
             onClick={() => setPrefs({ panelOpen: false })}
           >
             <PanelRightClose />
@@ -1205,15 +1208,15 @@ export const SessionView = memo(function SessionView({
         <header
           data-tauri-drag-region="deep"
           className={cn(
-            "@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 pl-2",
-            calmHeader ? "bg-transparent pr-2" : "border-b border-hairline bg-card/80",
+            "@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 pl-2 pr-2",
+            calmHeader ? "bg-transparent" : "border-b border-hairline bg-card/80",
           )}
           style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && !compact && <AppMenu />}
           {!sidebarOpen && !compact && (
             <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
-              <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={onToggleSidebar}>
+              <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" className={HEADER_ICON_BUTTON} onClick={onToggleSidebar}>
                 <PanelLeft />
               </Button>
             </WithTooltip>
@@ -1425,6 +1428,7 @@ export const SessionView = memo(function SessionView({
           {/* At the right edge whatever the width. */}
           {/* Calm header keeps only subtle session actions, Session Overview, and right-panel toggle; legacy action pills remain opt-in. */}
           <div
+            data-testid="session-header-actions"
             className={cn(
               "ml-auto flex shrink-0 items-center",
               calmHeader
@@ -1436,6 +1440,108 @@ export const SessionView = memo(function SessionView({
                   ),
             )}
           >
+            {/* ⋮ opens the group, a divider after it (design: header icon order). */}
+            {calmLocalHeader && !session.worktreeRemoved && (
+              <SessionMenu
+                trigger="header"
+                session={session}
+                branch={here ? here.branch : (session.branch ?? null)}
+                activeTabId={activeTab?.id ?? null}
+                terminalView={menuTerminalView}
+                onContinue={continueTab}
+                overflowItems={
+                  <>
+                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
+                      <DropdownMenuItem
+                        data-testid="session-menu-split-pane"
+                        onSelect={() =>
+                          openWorkspaceSplitPane(paneLayout.row.workspace, {
+                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
+                            initialTitle:
+                              selected?.kind === "agent"
+                                ? (activeTab?.title?.trim() || undefined)
+                                : selected?.kind === "browser"
+                                  ? "Preview"
+                                  : undefined,
+                            initialPayload:
+                              selected?.kind === "terminal"
+                                ? { terminalId: selected.id }
+                                : selected?.kind === "agent"
+                                  ? { tabId: selected.id }
+                                  : selected?.kind === "browser"
+                                    ? { pageId: selected.id }
+                                    : undefined,
+                            direction: "horizontal",
+                            newKind: "terminal",
+                            newTitle: "Terminal",
+                          })
+                        }
+                      >
+                        <Columns2 /> Split pane right
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem
+                      data-testid="session-menu-zen-mode"
+                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
+                    >
+                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
+                    </DropdownMenuItem>
+                  </>
+                }
+              />
+            )}
+            {calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved && (
+              <SessionMenu
+                trigger="header"
+                session={session}
+                branch={machine ? (machineBranch.currentBranch ?? session.branch ?? null) : (session.branch ?? null)}
+                cloud
+                cloudModel={cloud}
+                activeTabId={activeTab?.id ?? null}
+                terminalView={menuTerminalView}
+                onContinue={continueTab}
+                overflowItems={
+                  <>
+                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
+                      <DropdownMenuItem
+                        data-testid="session-menu-split-pane"
+                        onSelect={() =>
+                          openWorkspaceSplitPane(paneLayout.row.workspace, {
+                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
+                            initialTitle:
+                              selected?.kind === "agent"
+                                ? (activeTab?.title?.trim() || undefined)
+                                : selected?.kind === "browser"
+                                  ? "Preview"
+                                  : undefined,
+                            initialPayload:
+                              selected?.kind === "terminal"
+                                ? { terminalId: selected.id }
+                                : selected?.kind === "agent"
+                                  ? { tabId: selected.id }
+                                  : selected?.kind === "browser"
+                                    ? { pageId: selected.id }
+                                    : undefined,
+                            direction: "horizontal",
+                            newKind: "terminal",
+                            newTitle: "Terminal",
+                          })
+                        }
+                      >
+                        <Columns2 /> Split pane right
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem
+                      data-testid="session-menu-zen-mode"
+                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
+                    >
+                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
+                    </DropdownMenuItem>
+                  </>
+                }
+              />
+            )}
+            {((calmLocalHeader && !session.worktreeRemoved) || (calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved)) && <span aria-hidden data-testid="session-header-actions-divider" className="mx-1 h-4 w-px shrink-0 bg-hairline" />}
             {/* PRO-355: ports forwarded to this Mac (subtle icon chip that also drives live auto-forward detection and toasts). */}
             {cloud && cloud.ports.offered && !cloud.locked && !compact && (
               <PortForwardChip
@@ -1607,105 +1713,7 @@ export const SessionView = memo(function SessionView({
                         ? { pageId: selected.id }
                         : undefined
                 }
-                className={cn(calmHeader ? "size-6 px-0 text-muted-foreground hover:text-foreground" : "size-7 px-0", (cloud || calmHeader) && HEADER_SPLIT_YIELDS)}
-              />
-            )}
-            {calmLocalHeader && !session.worktreeRemoved && (
-              <SessionMenu
-                session={session}
-                branch={here ? here.branch : (session.branch ?? null)}
-                activeTabId={activeTab?.id ?? null}
-                terminalView={menuTerminalView}
-                onContinue={continueTab}
-                overflowItems={
-                  <>
-                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
-                      <DropdownMenuItem
-                        data-testid="session-menu-split-pane"
-                        onSelect={() =>
-                          openWorkspaceSplitPane(paneLayout.row.workspace, {
-                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
-                            initialTitle:
-                              selected?.kind === "agent"
-                                ? (activeTab?.title?.trim() || undefined)
-                                : selected?.kind === "browser"
-                                  ? "Preview"
-                                  : undefined,
-                            initialPayload:
-                              selected?.kind === "terminal"
-                                ? { terminalId: selected.id }
-                                : selected?.kind === "agent"
-                                  ? { tabId: selected.id }
-                                  : selected?.kind === "browser"
-                                    ? { pageId: selected.id }
-                                    : undefined,
-                            direction: "horizontal",
-                            newKind: "terminal",
-                            newTitle: "Terminal",
-                          })
-                        }
-                      >
-                        <Columns2 /> Split pane right
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem
-                      data-testid="session-menu-zen-mode"
-                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
-                    >
-                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
-                    </DropdownMenuItem>
-                  </>
-                }
-              />
-            )}
-            {calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved && (
-              <SessionMenu
-                session={session}
-                branch={machine ? (machineBranch.currentBranch ?? session.branch ?? null) : (session.branch ?? null)}
-                cloud
-                cloudModel={cloud}
-                activeTabId={activeTab?.id ?? null}
-                terminalView={menuTerminalView}
-                onContinue={continueTab}
-                overflowItems={
-                  <>
-                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
-                      <DropdownMenuItem
-                        data-testid="session-menu-split-pane"
-                        onSelect={() =>
-                          openWorkspaceSplitPane(paneLayout.row.workspace, {
-                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
-                            initialTitle:
-                              selected?.kind === "agent"
-                                ? (activeTab?.title?.trim() || undefined)
-                                : selected?.kind === "browser"
-                                  ? "Preview"
-                                  : undefined,
-                            initialPayload:
-                              selected?.kind === "terminal"
-                                ? { terminalId: selected.id }
-                                : selected?.kind === "agent"
-                                  ? { tabId: selected.id }
-                                  : selected?.kind === "browser"
-                                    ? { pageId: selected.id }
-                                    : undefined,
-                            direction: "horizontal",
-                            newKind: "terminal",
-                            newTitle: "Terminal",
-                          })
-                        }
-                      >
-                        <Columns2 /> Split pane right
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem
-                      data-testid="session-menu-zen-mode"
-                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
-                    >
-                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
-                    </DropdownMenuItem>
-                  </>
-                }
+                className={cn(calmHeader ? cn(HEADER_ICON_BUTTON, "px-0") : "size-7 px-0", (cloud || calmHeader) && HEADER_SPLIT_YIELDS)}
               />
             )}
             {!compact && (
@@ -1723,19 +1731,22 @@ export const SessionView = memo(function SessionView({
                 hasComputer={(local && !cloud) || !!desktopScope}
                 hasPorts={!!cloud?.ports.offered}
                 cloudTerminals={cloudTerminals}
-                className={cn(!calmHeader && cloud && HEADER_TIGHT)}
+                className={cn(calmHeader && HEADER_ICON_BUTTON, !calmHeader && cloud && HEADER_TIGHT)}
               />
             )}
-            {!compact && (
-              <WithTooltip label={prefs.panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">
+            {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
+            {local && !cloud && !compact && (
+              <WithTooltip label="Terminal" shortcut="session.toggleTerminalDrawer">
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
-                  aria-label="Toggle panel"
-                  className={cn(calmHeader && "text-muted-foreground hover:text-foreground")}
-                  onClick={() => setPrefs({ panelOpen: !prefs.panelOpen })}
+                  size="icon-sm"
+                  aria-label="Toggle terminal"
+                  aria-pressed={prefs.terminalDrawerOpen}
+                  data-testid="header-terminal-drawer-toggle"
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, prefs.terminalDrawerOpen && "bg-surface-hover text-foreground")}
+                  onClick={() => setPrefs({ terminalDrawerOpen: !prefs.terminalDrawerOpen })}
                 >
-                  <PanelRight />
+                  <Terminal />
                 </Button>
               </WithTooltip>
             )}
@@ -1743,11 +1754,11 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label="Zen mode" shortcut="app.zenMode">
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label="Zen mode"
                   aria-pressed={prefs.zenMode}
                   // A narrow header keeps its room for the title; Zen mode stays on Ctrl+. and the View menu.
-                  className={cn(HEADER_ZEN_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
+                  className={cn(HEADER_ZEN_YIELDS, calmHeader && HEADER_ICON_BUTTON)}
                   onClick={() => setPrefs({ zenMode: !prefs.zenMode })}
                 >
                   <ArrowsExpand />
@@ -1755,6 +1766,8 @@ export const SessionView = memo(function SessionView({
               </WithTooltip>
             )}
             {chrome?.trailing}
+            {/* Last, and only while the panel is closed: an open panel's own header ends with Hide panel. */}
+            {!compact && <HeaderPanelToggle panelOpen={prefs.panelOpen} legacy={!calmHeader} onToggle={() => setPrefs({ panelOpen: !prefs.panelOpen })} />}
           </div>
           {!(!compact && !zenMode && prefs.panelOpen) && <WindowControls />}
         </header>

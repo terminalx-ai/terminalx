@@ -1293,10 +1293,11 @@ describe("the archive (#718)", () => {
     expect(spacer.compareDocumentPosition(within(footer).getByTestId("sidebar-account-compact")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByTestId("sidebar-footer-issues").compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // Titlebar Home and Search buttons share consistent optical icon sizing and inset focus rings.
+    // Titlebar buttons share the one title strip button: size, radius, optical icon sizing and inset focus rings.
     const titlebar = screen.getByTestId("sidebar-titlebar");
     for (const btn of within(titlebar).getAllByRole("button")) {
-      expect(btn.className).toContain("rounded-lg");
+      expect(btn.className).toContain("size-7");
+      expect(btn.className).toContain("rounded-md");
       expect(btn.className).toContain("focus-visible:ring-inset");
       expect(btn.className).toContain("[&_svg]:size-4");
     }

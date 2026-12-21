@@ -454,13 +454,15 @@ describe("new-session right panel", () => {
     const panel = await screen.findByTestId("right-panel");
     expect(panel.getAttribute("data-cwd")).toBe("/outside/feature");
     expect(panel.getAttribute("data-branch")).toBe("feature/panel");
-    expect(toggle.getAttribute("data-tooltip")).toBe("Hide panel");
+    // The open panel's own header has the toggle now: the header's folds away rather than show a second one.
+    expect(screen.queryByRole("button", { name: "Toggle panel" })).toBeNull();
+    expect(screen.getByTestId("header-panel-toggle-slot").getAttribute("data-state")).toBe("folded");
     expect(getPrefs().panelOpen).toBe(true);
 
     // Closing via the panel's own close button closes the New Session panel without changing prefs.panelOpen.
     fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
     await waitFor(() => expect(screen.queryByTestId("right-panel")).toBeNull());
-    expect(toggle.getAttribute("data-tooltip")).toBe("Show panel");
+    expect(screen.getByRole("button", { name: "Toggle panel" }).getAttribute("data-tooltip")).toBe("Show panel");
     expect(getPrefs().panelOpen).toBe(true);
 
     // The keyboard shortcut also toggles the local New Session panel state without touching prefs.panelOpen.
@@ -468,7 +470,7 @@ describe("new-session right panel", () => {
     await screen.findByTestId("right-panel");
     expect(getPrefs().panelOpen).toBe(true);
 
-    fireEvent.click(toggle);
+    act(() => shortcuts.get("app.togglePanel")!());
     await waitFor(() => expect(screen.queryByTestId("right-panel")).toBeNull());
     expect(getPrefs().panelOpen).toBe(true);
   });
@@ -514,13 +516,32 @@ describe("new-session right panel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Select issue project" }));
     const panel = await screen.findByTestId("right-panel");
     expect(panel.getAttribute("data-cwd")).toBe("/repo");
-    const toggle = screen.getByRole("button", { name: "Toggle panel" });
-    expect(toggle.getAttribute("data-tooltip")).toBe("Hide panel");
+    // Open, the panel's own header holds the toggle; the header's is gone.
+    expect(screen.queryByRole("button", { name: "Toggle panel" })).toBeNull();
 
-    fireEvent.click(toggle);
+    act(() => shortcuts.get("app.togglePanel")!());
     await waitFor(() => expect(screen.queryByTestId("right-panel")).toBeNull());
     expect(getPrefs().panelOpen).toBe(false);
-    expect(toggle.getAttribute("data-tooltip")).toBe("Show panel");
+    expect(screen.getByRole("button", { name: "Toggle panel" }).getAttribute("data-tooltip")).toBe("Show panel");
+  });
+
+  it("ends the new-session header with Show panel, the same 28px button as a session header's, padded like one", () => {
+    render(<AppShell />);
+    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    const header = toggle.closest("header")!;
+    const slot = screen.getByTestId("header-panel-toggle-slot");
+    expect(toggle.className).toContain("size-7");
+    expect(toggle.className).toContain("rounded-md");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    // Last in the strip, but for the window's own buttons.
+    const after = [...header.children].slice([...header.children].indexOf(slot) + 1);
+    expect(after.every((child) => child.getAttribute("data-testid") === "window-controls")).toBe(true);
+    // The same 8px each side as a session header, so Back and Forward sit still between the two views.
+    expect(header.className).toContain("pl-2");
+    expect(header.className).toContain("pr-2");
+    expect(header.className).toContain("gap-1");
+    expect(header.className).not.toContain("gap-1.5");
+    expect(header.style.paddingLeft).toBe("8px");
   });
 
   it("hides the toggle and panel when there are no projects", () => {

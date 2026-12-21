@@ -1,44 +1,44 @@
 import { ChevronLeft, ChevronRight } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { useShortcutKeys } from "@/lib/hotkeys";
+import { WithTooltip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { goBack, goForward, useNavigationHistory } from "@/lib/navigationHistory";
-import { joinKeycaps } from "@/lib/shortcuts";
+import { HEADER_ICON_BUTTON } from "./HeaderChrome";
 
 /**
  * Title bar Back / Forward buttons (PRO-134), wired to the navigation history stack.
+ * Named in the app's tooltip with their current keys, and drawn like every other title strip button.
  */
 export function NavigationButtons({ className }: { className?: string }) {
   const { canGoBack, canGoForward } = useNavigationHistory();
-  const backKeys = useShortcutKeys("nav.back");
-  const forwardKeys = useShortcutKeys("nav.forward");
-  const backTitle = backKeys.length ? `Back (${joinKeycaps(backKeys)})` : "Back";
-  const forwardTitle = forwardKeys.length ? `Forward (${joinKeycaps(forwardKeys)})` : "Forward";
   return (
     <span className={className ?? "flex shrink-0 items-center gap-0.5"} data-testid="navigation-buttons">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Back"
-        title={backTitle}
-        data-testid="nav-back"
-        disabled={!canGoBack}
-        onClick={() => goBack()}
-        className="text-faint hover:text-foreground disabled:opacity-35"
-      >
-        <ChevronLeft />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Forward"
-        title={forwardTitle}
-        data-testid="nav-forward"
-        disabled={!canGoForward}
-        onClick={() => goForward()}
-        className="text-faint hover:text-foreground disabled:opacity-35"
-      >
-        <ChevronRight />
-      </Button>
+      <WithTooltip label="Back" shortcut="nav.back">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Back"
+          data-testid="nav-back"
+          disabled={!canGoBack}
+          onClick={() => goBack()}
+          className={cn(HEADER_ICON_BUTTON, "text-faint disabled:opacity-35")}
+        >
+          <ChevronLeft />
+        </Button>
+      </WithTooltip>
+      <WithTooltip label="Forward" shortcut="nav.forward">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Forward"
+          data-testid="nav-forward"
+          disabled={!canGoForward}
+          onClick={() => goForward()}
+          className={cn(HEADER_ICON_BUTTON, "text-faint disabled:opacity-35")}
+        >
+          <ChevronRight />
+        </Button>
+      </WithTooltip>
     </span>
   );
 }
