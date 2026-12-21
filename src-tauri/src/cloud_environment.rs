@@ -207,9 +207,18 @@ fn switch_in(path: &str, reference: Option<&str>, deadline: Instant) -> Checkout
             None => return result(Some(fetched), "timed-out"),
         }
     }
+    let mut switch_args: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
+    switch_args.extend(["-c", "core.hooksPath=/dev/null"]);
     let switched = match has(&local) {
-        Some(true) => git(&["switch", reference], GIT_TIMEOUT),
-        Some(false) => git(&["switch", "--create", reference, "--track", &format!("origin/{reference}")], GIT_TIMEOUT),
+        Some(true) => {
+            switch_args.extend(["switch", reference]);
+            git(&switch_args, GIT_TIMEOUT)
+        }
+        Some(false) => {
+            let tracking_ref = format!("origin/{reference}");
+            switch_args.extend(["switch", "--create", reference, "--track", &tracking_ref]);
+            git(&switch_args, GIT_TIMEOUT)
+        }
         None => None,
     };
     match switched {
@@ -247,7 +256,15 @@ fn valid_ref(reference: &str) -> bool {
 /// behind.
 fn git(path: &str, args: &[&str], timeout: Duration) -> bool {
     let mut command = Command::new("git");
-    command.arg("-C").arg(path).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let Ok(mut child) = command.spawn() else { return false };

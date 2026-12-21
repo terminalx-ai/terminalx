@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CloneProgress } from "@/lib/projectStart";
 import type { Project } from "@/types/session";
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   chooseProjectsDir: vi.fn(),
   defaults: vi.fn(),
   clone: vi.fn(),
+  cancelClone: vi.fn(),
+  onCloneProgress: vi.fn(),
   create: vi.fn(),
 }));
 
@@ -16,10 +19,15 @@ vi.mock("@/lib/projectStart", () => ({
   attachProject: mocks.attachProject,
   openLocalProject: mocks.openLocalProject,
   chooseProjectsDir: mocks.chooseProjectsDir,
-  startFailure: (cause: unknown) => ({ code: "failed", message: cause instanceof Error ? cause.message : String(cause) }),
+  startFailure: (cause: unknown) =>
+    cause && typeof cause === "object" && "code" in cause && "message" in cause
+      ? { code: String((cause as { code: unknown }).code), message: String((cause as { message: unknown }).message) }
+      : { code: "failed", message: cause instanceof Error ? cause.message : String(cause) },
   projectStart: {
     defaults: mocks.defaults,
     clone: mocks.clone,
+    cancelClone: mocks.cancelClone,
+    onCloneProgress: mocks.onCloneProgress,
     create: mocks.create,
   },
 }));
@@ -43,6 +51,8 @@ beforeEach(() => {
   mocks.attachProject.mockResolvedValue(project);
   mocks.openLocalProject.mockResolvedValue(project);
   mocks.clone.mockResolvedValue({ path: "/code/demo", existing: false });
+  mocks.cancelClone.mockResolvedValue(undefined);
+  mocks.onCloneProgress.mockResolvedValue(() => {});
   mocks.create.mockResolvedValue("/code/demo");
 });
 
@@ -82,5 +92,80 @@ describe("AddProjectDialog", () => {
     await waitFor(() => expect(mocks.create).toHaveBeenCalledWith("/code", "demo", "empty"));
     expect(mocks.attachProject).toHaveBeenCalledWith("/code/demo");
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("shows clone progress and lets the user cancel an in-flight clone", async () => {
+    let progressCb: ((progress: CloneProgress) => void) | null = null;
+    const unlisten = vi.fn();
+    mocks.onCloneProgress.mockImplementation(async (_id: string, cb: (progress: CloneProgress) => void) => {
+      progressCb = cb;
+      return unlisten;
+    });
+    let rejectClone!: (err: unknown) => void;
+    let activeId = "";
+    mocks.clone.mockImplementation((id: string) => {
+      activeId = id;
+      return new Promise((_resolve, reject) => {
+        rejectClone = reject;
+      });
+    });
+
+    render(<AddProjectDialog open onOpenChange={vi.fn()} initialMode="clone" />);
+    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: "NVIDIA/NOCA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clone & open" }));
+
+    await waitFor(() => expect(screen.getByTestId("add-project-clone-progress")).toBeTruthy());
+    expect(activeId).toBeTruthy();
+
+    act(() => progressCb?.({ id: activeId, stage: "Receiving objects", percent: 62 }));
+    expect(screen.getByTestId("add-project-clone-progress").textContent).toContain("Receiving objects");
+    expect(screen.getByTestId("add-project-clone-progress").textContent).toContain("62%");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel clone" }));
+    expect(mocks.cancelClone).toHaveBeenCalledWith(activeId);
+
+    await act(async () => rejectClone({ code: "canceled", message: "The clone was canceled." }));
+    expect(await screen.findByText(/Clone canceled/)).toBeTruthy();
+    expect(unlisten).toHaveBeenCalled();
+    expect(mocks.attachProject).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight clone when the dialog unmounts", async () => {
+    let activeId = "";
+    mocks.clone.mockImplementation((id: string) => {
+      activeId = id;
+      return new Promise(() => {});
+    });
+
+    const { unmount } = render(<AddProjectDialog open onOpenChange={vi.fn()} initialMode="clone" />);
+    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: "NVIDIA/NOCA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clone & open" }));
+
+    await waitFor(() => expect(activeId).toBeTruthy());
+    unmount();
+    expect(mocks.cancelClone).toHaveBeenCalledWith(activeId);
+  });
+
+  it("cancels and ignores a racing clone completion when the dialog closes", async () => {
+    let resolveClone!: (value: { path: string; existing: boolean }) => void;
+    let activeId = "";
+    mocks.clone.mockImplementation((id: string) => {
+      activeId = id;
+      return new Promise((resolve) => {
+        resolveClone = resolve;
+      });
+    });
+
+    const onOpenChange = vi.fn();
+    const { rerender } = render(<AddProjectDialog open onOpenChange={onOpenChange} initialMode="clone" />);
+    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: "NVIDIA/NOCA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clone & open" }));
+
+    await waitFor(() => expect(activeId).toBeTruthy());
+    rerender(<AddProjectDialog open={false} onOpenChange={onOpenChange} initialMode="clone" />);
+    expect(mocks.cancelClone).toHaveBeenCalledWith(activeId);
+
+    await act(async () => resolveClone({ path: "/code/NOCA", existing: false }));
+    expect(mocks.attachProject).not.toHaveBeenCalled();
   });
 });

@@ -1,8 +1,6 @@
 //! Pinned turn trees and narrowly scoped restores. No shell interpolation or pathspec expansion.
 use super::*;
 use std::collections::{BTreeSet, HashMap};
-use std::io::Write;
-use std::process::Stdio;
 #[path = "checkpoint_bytes.rs"]
 pub(crate) mod bytes;
 #[path = "checkpoint_retention.rs"]
@@ -18,25 +16,14 @@ thread_local! {
 fn run_stdin(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     #[cfg(test)]
     TEST_RESTORE_GIT_SPAWNS.with(|c| c.set(c.get() + 1));
-    let mut child = git()
-        .current_dir(cwd)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    let (write_res, output) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(input));
-        let output = child.wait_with_output();
-        let write_res = writer.join().unwrap_or(Ok(()));
-        (write_res, output)
-    });
-    let output = output?;
+    let _permit = crate::git_limiter::acquire_current();
+    let mut command = git();
+    command.current_dir(cwd).args(args);
+    let output = capture_input_within(command, input.to_vec(), LOCAL_COMMAND_TIMEOUT)
+        .with_context(|| format!("git {}", args.join(" ")))?;
     if !output.status.success() {
         bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr));
     }
-    write_res?;
     Ok(output.stdout)
 }
 
@@ -296,11 +283,9 @@ fn restore_exact_prepared(
             pathspec_input.push(0);
         }
         let source_arg = format!("--source={tree}");
-        run_stdin(
-            cwd,
-            &["--literal-pathspecs", "restore", &source_arg, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"],
-            &pathspec_input,
-        )?;
+        let mut restore_args: Vec<&str> = NO_LFS_SMUDGE_ARGS.to_vec();
+        restore_args.extend(["--literal-pathspecs", "restore", &source_arg, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+        run_stdin(cwd, &restore_args, &pathspec_input)?;
         if snapshot.kept.is_some() {
             for path in &worktree_restore {
                 bytes::put_back(cwd, snapshot, path)?;

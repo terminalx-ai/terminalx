@@ -25,16 +25,157 @@ pub(crate) mod worktree_identity;
 #[path = "git_shared.rs"]
 pub(crate) mod shared;
 
+/// Default deadline for local Git operations (`worktree add`, `checkout`,
+/// `merge`, `status`, etc.) so a hung hook, filter, or lock cannot block the
+/// app or starve `GitLimiter` indefinitely.
+pub(crate) const LOCAL_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Git config overrides that prevent Git from spawning `git-lfs` smudge/process
+/// filters or contacting the LFS Locks API during app-managed checkouts,
+/// clones, worktree creations, restores, and merges. `filter.lfs.clean` is left
+/// untouched so user-initiated commits still clean LFS files properly.
+pub(crate) const NO_LFS_SMUDGE_ARGS: &[&str] = &[
+    "-c", "filter.lfs.smudge=",
+    "-c", "filter.lfs.process=",
+    "-c", "filter.lfs.required=false",
+    "-c", "lfs.locksverify=false",
+];
+
+/// Git subcommands that populate or rewrite working-tree files and can
+/// therefore trigger `filter.lfs` smudge/process filters.
+pub(crate) fn is_lfs_smudge_subcommand(sub: &str) -> bool {
+    matches!(
+        sub,
+        "clone"
+            | "worktree"
+            | "checkout"
+            | "switch"
+            | "pull"
+            | "merge"
+            | "rebase"
+            | "reset"
+            | "restore"
+            | "cherry-pick"
+            | "revert"
+            | "stash"
+            | "sparse-checkout"
+    )
+}
+
+/// Append key=value pairs via `GIT_CONFIG_COUNT` so indirect Git invocations
+/// (such as `gh pr checkout`) also skip Git LFS smudge filters and, optionally,
+/// repository hooks.
+pub(crate) fn apply_no_lfs_smudge_env(command: &mut Command, disable_hooks: bool) {
+    command.env("GIT_LFS_SKIP_SMUDGE", "1");
+    let mut entries: Vec<(&str, &str)> = vec![
+        ("filter.lfs.smudge", ""),
+        ("filter.lfs.process", ""),
+        ("filter.lfs.required", "false"),
+        ("lfs.locksverify", "false"),
+    ];
+    if disable_hooks {
+        entries.push(("core.hooksPath", "/dev/null"));
+    }
+    let given = match command.get_envs().find(|(k, _)| *k == "GIT_CONFIG_COUNT") {
+        Some((_, Some(v))) => v.to_str().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0),
+        Some((_, None)) => 0,
+        None => std::env::var("GIT_CONFIG_COUNT").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0),
+    };
+    command.env("GIT_CONFIG_COUNT", (given + entries.len()).to_string());
+    for (offset, (key, value)) in entries.into_iter().enumerate() {
+        let index = given + offset;
+        command.env(format!("GIT_CONFIG_KEY_{index}"), key);
+        command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
+    }
+}
+
+/// Whether `project`'s resolved `hook_name` hook (via `core.hooksPath` or
+/// `<common-dir>/hooks/<hook_name>`) is solely a stock `git-lfs` hook (e.g.
+/// created by `git lfs install`). Skipping such hooks prevents `git lfs
+/// post-checkout` hangs during worktree creation and branch switching while
+/// keeping custom repository hooks intact.
+pub(crate) fn is_only_git_lfs_hook(project: &Path, hook_name: &str) -> bool {
+    let hooks_dir = match run(project, &["config", "--path", "--get", "core.hooksPath"]) {
+        Ok(raw) => {
+            let trimmed = path_line(&raw);
+            if trimmed.is_empty() || trimmed == "/dev/null" {
+                return false;
+            }
+            let p = PathBuf::from(trimmed);
+            if p.is_absolute() { p } else { project.join(p) }
+        }
+        Err(_) => match common_dir(project) {
+            Some(dir) => dir.join("hooks"),
+            None => return false,
+        },
+    };
+    let hook_path = hooks_dir.join(hook_name);
+    let Ok(meta) = std::fs::metadata(&hook_path) else { return false };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > 4096 {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&hook_path) else { return false };
+    is_only_git_lfs_hook_content(&text, hook_name)
+}
+
+fn has_shell_metacharacters(text: &str) -> bool {
+    text.contains("&&")
+        || text.contains("||")
+        || text.contains("$(")
+        || text.chars().any(|c| matches!(c, ';' | '|' | '&' | '`' | '>' | '<' | '\n' | '\r'))
+}
+
+fn is_stock_lfs_guard_line(line: &str) -> bool {
+    let prefix_ok = line.starts_with("command -v git-lfs >/dev/null 2>&1 ||")
+        || line.starts_with("which git-lfs >/dev/null 2>&1 ||");
+    let suffix_ok = line.ends_with("exit 2; }") || line.ends_with("exit 2");
+    prefix_ok && suffix_ok && !line.contains("$(") && !line.contains('`')
+}
+
+fn is_only_git_lfs_hook_content(content: &str, hook_name: &str) -> bool {
+    let mut saw_lfs_exec = false;
+    let lfs_cmd = format!("git lfs {hook_name}");
+    let lfs_bin = format!("git-lfs {hook_name}");
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if is_stock_lfs_guard_line(line) {
+            continue;
+        }
+        let body = line.strip_prefix("exec ").map(str::trim_start).unwrap_or(line);
+        let rest = if body == lfs_cmd || body == lfs_bin {
+            Some("")
+        } else {
+            body.strip_prefix(&format!("{lfs_cmd} "))
+                .or_else(|| body.strip_prefix(&format!("{lfs_bin} ")))
+        };
+        if let Some(args) = rest {
+            if has_shell_metacharacters(args) {
+                return false;
+            }
+            saw_lfs_exec = true;
+            continue;
+        }
+        return false;
+    }
+    saw_lfs_exec
+}
+
 pub(crate) fn git() -> Command {
     let mut c = Command::new(crate::binpath::resolve("git").unwrap_or_else(|| PathBuf::from("git")));
     c.env("PATH", crate::binpath::login_path());
     c.env("GIT_TERMINAL_PROMPT", "0");
     // Host/test shells may export GIT_EDITOR=false, which overrides git -c core.editor=...
     c.env_remove("GIT_EDITOR");
-    // Inspection must not turn a missing partial-clone object into a transfer.
+    // Inspection must not turn a missing partial-clone object into a transfer,
+    // and app-managed Git operations must not trigger implicit Git LFS smudge
+    // downloads (which bypass Git's HTTP timeouts and can hang indefinitely).
     // Explicit fetches still use their admission boundary. This environment is
     // scoped to our Git child, never the application or an agent's process.
     c.env("GIT_NO_LAZY_FETCH", "1");
+    c.env("GIT_LFS_SKIP_SMUDGE", "1");
     c.env("LC_ALL", "C");
     // Paths past Windows' 260-character limit: a checkpoint's ref under
     // `.git/refs` alone is about 130 of them, so a repository a little deep
@@ -74,7 +215,6 @@ pub(crate) const HOOKLESS: &[&str] = &[
 ];
 
 /// The subcommand of `args`, past the options before it.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
     let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
@@ -171,9 +311,10 @@ fn bound_at(cwd: &Path) -> Option<(std::os::unix::io::RawFd, PathBuf)> {
 /// A local Git command in `cwd`, for a command whose arguments are `args`:
 /// started in a bound checkout when `cwd` names one (see `bind`).
 pub(crate) fn git_in(cwd: &Path, args: &[&str]) -> Command {
-    #[cfg(not(unix))]
-    let _ = args;
     let mut command = git();
+    if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
+        command.args(NO_LFS_SMUDGE_ARGS);
+    }
     #[cfg(unix)]
     if let Some((directory, git_dir)) = bound_at(cwd) {
         start_in(&mut command, directory);
@@ -188,12 +329,13 @@ pub(crate) fn git_in(cwd: &Path, args: &[&str]) -> Command {
 
 pub fn run(cwd: &Path, args: &[&str]) -> Result<String> {
     if transfer_args(args) { return transfer(cwd, args); }
-    run_command(&mut git_in(cwd, args), args)
+    run_command(git_in(cwd, args), args)
 }
 
-pub(crate) fn run_command(command: &mut Command, args: &[&str]) -> Result<String> {
+pub(crate) fn run_command(mut command: Command, args: &[&str]) -> Result<String> {
     let _permit = crate::git_limiter::acquire_current();
-    let out = command.args(args).output().with_context(|| format!("git {}", args.join(" ")))?;
+    command.args(args);
+    let out = capture_within(command, LOCAL_COMMAND_TIMEOUT).with_context(|| format!("git {}", args.join(" ")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         bail!("git {}: {}", args.join(" "), if err.is_empty() { format!("exit {}", out.status) } else { err });
@@ -320,6 +462,14 @@ pub fn run_within(cwd: &Path, args: &[&str], timeout: std::time::Duration, stop:
     run_within_reporting(cwd, args, timeout, stop, |_| {})
 }
 
+/// Result error for progress-reporting transfers that also monitor for stalls
+/// (zero stdout/stderr output for `stall_timeout`).
+#[derive(Debug)]
+pub(crate) enum ReportingError {
+    Run(RunError),
+    Stalled { after: std::time::Duration, detail: Option<String> },
+}
+
 /// `run_within`, handing each line Git writes to stderr to `on_line` as it
 /// comes. With `--progress` Git redraws a line by ending it with a carriage
 /// return, so those count as lines too. A failure carries only what was not
@@ -331,16 +481,43 @@ pub fn run_within_reporting(
     stop: &dyn Fn() -> bool,
     on_line: impl Fn(&str) + Send + 'static,
 ) -> std::result::Result<(), RunError> {
+    run_within_reporting_stalled(cwd, args, timeout, None, stop, on_line).map_err(|error| match error {
+        ReportingError::Run(run) => run,
+        ReportingError::Stalled { .. } => RunError::TimedOut,
+    })
+}
+
+pub(crate) fn run_within_reporting_stalled(
+    cwd: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+    stall_timeout: Option<std::time::Duration>,
+    stop: &dyn Fn() -> bool,
+    on_line: impl Fn(&str) + Send + 'static,
+) -> std::result::Result<(), ReportingError> {
     let _request = crate::github_process::scope();
     let mut command = git();
+    if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
+        command.args(NO_LFS_SMUDGE_ARGS);
+    }
     command.current_dir(cwd).args(args);
-    let out = crate::github_process::git_output_reporting(command, timeout, crate::github_process::ticket(), stop, Some(Box::new(on_line)))
-        .map_err(transfer_error)?;
-    transfer_result(out).map(|_| ())
+    let out = crate::github_process::git_output_reporting_stalled(
+        command,
+        timeout,
+        stall_timeout,
+        crate::github_process::ticket(),
+        stop,
+        Some(Box::new(on_line)),
+    )
+    .map_err(|error| match error.downcast::<crate::github_process::Stalled>() {
+        Ok(stalled) => ReportingError::Stalled { after: stalled.after, detail: stalled.detail },
+        Err(error) => ReportingError::Run(transfer_error(error)),
+    })?;
+    transfer_result(out).map(|_| ()).map_err(ReportingError::Run)
 }
 
 fn transfer_error(error: anyhow::Error) -> RunError {
-    if error.is::<crate::github_process::TimedOut>() { RunError::TimedOut }
+    if error.is::<crate::github_process::TimedOut>() || error.is::<crate::github_process::Stalled>() { RunError::TimedOut }
     else if error.is::<crate::github_process::Stopped>() { RunError::Stopped }
     else { match error.downcast::<std::io::Error>() { Ok(error) => RunError::Spawn(error), Err(error) => RunError::Failed(error.to_string()) } }
 }
@@ -431,6 +608,10 @@ pub(crate) fn capture_within(command: Command, timeout: std::time::Duration) -> 
     capture(command, None, None, timeout)
 }
 
+pub(crate) fn capture_input_within(command: Command, input: Vec<u8>, timeout: std::time::Duration) -> std::io::Result<std::process::Output> {
+    capture(command, Some(input), None, timeout)
+}
+
 fn capture(command: Command, input: Option<Vec<u8>>, cancel: Option<&std::sync::atomic::AtomicBool>, timeout: std::time::Duration) -> std::io::Result<std::process::Output> {
     capture_limited(command, input, cancel, timeout, None)
 }
@@ -457,6 +638,106 @@ fn capture_limited(mut command: Command, input: Option<Vec<u8>>, cancel: Option<
         };
         capture_windows(child, tied, input, cancel, timeout, limit, &cancelled)
     }
+}
+
+/// Best-effort diagnostic summary of live processes in `pgid` right before
+/// killing a timed-out or stalled subprocess tree. Uses pure OS inspection
+/// (no subprocesses) so it never blocks during timeout teardown.
+#[cfg(unix)]
+pub(crate) fn describe_process_group(pgid: u32) -> Option<String> {
+    let mut names = process_group_names(pgid);
+    names.retain(|n| !n.is_empty());
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        None
+    } else {
+        Some(names.join(", "))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn process_group_names(pgid: u32) -> Vec<String> {
+    let mut pids = [0i32; 32];
+    // SAFETY: libproc writes up to the buffer size of PIDs in the process group.
+    let bytes = unsafe {
+        libc::proc_listpids(
+            2, // PROC_PGRP_ONLY
+            pgid,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as i32,
+        )
+    };
+    if bytes <= 0 {
+        return Vec::new();
+    }
+    let count = (bytes as usize / std::mem::size_of::<i32>()).min(pids.len());
+    let mut names = Vec::new();
+    for &pid in &pids[..count] {
+        if pid <= 0 {
+            continue;
+        }
+        let mut buf = [0u8; 256];
+        // SAFETY: proc_name writes a NUL-terminated name into buf.
+        let len = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if len > 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or((len as usize).min(buf.len()));
+            let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+            if !name.is_empty() {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+#[cfg(target_os = "linux")]
+fn process_group_names(pgid: u32) -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else { return names };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        // SAFETY: read-only pgid query.
+        if unsafe { libc::getpgid(pid) } != pgid as i32 {
+            continue;
+        }
+        let label = std::fs::read(entry.path().join("cmdline"))
+            .ok()
+            .filter(|bytes| !bytes.is_empty())
+            .map(|bytes| {
+                bytes
+                    .split(|&b| b == 0)
+                    .filter(|part| !part.is_empty())
+                    .take(3)
+                    .map(|part| String::from_utf8_lossy(part).into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .or_else(|| std::fs::read_to_string(entry.path().join("comm")).ok().map(|s| s.trim().to_string()));
+        if let Some(label) = label.filter(|s| !s.is_empty()) {
+            names.push(label);
+        }
+    }
+    names
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn process_group_names(_pgid: u32) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(unix)]
+fn timeout_io_error(timeout: std::time::Duration, detail: Option<String>) -> std::io::Error {
+    let duration = if timeout.as_secs() > 0 {
+        format!("{} s", timeout.as_secs())
+    } else {
+        format!("{} ms", timeout.as_millis())
+    };
+    let msg = match detail {
+        Some(running) => format!("timed out after {duration} while running {running}"),
+        None => format!("no answer within {} ms", timeout.as_millis()),
+    };
+    std::io::Error::new(std::io::ErrorKind::TimedOut, msg)
 }
 
 /// Multiplex stdin/stdout/stderr on the calling thread via `libc::poll` with
@@ -528,8 +809,9 @@ fn capture_unix(
         }
         let now = std::time::Instant::now();
         if now >= deadline {
+            let detail = describe_process_group(child.id());
             kill_group(&mut child);
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} ms", timeout.as_millis())));
+            return Err(timeout_io_error(timeout, detail));
         }
         let remaining_ms = (deadline - now).as_millis().clamp(1, i32::MAX as u128) as i32;
         let poll_ms = if cancel.is_some() { remaining_ms.min(50) } else { remaining_ms };
@@ -681,11 +963,12 @@ fn capture_unix(
                 backoff_ms = (backoff_ms * 2).min(16);
             }
             ended => {
+                let detail = if !cancelled() && ended.is_ok() { describe_process_group(child.id()) } else { None };
                 kill_group(&mut child);
                 return Err(match ended {
                     Err(error) => error,
                     _ if cancelled() => std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"),
-                    _ => std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} ms", timeout.as_millis())),
+                    _ => timeout_io_error(timeout, detail),
                 });
             }
         }
@@ -1036,7 +1319,7 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
         c.env("GIT_INDEX_FILE", &tmp).args(["add", "-A", "--", "."]);
         let o = {
             let _permit = crate::git_limiter::acquire_current();
-            c.output()?
+            capture_within(c, LOCAL_COMMAND_TIMEOUT)?
         };
         if !o.status.success() {
             bail!("snapshot add: {}", String::from_utf8_lossy(&o.stderr));
@@ -1053,7 +1336,7 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
                 .args(chunk);
             let output = {
                 let _permit = crate::git_limiter::acquire_current();
-                c.output()?
+                capture_within(c, LOCAL_COMMAND_TIMEOUT)?
             };
             if !output.status.success() {
                 bail!("snapshot file: {}", String::from_utf8_lossy(&output.stderr));
@@ -1067,7 +1350,7 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
                 .args(chunk);
             let output = {
                 let _permit = crate::git_limiter::acquire_current();
-                c.output()?
+                capture_within(c, LOCAL_COMMAND_TIMEOUT)?
             };
             if !output.status.success() {
                 bail!("snapshot file: {}", String::from_utf8_lossy(&output.stderr));
@@ -1077,7 +1360,7 @@ fn snapshot_files(cwd: &Path, paths: &[String], keep_bytes: bool) -> Result<chec
         c.env("GIT_INDEX_FILE", &tmp).args(["write-tree"]);
         let o = {
             let _permit = crate::git_limiter::acquire_current();
-            c.output()?
+            capture_within(c, LOCAL_COMMAND_TIMEOUT)?
         };
         if !o.status.success() {
             bail!("write-tree: {}", String::from_utf8_lossy(&o.stderr));
@@ -2207,9 +2490,11 @@ fn create_worktree_impl(project: &Path, name: &str, base: Option<&str>, timeout:
             }
             return Err(error);
         }
+        let run_hooks = !is_only_git_lfs_hook(project, "post-checkout");
         let checkout = match sparse.as_deref() {
-            Some(folders) => crate::sparse_checkout::populate(&path, folders, true),
-            None => run(&path, &["checkout", "-q"]).map(|_| ()),
+            Some(folders) => crate::sparse_checkout::populate(&path, folders, run_hooks),
+            None if run_hooks => run(&path, &["checkout", "-q"]).map(|_| ()),
+            None => run(&path, &["-c", "core.hooksPath=/dev/null", "checkout", "-q"]).map(|_| ()),
         };
         if let Err(error) = checkout {
             let cleanup = rollback_new_worktree(project, &path, &branch, &base_commit, false);
@@ -2406,13 +2691,14 @@ pub(crate) fn checkout_pr_worktree_with(project: &Path, name: &str, number: u64,
 /// cannot be narrowed is removed again, with the branch `-b` made for it (`created`).
 /// Without `hooks`, the repository's checkout hooks do not run (a restore).
 pub(crate) fn worktree_add(project: &Path, args: &[&str], path: &Path, sparse: Option<&[String]>, created: Option<&str>, hooks: bool) -> Result<()> {
-    let mut command = if hooks { vec![] } else { vec!["-c", "core.hooksPath=/dev/null"] };
+    let run_hooks = hooks && !is_only_git_lfs_hook(project, "post-checkout");
+    let mut command = if run_hooks { vec![] } else { vec!["-c", "core.hooksPath=/dev/null"] };
     command.extend(["worktree", "add"]);
     if sparse.is_some() { command.push("--no-checkout"); }
     command.extend_from_slice(args);
     run(project, &command)?;
     let Some(folders) = sparse else { return Ok(()) };
-    if let Err(error) = crate::sparse_checkout::populate(path, folders, hooks) {
+    if let Err(error) = crate::sparse_checkout::populate(path, folders, run_hooks) {
         // Only the checkout made just now, which has never hosted a session.
         if run(project, &["worktree", "remove", "--force", "--", arg(path)?]).is_ok() {
             if let Some(branch) = created { let _ = run(project, &["branch", "-D", "--", branch]); }
@@ -3292,6 +3578,10 @@ pub fn pull_rebase_configured(cwd: &Path) -> bool {
 fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
     let mut command = git();
     crate::github_pat::apply_git_https_helper(&mut command, cwd);
+    if let Some(sub) = subcommand(args).filter(|sub| is_lfs_smudge_subcommand(sub)) {
+        let skip_hooks = sub == "pull" && is_only_git_lfs_hook(cwd, "post-merge");
+        apply_no_lfs_smudge_env(&mut command, skip_hooks);
+    }
     command.current_dir(cwd).args(args);
     let out = crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket())?;
     if !out.status.success() {
@@ -3304,11 +3594,14 @@ pub fn checkout_branch(cwd: &Path, name: &str, create: bool) -> Result<()> {
     if reject_dash_arg("branch", name).is_err() {
         bail!("bad branch name");
     }
+    let skip_hooks = is_only_git_lfs_hook(cwd, "post-checkout");
+    let mut args = if skip_hooks { vec!["-c", "core.hooksPath=/dev/null"] } else { Vec::new() };
     if create {
-        run(cwd, &["checkout", "-b", name])?;
+        args.extend(["checkout", "-b", name]);
     } else {
-        run(cwd, &["checkout", "--end-of-options", name])?;
+        args.extend(["checkout", "--end-of-options", name]);
     }
+    run(cwd, &args)?;
     Ok(())
 }
 
@@ -3328,7 +3621,11 @@ pub fn branch_here(project: &Path, cwd: &Path, name: &str) -> Result<String> {
     if branch.starts_with('-') || branch_exists(cwd, &branch) {
         bail!("A branch named {branch} already exists.");
     }
-    run(cwd, &["checkout", "-b", &branch])?;
+    if is_only_git_lfs_hook(cwd, "post-checkout") {
+        run(cwd, &["-c", "core.hooksPath=/dev/null", "checkout", "-b", &branch])?;
+    } else {
+        run(cwd, &["checkout", "-b", &branch])?;
+    }
     Ok(branch)
 }
 
@@ -4893,5 +5190,130 @@ mod tests {
         let prov_local = wt_local.worktree_base.as_ref().unwrap();
         assert!(!prov_local.fetched);
         assert!(prov_local.warning.is_none());
+    }
+
+    #[test]
+    fn is_only_git_lfs_hook_content_distinguishes_stock_and_custom_hooks() {
+        let stock = r#"#!/bin/sh
+command -v git-lfs >/dev/null 2>&1 || { printf >&2 "\nThis repository is configured for Git LFS\n"; exit 2; }
+git lfs post-checkout "$@"
+"#;
+        assert!(is_only_git_lfs_hook_content(stock, "post-checkout"));
+        assert!(!is_only_git_lfs_hook_content(stock, "pre-push"));
+
+        let stock_merge = "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || exit 2\ngit lfs post-merge \"$@\"\n";
+        assert!(is_only_git_lfs_hook_content(stock_merge, "post-merge"));
+
+        let simple = "#!/bin/sh\nexec git-lfs post-checkout \"$@\"\n";
+        assert!(is_only_git_lfs_hook_content(simple, "post-checkout"));
+
+        // Chained commands or extra steps must NOT be misclassified as stock-only.
+        for custom in [
+            "#!/bin/sh\ngit lfs post-checkout \"$@\" && ./setup.sh\n",
+            "#!/bin/sh\ngit lfs post-checkout \"$@\"; touch .ran\n",
+            "#!/bin/sh\ngit lfs post-checkout \"$@\" | tee log\n",
+            "#!/bin/sh\ngit lfs post-checkout \"$(touch .ran)\"\n",
+            "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || ./custom.sh\ngit lfs post-checkout \"$@\"\n",
+            "#!/bin/sh\ngit lfs post-checkout \"$@\"\ntouch .ran\n",
+            "#!/bin/sh\necho hello\n",
+        ] {
+            assert!(!is_only_git_lfs_hook_content(custom, "post-checkout"), "should not skip custom hook: {custom:?}");
+        }
+    }
+
+    #[test]
+    fn apply_no_lfs_smudge_env_appends_to_existing_git_config_count() {
+        let mut cmd = Command::new("git");
+        cmd.env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.longpaths")
+            .env("GIT_CONFIG_VALUE_0", "true");
+        apply_no_lfs_smudge_env(&mut cmd, true);
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
+            .collect();
+        assert_eq!(envs.get("GIT_LFS_SKIP_SMUDGE").map(String::as_str), Some("1"));
+        assert_eq!(envs.get("GIT_CONFIG_COUNT").map(String::as_str), Some("6"));
+        assert_eq!(envs.get("GIT_CONFIG_KEY_1").map(String::as_str), Some("filter.lfs.smudge"));
+        assert_eq!(envs.get("GIT_CONFIG_VALUE_1").map(String::as_str), Some(""));
+        assert_eq!(envs.get("GIT_CONFIG_KEY_2").map(String::as_str), Some("filter.lfs.process"));
+        assert_eq!(envs.get("GIT_CONFIG_KEY_5").map(String::as_str), Some("core.hooksPath"));
+        assert_eq!(envs.get("GIT_CONFIG_VALUE_5").map(String::as_str), Some("/dev/null"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_and_checkout_skip_hanging_lfs_filter_and_stock_lfs_post_checkout_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::store::temp_home();
+        let dir = repo();
+        let p = dir.path();
+        let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
+        std::fs::create_dir_all(p.join("hosted_docs/assets/videos")).unwrap();
+        std::fs::write(p.join(".gitattributes"), "hosted_docs/assets/videos/*.mp4 filter=lfs diff=lfs merge=lfs -text\n").unwrap();
+        std::fs::write(p.join("hosted_docs/assets/videos/demo.mp4"), pointer).unwrap();
+        run(p, &["add", "."]).unwrap();
+        run(p, &["commit", "-qm", "lfs pointer"]).unwrap();
+        run(p, &["branch", "topic"]).unwrap();
+
+        // Simulate a hanging git-lfs filter-process / smudge filter.
+        run(p, &["config", "filter.lfs.smudge", "sleep 60"]).unwrap();
+        run(p, &["config", "filter.lfs.process", "sleep 60"]).unwrap();
+        run(p, &["config", "filter.lfs.required", "true"]).unwrap();
+
+        // Install a stock git-lfs post-checkout hook; if executed with a missing
+        // or failing git-lfs it would fail or hang.
+        let hook_path = p.join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hook_path,
+            "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || exit 2\ngit lfs post-checkout \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_only_git_lfs_hook(p, "post-checkout"));
+
+        let started = std::time::Instant::now();
+        let wt = create_worktree(p, "lfs-wt", Some("main")).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "worktree add must not hang on LFS");
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&wt.path).join("hosted_docs/assets/videos/demo.mp4")).unwrap(),
+            pointer
+        );
+
+        let checked = checkout_worktree(p, "lfs-topic", "topic").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&checked.path).join("hosted_docs/assets/videos/demo.mp4")).unwrap(),
+            pointer
+        );
+
+        checkout_branch(Path::new(&wt.path), "lfs-subbranch", true).unwrap();
+        assert_eq!(current_branch(Path::new(&wt.path)).as_deref(), Some("lfs-subbranch"));
+
+        // Verify filter.lfs.clean is still preserved on user commits (`add`/`commit`).
+        run(Path::new(&wt.path), &["config", "filter.lfs.clean", "sed s/RAW/CLEANED/"]).unwrap();
+        std::fs::write(Path::new(&wt.path).join("hosted_docs/assets/videos/new.mp4"), "RAW payload\n").unwrap();
+        commit_all(Path::new(&wt.path), "commit lfs file", None).unwrap();
+        assert_eq!(run(Path::new(&wt.path), &["show", "HEAD:hosted_docs/assets/videos/new.mp4"]).unwrap(), "CLEANED payload\n");
+
+        // A custom post-checkout hook is still honored on local worktrees.
+        let marker = p.join("custom-hook-ran");
+        std::fs::write(&hook_path, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        assert!(!is_only_git_lfs_hook(p, "post-checkout"));
+        let _wt_custom = create_worktree(p, "custom-hook-wt", Some("main")).unwrap();
+        assert!(marker.exists(), "custom post-checkout hook should still run");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_capture_reports_process_group_diagnostics_on_timeout() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 10"]);
+        let err = capture_within(command, std::time::Duration::from_millis(80)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            err.to_string().contains("timed out") || err.to_string().contains("no answer"),
+            "unexpected timeout message: {err}"
+        );
     }
 }

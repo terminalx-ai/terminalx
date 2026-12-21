@@ -429,8 +429,8 @@ fn validate_staging_directory(staging: &safe_open::Directory) -> Result<()> {
 
 fn validate_repository_root(root: &safe_open::Directory) -> Result<()> {
     anyhow::ensure!(root.entry_exists(".git")?
-        && git::run_command(&mut root.command()?, &["rev-parse", "--is-inside-work-tree"])?.trim() == "true"
-        && git::run_command(&mut root.command()?, &["rev-parse", "--show-prefix"])?.trim().is_empty(),
+        && git::run_command(root.command()?, &["rev-parse", "--is-inside-work-tree"])?.trim() == "true"
+        && git::run_command(root.command()?, &["rev-parse", "--show-prefix"])?.trim().is_empty(),
         "Choose the root of a Git repository");
     Ok(())
 }

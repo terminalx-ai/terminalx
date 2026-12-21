@@ -687,9 +687,12 @@ fn git_command_anywhere() -> Command {
     command
         .env("PATH", crate::binpath::login_path())
         .env("GIT_TERMINAL_PROMPT", "0")
-        // A read-only diff/status call must not demand-fetch promised objects.
+        // A read-only diff/status call must not demand-fetch promised objects,
+        // and app-managed Git operations must not trigger implicit Git LFS
+        // smudge downloads that can stall indefinitely.
         // Explicit network verbs still go through run_network.
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
         // Paths are file names, never pathspec magic such as `:(top)` or `:!x`.
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env("LC_ALL", "C");
@@ -1120,6 +1123,9 @@ impl WorkspaceGit {
 
     fn run_git(&self, repo: &Repo, args: &[&str], timeout: Duration, env: &[(&str, &str)]) -> Result<Ran, RpcError> {
         let mut command = Self::repo_command(repo, args.first().is_some_and(|first| HOOKLESS.contains(first)));
+        if args.first().copied().is_some_and(crate::git::is_lfs_smudge_subcommand) {
+            crate::git::apply_no_lfs_smudge_env(&mut command, false);
+        }
         command.args(args);
         self.barrier("git");
         for (key, value) in env {

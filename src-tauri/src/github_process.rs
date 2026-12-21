@@ -7,6 +7,8 @@
 use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
@@ -22,6 +24,21 @@ impl std::fmt::Display for TimedOut {
     }
 }
 impl std::error::Error for TimedOut {}
+
+#[derive(Debug)]
+pub(crate) struct Stalled {
+    pub(crate) after: Duration,
+    pub(crate) detail: Option<String>,
+}
+impl std::fmt::Display for Stalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.detail {
+            Some(detail) => write!(f, "Git transfer stalled with no progress for {} seconds (running: {detail}).", self.after.as_secs()),
+            None => write!(f, "Git transfer stalled with no progress for {} seconds.", self.after.as_secs()),
+        }
+    }
+}
+impl std::error::Error for Stalled {}
 
 #[derive(Debug)]
 pub(crate) struct Stopped;
@@ -79,12 +96,25 @@ pub(crate) struct CapturedOutput {
     pub truncated: [bool; 2],
 }
 
-fn read_all(pipe: impl Read + Send + 'static, limit: Option<usize>) -> std::thread::JoinHandle<std::io::Result<CapturedBytes>> {
+fn touch_activity(started: Instant, last_activity: &AtomicU64) {
+    last_activity.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+}
+
+fn read_all(pipe: impl Read + Send + 'static, limit: Option<usize>, started: Instant, last_activity: Arc<AtomicU64>) -> std::thread::JoinHandle<std::io::Result<CapturedBytes>> {
     std::thread::spawn(move || {
         let mut pipe = pipe;
         let Some(limit) = limit else {
             let mut bytes = Vec::new();
-            pipe.read_to_end(&mut bytes)?;
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = match pipe.read(&mut chunk) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    result => result?,
+                };
+                if n == 0 { break; }
+                touch_activity(started, &last_activity);
+                bytes.extend_from_slice(&chunk[..n]);
+            }
             return Ok(CapturedBytes { bytes, truncated: false });
         };
         let mut tail = std::collections::VecDeque::with_capacity(limit);
@@ -96,6 +126,7 @@ fn read_all(pipe: impl Read + Send + 'static, limit: Option<usize>) -> std::thre
                 result => result?,
             };
             if n == 0 { break; }
+            touch_activity(started, &last_activity);
             let excess = (tail.len() + n).saturating_sub(limit);
             truncated |= excess > 0;
             tail.drain(..excess.min(tail.len()));
@@ -107,7 +138,7 @@ fn read_all(pipe: impl Read + Send + 'static, limit: Option<usize>) -> std::thre
 
 pub(crate) fn output_bounded(command: Command, timeout: Duration, stdout_limit: usize, stderr_limit: usize) -> Result<CapturedOutput> {
     output_process(command, timeout, None, ticket(), Execution {
-        git: false, git_ssh: false, stop: &|| false, progress: None, tail_limits: Some([stdout_limit, stderr_limit]),
+        git: false, git_ssh: false, stop: &|| false, progress: None, tail_limits: Some([stdout_limit, stderr_limit]), stall_timeout: None,
     })
 }
 
@@ -116,7 +147,7 @@ pub(crate) fn output(command: Command, timeout: Duration, input: Option<Vec<u8>>
 }
 
 pub(crate) fn output_admitted(command: Command, timeout: Duration, input: Option<Vec<u8>>, ticket: Ticket) -> Result<Output> {
-    output_process(command, timeout, input, ticket, Execution { git: false, git_ssh: false, stop: &|| false, progress: None, tail_limits: None }).map(|captured| captured.output)
+    output_process(command, timeout, input, ticket, Execution { git: false, git_ssh: false, stop: &|| false, progress: None, tail_limits: None, stall_timeout: None }).map(|captured| captured.output)
 }
 
 /// Only explicitly requested Git transfers may acquire promised objects. The
@@ -130,7 +161,7 @@ pub(crate) fn git_output_admitted(command: Command, timeout: Duration, ticket: T
 /// Verification fetches use Git's graceful lock cleanup without permitting
 /// implicit object acquisition by any inspection performed along the way.
 pub(crate) fn git_verification_output(command: Command, timeout: Duration) -> Result<Output> {
-    output_process(command, timeout, None, ticket(), Execution { git: true, git_ssh: true, stop: &|| false, progress: None, tail_limits: None }).map(|captured| captured.output)
+    output_process(command, timeout, None, ticket(), Execution { git: true, git_ssh: true, stop: &|| false, progress: None, tail_limits: None, stall_timeout: None }).map(|captured| captured.output)
 }
 
 /// gh checkout delegates transfers to Git. Give those children the same
@@ -149,18 +180,29 @@ pub(crate) fn git_host_output(mut command: Command, cwd: &std::path::Path, timeo
     };
     #[cfg(not(unix))]
     let _ = cwd;
-    output_process(command, timeout, None, ticket(), Execution { git: true, git_ssh: false, stop: &|| false, progress: None, tail_limits: None }).map(|captured| captured.output)
+    output_process(command, timeout, None, ticket(), Execution { git: true, git_ssh: false, stop: &|| false, progress: None, tail_limits: None, stall_timeout: None }).map(|captured| captured.output)
 }
 
 type Progress = Box<dyn Fn(&str) + Send>;
 
-pub(crate) fn git_output_reporting(mut command: Command, timeout: Duration, ticket: Ticket, stop: &dyn Fn() -> bool, progress: Option<Progress>) -> Result<Output> {
-    if let Some(value) = std::env::var_os("GIT_NO_LAZY_FETCH") { command.env("GIT_NO_LAZY_FETCH", value); }
-    else { command.env_remove("GIT_NO_LAZY_FETCH"); }
-    output_process(command, timeout, None, ticket, Execution { git: true, git_ssh: true, stop, progress, tail_limits: None }).map(|captured| captured.output)
+pub(crate) fn git_output_reporting(command: Command, timeout: Duration, ticket: Ticket, stop: &dyn Fn() -> bool, progress: Option<Progress>) -> Result<Output> {
+    git_output_reporting_stalled(command, timeout, None, ticket, stop, progress)
 }
 
-fn read_progress(pipe: impl Read + Send + 'static, progress: Progress) -> std::thread::JoinHandle<std::io::Result<CapturedBytes>> {
+pub(crate) fn git_output_reporting_stalled(
+    mut command: Command,
+    timeout: Duration,
+    stall_timeout: Option<Duration>,
+    ticket: Ticket,
+    stop: &dyn Fn() -> bool,
+    progress: Option<Progress>,
+) -> Result<Output> {
+    if let Some(value) = std::env::var_os("GIT_NO_LAZY_FETCH") { command.env("GIT_NO_LAZY_FETCH", value); }
+    else { command.env_remove("GIT_NO_LAZY_FETCH"); }
+    output_process(command, timeout, None, ticket, Execution { git: true, git_ssh: true, stop, progress, tail_limits: None, stall_timeout }).map(|captured| captured.output)
+}
+
+fn read_progress(pipe: impl Read + Send + 'static, progress: Progress, started: Instant, last_activity: Arc<AtomicU64>) -> std::thread::JoinHandle<std::io::Result<CapturedBytes>> {
     std::thread::spawn(move || {
         let mut pipe = pipe;
         let mut result = Vec::new();
@@ -181,6 +223,7 @@ fn read_progress(pipe: impl Read + Send + 'static, progress: Progress) -> std::t
                 result => result?,
             };
             if count == 0 { break; }
+            touch_activity(started, &last_activity);
             for &byte in &chunk[..count] {
                 if byte == b'\r' || byte == b'\n' { emit(&mut pending, byte == b'\r'); }
                 else { pending.push(byte); }
@@ -191,14 +234,14 @@ fn read_progress(pipe: impl Read + Send + 'static, progress: Progress) -> std::t
     })
 }
 
-struct Execution<'a> { git: bool, git_ssh: bool, stop: &'a dyn Fn() -> bool, progress: Option<Progress>, tail_limits: Option<[usize; 2]> }
+struct Execution<'a> { git: bool, git_ssh: bool, stop: &'a dyn Fn() -> bool, progress: Option<Progress>, tail_limits: Option<[usize; 2]>, stall_timeout: Option<Duration> }
 
 #[cfg(unix)]
 #[path = "github_process_group.rs"]
 mod group;
 
 fn output_process(mut command: Command, timeout: Duration, input: Option<Vec<u8>>, ticket: Ticket, execution: Execution<'_>) -> Result<CapturedOutput> {
-    let Execution { git, git_ssh, stop, progress, tail_limits } = execution;
+    let Execution { git, git_ssh, stop, progress, tail_limits, stall_timeout } = execution;
     let _privacy = ticket.enter()?;
     if stop() { return Err(Stopped.into()); }
     #[cfg(unix)]
@@ -210,11 +253,16 @@ fn output_process(mut command: Command, timeout: Duration, input: Option<Vec<u8>
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    let started = Instant::now();
+    let last_activity = Arc::new(AtomicU64::new(0));
     let mut child = command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let stdout = read_all(child.stdout.take().expect("piped stdout"), tail_limits.map(|limits| limits[0]));
+    let stdout = read_all(child.stdout.take().expect("piped stdout"), tail_limits.map(|limits| limits[0]), started, last_activity.clone());
     let pipe = child.stderr.take().expect("piped stderr");
-    let stderr = match progress { Some(progress) => read_progress(pipe, progress), None => read_all(pipe, tail_limits.map(|limits| limits[1])) };
+    let stderr = match progress {
+        Some(progress) => read_progress(pipe, progress, started, last_activity.clone()),
+        None => read_all(pipe, tail_limits.map(|limits| limits[1]), started, last_activity.clone()),
+    };
     // A provider that stops reading its request body must not prevent privacy
     // activation. Poll cancellation independently of every pipe operation.
     let stdin = input.map(|bytes| {
@@ -223,11 +271,23 @@ fn output_process(mut command: Command, timeout: Duration, input: Option<Vec<u8>
     });
     #[cfg(unix)]
     let child = group::Child::new(child);
-    let deadline = Instant::now() + timeout;
+    let deadline = started + timeout;
     let status = loop {
         if !ticket.valid() { break Err(anyhow::anyhow!(crate::data_privacy::MESSAGE)); }
         if stop() { break Err(Stopped.into()); }
-        if Instant::now() >= deadline { break Err(TimedOut(timeout).into()); }
+        let now = Instant::now();
+        if now >= deadline { break Err(TimedOut(timeout).into()); }
+        if let Some(stall) = stall_timeout {
+            let elapsed_ms = now.saturating_duration_since(started).as_millis() as u64;
+            let last_ms = last_activity.load(Ordering::Relaxed);
+            if elapsed_ms.saturating_sub(last_ms) >= stall.as_millis() as u64 {
+                #[cfg(unix)]
+                let detail = crate::git::describe_process_group(child.pid());
+                #[cfg(not(unix))]
+                let detail = None;
+                break Err(Stalled { after: stall, detail }.into());
+            }
+        }
         #[cfg(unix)]
         let exited = child.exited();
         #[cfg(not(unix))]
@@ -276,6 +336,18 @@ fn output_process(mut command: Command, timeout: Duration, input: Option<Vec<u8>
         if let Some(hook) = hook { hook(); }
     }
     output
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn output_stalled_for_test(command: Command, timeout: Duration, stall_timeout: Duration) -> Result<Output> {
+    output_process(
+        command,
+        timeout,
+        None,
+        ticket(),
+        Execution { git: false, git_ssh: false, stop: &|| false, progress: Some(Box::new(|_| {})), tail_limits: None, stall_timeout: Some(stall_timeout) },
+    )
+    .map(|captured| captured.output)
 }
 
 // Deterministically pause between physical calls, after all I/O and admission

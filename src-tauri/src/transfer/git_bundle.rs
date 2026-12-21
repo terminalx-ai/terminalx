@@ -1028,12 +1028,9 @@ fn apply_git_bundle(
             let repo_str = repo_root
                 .to_str()
                 .context("Destination path is not valid UTF-8.")?;
-            if run_git(
-                parent,
-                &["-c", "core.hooksPath=/dev/null", "clone", "--", url, repo_str],
-            )
-            .is_ok()
-            {
+            let mut clone_args: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
+            clone_args.extend(["-c", "core.hooksPath=/dev/null", "clone", "--template=", "--", url, repo_str]);
+            if run_git(parent, &clone_args).is_ok() {
                 cloned = true;
             } else if repo_root.exists() {
                 let _ = fs::remove_dir_all(&repo_root);

@@ -3588,6 +3588,8 @@ pub fn checkout_pr(cwd: &Path, number: u64, branch: &str) -> Result<()> {
     let _request = crate::github_process::scope();
     checkout_pr_with(cwd, number, branch, |cwd, args| {
         let mut command = gh()?;
+        let skip_hooks = crate::git::is_only_git_lfs_hook(cwd, "post-checkout");
+        crate::git::apply_no_lfs_smudge_env(&mut command, skip_hooks);
         command.current_dir(cwd).args(args);
         let output = crate::github_process::git_host_output(command, cwd, GH_TIMEOUT)?;
         if !output.status.success() { bail!("{}", String::from_utf8_lossy(&output.stderr).trim()); }
