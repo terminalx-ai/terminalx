@@ -145,7 +145,10 @@ impl SessionFenceRegistry {
             Ok(None) => Self {
                 fences: Mutex::new(HashMap::new()),
                 storage_path: Some(path),
-                load_error: None,
+                load_error: Some(
+                    "handoff fence registry file is empty or truncated (failing closed to prevent duplicate edits)"
+                        .to_string(),
+                ),
             },
             Err(err) => Self {
                 fences: Mutex::new(HashMap::new()),

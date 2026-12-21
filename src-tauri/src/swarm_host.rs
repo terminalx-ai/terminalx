@@ -1746,9 +1746,10 @@ impl SwarmHost {
                     .and_then(|s| s.workers.into_iter().find(|m| m.name == wake.member))
                     .map(|m| m.last_read_seq)
                     .unwrap_or(0);
-                let remote_prompt = match self.manager.peek_for_member(swarm_id, &wake.member, since_seq, wake.through, 20) {
+                let remote_prompt = match self.manager.peek_for_member(swarm_id, &wake.member, since_seq, wake.through, usize::MAX) {
                     Ok(messages) if !messages.is_empty() => {
                         remote_delivered_seq = messages.last().map(|m| m.seq);
+                        let per_msg_chars = if messages.len() > 20 { 320 } else { 1200 };
                         let mut lines = vec![format!(
                             "Swarm wake through sequence {} ({} new board message(s) for @{}):",
                             wake.through,
@@ -1756,7 +1757,7 @@ impl SwarmHost {
                             wake.member
                         )];
                         for msg in &messages {
-                            let body: String = msg.text.trim().chars().take(1200).collect();
+                            let body: String = msg.text.trim().chars().take(per_msg_chars).collect();
                             lines.push(format!("#{} @{}: {}", msg.seq, msg.sender, body));
                         }
                         lines.push("Continue your assigned work and conclude with [done] or [blocked] when reporting back.".to_string());
