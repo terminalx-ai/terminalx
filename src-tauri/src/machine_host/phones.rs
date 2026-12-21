@@ -331,10 +331,18 @@ impl Phones {
                         continue;
                     };
                     let host_label = crate::machine_name::computer_name();
+                    let bound_user = phones
+                        .account
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map(|mirror| mirror.user_id.clone());
+                    let recipients = phones.registry.push_recipients(bound_user.as_deref());
                     let payload = crate::phone::cloud_push::build_push_payload(
                         &relay_host_id,
                         host_label.as_deref(),
                         &event,
+                        &recipients,
                     );
                     let _ = crate::phone::cloud_push::send_push_notify_with_retry(
                         &api_base_url,
@@ -713,6 +721,7 @@ impl Phones {
             approved_at: None,
             connection: None,
             last_seen_transport: None,
+            push_public_key: None,
         };
         let expires_at = relay.as_ref().map(|invite| invite.invite_expires_at)
             .unwrap_or(i64::MAX).min(now_ms() + OFFER_TTL_MS);
