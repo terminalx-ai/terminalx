@@ -45,6 +45,7 @@ import { FirstMessage } from "@/components/chat/FirstMessage";
 import { hasTextPreview, textSnippet, TEXT_PREVIEW_BYTES } from "@/components/chat/AttachmentPreview";
 import type { EditablePromptFile } from "@/components/chat/MessageActions";
 import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
+import { countLines, isPastedTextFileName, longPasteLabel } from "@/lib/smartPaste";
 import { Composer, type Handoff } from "@/components/chat/Composer";
 import type { TurnTrackMode } from "@/components/chat/TurnTrackPill";
 import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
@@ -1595,16 +1596,26 @@ export function TabView({
           if (editPromptGenRef.current !== gen) return;
           if (!file.path) continue;
           let text: string | null | undefined;
+          let fullText: string | undefined;
+          let note: string | undefined;
           if (hasTextPreview(file.name)) {
             const read = await fs.readText(file.path).catch(() => null);
             if (editPromptGenRef.current !== gen) return;
-            if (read && !read.binary) text = textSnippet(read.content.slice(0, TEXT_PREVIEW_BYTES));
+            if (read && !read.binary) {
+              text = textSnippet(read.content.slice(0, TEXT_PREVIEW_BYTES));
+              if (isPastedTextFileName(file.name)) {
+                fullText = read.content;
+                note = longPasteLabel(read.content.length, countLines(read.content));
+              }
+            }
           }
           restored.push({
             id: `restored-file-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
             name: file.name,
             size: file.size,
             ...(text !== undefined ? { text } : {}),
+            ...(fullText !== undefined ? { fullText } : {}),
+            ...(note !== undefined ? { note } : {}),
             file: { name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) },
           });
         }

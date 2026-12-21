@@ -211,14 +211,21 @@ try {
     await page.close();
   }
 
-  // Issue B: pasting >5,000 characters starting with a ```markdown fence attaches cleanly without @pasted-text.txt,
-  // skips the fence line in the preview, avoids horizontal clipping, and labels the sent card as Pasted text.
+  // Issue B: pasting >5,000 characters starting with a ```markdown fence attaches as a "Pasted text" card
+  // without @pasted-text.txt, strips markdown markers in the snippet, opens a preview dialog on click,
+  // and renders full-width readable collapsible text with Show more / Show less in the sent bubble.
   const longMarkdown = [
     "```markdown",
     "You are working on **TerminalX** desktop workbench and verifying long pasted prompt rendering without mid-word clipping.",
     "Second line of pasted markdown content.",
+    "Third line of pasted markdown content.",
+    "Fourth line of pasted markdown content.",
+    "Fifth line of pasted markdown content.",
+    "Sixth line of pasted markdown content.",
+    "Seventh line of pasted markdown content.",
+    "Eighth line of pasted markdown content.",
     "```",
-    "x".repeat(5_900),
+    "x".repeat(5_600),
   ].join("\n");
   for (const scheme of ["dark", "light"]) {
     const label = `long-paste ${scheme}`;
@@ -244,36 +251,64 @@ try {
     await page.locator('[data-composer-box] [data-testid="attachment-text"]').first().waitFor();
     const composerState = await page.evaluate(() => {
       const draft = document.querySelector("textarea[data-composer]")?.value ?? "";
+      const name = document.querySelector('[data-composer-box] [data-testid="attachment-name"]')?.textContent ?? "";
+      const meta = document.querySelector('[data-composer-box] [data-testid="attachment-meta"]')?.textContent ?? "";
       const preview = document.querySelector('[data-composer-box] [data-testid="attachment-text"]');
       return {
         draft,
+        name,
+        meta,
         text: preview?.textContent ?? "",
         overflow: preview ? preview.scrollWidth - preview.clientWidth : 999,
       };
     });
     assert.equal(composerState.draft, "", `${label}: no @pasted-text.txt in draft (${JSON.stringify(composerState)})`);
-    assert.ok(!composerState.text.includes("```markdown"), `${label}: composer preview skips fence line (${JSON.stringify(composerState)})`);
+    assert.equal(composerState.name, "Pasted text", `${label}: composer card title is Pasted text (${JSON.stringify(composerState)})`);
+    assert.ok(composerState.meta.includes("chars · ") && composerState.meta.includes("lines"), `${label}: composer card shows chars and lines (${JSON.stringify(composerState)})`);
+    assert.ok(!composerState.text.includes("```markdown") && !composerState.text.includes("**TerminalX**"), `${label}: composer preview skips fence and strips markdown (${JSON.stringify(composerState)})`);
+    assert.ok(composerState.text.includes("TerminalX"), `${label}: composer preview keeps plain text (${JSON.stringify(composerState)})`);
     assert.ok(composerState.overflow <= 1, `${label}: composer preview does not overflow sideways (${JSON.stringify(composerState)})`);
 
+    // Click card to open preview dialog, verify actions, then close.
+    await page.getByRole("button", { name: "Open Pasted text" }).click();
+    const dialog = page.getByTestId("pasted-text-preview-dialog");
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Insert as text" }).count(), 1, `${label}: preview dialog offers Insert as text`);
+    await dialog.getByRole("button", { name: "Close", exact: true }).first().click();
+    await dialog.waitFor({ state: "detached" });
+
     await page.getByRole("button", { name: "Send", exact: true }).click();
-    await page.locator('[data-testid="sent-bubbles"] [data-testid="attachment-text"]').first().waitFor();
-    const sentState = await page.evaluate(() => {
+    await page.locator('[data-testid="sent-bubbles"] [data-testid="pasted-text-block"]').first().waitFor();
+    const collapsedState = await page.evaluate(() => {
       const bubble = document.querySelector('[data-testid="sent-bubbles"] [data-testid="reader-message"]');
-      const preview = bubble?.querySelector('[data-testid="attachment-text"]');
-      const meta = bubble?.querySelector('[data-testid="attachment-meta"]')?.textContent ?? "";
+      const block = bubble?.querySelector('[data-testid="pasted-text-block"]');
+      const toggle = bubble?.querySelector('[data-testid="pasted-text-toggle"]');
+      const cardCount = bubble?.querySelectorAll('[data-testid="attachment-preview"]').length ?? 0;
+      const br = block?.getBoundingClientRect();
       return {
         bubbleText: bubble?.textContent ?? "",
-        previewText: preview?.textContent ?? "",
-        meta,
-        overflow: preview ? preview.scrollWidth - preview.clientWidth : 999,
+        cardCount,
+        blockWidth: br?.width ?? 0,
+        blockHeight: br?.height ?? 0,
+        toggleText: toggle?.textContent ?? "",
       };
     });
-    assert.ok(!sentState.bubbleText.includes("@pasted-text.txt"), `${label}: no @pasted-text.txt in sent bubble`);
-    assert.ok(!sentState.previewText.includes("```markdown"), `${label}: sent preview skips fence line`);
-    assert.ok(sentState.overflow <= 1, `${label}: sent preview does not overflow sideways (${JSON.stringify(sentState)})`);
-    assert.ok(sentState.meta.startsWith("Pasted text · "), `${label}: sent card shows Pasted text label (${JSON.stringify(sentState)})`);
+    assert.ok(!collapsedState.bubbleText.includes("@pasted-text.txt"), `${label}: no @pasted-text.txt in sent bubble`);
+    assert.equal(collapsedState.cardCount, 0, `${label}: sent pasted text is full-width text, not a 220px card`);
+    assert.ok(collapsedState.blockWidth >= 300, `${label}: sent pasted block uses full bubble width (${JSON.stringify(collapsedState)})`);
+    assert.ok(collapsedState.toggleText.startsWith("Show more · "), `${label}: sent pasted block has Show more toggle (${JSON.stringify(collapsedState)})`);
+
+    await page.locator('[data-testid="sent-bubbles"] [data-testid="pasted-text-toggle"]').first().click();
+    const expandedState = await page.evaluate(() => {
+      const bubble = document.querySelector('[data-testid="sent-bubbles"] [data-testid="reader-message"]');
+      const block = bubble?.querySelector('[data-testid="pasted-text-block"]');
+      const toggle = bubble?.querySelector('[data-testid="pasted-text-toggle"]');
+      return { blockHeight: block?.getBoundingClientRect().height ?? 0, toggleText: toggle?.textContent ?? "" };
+    });
+    assert.equal(expandedState.toggleText, "Show less", `${label}: expanded toggle says Show less`);
+    assert.ok(expandedState.blockHeight > collapsedState.blockHeight + 40, `${label}: expanding grows pasted block height (${JSON.stringify({ collapsedState, expandedState })})`);
     assert.deepEqual(errors, [], `${label}: no page errors`);
-    console.log(`ok ${label}: long paste attaches cleanly, skips fence, no overflow, friendly sent label`);
+    console.log(`ok ${label}: composer Pasted text card + preview dialog + full-width collapsible sent block`);
     await page.close();
   }
 } finally {

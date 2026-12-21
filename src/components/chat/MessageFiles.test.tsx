@@ -78,7 +78,7 @@ it("draws each attached file on the sent message with its preview (PRO-461)", as
   expect(within(message).getByRole("button", { name: "Open clip.mp4" })).toBeDefined();
   expect(cards[0].getAttribute("title")).toBe("~/.terminalx/attachments/files/k3f9qa/notes.md");
   // The text file's first lines, the image's thumbnail from its stored copy, the other file's size and type.
-  await waitFor(() => expect(within(cards[0]).getByTestId("attachment-text").textContent).toBe("# Notes\n\nThe plan."));
+  await waitFor(() => expect(within(cards[0]).getByTestId("attachment-text").textContent).toBe("Notes\n\nThe plan."));
   expect(cards.map((card) => card.dataset.kind)).toEqual(["text", "image", "file"]);
   expect(within(cards[1]).getByRole("img", { name: "shot.png" }).getAttribute("src")).toBe(`asset://localhost/${encodeURIComponent(SHOT.path)}`);
   expect(within(cards[2]).getByTestId("attachment-meta").textContent).toBe("4 MB · MP4");
@@ -196,20 +196,20 @@ it("files sent from a Windows path are local too: the image previews and the tex
   expect(getEditors().editors).toMatchObject([{ sessionId: SESSION, root: "C:\\Users\\sample\\.terminalx\\attachments\\files", rel: "k3f9qa/notes.md", kind: "attachment", attachment: { path: winNotes.path } }]);
 });
 
-it("shows a friendly Pasted text label, omits empty text wrapper, copies pasted text contents, and passes files on edit", async () => {
+it("renders pasted-text attachments full-width in the sent bubble with Show more/Show less, preserves typed text above, copies full text, and passes files on edit", async () => {
   const pasted = { path: `${FOLDER}/pasted-text.txt`, name: "pasted-text.txt", mediaType: "text/plain", size: 11 * 1024 };
-  const pasted2 = { path: `${FOLDER}/pasted-text-2.txt`, name: "pasted-text-2.txt", mediaType: "text/plain", size: 6 * 1024 };
+  const longContent = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of the pasted specification.`).join("\n");
   vi.mocked(fs.readText).mockResolvedValue({
-    content: "```markdown\nLong pasted prompt body\nSecond line\n```",
+    content: longContent,
     binary: false,
     truncated: false,
     mtimeMs: 1,
-    size: 50,
+    size: longContent.length,
   });
   const onEditPrompt = vi.fn();
   const events: AgentEvent[] = [{
     id: "e-paste", seq: 1, sessionId: SESSION, tabId: "tab", harness: "claude", ts: SENT, messageTs: SENT,
-    payload: { type: "user_message", text: "", files: [pasted, pasted2], queued: false },
+    payload: { type: "user_message", text: "Please review this spec:", files: [pasted], queued: false },
   }];
   const [turn] = buildTranscript(events, false).turns;
   render(
@@ -219,25 +219,26 @@ it("shows a friendly Pasted text label, omits empty text wrapper, copies pasted 
   );
 
   const message = screen.getByTestId("reader-message");
-  const cards = within(message).getAllByTestId("attachment-preview");
-  expect(within(cards[0]).getByTestId("attachment-meta").textContent).toBe("Pasted text · 11 KB");
-  expect(within(cards[1]).getByTestId("attachment-meta").textContent).toBe("Pasted text · 6 KB");
-  await waitFor(() => expect(within(cards[0]).getByTestId("attachment-text").textContent).toBe("Long pasted prompt body\nSecond line"));
+  // Not rendered as a cramped 220px attachment-preview card.
+  expect(within(message).queryByTestId("attachment-preview")).toBeNull();
+  expect(within(message).getByText("Please review this spec:")).toBeTruthy();
 
-  // Empty-text bubble leaves no blank text block under message-files.
-  const scrollbox = message.querySelector('[data-chat-scrollbox="prompt"]');
-  expect(scrollbox?.querySelector('[data-testid="message-files"]')).toBeTruthy();
-  expect(scrollbox?.children).toHaveLength(1);
+  const block = await within(message).findByTestId("pasted-text-block");
+  expect(block.textContent).toContain("Line 1 of the pasted specification.");
+  const toggle = within(message).getByTestId("pasted-text-toggle");
+  expect(toggle.textContent).toBe("Show more · 11 KB (12 lines)");
+  fireEvent.click(toggle);
+  expect(toggle.textContent).toBe("Show less");
+  fireEvent.click(toggle);
+  expect(toggle.textContent).toBe("Show more · 11 KB (12 lines)");
 
-  // Copy on an attachment-only pasted-text bubble copies the pasted-text file contents.
+  // Copy copies typed text + full pasted-text file contents.
   const copyBtn = within(message).getByRole("button", { name: "Copy prompt" });
   fireEvent.click(copyBtn);
-  await waitFor(() => expect(copyText).toHaveBeenCalledWith(
-    "```markdown\nLong pasted prompt body\nSecond line\n```\n\n```markdown\nLong pasted prompt body\nSecond line\n```",
-  ));
+  await waitFor(() => expect(copyText).toHaveBeenCalledWith(`Please review this spec:\n\n${longContent}`));
 
-  // Edit & resend passes message.files along with message.text.
+  // Edit & resend passes message.text and message.files.
   const editBtn = within(message).getByTestId("prompt-edit-resend");
   fireEvent.click(editBtn);
-  expect(onEditPrompt).toHaveBeenCalledWith("", [pasted, pasted2]);
+  expect(onEditPrompt).toHaveBeenCalledWith("Please review this spec:", [pasted]);
 });

@@ -39,9 +39,16 @@ export function reencodedLabel(meta: ReencodeMetadata): string {
   return `re-encoded · ${(meta.fromBytes / (1024 * 1024)).toFixed(1)} → ${formatMb(meta.toBytes)}`;
 }
 
-/** Label shown on a long-pasted text attachment card (screen 03.15). */
-export function longPasteLabel(chars: number): string {
-  return `Pasted ${chars.toLocaleString("en-US")} characters → file`;
+/** Count lines in a text block (0 for empty string). */
+export function countLines(text: string): number {
+  return text.length === 0 ? 0 : text.split(/\r?\n/).length;
+}
+
+/** Label shown on a long-pasted text attachment card (e.g. "6,100 chars · 92 lines"). */
+export function longPasteLabel(chars: number, lines?: number): string {
+  const charPart = `${chars.toLocaleString("en-US")} chars`;
+  if (lines == null) return charPart;
+  return `${charPart} · ${lines.toLocaleString("en-US")} ${lines === 1 ? "line" : "lines"}`;
 }
 
 /** Format one or more file paths as `@path` mentions (quoting paths containing whitespace). */
@@ -110,6 +117,13 @@ export const PASTED_TEXT_FILE_RE = /^pasted-text(?:-(\d+))?\.txt$/;
 
 export function isPastedTextFileName(name: string): boolean {
   return PASTED_TEXT_FILE_RE.test(name);
+}
+
+/** Friendly display title for a long-paste attachment: "Pasted text" or "Pasted text 2". */
+export function pastedTextTitle(name: string): string {
+  const match = PASTED_TEXT_FILE_RE.exec(name);
+  if (!match) return name;
+  return match[1] ? `Pasted text ${match[1]}` : "Pasted text";
 }
 
 /** Build a UTF-8 File for a long pasted text block. */

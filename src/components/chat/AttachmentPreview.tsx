@@ -25,6 +25,16 @@ const CODE_FENCE_LINE = /^\s*(```|~~~)/;
 export const hasTextPreview = (name: string) => TEXT_PREVIEW.has(extOf(name).toLowerCase());
 export const isDrawableImage = (name: string) => DRAWABLE_IMAGE.has(extOf(name).toLowerCase());
 
+/** Strip raw markdown formatting markers so snippet previews read as clean plain text. */
+function stripMarkdownLine(line: string): string {
+  return line
+    .replace(/^(\s*)(?:>\s*)+/, "$1")
+    .replace(/^(\s*)#{1,6}\s+/, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1");
+}
+
 /** The first few non-blank, non-code-fence lines of a text file, each cut short; null when there is nothing to show (or it is binary). */
 export function textSnippet(content: string | null | undefined): string | null {
   if (!content || content.slice(0, 2048).includes("\0")) return null;
@@ -38,7 +48,10 @@ export function textSnippet(content: string | null | undefined): string | null {
   while (picked.length && !picked[picked.length - 1].trim()) picked.pop();
   if (!picked.length) return null;
   return picked
-    .map((line) => (line.length > PREVIEW_LINE_CHARS ? `${line.slice(0, PREVIEW_LINE_CHARS)}…` : line))
+    .map((line) => {
+      const clean = stripMarkdownLine(line);
+      return clean.length > PREVIEW_LINE_CHARS ? `${clean.slice(0, PREVIEW_LINE_CHARS)}…` : clean;
+    })
     .join("\n");
 }
 
@@ -56,8 +69,10 @@ export function attachmentMeta(name: string, size?: number): string {
  * not load falls back to the card. `onRemove` puts the × on it (the
  * composer); `onOpen` makes a card a button (a sent file opens in a tab).
  */
-export function AttachmentPreview({ name, size, thumbnail, text, note, onView, onOpen, onRemove, title }: {
+export function AttachmentPreview({ name, displayName, size, thumbnail, text, note, onView, onOpen, onRemove, title }: {
   name: string;
+  /** Optional friendly display title shown on the card (defaults to `name`). */
+  displayName?: string;
   size?: number;
   /** A URL the web view can draw: a `blob:`, `data:`, media-server or asset URL. */
   thumbnail?: string;
@@ -73,12 +88,13 @@ export function AttachmentPreview({ name, size, thumbnail, text, note, onView, o
 }) {
   const [broken, setBroken] = useState(false);
   useEffect(() => setBroken(false), [thumbnail]);
+  const label = displayName ?? name;
   const meta = note ?? attachmentMeta(name, size);
-  const tip = title ?? (note ? `${name} · ${note}` : name);
+  const tip = title ?? (note ? `${label} · ${note}` : label);
   const remove = onRemove && (
     <button
       type="button"
-      aria-label={`Remove ${name}`}
+      aria-label={`Remove ${label}`}
       className="absolute -top-1.5 -right-1.5 z-10 inline-flex size-[18px] items-center justify-center rounded-full border border-hairline bg-raised text-muted-foreground shadow-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       onClick={(event: MouseEvent) => { event.stopPropagation(); onRemove(); }}
     >
@@ -122,7 +138,7 @@ export function AttachmentPreview({ name, size, thumbnail, text, note, onView, o
           <Glyph aria-hidden className="size-4 text-muted-foreground" />
         </span>
         <span className="flex min-w-0 flex-col text-left">
-          <span className="truncate text-xs text-foreground" data-testid="attachment-name">{name}</span>
+          <span className="truncate text-xs text-foreground" data-testid="attachment-name">{label}</span>
           {meta && <span className="truncate text-2xs text-faint" data-testid="attachment-meta">{meta}</span>}
         </span>
       </span>
@@ -140,7 +156,7 @@ export function AttachmentPreview({ name, size, thumbnail, text, note, onView, o
   return (
     <span className="relative inline-flex min-w-0 max-w-full shrink-0" data-testid="attachment-preview" data-kind={text ? "text" : "file"} title={tip}>
       {onOpen ? (
-        <button type="button" className={frame} onClick={onOpen} aria-label={`Open ${name}`}>{body}</button>
+        <button type="button" className={frame} onClick={onOpen} aria-label={`Open ${label}`}>{body}</button>
       ) : (
         <span className={frame}>{body}</span>
       )}

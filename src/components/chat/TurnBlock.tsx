@@ -51,7 +51,7 @@ import { ActivityList } from "./ActivityList";
 import { ChatMedia } from "./ChatMedia";
 import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { processingSignal } from "@/lib/statusSignals";
-import { MessageFiles } from "./MessageFiles";
+import { MessageFiles, PastedMessageBlocks } from "./MessageFiles";
 import { mediaMentions } from "@/lib/chatMedia";
 import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/lib/recovery";
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
@@ -1764,8 +1764,20 @@ function ReaderMessageBody({
   ) : null;
 
   const hasBodyText = message.text.trim().length > 0;
-  const filesNode = message.files?.length ? (
-    <MessageFiles files={message.files} sessionId={linkContext?.sessionId} sentAt={message.messageTs} cwd={cwd} open={!!linkContext && message.seq != null} hasText={hasBodyText} />
+  const regularFiles = useMemo(
+    () => (message.files ?? []).filter((f) => !isPastedTextFileName(f.name)),
+    [message.files],
+  );
+  const pastedFiles = useMemo(
+    () => (message.files ?? []).filter((f) => isPastedTextFileName(f.name)),
+    [message.files],
+  );
+  const openLocalFiles = !!linkContext && message.seq != null;
+  const filesNode = regularFiles.length ? (
+    <MessageFiles files={regularFiles} sessionId={linkContext?.sessionId} sentAt={message.messageTs} cwd={cwd} open={openLocalFiles} hasText={hasBodyText || pastedFiles.length > 0} />
+  ) : null;
+  const pastedFilesNode = pastedFiles.length ? (
+    <PastedMessageBlocks files={pastedFiles} open={openLocalFiles} hasTextAbove={hasBodyText} />
   ) : null;
 
   const authorNode = message.author ? (
@@ -1933,6 +1945,7 @@ function ReaderMessageBody({
                   : <LinkedText text={message.text} context={linkContext} mentions />}
               </div>
             )}
+            {pastedFilesNode}
           </div>
           {deliveryNotes}
           <BubbleTime ts={message.messageTs} />

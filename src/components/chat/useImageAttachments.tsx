@@ -15,6 +15,7 @@ import { registerFileDropTarget } from "@/lib/fileDrop";
 import { getPrefs } from "@/lib/prefs";
 import { readClipboardFilePaths } from "@/lib/clipboard";
 import {
+  countLines,
   extractClipboardPaths,
   formatPathMentions,
   htmlTableToTsv,
@@ -50,6 +51,8 @@ export interface Attachment {
   size?: number;
   /** A text file's first lines, its preview. */
   text?: string | null;
+  /** Full text content of a long-pasted attachment (for instant preview & "Insert as text"). */
+  fullText?: string;
   /** Optional smart-paste annotation shown on the card (e.g. re-encoded MB or pasted char count). */
   note?: string;
   /** Stored with `attachments.store` on send; its `FileRef` goes with the message. */
@@ -94,6 +97,8 @@ export interface Attachments {
   /** Open the native picker, or the hidden browser picker outside Tauri. */
   chooseFiles: () => Promise<void>;
   remove: (id: string) => void;
+  /** Insert text at the composer's caret (e.g. expanding a pasted-text attachment back into the draft). */
+  insertText: (text: string) => void;
   /** Release every chip and its preview, after the new-session screen has handed them on. */
   clear: () => void;
   /**
@@ -142,7 +147,7 @@ async function headText(f: File): Promise<string | null> {
 }
 
 /** A pasted or DOM-dropped `File`: its bytes go with it, as an image or as a file. */
-function browserCandidate(f: File, note?: string, encoder?: ImageEncoder | null): Candidate {
+function browserCandidate(f: File, note?: string, encoder?: ImageEncoder | null, fullText?: string): Candidate {
   return {
     name: f.name,
     size: f.size,
@@ -164,9 +169,15 @@ function browserCandidate(f: File, note?: string, encoder?: ImageEncoder | null)
         return { file, previewUrl: URL.createObjectURL(actual), size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
       }
       if (hasTextPreview(actual.name)) {
-        return { file, text: await headText(actual), size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
+        return {
+          file,
+          text: await headText(actual),
+          ...(fullText !== undefined ? { fullText } : {}),
+          size: actual.size,
+          ...(resolvedNote ? { note: resolvedNote } : {}),
+        };
       }
-      return { file, size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
+      return { file, ...(fullText !== undefined ? { fullText } : {}), size: actual.size, ...(resolvedNote ? { note: resolvedNote } : {}) };
     },
   };
 }
@@ -377,12 +388,12 @@ export function useAttachments({
     }
   }, [current, setAttachments, setNotAdded, setNotice]);
 
-  const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped", notes?: readonly (string | undefined)[]) => readInput(async () => {
+  const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped", notes?: readonly (string | undefined)[], fullTexts?: readonly (string | undefined)[]) => readInput(async () => {
     if (disabledReason) {
       if (list.length) setNotice(disabledReason);
       return;
     }
-    if (!imagesOnly) return offer(list.map((f, index) => browserCandidate(f, notes?.[index], imageEncoder)), verb);
+    if (!imagesOnly) return offer(list.map((f, index) => browserCandidate(f, notes?.[index], imageEncoder, fullTexts?.[index])), verb);
     const skipped: string[] = [];
     const images: Omit<Attachment, "id">[] = [];
     for (const f of list) {
@@ -626,8 +637,8 @@ export function useAttachments({
     while (used.has(index)) index += 1;
     pendingPasteIndices.current.add(index);
     const file = makeLongPasteFile(text, index);
-    const note = longPasteLabel(text.length);
-    void addFiles([file], "pasted", [note]).finally(() => {
+    const note = longPasteLabel(text.length, countLines(text));
+    void addFiles([file], "pasted", [note], [text]).finally(() => {
       pendingPasteIndices.current.delete(index);
     });
   }, [addFiles, current]);
@@ -708,8 +719,8 @@ export function useAttachments({
   // One stable object per change, so a composer's send callback can list it
   // as a dependency without being rebuilt on every render.
   return useMemo(
-    () => ({ attachments, notAdded, imagesOnly, dragging, fileRef, addFiles, addInputs, pasteCopiedPaths, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps }),
-    [attachments, notAdded, imagesOnly, dragging, addFiles, addInputs, pasteCopiedPaths, chooseFiles, remove, clear, setAside, images, files, notice, dropZoneProps],
+    () => ({ attachments, notAdded, imagesOnly, dragging, fileRef, addFiles, addInputs, pasteCopiedPaths, chooseFiles, remove, insertText: insertAtCaret, clear, setAside, images, files, notice, dropZoneProps }),
+    [attachments, notAdded, imagesOnly, dragging, addFiles, addInputs, pasteCopiedPaths, chooseFiles, remove, insertAtCaret, clear, setAside, images, files, notice, dropZoneProps],
   );
 }
 

@@ -8,15 +8,15 @@ afterEach(() => {
 });
 
 describe("AttachmentPreview textSnippet", () => {
-  it("skips leading code-fence-only lines when extracting the preview snippet", () => {
+  it("skips leading code-fence-only lines and strips raw markdown markers", () => {
     const markdown = [
       "```markdown",
-      "You are working on **TerminalX**",
-      "Second line of content",
+      "# Heading title",
+      "You are working on **TerminalX** with `vitest` and __clean__ text",
+      "> Quoted line",
       "```",
-      "Third line after fence",
     ].join("\n");
-    expect(textSnippet(markdown)).toBe("You are working on **TerminalX**\nSecond line of content\nThird line after fence");
+    expect(textSnippet(markdown)).toBe("Heading title\nYou are working on TerminalX with vitest and clean text\nQuoted line");
   });
 
   it("skips tilde fences and indented fences", () => {
