@@ -4377,7 +4377,7 @@ impl Caller {
             "sessions.create" => {
                 let agent = optional_string(&params, "agent").unwrap_or_else(|| "claude".into());
                 if !crate::bots::chat::takes_bot_instructions(&agent) {
-                    return Err(self.forbidden(&format!("start a cloud session on {agent}: a bot's work runs on Claude Code or Codex, which can be held to its access")));
+                    return Err(self.forbidden(&format!("start a cloud session on {agent}: a bot's work runs on Claude Code, Codex, or Antigravity, which can be held to its access")));
                 }
                 params["mode"] = json!(cloud::launch_mode(&limit, params["mode"].as_str()));
                 if !cloud::widest(&limit) {

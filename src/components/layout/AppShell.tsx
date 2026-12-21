@@ -788,6 +788,10 @@ export function AppShell() {
                 closeNewBotModal();
                 openSettings("machines");
               }}
+              onManageProjects={() => {
+                closeNewBotModal();
+                openSettings("repositories");
+              }}
               onOpenTemplatesPage={(roleId) => showHireBot(roleId ?? null)}
             />
           </Suspense>
