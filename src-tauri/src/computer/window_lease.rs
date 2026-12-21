@@ -796,10 +796,7 @@ mod tests {
             let actual = default_lock_dir();
             let uid = unsafe { libc::geteuid() };
             let name = actual.file_name().unwrap().to_string_lossy();
-            assert!(
-                name == LOCK_SUBDIR_NAME || name == format!("{LOCK_SUBDIR_NAME}-{uid}"),
-                "unexpected lock dir name: {actual:?}"
-            );
+            assert!(name == LOCK_SUBDIR_NAME || name == format!("{LOCK_SUBDIR_NAME}-{uid}"));
 
             // Symlinked lock directory is refused.
             let dir = tempfile::tempdir().unwrap();
