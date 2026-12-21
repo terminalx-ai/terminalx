@@ -16,9 +16,10 @@ pub use fingerprint::{
     WorkingTreeFingerprint,
 };
 pub use session_artifacts::{
-    collect_session_artifacts, restore_session_artifacts_archive, scrub_transcript_secrets,
-    write_session_artifacts_archive, SessionArtifactEntry, SessionArtifactKind,
-    SessionArtifactPackage, SessionArtifactSources, SessionArtifactsManifest,
+    collect_session_artifacts, discover_session_artifact_sources,
+    restore_session_artifacts_archive, scrub_transcript_secrets, write_session_artifacts_archive,
+    SessionArtifactEntry, SessionArtifactKind, SessionArtifactPackage, SessionArtifactSources,
+    SessionArtifactsManifest,
 };
 
 use std::path::{Path, PathBuf};
@@ -65,6 +66,8 @@ pub struct TransferPackResult {
     pub source_tree_fingerprint: Option<WorkingTreeFingerprint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_artifacts: Option<SessionArtifactsManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_artifacts_archive_b64: Option<String>,
 }
 
 /// One base64-encoded chunk returned by `transfer.readChunk` and `transfer_read_local_chunk`.
@@ -105,8 +108,12 @@ pub struct BeginApplyRequest {
     pub expected_target_fingerprint: Option<String>,
     #[serde(default)]
     pub force_overwrite: bool,
+    #[serde(default)]
+    pub include_session_artifacts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_artifacts: Option<SessionArtifactsManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_artifacts_archive_b64: Option<String>,
 }
 
 /// Response returned by `transfer.beginApply` and `transfer_begin_apply_local`.

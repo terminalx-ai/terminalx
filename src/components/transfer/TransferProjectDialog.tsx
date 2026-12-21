@@ -51,7 +51,7 @@ type TransferViewState =
   | { phase: "idle" }
   | { phase: "running"; progress: TransferProgress }
   | { phase: "cancelled"; message?: string }
-  | { phase: "conflict"; conflict: AntiClobberConflict; target: TransferTarget }
+  | { phase: "conflict"; conflict: AntiClobberConflict; target: TransferTarget; staleRetry?: boolean }
   | { phase: "error"; message: string }
   | { phase: "success"; outcome: TransferOutcome; targetName: string };
 
@@ -63,26 +63,7 @@ function formatShortFingerprint(digest: string | null | undefined): string {
 }
 
 function extractAntiClobberConflict(error: unknown): AntiClobberConflict | null {
-  const direct = parseAntiClobberConflict(error);
-  if (direct) return direct;
-  const text =
-    typeof error === "string"
-      ? error
-      : error instanceof Error
-        ? error.message
-        : null;
-  if (text && text.includes("anti_clobber_conflict")) {
-    const start = text.indexOf("{");
-    const end = text.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      try {
-        return parseAntiClobberConflict(JSON.parse(text.slice(start, end + 1)));
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
+  return parseAntiClobberConflict(error);
 }
 
 function isAbortError(error: unknown): boolean {
@@ -389,15 +370,14 @@ export function TransferProjectDialog({
       progress: { phase: "packing", message: "Packing workspace…" },
     });
 
-    const includeConversation = source.sessionId
-      ? Boolean(carryConversation || includeSessionArtifacts)
-      : includeSessionArtifacts;
+    const includeConversation = Boolean(source.sessionId && carryConversation);
 
     try {
       const outcome = await transferProject({
         source,
         destination,
         includeConversation,
+        includeSessionArtifacts,
         signal: controller.signal,
         onProgress: (progress) => {
           if (controller.signal.aborted) return;
@@ -425,7 +405,12 @@ export function TransferProjectDialog({
       if (conflict) {
         setForceDrawerOpen(false);
         setForceAcknowledged(false);
-        setViewState({ phase: "conflict", conflict, target });
+        setViewState({
+          phase: "conflict",
+          conflict,
+          target,
+          staleRetry: Boolean(overrides?.forceOverwrite),
+        });
         return;
       }
       setViewState({ phase: "error", message: errorMessage(error) });
@@ -518,6 +503,18 @@ export function TransferProjectDialog({
 
         {viewState.phase === "conflict" ? (
           <div className="grid gap-4 px-5 py-4" data-testid="transfer-conflict-guard">
+            {viewState.staleRetry && (
+              <div
+                role="alert"
+                data-testid="transfer-conflict-stale-notice"
+                className="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-foreground"
+              >
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+                <div className="min-w-0 flex-1 leading-relaxed">
+                  Target host changed after your last review. Force overwrite was refused with a stale fingerprint — inspect the refreshed fingerprint and dirty files below before confirming again.
+                </div>
+              </div>
+            )}
             {/* Side-by-side SHA-256 working-tree fingerprint comparison */}
             <div className="grid grid-cols-1 items-center gap-3 sm:grid-cols-[1fr_auto_1fr]">
               <div className="space-y-2 rounded-xl border border-card-edge bg-shell p-3">

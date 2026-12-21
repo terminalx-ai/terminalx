@@ -1241,14 +1241,14 @@ fn apply_git_bundle(
 
     // Applying directly into an existing repository without creating a worktree:
     // verify the live working-tree fingerprint against `expected_target_fingerprint`
-    // (failing closed with `AntiClobberConflict` on unexpected dirty state unless
-    // `force_overwrite` is explicitly set).
+    // (failing closed with `AntiClobberConflict` whenever dirty or stale, even
+    // when `force_overwrite` is true).
     let target_fp = verify_target_not_clobbered(
         &repo_root,
         opts.expected_target_fingerprint.as_deref(),
         opts.force_overwrite,
     )?;
-    let checkout_force = target_fp.dirty;
+    let checkout_force = target_fp.dirty || opts.force_overwrite;
     if let Some(ref b) = branch {
         let mut args = vec!["-c", "core.hooksPath=/dev/null", "checkout"];
         if checkout_force {
@@ -2186,6 +2186,53 @@ mod tests {
         assert!(conflict.conflicting_paths.contains(&"app.txt".to_string()));
         assert!(conflict.conflicting_paths.contains(&"wip.txt".to_string()));
         // Local edit must remain completely untouched.
+        assert_eq!(fs::read_to_string(target.join("app.txt")).unwrap(), "unrelated local edit\n");
+
+        // 1b. Force overwrite with missing or stale expected_target_fingerprint MUST also fail closed.
+        let force_missing_err = apply_workspace(
+            &packed.payload_path,
+            &ApplyWorkspaceOptions {
+                transfer_id: "tx-clobber-force-missing".into(),
+                kind: packed.kind,
+                project_name: packed.project_name.clone(),
+                destination_parent: tmp.path().to_path_buf(),
+                target_project_path: Some(target.clone()),
+                branch: packed.branch.clone(),
+                tip: packed.tip.clone(),
+                snapshot: packed.snapshot.clone(),
+                remote_url: packed.remote_url.clone(),
+                expected_sha256: packed.sha256.clone(),
+                create_worktree: false,
+                expected_target_fingerprint: None,
+                force_overwrite: true,
+            },
+        )
+        .unwrap_err();
+        assert!(force_missing_err.is::<super::super::AntiClobberConflict>());
+
+        let force_stale_err = apply_workspace(
+            &packed.payload_path,
+            &ApplyWorkspaceOptions {
+                transfer_id: "tx-clobber-force-stale".into(),
+                kind: packed.kind,
+                project_name: packed.project_name.clone(),
+                destination_parent: tmp.path().to_path_buf(),
+                target_project_path: Some(target.clone()),
+                branch: packed.branch.clone(),
+                tip: packed.tip.clone(),
+                snapshot: packed.snapshot.clone(),
+                remote_url: packed.remote_url.clone(),
+                expected_sha256: packed.sha256.clone(),
+                create_worktree: false,
+                expected_target_fingerprint: Some("0".repeat(64)),
+                force_overwrite: true,
+            },
+        )
+        .unwrap_err();
+        let stale_conflict = force_stale_err
+            .downcast_ref::<super::super::AntiClobberConflict>()
+            .expect("stale force overwrite must fail closed with refreshed AntiClobberConflict");
+        assert_eq!(stale_conflict.actual_fingerprint, target_fp.tree_digest);
         assert_eq!(fs::read_to_string(target.join("app.txt")).unwrap(), "unrelated local edit\n");
 
         // 2. Providing exact expected_target_fingerprint lets apply succeed.

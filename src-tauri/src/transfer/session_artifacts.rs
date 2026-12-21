@@ -21,8 +21,9 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::fingerprint::WorkingTreeFingerprint;
@@ -113,11 +114,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn secret_patterns() -> &'static [Regex] {
+/// Token & private-key patterns that can appear inside any string leaf or plain text.
+fn token_secret_patterns() -> &'static [Regex] {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         [
-            // PEM private keys
+            // PEM private keys (single- or multi-line)
             r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
             // Anthropic API keys
             r"\bsk-ant-[A-Za-z0-9_\-]{16,}\b",
@@ -134,8 +136,6 @@ fn secret_patterns() -> &'static [Regex] {
             r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b",
             // HTTP Authorization Bearer tokens
             r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]{16,}=*",
-            // Inline env-style secret assignments (`OPENAI_API_KEY=...`, `TOKEN=...`, etc.)
-            r#"(?i)\b(?:[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD))\s*[:=]\s*["']?[^\s"',;}{]{8,}["']?"#,
         ]
         .into_iter()
         .map(|pat| Regex::new(pat).expect("valid static secret regex"))
@@ -143,23 +143,287 @@ fn secret_patterns() -> &'static [Regex] {
     })
 }
 
-/// Scrub well-known credentials, API tokens, PEM keys, and inline secret
-/// assignments from transcript or checkpoint text.
+/// Inline env/config assignment patterns that preserve surrounding quotes and
+/// delimiters (`"`, `'`, `,`, `;`, `}`, `)`, whitespace) without corrupting syntax.
+fn assignment_secret_patterns() -> &'static [(Regex, bool)] {
+    static PATTERNS: OnceLock<Vec<(Regex, bool)>> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let key_group = r"[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)";
+        vec![
+            // Double-quoted assignment: KEY="value" -> KEY="[REDACTED:secret]"
+            (
+                Regex::new(&format!(r#"(?i)(\b{key_group}\s*[:=]\s*")([^"\r\n]+)(")"#))
+                    .expect("valid double-quoted assignment regex"),
+                true,
+            ),
+            // Single-quoted assignment: KEY='value' -> KEY='[REDACTED:secret]'
+            (
+                Regex::new(&format!(r"(?i)(\b{key_group}\s*[:=]\s*')([^'\r\n]+)(')"))
+                    .expect("valid single-quoted assignment regex"),
+                true,
+            ),
+            // Unquoted assignment: KEY=value -> KEY=[REDACTED:secret] (stops before delimiters)
+            (
+                Regex::new(&format!(
+                    r#"(?i)(\b{key_group}\s*[:=]\s*)([^\s"',;}}{{)\]]{{4,}})"#
+                ))
+                .expect("valid unquoted assignment regex"),
+                false,
+            ),
+        ]
+    })
+}
+
+fn split_identifier_words(key: &str) -> Vec<String> {
+    let chars: Vec<char> = key.chars().collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+
+    for (idx, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let prev = idx.checked_sub(1).and_then(|i| chars.get(i).copied());
+        let next = chars.get(idx + 1).copied();
+        let camel_boundary = ch.is_ascii_uppercase()
+            && !current.is_empty()
+            && (prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+                || (prev.is_some_and(|p| p.is_ascii_uppercase())
+                    && next.is_some_and(|n| n.is_ascii_lowercase())));
+        if camel_boundary {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(ch.to_ascii_lowercase());
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn is_sensitive_json_key(key: &str) -> bool {
+    let words = split_identifier_words(key);
+    if words.is_empty() {
+        return false;
+    }
+
+    // Exempt benign usage/accounting counters such as `token_count` or `token_usage`.
+    let last = words.last().map(String::as_str).unwrap_or("");
+    let is_metric_suffix = matches!(
+        last,
+        "count" | "usage" | "limit" | "budget" | "length" | "size"
+    );
+
+    for (idx, word) in words.iter().enumerate() {
+        let w = word.as_str();
+        if matches!(
+            w,
+            "password"
+                | "passwd"
+                | "passphrase"
+                | "secret"
+                | "secrets"
+                | "authorization"
+                | "bearer"
+                | "cookie"
+                | "cookies"
+                | "credential"
+                | "credentials"
+                | "apikey"
+                | "privatekey"
+                | "secretkey"
+                | "accesskey"
+                | "signingkey"
+                | "sshkey"
+                | "authtoken"
+                | "accesstoken"
+                | "refreshtoken"
+                | "clientsecret"
+                | "jwt"
+        ) {
+            return !is_metric_suffix;
+        }
+        if w == "token" && !is_metric_suffix {
+            return true;
+        }
+        if w == "key" && idx > 0 {
+            let prev = words[idx - 1].as_str();
+            if matches!(
+                prev,
+                "api" | "private" | "secret" | "access" | "signing" | "ssh" | "auth"
+                    | "encryption" | "master"
+            ) {
+                return !is_metric_suffix;
+            }
+        }
+    }
+    false
+}
+
+fn scrub_string_leaf(raw: &str) -> (String, usize) {
+    let mut current = raw.to_string();
+    let mut total_count = 0usize;
+
+    for regex in token_secret_patterns() {
+        let mut count = 0usize;
+        let replaced = regex.replace_all(&current, |_caps: &Captures<'_>| {
+            count += 1;
+            REDACTED_SECRET_MARKER
+        });
+        if count > 0 {
+            total_count += count;
+            current = replaced.into_owned();
+        }
+    }
+
+    for (regex, has_closing_quote) in assignment_secret_patterns() {
+        let mut count = 0usize;
+        let replaced = regex.replace_all(&current, |caps: &Captures<'_>| {
+            let value = &caps[2];
+            if value == REDACTED_SECRET_MARKER || value.starts_with(REDACTED_SECRET_MARKER) {
+                return caps[0].to_string();
+            }
+            count += 1;
+            if *has_closing_quote {
+                format!("{}{}{}", &caps[1], REDACTED_SECRET_MARKER, &caps[3])
+            } else {
+                format!("{}{}", &caps[1], REDACTED_SECRET_MARKER)
+            }
+        });
+        if count > 0 {
+            total_count += count;
+            current = replaced.into_owned();
+        }
+    }
+
+    (current, total_count)
+}
+
+fn redact_all_sensitive_leaves(value: &mut Value) -> usize {
+    match value {
+        Value::String(s) => {
+            if s.is_empty() || s == REDACTED_SECRET_MARKER {
+                0
+            } else {
+                *s = REDACTED_SECRET_MARKER.to_string();
+                1
+            }
+        }
+        Value::Number(_) => {
+            *value = Value::String(REDACTED_SECRET_MARKER.to_string());
+            1
+        }
+        Value::Array(items) => items.iter_mut().map(redact_all_sensitive_leaves).sum(),
+        Value::Object(map) => map.values_mut().map(redact_all_sensitive_leaves).sum(),
+        Value::Null | Value::Bool(_) => 0,
+    }
+}
+
+fn scrub_json_value(value: &mut Value) -> usize {
+    match value {
+        Value::Object(map) => {
+            let mut count = 0usize;
+            for (key, val) in map.iter_mut() {
+                if is_sensitive_json_key(key) {
+                    count += redact_all_sensitive_leaves(val);
+                } else {
+                    count += scrub_json_value(val);
+                }
+            }
+            count
+        }
+        Value::Array(items) => items.iter_mut().map(scrub_json_value).sum(),
+        Value::String(s) => {
+            if s.is_empty() || s == REDACTED_SECRET_MARKER {
+                return 0;
+            }
+            let (scrubbed, n) = scrub_string_leaf(s);
+            if n > 0 {
+                *s = scrubbed;
+            }
+            n
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+    }
+}
+
+/// Scrub well-known credentials, API tokens, PEM keys, sensitive JSON fields,
+/// and inline secret assignments from transcript or checkpoint text while
+/// strictly preserving valid JSON / JSONL structure.
 ///
 /// Returns `(scrubbed_text, replacement_count)`.
 pub fn scrub_transcript_secrets(raw: &str) -> (String, usize) {
-    let mut current = raw.to_string();
-    let mut total_count = 0usize;
-    for regex in secret_patterns() {
-        let matches = regex.find_iter(&current).count();
-        if matches > 0 {
-            total_count += matches;
-            current = regex
-                .replace_all(&current, REDACTED_SECRET_MARKER)
-                .into_owned();
+    // Handle standalone JSON documents (including pretty-printed multi-line JSON
+    // such as TerminalX checkpoint files) as a single structured JSON tree.
+    let trimmed_start = raw.trim_start();
+    if trimmed_start.starts_with('{') || trimmed_start.starts_with('[') {
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(raw) {
+            let count = scrub_json_value(&mut parsed);
+            if let Ok(mut encoded) = serde_json::to_string(&parsed) {
+                if serde_json::from_str::<Value>(&encoded).is_ok() {
+                    if raw.ends_with("\r\n") {
+                        encoded.push_str("\r\n");
+                    } else if raw.ends_with('\n') {
+                        encoded.push('\n');
+                    }
+                    return (encoded, count);
+                }
+            }
         }
     }
-    (current, total_count)
+
+    // Otherwise process line-by-line: parse each JSONL line with `serde_json`,
+    // recursively redact sensitive keys and string leaves, re-serialize and
+    // validate valid JSON before emitting. Non-JSON runs are scrubbed together
+    // so multi-line PEM blocks and quoted/unquoted assignments are safely
+    // redacted without consuming surrounding delimiters.
+    let mut output = String::with_capacity(raw.len());
+    let mut non_json_run = String::new();
+    let mut total_count = 0usize;
+
+    for segment in raw.split_inclusive('\n') {
+        let (line, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = segment.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (segment, "")
+        };
+
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && (trimmed.starts_with('{') || trimmed.starts_with('[')) {
+            if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed) {
+                if !non_json_run.is_empty() {
+                    let (scrubbed_plain, n) = scrub_string_leaf(&non_json_run);
+                    output.push_str(&scrubbed_plain);
+                    total_count += n;
+                    non_json_run.clear();
+                }
+                let n = scrub_json_value(&mut parsed);
+                if let Ok(serialized) = serde_json::to_string(&parsed) {
+                    if serde_json::from_str::<Value>(&serialized).is_ok() {
+                        total_count += n;
+                        output.push_str(&serialized);
+                        output.push_str(ending);
+                        continue;
+                    }
+                }
+            }
+        }
+
+        non_json_run.push_str(segment);
+    }
+
+    if !non_json_run.is_empty() {
+        let (scrubbed_plain, n) = scrub_string_leaf(&non_json_run);
+        output.push_str(&scrubbed_plain);
+        total_count += n;
+    }
+
+    (output, total_count)
 }
 
 /// Strictly validate a relative artifact path, rejecting traversal (`..`),
@@ -221,6 +485,141 @@ fn safe_leaf_name(path: &Path, fallback_index: usize) -> Result<String> {
     }
 }
 
+/// Discover Claude JSONL transcripts, Codex rollout transcripts, and TerminalX
+/// hidden checkpoint files for sessions belonging to `cwd` (optionally narrowed
+/// to a single `session_id`).
+pub fn discover_session_artifact_sources(
+    cwd: &Path,
+    session_id: Option<&str>,
+    source_tree_fingerprint: Option<WorkingTreeFingerprint>,
+) -> SessionArtifactSources {
+    let cwd_canon = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut claude_seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut codex_seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut checkpoint_seen: BTreeSet<PathBuf> = BTreeSet::new();
+
+    let sessions = crate::store::index::load().unwrap_or_default();
+    for session in sessions {
+        if let Some(wanted_id) = session_id {
+            if session.id != wanted_id {
+                continue;
+            }
+        } else {
+            let sess_cwd = crate::paths::canonicalize(&session.cwd)
+                .unwrap_or_else(|_| PathBuf::from(&session.cwd));
+            let sess_proj = crate::paths::canonicalize(&session.project_path)
+                .unwrap_or_else(|_| PathBuf::from(&session.project_path));
+            if sess_cwd != cwd_canon && sess_proj != cwd_canon {
+                continue;
+            }
+        }
+
+        for tab in &session.tabs {
+            let Some(id) = tab.provider_session_id.as_deref() else {
+                continue;
+            };
+            if id.is_empty() || id.contains(['/', '\\']) || id == "." || id == ".." {
+                continue;
+            }
+            match tab.harness.as_str() {
+                "claude" => {
+                    if let Some(path) = crate::agent_data::locate_claude(tab, &session.cwd, id) {
+                        if fs::symlink_metadata(&path)
+                            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+                        {
+                            claude_seen.insert(path);
+                        }
+                    }
+                }
+                "codex" => {
+                    let found = crate::agent_data::codex_account_home_of(tab)
+                        .and_then(|home| crate::harness::codex::home::find_rollout(&home, id))
+                        .or_else(|| {
+                            crate::harness::codex::home::managed_root()
+                                .ok()
+                                .and_then(|home| crate::harness::codex::home::find_rollout(&home, id))
+                        })
+                        .or_else(|| {
+                            crate::harness::codex::home::user_root()
+                                .and_then(|home| crate::harness::codex::home::find_rollout(&home, id))
+                        });
+                    if let Some(path) = found {
+                        if fs::symlink_metadata(&path)
+                            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+                        {
+                            codex_seen.insert(path);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Ok(sess_dir) = crate::store::session_dir(&session.id) {
+            if let Ok(entries) = fs::read_dir(&sess_dir) {
+                for entry in entries.filter_map(Result::ok) {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("checkpoints-") && name.ends_with(".json") {
+                        let path = entry.path();
+                        if fs::symlink_metadata(&path)
+                            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+                        {
+                            checkpoint_seen.insert(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SessionArtifactSources {
+        claude_transcripts: claude_seen.into_iter().collect(),
+        codex_rollouts: codex_seen.into_iter().collect(),
+        hidden_checkpoints: checkpoint_seen.into_iter().collect(),
+        source_tree_fingerprint,
+    }
+}
+
+fn read_regular_file_no_follow(path: &Path) -> Result<String> {
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .with_context(|| format!("open session artifact {}", path.display()))?
+    };
+    #[cfg(not(unix))]
+    let mut file = File::open(path)
+        .with_context(|| format!("open session artifact {}", path.display()))?;
+
+    let meta = file
+        .metadata()
+        .with_context(|| format!("stat session artifact {}", path.display()))?;
+    ensure!(
+        meta.is_file(),
+        "Refusing to package non-regular session artifact: {}",
+        path.display()
+    );
+    ensure!(
+        meta.len() <= MAX_SESSION_ARTIFACTS_BYTES,
+        "Session artifact exceeds size budget: {}",
+        path.display()
+    );
+
+    let mut content = String::new();
+    file.take(MAX_SESSION_ARTIFACTS_BYTES.saturating_add(1))
+        .read_to_string(&mut content)
+        .with_context(|| format!("read session artifact {}", path.display()))?;
+    ensure!(
+        (content.len() as u64) <= MAX_SESSION_ARTIFACTS_BYTES,
+        "Session artifact exceeds size budget: {}",
+        path.display()
+    );
+    Ok(content)
+}
+
 /// Collect, scrub, and hash optional Claude JSONL transcripts, Codex rollout
 /// transcripts, and TerminalX hidden checkpoints.
 pub fn collect_session_artifacts(
@@ -256,8 +655,7 @@ pub fn collect_session_artifacts(
                 path.display()
             );
 
-            let raw_content = fs::read_to_string(path)
-                .with_context(|| format!("read session artifact {}", path.display()))?;
+            let raw_content = read_regular_file_no_follow(path)?;
             let (scrubbed, scrubbed_secret_count) = scrub_transcript_secrets(&raw_content);
             let byte_len = scrubbed.len() as u64;
             total_bytes = total_bytes.saturating_add(byte_len);
@@ -325,9 +723,144 @@ pub fn write_session_artifacts_archive(
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+fn prepare_safe_restore_root(restore_root: &Path) -> Result<PathBuf> {
+    match fs::symlink_metadata(restore_root) {
+        Ok(meta) => {
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "Refusing to restore session artifacts into symlinked root: {}",
+                restore_root.display()
+            );
+            ensure!(
+                meta.is_dir(),
+                "Restore root exists and is not a directory: {}",
+                restore_root.display()
+            );
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut existing = restore_root;
+            let mut missing: Vec<std::ffi::OsString> = Vec::new();
+            loop {
+                match fs::symlink_metadata(existing) {
+                    Ok(meta) => {
+                        ensure!(
+                            !meta.file_type().is_symlink(),
+                            "Refusing to restore session artifacts beneath symlinked ancestor: {}",
+                            existing.display()
+                        );
+                        ensure!(
+                            meta.is_dir(),
+                            "Restore ancestor exists and is not a directory: {}",
+                            existing.display()
+                        );
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let name = existing.file_name().ok_or_else(|| {
+                            anyhow!(
+                                "Restore root has no existing parent directory: {}",
+                                restore_root.display()
+                            )
+                        })?;
+                        missing.push(name.to_os_string());
+                        existing = existing.parent().ok_or_else(|| {
+                            anyhow!(
+                                "Restore root has no existing parent directory: {}",
+                                restore_root.display()
+                            )
+                        })?;
+                    }
+                    Err(e) => {
+                        return Err(e).with_context(|| {
+                            format!("inspect restore ancestor {}", existing.display())
+                        });
+                    }
+                }
+            }
+
+            let mut current = existing.to_path_buf();
+            for seg in missing.into_iter().rev() {
+                current.push(seg);
+                fs::create_dir(&current)
+                    .with_context(|| format!("create restore directory {}", current.display()))?;
+                let meta = fs::symlink_metadata(&current)?;
+                ensure!(
+                    !meta.file_type().is_symlink() && meta.is_dir(),
+                    "Restore directory became symlink or non-directory: {}",
+                    current.display()
+                );
+            }
+        }
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("inspect restore directory {}", restore_root.display()));
+        }
+    }
+
+    let root_meta = fs::symlink_metadata(restore_root)
+        .with_context(|| format!("inspect restore directory {}", restore_root.display()))?;
+    ensure!(
+        !root_meta.file_type().is_symlink() && root_meta.is_dir(),
+        "Refusing to restore session artifacts into symlinked or non-directory root: {}",
+        restore_root.display()
+    );
+    crate::paths::canonicalize(restore_root)
+        .with_context(|| format!("canonicalize restore directory {}", restore_root.display()))
+}
+
+fn write_new_artifact_file(target: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o600)
+            .open(target)
+            .with_context(|| {
+                format!(
+                    "Refusing to overwrite existing file, symlink, or hardlink during artifact restore: {}",
+                    target.display()
+                )
+            })?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(meta) = fs::symlink_metadata(target) {
+            bail!(
+                "Refusing to overwrite existing {} during artifact restore: {}",
+                if meta.file_type().is_symlink() {
+                    "symlink"
+                } else {
+                    "file"
+                },
+                target.display()
+            );
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)
+            .with_context(|| {
+                format!(
+                    "Refusing to overwrite existing file during artifact restore: {}",
+                    target.display()
+                )
+            })?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        Ok(())
+    }
+}
+
 /// Restore a gzip-compressed [`SessionArtifactPackage`] into `restore_root`,
-/// enforcing zero path traversal, symlink refusal, entry digest verification,
-/// size bounds, and defense-in-depth secret scrubbing.
+/// enforcing zero path traversal, symlink & hardlink refusal, non-clobbering
+/// exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` with mode `0600`), entry
+/// digest verification, size bounds, and defense-in-depth secret scrubbing.
 pub fn restore_session_artifacts_archive(
     archive_path: &Path,
     restore_root: &Path,
@@ -356,9 +889,7 @@ pub fn restore_session_artifacts_archive(
         "Session artifact archive exceeds maximum entry count."
     );
 
-    fs::create_dir_all(restore_root)
-        .with_context(|| format!("create restore directory {}", restore_root.display()))?;
-    let root_canon = crate::paths::canonicalize(restore_root)?;
+    let root_canon = prepare_safe_restore_root(restore_root)?;
 
     let mut restored_paths = Vec::with_capacity(package.items.len());
     let mut seen_rel: BTreeSet<String> = BTreeSet::new();
@@ -391,33 +922,44 @@ pub fn restore_session_artifacts_archive(
         let segments: Vec<&str> = rel.split('/').collect();
         for dir_seg in &segments[..segments.len().saturating_sub(1)] {
             target.push(dir_seg);
-            if let Ok(meta) = fs::symlink_metadata(&target) {
-                ensure!(
-                    !meta.file_type().is_symlink() && meta.is_dir(),
-                    "Refusing to traverse symlink or file while restoring artifact: {}",
-                    target.display()
-                );
-            } else {
-                fs::create_dir(&target)?;
+            match fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    ensure!(
+                        !meta.file_type().is_symlink() && meta.is_dir(),
+                        "Refusing to traverse symlink or non-directory while restoring artifact: {}",
+                        target.display()
+                    );
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&target).with_context(|| {
+                        format!("create artifact directory {}", target.display())
+                    })?;
+                    let created_meta = fs::symlink_metadata(&target)?;
+                    ensure!(
+                        !created_meta.file_type().is_symlink() && created_meta.is_dir(),
+                        "Artifact directory became symlink or non-directory during restore: {}",
+                        target.display()
+                    );
+                }
+                Err(err) => return Err(err.into()),
             }
         }
         if let Some(leaf) = segments.last() {
             target.push(leaf);
         }
         if let Ok(meta) = fs::symlink_metadata(&target) {
-            ensure!(
-                !meta.file_type().is_symlink(),
-                "Refusing to overwrite symlink during artifact restore: {}",
+            bail!(
+                "Refusing to overwrite existing {} during artifact restore: {}",
+                if meta.file_type().is_symlink() {
+                    "symlink"
+                } else {
+                    "file or hardlink"
+                },
                 target.display()
             );
         }
 
-        fs::write(&target, safe_content.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o600));
-        }
+        write_new_artifact_file(&target, safe_content.as_bytes())?;
         restored_paths.push(target);
     }
 
@@ -522,5 +1064,122 @@ MIIEpAIBAAKCAQEA1234567890
         let bad_archive = tmp.path().join("tampered.json.gz");
         write_session_artifacts_archive(&tampered, &bad_archive).unwrap();
         assert!(restore_session_artifacts_archive(&bad_archive, &restore_dir).is_err());
+    }
+
+    #[test]
+    fn scrubs_json_sensitive_keys_without_corrupting_jsonl_or_preserving_delimiters() {
+        let jsonl = concat!(
+            r#"{"password":"hunter2","api_key":"short-secret","apiKey":"another-secret","token":"tok123","secret":"s3cr3t","cookie":"sid=abc","private_key":"raw-key","headers":{"Authorization":"Basic dXNlcjpwYXNz","Bearer":"raw-bearer","Accept":"application/json"},"usage":{"input_tokens":1200,"output_tokens":450,"token_count":1650}}"#,
+            "\n",
+            r#"{"env":"OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop","note":"DB_PASSWORD=\"my-secret-pw\""}"#,
+            "\n",
+            "PLAIN_SECRET=\"keep-quotes\" AND API_KEY='keep-single' AND AUTH_TOKEN=rawvalue123; ok\n",
+        );
+
+        let (scrubbed, count) = scrub_transcript_secrets(jsonl);
+        assert!(count >= 12, "expected at least 12 secrets scrubbed, got {count}");
+
+        let lines: Vec<&str> = scrubbed.lines().collect();
+        assert_eq!(lines.len(), 3);
+
+        // Line 1 & Line 2 MUST remain strictly valid JSON with every sensitive key redacted.
+        let line1: Value = serde_json::from_str(lines[0]).expect("line 1 must remain valid JSON");
+        for key in [
+            "password",
+            "api_key",
+            "apiKey",
+            "token",
+            "secret",
+            "cookie",
+            "private_key",
+        ] {
+            assert_eq!(
+                line1[key].as_str(),
+                Some(REDACTED_SECRET_MARKER),
+                "sensitive key {key} must be redacted"
+            );
+        }
+        assert_eq!(line1["headers"]["Authorization"].as_str(), Some(REDACTED_SECRET_MARKER));
+        assert_eq!(line1["headers"]["Bearer"].as_str(), Some(REDACTED_SECRET_MARKER));
+        assert_eq!(line1["headers"]["Accept"].as_str(), Some("application/json"));
+        // Benign usage counters must stay intact.
+        assert_eq!(line1["usage"]["input_tokens"].as_u64(), Some(1200));
+        assert_eq!(line1["usage"]["output_tokens"].as_u64(), Some(450));
+        assert_eq!(line1["usage"]["token_count"].as_u64(), Some(1650));
+
+        let line2: Value = serde_json::from_str(lines[1]).expect("line 2 must remain valid JSON");
+        assert_eq!(
+            line2["env"].as_str(),
+            Some("OPENAI_API_KEY=[REDACTED:secret]")
+        );
+        assert_eq!(
+            line2["note"].as_str(),
+            Some("DB_PASSWORD=\"[REDACTED:secret]\"")
+        );
+
+        // Non-JSON line preserves surrounding quotes and trailing semicolon delimiter.
+        assert!(lines[2].contains("PLAIN_SECRET=\"[REDACTED:secret]\""));
+        assert!(lines[2].contains("API_KEY='[REDACTED:secret]'"));
+        assert!(lines[2].contains("AUTH_TOKEN=[REDACTED:secret]; ok"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_rejects_symlink_root_intermediate_symlinks_and_existing_or_hardlinked_targets() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src_transcript = tmp.path().join("session.jsonl");
+        fs::write(&src_transcript, "{\"ok\":true}\n").unwrap();
+
+        let pkg = collect_session_artifacts(&SessionArtifactSources {
+            claude_transcripts: vec![src_transcript],
+            codex_rollouts: vec![],
+            hidden_checkpoints: vec![],
+            source_tree_fingerprint: None,
+        })
+        .unwrap();
+        let archive_path = tmp.path().join("artifacts.json.gz");
+        write_session_artifacts_archive(&pkg, &archive_path).unwrap();
+
+        // 1. Symlinked restore root must be rejected before writing anything.
+        let real_outside = tmp.path().join("outside-target");
+        fs::create_dir_all(&real_outside).unwrap();
+        let symlink_root = tmp.path().join("symlink-root");
+        symlink(&real_outside, &symlink_root).unwrap();
+        assert!(
+            restore_session_artifacts_archive(&archive_path, &symlink_root).is_err(),
+            "symlinked restore root must be rejected"
+        );
+        assert!(!real_outside.join("claude-transcripts").exists());
+
+        // 2. Symlinked intermediate directory inside restore root must be rejected.
+        let intermediate_root = tmp.path().join("intermediate-root");
+        fs::create_dir_all(&intermediate_root).unwrap();
+        symlink(&real_outside, intermediate_root.join("claude-transcripts")).unwrap();
+        assert!(
+            restore_session_artifacts_archive(&archive_path, &intermediate_root).is_err(),
+            "symlinked intermediate directory must be rejected"
+        );
+        assert!(!real_outside.join("session.jsonl").exists());
+
+        // 3. Hardlinked destination file must fail closed without modifying the victim file.
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, "precious original content\n").unwrap();
+        let hardlink_root = tmp.path().join("hardlink-root");
+        fs::create_dir_all(hardlink_root.join("claude-transcripts")).unwrap();
+        fs::hard_link(
+            &victim,
+            hardlink_root.join("claude-transcripts/session.jsonl"),
+        )
+        .unwrap();
+        assert!(
+            restore_session_artifacts_archive(&archive_path, &hardlink_root).is_err(),
+            "hardlinked destination file must fail closed"
+        );
+        assert_eq!(
+            fs::read_to_string(&victim).unwrap(),
+            "precious original content\n"
+        );
     }
 }

@@ -467,11 +467,46 @@ describe("TransferProjectDialog", () => {
     expect(mocks.transferProject).toHaveBeenCalledWith(
       expect.objectContaining({
         includeConversation: false,
+        includeSessionArtifacts: false,
       }),
     );
     expect(await screen.findByTestId("transfer-success")).toBeTruthy();
     expect(screen.getByTestId("transfer-success").textContent).toContain(
       "Bundled 1 transcript & checkpoint artifact.",
+    );
+  });
+
+  it("keeps Carry conversation context opt-out completely decoupled from Include transcripts & checkpoints", async () => {
+    mocks.listTransferTargets.mockReturnValue(sampleTargets());
+    mocks.transferProject.mockResolvedValue({
+      projectName: "cloud-demo",
+      worktreePath: "/Users/dev/code/cloud-demo",
+      branch: "main",
+      hasUncommitted: false,
+      destinationKind: "local",
+      localProjectPath: "/Users/dev/code/cloud-demo",
+      conversationCarried: false,
+    });
+
+    render(<TransferProjectDialog source={REMOTE_SESSION_SOURCE} onClose={vi.fn()} />);
+
+    const convToggle = within(screen.getByTestId("transfer-carry-conversation")).getByRole("checkbox") as HTMLInputElement;
+    const artifactsToggle = within(screen.getByTestId("transfer-include-session-artifacts")).getByRole("checkbox") as HTMLInputElement;
+    expect(convToggle.checked).toBe(true);
+    expect(artifactsToggle.checked).toBe(true);
+
+    // Uncheck Carry conversation context while leaving transcripts & checkpoints checked.
+    fireEvent.click(convToggle);
+    expect(convToggle.checked).toBe(false);
+    expect(artifactsToggle.checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Transfer project" }));
+    await waitFor(() => expect(mocks.transferProject).toHaveBeenCalledTimes(1));
+    expect(mocks.transferProject).toHaveBeenCalledWith(
+      expect.objectContaining({
+        includeConversation: false,
+        includeSessionArtifacts: true,
+      }),
     );
   });
 
@@ -571,6 +606,92 @@ describe("TransferProjectDialog", () => {
           machineId: "m-ssh",
           forceOverwrite: true,
           expectedTargetFingerprint: conflict.actualFingerprint,
+        }),
+      }),
+    );
+    expect(await screen.findByTestId("transfer-success")).toBeTruthy();
+  });
+
+  it("handles a refreshed stale-fingerprint AntiClobberConflict during Force Overwrite cleanly", async () => {
+    mocks.listTransferTargets.mockReturnValue(sampleTargets());
+    const initialConflict: AntiClobberConflict = {
+      code: "anti_clobber_conflict",
+      targetPath: "/Users/dev/code/cloud-demo",
+      expectedFingerprint: null,
+      actualFingerprint: "1111110011223344556677889900aabbccddeeff11223344556677889900aaaa",
+      conflictingPaths: ["src/a.ts"],
+      reason: "Target checkout is dirty.",
+    };
+    const refreshedConflict: AntiClobberConflict = {
+      code: "anti_clobber_conflict",
+      targetPath: "/Users/dev/code/cloud-demo",
+      expectedFingerprint: initialConflict.actualFingerprint,
+      actualFingerprint: "2222220011223344556677889900aabbccddeeff11223344556677889900bbbb",
+      conflictingPaths: ["src/a.ts", "src/new-dirty.ts"],
+      reason: "Target checkout changed after conflict inspection.",
+    };
+    const serializedRefreshedIpcErr = JSON.stringify({
+      code: "anti_clobber_conflict",
+      message: refreshedConflict.reason,
+      data: refreshedConflict,
+    });
+
+    mocks.transferProject
+      .mockRejectedValueOnce(initialConflict)
+      .mockRejectedValueOnce(serializedRefreshedIpcErr)
+      .mockResolvedValueOnce({
+        projectName: "cloud-demo",
+        worktreePath: "/Users/dev/code/cloud-demo",
+        branch: "main",
+        hasUncommitted: true,
+        destinationKind: "local",
+        localProjectPath: "/Users/dev/code/cloud-demo",
+        conversationCarried: false,
+      });
+
+    render(<TransferProjectDialog source={REMOTE_SESSION_SOURCE} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Transfer project" }));
+
+    // Initial conflict appears with fingerprint #1.
+    let guard = await screen.findByTestId("transfer-conflict-guard");
+    expect(within(guard).getByTestId("conflict-target-fingerprint").textContent).toBe("111111…aaaa");
+    expect(screen.queryByTestId("transfer-conflict-stale-notice")).toBeNull();
+
+    // Confirm Force Overwrite with fingerprint #1 -> target changed -> server rejects with refreshed conflict #2.
+    fireEvent.click(screen.getByTestId("transfer-force-trigger"));
+    fireEvent.click(screen.getByTestId("transfer-force-ack"));
+    fireEvent.click(screen.getByTestId("transfer-confirm-force"));
+
+    await waitFor(() => expect(mocks.transferProject).toHaveBeenCalledTimes(2));
+    expect(mocks.transferProject).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        destination: expect.objectContaining({
+          forceOverwrite: true,
+          expectedTargetFingerprint: initialConflict.actualFingerprint,
+        }),
+      }),
+    );
+
+    // Refreshed conflict appears with stale-fingerprint notice, updated fingerprint #2, new dirty file, and reset confirmation drawer.
+    guard = await screen.findByTestId("transfer-conflict-guard");
+    expect(within(guard).getByTestId("transfer-conflict-stale-notice")).toBeTruthy();
+    expect(within(guard).getByTestId("conflict-target-fingerprint").textContent).toBe("222222…bbbb");
+    expect(within(guard).getByTestId("conflict-dirty-paths").textContent).toContain("src/new-dirty.ts");
+    expect(screen.queryByTestId("transfer-force-confirm-box")).toBeNull();
+
+    // User re-confirms with refreshed fingerprint #2 -> succeeds.
+    fireEvent.click(screen.getByTestId("transfer-force-trigger"));
+    fireEvent.click(screen.getByTestId("transfer-force-ack"));
+    fireEvent.click(screen.getByTestId("transfer-confirm-force"));
+
+    await waitFor(() => expect(mocks.transferProject).toHaveBeenCalledTimes(3));
+    expect(mocks.transferProject).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        destination: expect.objectContaining({
+          forceOverwrite: true,
+          expectedTargetFingerprint: refreshedConflict.actualFingerprint,
         }),
       }),
     );

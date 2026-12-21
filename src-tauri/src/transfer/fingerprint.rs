@@ -2,15 +2,18 @@
 //! guard for workspace transfers (Laptop <-> SSH <-> Cloud VM).
 //!
 //! Computes a SHA-256 [`WorkingTreeFingerprint`] over `(headCommit, branch,
-//! staged & unstaged tracked file paths + content SHA-256 digests, untracked
-//! non-ignored file paths + content SHA-256 digests)`.
+//! staged Git index entries `(mode, object_id, stage, path)`, staged & unstaged
+//! tracked file paths + working-tree content/mode SHA-256 digests, and untracked
+//! non-ignored file paths + content/mode SHA-256 digests)`.
 //!
 //! Before applying a transfer directly onto an existing target checkout,
 //! [`verify_target_not_clobbered`] compares the target's live fingerprint
-//! against `expected_target_fingerprint`. If the target checkout is dirty and
-//! its fingerprint does not match (and `force_overwrite` is not explicitly set),
-//! it **fails closed** with a structured [`AntiClobberConflict`] listing the
-//! conflicting dirty paths so unrelated local work is never clobbered.
+//! against `expected_target_fingerprint`. Even when `force_overwrite` is `true`,
+//! `expected_target_fingerprint` MUST be present and strictly match the live
+//! recomputed target fingerprint; if the target changed after conflict
+//! inspection (stale fingerprint) or has unexpected dirty work, it **fails
+//! closed** with a fresh [`AntiClobberConflict`] listing the live fingerprint
+//! and conflicting dirty paths so unrelated local work is never clobbered.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -117,6 +120,17 @@ fn sha256_path_entry(abs_path: &Path) -> Result<String> {
     if meta.is_dir() {
         return Ok("dir".to_string());
     }
+    #[cfg(unix)]
+    let mode_tag = {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            "100755"
+        } else {
+            "100644"
+        }
+    };
+    #[cfg(not(unix))]
+    let mode_tag = "100644";
     let mut file = File::open(abs_path)
         .with_context(|| format!("open working-tree file {}", abs_path.display()))?;
     let mut hasher = Sha256::new();
@@ -129,7 +143,8 @@ fn sha256_path_entry(abs_path: &Path) -> Result<String> {
         hasher.update(&buf[..n]);
     }
     let digest = hasher.finalize();
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    let content_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("file:{mode_tag}:{content_hex}"))
 }
 
 /// Compute a deterministic cryptographic [`WorkingTreeFingerprint`] for `root`.
@@ -167,6 +182,48 @@ fn compute_git_fingerprint(root: &Path) -> Result<WorkingTreeFingerprint> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+
+    // Capture every staged index entry `(mode, object_id, stage, path)` in
+    // deterministic sorted order so changing staged content A -> B while
+    // keeping working-tree content C always produces a distinct fingerprint.
+    let stage_raw = run_git(root, &["ls-files", "--stage", "-z"])?;
+    let mut index_entries: Vec<(String, String, String, String)> = Vec::new();
+    for record in stage_raw.split('\0').filter(|r| !r.is_empty()) {
+        let Some((meta_part, rel_path)) = record.split_once('\t') else {
+            continue;
+        };
+        if rel_path.is_empty() {
+            continue;
+        }
+        let mut parts = meta_part.split_whitespace();
+        let (Some(mode), Some(object_id), Some(stage)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        index_entries.push((
+            rel_path.to_string(),
+            stage.to_string(),
+            mode.to_string(),
+            object_id.to_ascii_lowercase(),
+        ));
+    }
+    index_entries.sort();
+
+    let mut index_hasher = Sha256::new();
+    index_hasher.update(b"terminalx-index-fp-v1\0");
+    for (rel_path, stage, mode, object_id) in &index_entries {
+        index_hasher.update(mode.as_bytes());
+        index_hasher.update(b"\0");
+        index_hasher.update(object_id.as_bytes());
+        index_hasher.update(b"\0");
+        index_hasher.update(stage.as_bytes());
+        index_hasher.update(b"\0");
+        index_hasher.update(rel_path.as_bytes());
+        index_hasher.update(b"\0");
+    }
+    let index_bytes = index_hasher.finalize();
+    let index_digest: String = index_bytes.iter().map(|b| format!("{b:02x}")).collect();
 
     // `--porcelain=v1 -z --no-renames --untracked-files=all` gives exact,
     // unescaped, NUL-delimited staged/unstaged/untracked entries.
@@ -209,26 +266,28 @@ fn compute_git_fingerprint(root: &Path) -> Result<WorkingTreeFingerprint> {
         );
     }
 
-    let mut digest_hasher = Sha256::new();
-    digest_hasher.update(b"terminalx-tree-fp-v1\0git\0");
-    digest_hasher.update(head_commit.as_deref().unwrap_or("").as_bytes());
-    digest_hasher.update(b"\0");
-    digest_hasher.update(branch.as_deref().unwrap_or("").as_bytes());
-    digest_hasher.update(b"\0");
+    let mut tree_hasher = Sha256::new();
+    tree_hasher.update(b"terminalx-tree-fp-v2\0git\0");
+    tree_hasher.update(head_commit.as_deref().unwrap_or("").as_bytes());
+    tree_hasher.update(b"\0");
+    tree_hasher.update(branch.as_deref().unwrap_or("").as_bytes());
+    tree_hasher.update(b"\0");
+    tree_hasher.update(index_digest.as_bytes());
+    tree_hasher.update(b"\0");
 
     let mut dirty_paths = Vec::with_capacity(entries.len());
     for (rel_path, (status_xy, is_untracked, entry_digest)) in entries {
-        digest_hasher.update(if is_untracked { b"U\0" } else { b"T\0" });
-        digest_hasher.update(status_xy.as_bytes());
-        digest_hasher.update(b"\0");
-        digest_hasher.update(rel_path.as_bytes());
-        digest_hasher.update(b"\0");
-        digest_hasher.update(entry_digest.as_bytes());
-        digest_hasher.update(b"\0");
+        tree_hasher.update(if is_untracked { b"U\0" } else { b"T\0" });
+        tree_hasher.update(status_xy.as_bytes());
+        tree_hasher.update(b"\0");
+        tree_hasher.update(rel_path.as_bytes());
+        tree_hasher.update(b"\0");
+        tree_hasher.update(entry_digest.as_bytes());
+        tree_hasher.update(b"\0");
         dirty_paths.push(rel_path);
     }
 
-    let final_bytes = digest_hasher.finalize();
+    let final_bytes = tree_hasher.finalize();
     let tree_digest: String = final_bytes.iter().map(|b| format!("{b:02x}")).collect();
 
     Ok(WorkingTreeFingerprint {
@@ -313,44 +372,102 @@ fn compute_folder_fingerprint(root: &Path) -> Result<WorkingTreeFingerprint> {
 /// Fail-closed anti-clobber verification before applying a transfer onto an
 /// existing target checkout.
 ///
-/// - If `force_overwrite` is `true`, returns the live fingerprint and allows apply.
-/// - If the target checkout is clean (`!actual.dirty`), allows apply.
-/// - If the target checkout is dirty:
-///   - Allows apply ONLY if `expected_target_fingerprint` matches
-///     `actual.tree_digest` (case-insensitive 64-hex SHA-256).
-///   - Otherwise **fails closed** with [`AntiClobberConflict`] listing every
-///     conflicting dirty path.
+/// - When `force_overwrite` is `true`:
+///   - REQUIRES `expected_target_fingerprint` to be present AND strictly equal
+///     to the live recomputed `actual.tree_digest` (case-insensitive 64-hex SHA-256).
+///   - If missing or stale (target changed after conflict inspection), **fails
+///     closed** with a fresh [`AntiClobberConflict`] containing the new live
+///     fingerprint and dirty paths.
+/// - When `force_overwrite` is `false`:
+///   - If the target checkout is clean (`!actual.dirty`) and no
+///     `expected_target_fingerprint` was provided, allows apply.
+///   - If `expected_target_fingerprint` was provided, requires it to match
+///     `actual.tree_digest`.
+///   - If the target checkout is dirty, allows apply ONLY if
+///     `expected_target_fingerprint` matches `actual.tree_digest`; otherwise
+///     **fails closed** with [`AntiClobberConflict`] listing every conflicting
+///     dirty path.
 pub fn verify_target_not_clobbered(
     target_root: &Path,
     expected_target_fingerprint: Option<&str>,
     force_overwrite: bool,
 ) -> Result<WorkingTreeFingerprint> {
     let actual = compute_working_tree_fingerprint(target_root)?;
-    if force_overwrite || !actual.dirty {
-        return Ok(actual);
-    }
-
     let expected_norm = expected_target_fingerprint
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
 
+    if force_overwrite {
+        if expected_norm.as_deref() == Some(actual.tree_digest.as_str()) {
+            return Ok(actual);
+        }
+
+        let reason = if expected_norm.is_some() {
+            format!(
+                "Target checkout changed after conflict inspection: live working-tree fingerprint ({}) no longer matches expectedTargetFingerprint ({} conflicting path{}).",
+                &actual.tree_digest[..12.min(actual.tree_digest.len())],
+                actual.dirty_paths.len(),
+                if actual.dirty_paths.len() == 1 { "" } else { "s" }
+            )
+        } else {
+            format!(
+                "Force overwrite requires expectedTargetFingerprint matching the live working-tree fingerprint ({}) before overwriting {} conflicting path{}.",
+                &actual.tree_digest[..12.min(actual.tree_digest.len())],
+                actual.dirty_paths.len(),
+                if actual.dirty_paths.len() == 1 { "" } else { "s" }
+            )
+        };
+
+        return Err(AntiClobberConflict {
+            code: AntiClobberConflict::CODE.to_string(),
+            target_path: target_root.to_string_lossy().into_owned(),
+            expected_fingerprint: expected_norm,
+            actual_fingerprint: actual.tree_digest,
+            conflicting_paths: actual.dirty_paths,
+            reason,
+        }
+        .into());
+    }
+
+    if !actual.dirty {
+        if let Some(ref exp) = expected_norm {
+            if exp.as_str() != actual.tree_digest.as_str() {
+                let reason = format!(
+                    "Target checkout working-tree fingerprint ({}) does not match expectedTargetFingerprint.",
+                    &actual.tree_digest[..12.min(actual.tree_digest.len())]
+                );
+                return Err(AntiClobberConflict {
+                    code: AntiClobberConflict::CODE.to_string(),
+                    target_path: target_root.to_string_lossy().into_owned(),
+                    expected_fingerprint: expected_norm,
+                    actual_fingerprint: actual.tree_digest,
+                    conflicting_paths: actual.dirty_paths,
+                    reason,
+                }
+                .into());
+            }
+        }
+        return Ok(actual);
+    }
+
     if expected_norm.as_deref() == Some(actual.tree_digest.as_str()) {
         return Ok(actual);
     }
 
-    let reason = match expected_norm {
-        Some(_) => format!(
+    let reason = if expected_norm.is_some() {
+        format!(
             "Target checkout has dirty changes whose working-tree fingerprint ({}) does not match expectedTargetFingerprint ({} conflicting path{}).",
             &actual.tree_digest[..12.min(actual.tree_digest.len())],
             actual.dirty_paths.len(),
             if actual.dirty_paths.len() == 1 { "" } else { "s" }
-        ),
-        None => format!(
+        )
+    } else {
+        format!(
             "Target checkout has {} uncommitted/untracked path{} and no matching expectedTargetFingerprint was provided.",
             actual.dirty_paths.len(),
             if actual.dirty_paths.len() == 1 { "" } else { "s" }
-        ),
+        )
     };
 
     Err(AntiClobberConflict {
@@ -445,8 +562,55 @@ mod tests {
         let matched = verify_target_not_clobbered(&repo, Some(&live.tree_digest), false).unwrap();
         assert_eq!(matched.tree_digest, live.tree_digest);
 
-        // Explicit force_overwrite bypasses conflict.
-        let forced = verify_target_not_clobbered(&repo, None, true).unwrap();
+        // force_overwrite WITHOUT expected_target_fingerprint MUST fail closed.
+        let missing_force = verify_target_not_clobbered(&repo, None, true).unwrap_err();
+        let missing_conflict = missing_force.downcast_ref::<AntiClobberConflict>().unwrap();
+        assert_eq!(missing_conflict.actual_fingerprint, live.tree_digest);
+
+        // force_overwrite WITH exact matching live fingerprint succeeds.
+        let forced = verify_target_not_clobbered(&repo, Some(&live.tree_digest), true).unwrap();
         assert_eq!(forced.tree_digest, live.tree_digest);
+
+        // Target changes AFTER conflict inspection -> stale fingerprint MUST fail closed
+        // even when force_overwrite is true, returning the refreshed live fingerprint.
+        fs::write(repo.join("extra.rs"), "fn newer() {}\n").unwrap();
+        let refreshed = compute_working_tree_fingerprint(&repo).unwrap();
+        assert_ne!(refreshed.tree_digest, live.tree_digest);
+        let stale_err =
+            verify_target_not_clobbered(&repo, Some(&live.tree_digest), true).unwrap_err();
+        let stale_conflict = stale_err.downcast_ref::<AntiClobberConflict>().unwrap();
+        assert_eq!(stale_conflict.actual_fingerprint, refreshed.tree_digest);
+        assert_eq!(
+            stale_conflict.expected_fingerprint.as_deref(),
+            Some(live.tree_digest.as_str())
+        );
+        assert!(stale_conflict.conflicting_paths.contains(&"extra.rs".to_string()));
+    }
+
+    #[test]
+    fn working_tree_fingerprint_distinguishes_staged_index_changes_with_identical_working_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("staged-repo");
+        init_repo(&repo);
+
+        // Stage content A, then write working-tree content C (status = MM).
+        fs::write(repo.join("README.md"), "staged content A\n").unwrap();
+        run_git(&repo, &["add", "README.md"]).unwrap();
+        fs::write(repo.join("README.md"), "working content C\n").unwrap();
+        let fp_a = compute_working_tree_fingerprint(&repo).unwrap();
+
+        // Stage content B, then restore the exact same working-tree content C (status is still MM).
+        fs::write(repo.join("README.md"), "staged content B\n").unwrap();
+        run_git(&repo, &["add", "README.md"]).unwrap();
+        fs::write(repo.join("README.md"), "working content C\n").unwrap();
+        let fp_b = compute_working_tree_fingerprint(&repo).unwrap();
+
+        assert!(fp_a.dirty);
+        assert!(fp_b.dirty);
+        assert_eq!(fp_a.dirty_paths, fp_b.dirty_paths);
+        assert_ne!(
+            fp_a.tree_digest, fp_b.tree_digest,
+            "changing staged index blob A -> B with identical working content C must change tree_digest"
+        );
     }
 }

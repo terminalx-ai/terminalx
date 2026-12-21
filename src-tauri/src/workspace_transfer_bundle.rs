@@ -2258,9 +2258,17 @@ mod tests {
         let conflict = err.downcast_ref::<AntiClobberConflict>().unwrap();
         assert_eq!(conflict.conflicting_paths, vec!["dirty.txt".to_string()]);
 
-        // Matching expected_target_fingerprint succeeds.
+        // Force overwrite without matching live fingerprint also fails closed.
+        manifest.force_overwrite = true;
+        assert!(verify_manifest_target(&dst, &manifest).is_err());
+        manifest.expected_target_fingerprint = Some("0".repeat(64));
+        assert!(verify_manifest_target(&dst, &manifest).is_err());
+
+        // Matching expected_target_fingerprint succeeds (both with and without force_overwrite).
         let dst_fp = compute_working_tree_fingerprint(&dst).unwrap();
         manifest.expected_target_fingerprint = Some(dst_fp.tree_digest);
+        assert!(verify_manifest_target(&dst, &manifest).is_ok());
+        manifest.force_overwrite = false;
         assert!(verify_manifest_target(&dst, &manifest).is_ok());
 
         // Packaged artifacts round-trip safely with secrets scrubbed.
