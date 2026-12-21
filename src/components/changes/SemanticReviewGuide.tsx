@@ -297,7 +297,10 @@ export function SemanticReviewGuide({
     });
   };
 
+  const canAutofix = Boolean(onAutofix);
+
   const handleInlineAutofix = async (finding: ReviewFinding) => {
+    if (!onAutofix) return;
     setDispatchingIds((prev) => {
       const next = new Set(prev);
       next.add(finding.id);
@@ -305,7 +308,10 @@ export function SemanticReviewGuide({
     });
     try {
       const payload = await resolveAutofixPayload([finding], workspaceDir);
-      await onAutofix?.(payload, [finding]);
+      if (!payload.findingIds.includes(finding.id)) {
+        return;
+      }
+      await onAutofix(payload, [finding]);
       setLocalDispatchedIds((prev) => {
         const next = new Set(prev);
         next.add(finding.id);
@@ -1007,7 +1013,8 @@ export function SemanticReviewGuide({
                                                       ? "default"
                                                       : "secondary"
                                                 }
-                                                disabled={isDispatching || isDispatched}
+                                                disabled={!canAutofix || isDispatching || isDispatched}
+                                                title={!canAutofix ? "Connect an active session to dispatch autofix" : undefined}
                                                 data-testid={`inline-autofix-${finding.id}`}
                                                 onClick={() => {
                                                   void handleInlineAutofix(finding);

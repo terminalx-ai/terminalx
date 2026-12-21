@@ -540,4 +540,77 @@ describe("CombinedDiffView semantic review integration", () => {
     expect(screen.getByTestId("unified-diff-src/runtime/mcpRouter.ts")).toBeTruthy();
     expect(screen.getByTestId("combined-file-src/runtime/mcpRouter.ts").getAttribute("data-active")).toBe("true");
   });
+
+  it("disables Autofix in Session when no session dispatch target is available", async () => {
+    const report = makeSampleReport();
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-p3-no-target"
+        files={diffFiles}
+        semanticReport={report}
+        reviewedStore={createReviewedFilesStore("ws-p3-no-target")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    // Switch to Guide View and open Bug Catcher without reviewTabId or onAutofixFinding.
+    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
+
+    const inlineBtn = screen.getByTestId("inline-autofix-fnd-crit-1") as HTMLButtonElement;
+    const panelBtn = screen.getByTestId("bug-catcher-autofix-fnd-crit-1") as HTMLButtonElement;
+    const batchBtn = screen.getByTestId("bug-catcher-autofix-all") as HTMLButtonElement;
+
+    expect(inlineBtn.disabled).toBe(true);
+    expect(panelBtn.disabled).toBe(true);
+    expect(batchBtn.disabled).toBe(true);
+
+    fireEvent.click(panelBtn);
+    expect(screen.queryByTestId("bug-catcher-dispatched-fnd-crit-1")).toBeNull();
+    expect(screen.queryByTestId("inline-dispatched-fnd-crit-1")).toBeNull();
+  });
+
+  it("marks only actually included finding IDs as dispatched when autofix payload truncates", async () => {
+    const findings = makeSampleFindings();
+    const onAutofix = vi.fn();
+
+    // Backend returns a truncated payload containing only the first finding ID.
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "semantic_review_build_autofix_prompt") {
+        return {
+          prompt: "Apply surgical fixes...\n### src/policy/sessionScope.ts\n...",
+          findingIds: ["fnd-crit-1"],
+          targetFiles: ["src/policy/sessionScope.ts"],
+          findingCount: 1,
+          criticalCount: 1,
+          warningCount: 0,
+          infoCount: 0,
+        };
+      }
+      throw new Error(`unexpected cmd ${cmd}`);
+    });
+
+    render(
+      <BugCatcherPanel
+        findings={findings}
+        workspaceDir="/workspace/acme"
+        onAutofix={onAutofix}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("bug-catcher-autofix-all"));
+    await waitFor(() => {
+      expect(onAutofix).toHaveBeenCalledTimes(1);
+    });
+
+    const [payload, deliveredFindings] = onAutofix.mock.calls[0];
+    expect(payload.findingIds).toEqual(["fnd-crit-1"]);
+    expect(deliveredFindings.map((f: ReviewFinding) => f.id)).toEqual(["fnd-crit-1"]);
+
+    // Only fnd-crit-1 is marked dispatched; truncated findings remain pending!
+    expect(screen.getByTestId("bug-catcher-dispatched-fnd-crit-1")).toBeTruthy();
+    expect(screen.queryByTestId("bug-catcher-dispatched-fnd-warn-1")).toBeNull();
+    expect(screen.queryByTestId("bug-catcher-dispatched-fnd-info-1")).toBeNull();
+    expect(screen.getByTestId("bug-catcher-remaining-badge").textContent).toBe("2 findings");
+  });
 });

@@ -200,6 +200,9 @@ export async function runSuite(opts) {
     });
     scenarios[scenarioId] = scenarioResult;
     for (const check of scenarioResult.checks ?? []) {
+      if (check.supported === false) {
+        continue;
+      }
       if (!check.passed) {
         allChecksPassed = false;
       }

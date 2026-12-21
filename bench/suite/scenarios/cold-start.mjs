@@ -83,6 +83,9 @@ export async function runScenario(ctx) {
           timeoutMs,
           env,
           matchStderr: mode === 'live',
+          onSpawn: (c) => {
+            child = c;
+          },
         },
       );
       child = spawned;

@@ -9,7 +9,11 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { isProcessAlive, removeDirSafe } from './lib/process.mjs';
+import {
+  isProcessAlive,
+  removeDirSafe,
+  spawnAndWaitForReady,
+} from './lib/process.mjs';
 import {
   compareResults,
   renderComparisonMarkdown,
@@ -21,6 +25,7 @@ import {
   parseAndIndexDiff,
   sliceVirtualWindow,
 } from './scenarios/diff-render.mjs';
+import { runScenario as runSurvivalScenario } from './scenarios/survival.mjs';
 import {
   collectEnvironment,
   compareMetric,
@@ -324,5 +329,98 @@ describe('CLI end-to-end execution', () => {
     } finally {
       await removeDirSafe(tmpOut);
     }
+  });
+});
+
+describe('process.mjs readiness timeout cleanup', () => {
+  it('terminates and reaps child processes on 70ms readiness timeout leaving 0 live orphans', async () => {
+    let spawnedPid = null;
+    await assert.rejects(
+      () =>
+        spawnAndWaitForReady(process.execPath, ['-e', 'setInterval(() => {}, 10000);'], {
+          readyPattern: /NEVER_MATCH_READY/,
+          timeoutMs: 70,
+          terminateGraceMs: 150,
+          onSpawn: (child) => {
+            spawnedPid = child.pid ?? null;
+          },
+        }),
+      /Timed out after 70ms/,
+    );
+
+    assert.ok(Number.isInteger(spawnedPid) && spawnedPid > 0, 'expected spawned child PID');
+    assert.equal(
+      isProcessAlive(spawnedPid),
+      false,
+      `timed-out child process leaked and is still alive: pid=${spawnedPid}`,
+    );
+
+    // Also verify SIGKILL escalation when the child ignores SIGTERM.
+    let stubbornPid = null;
+    await assert.rejects(
+      () =>
+        spawnAndWaitForReady(
+          process.execPath,
+          ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 10000);'],
+          {
+            readyPattern: /NEVER_MATCH_READY/,
+            timeoutMs: 70,
+            terminateGraceMs: 100,
+            onSpawn: (child) => {
+              stubbornPid = child.pid ?? null;
+            },
+          },
+        ),
+      /Timed out after 70ms/,
+    );
+
+    assert.ok(Number.isInteger(stubbornPid) && stubbornPid > 0, 'expected stubborn child PID');
+    assert.equal(
+      isProcessAlive(stubbornPid),
+      false,
+      `SIGTERM-ignoring child leaked after readiness timeout: pid=${stubbornPid}`,
+    );
+  });
+});
+
+describe('survival.mjs live mode honesty', () => {
+  it('marks live stream-continuity check unsupported instead of reporting an unmeasured pass', async () => {
+    const result = await runSurvivalScenario({
+      mode: 'live',
+      runtime: process.execPath,
+      extraArgs: ['-e', 'console.log("TERMINALX_READY"); setInterval(() => {}, 10000);'],
+      runs: 1,
+      warmup: 0,
+      timeoutMs: 5000,
+    });
+
+    const seqCheck = result.checks.find((c) =>
+      c.name.includes('Zero dropped or duplicate sequence numbers'),
+    );
+    assert.ok(seqCheck, 'expected sequence continuity check entry');
+    assert.equal(seqCheck.supported, false);
+    assert.notEqual(seqCheck.passed, true);
+    assert.equal(seqCheck.reason, 'live stream continuity requires sequence probe');
+    assert.equal(result.metrics.dropped_sequences, undefined);
+    assert.equal(result.metadata.framesObserved, 0);
+    assert.equal(result.metadata.totalDroppedSequences, null);
+    assert.deepEqual(result.metadata.sequenceContinuity, {
+      supported: false,
+      reason: 'live stream continuity requires sequence probe',
+    });
+
+    // Verify zero orphan processes after live survival test.
+    for (const pid of result.metadata.trackedPids) {
+      assert.equal(isProcessAlive(pid), false, `orphan PID left alive: ${pid}`);
+    }
+
+    // Markdown report must render UNSUPPORTED, not PASS.
+    const md = renderMarkdownReport({
+      schemaVersion: '1.0.0',
+      environment: { timestamp: '2026-01-01T00:00:00.000Z' },
+      config: { mode: 'live', runs: 1, warmup: 0, scenarios: ['survival'] },
+      scenarios: { survival: result },
+    });
+    assert.match(md, /Zero dropped or duplicate sequence numbers \| UNSUPPORTED \| live stream continuity requires sequence probe/);
   });
 });

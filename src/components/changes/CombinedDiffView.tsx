@@ -548,20 +548,31 @@ export function CombinedDiffView({
     [model.files],
   );
 
+  const canAutofixInSession = Boolean(onAutofixFinding || reviewTabId);
+
   const handleAutofixDispatch = useCallback(
     async (payload: AutofixPayload, targetFindings: readonly ReviewFinding[]) => {
+      if (!onAutofixFinding && !reviewTabId) {
+        return;
+      }
+      const includedIdSet = new Set(payload.findingIds);
+      const deliveredFindings = targetFindings.filter((f) => includedIdSet.has(f.id));
+      const deliveredIds = deliveredFindings.map((f) => f.id);
+      if (deliveredIds.length === 0) {
+        return;
+      }
       if (onAutofixFinding) {
-        await onAutofixFinding(payload, targetFindings);
+        await onAutofixFinding(payload, deliveredFindings);
       } else if (reviewTabId) {
         appendToDraftAndFocus(reviewTabId, payload.prompt);
       }
       setDispatchedFindingIds((prev) => {
         const next = new Set(prev);
-        for (const f of targetFindings) next.add(f.id);
+        for (const id of deliveredIds) next.add(id);
         return next;
       });
       setSendNotice(
-        `Dispatched autofix for ${targetFindings.length} ${targetFindings.length === 1 ? "finding" : "findings"} to session.`,
+        `Dispatched autofix for ${deliveredIds.length} ${deliveredIds.length === 1 ? "finding" : "findings"} to session.`,
       );
     },
     [onAutofixFinding, reviewTabId],
@@ -929,7 +940,7 @@ export function CombinedDiffView({
             workspaceDir={localWorkspaceDir}
             onJumpToFile={(filePath) => handleJumpToFilePath(filePath)}
             dispatchedFindingIds={dispatchedFindingIds}
-            onAutofix={handleAutofixDispatch}
+            onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
             onResetAutofix={handleResetAutofix}
             onToggleBugCatcher={() => setBugCatcherOpen((prev) => !prev)}
             bugCatcherOpen={bugCatcherOpen}
@@ -1035,7 +1046,7 @@ export function CombinedDiffView({
               lastAnalyzedKeyRef.current = null;
               setSemanticRetrySeq((n) => n + 1);
             }}
-            onAutofix={handleAutofixDispatch}
+            onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
             onResetAutofix={handleResetAutofix}
             onInspectFinding={(finding) => handleJumpToFilePath(finding.filePath)}
             onClose={() => setBugCatcherOpen(false)}

@@ -9,7 +9,7 @@
 //!   source (duplicated across targets or cloned from existing context).
 //! - **Logic Edit**: genuine behavioral changes.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,6 +27,17 @@ pub const MAX_EDITED_MOVE_RATIO: f64 = 0.35;
 /// Minimum Jaccard token similarity to treat a removed+added line pair inside
 /// an edited move as a small inline edit rather than unrelated code.
 const MIN_LINE_TOKEN_SIMILARITY: f64 = 0.45;
+
+/// Maximum source anchor occurrences indexed per normalized line to bound
+/// worst-case matching on repetitive diffs.
+const MAX_ANCHOR_CANDIDATES: usize = 64;
+
+/// Hard global budget for diagonal checks in exact-span detection so
+/// adversarial or highly repetitive diffs stay strictly bounded in time and memory.
+const MAX_DIAGONAL_CHECKS: usize = 50_000;
+
+/// Hard budget for candidate pair comparisons in edited-move alignment.
+const MAX_EDITED_MOVE_PAIR_CHECKS: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +121,7 @@ pub struct MoveDetectionSummary {
 #[derive(Debug, Clone)]
 struct NormLine {
     line_no: u32,
+    raw: String,
     norm: String,
     non_trivial: bool,
 }
@@ -118,6 +130,7 @@ struct NormLine {
 struct LineSegment {
     file_path: String,
     hunk_id: String,
+    non_trivial_count: usize,
     lines: Vec<NormLine>,
 }
 
@@ -130,6 +143,169 @@ struct ExactSpan {
     dst_start: usize,
     dst_len: usize,
     non_trivial_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum IndentShift<'a> {
+    Same,
+    Added(&'a str),
+    Removed(&'a str),
+    Incompatible,
+}
+
+fn split_leading_ws(line: &str) -> (&str, &str) {
+    let ws_bytes = line
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
+    (&line[..ws_bytes], &line[ws_bytes..])
+}
+
+fn compute_indent_shift<'a>(src_lead: &'a str, dst_lead: &'a str) -> IndentShift<'a> {
+    if src_lead == dst_lead {
+        IndentShift::Same
+    } else if let Some(added) = dst_lead.strip_suffix(src_lead) {
+        IndentShift::Added(added)
+    } else if let Some(removed) = src_lead.strip_suffix(dst_lead) {
+        IndentShift::Removed(removed)
+    } else {
+        IndentShift::Incompatible
+    }
+}
+
+/// Return true for languages where leading indentation carries semantic meaning
+/// (e.g. Python, YAML, Makefiles, Haskell) so any indentation delta must be
+/// treated as a material edit rather than a pure move.
+pub fn is_indentation_sensitive_file(path: &str) -> bool {
+    let file_name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    if matches!(
+        file_name.as_str(),
+        "makefile" | "gnumakefile" | "justfile"
+    ) {
+        return true;
+    }
+    let Some((_, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext,
+        "py" | "pyi"
+            | "pyx"
+            | "yaml"
+            | "yml"
+            | "hs"
+            | "lhs"
+            | "fs"
+            | "fsi"
+            | "fsx"
+            | "nim"
+            | "coffee"
+            | "pug"
+            | "jade"
+            | "sass"
+            | "styl"
+            | "slim"
+            | "haml"
+            | "mk"
+    )
+}
+
+/// Inspect matched raw line pairs for material whitespace or indentation edits.
+///
+/// Returns the indices (into `pairs`) of pairs that cannot be considered a pure
+/// move/copy:
+/// - In indentation-sensitive files (`.py`, `.yaml`, etc.), every line's raw
+///   content (including indentation and internal whitespace) must match identically.
+/// - In brace-delimited / non-indentation-sensitive files, every line's content
+///   after leading whitespace must match identically (never collapsing internal
+///   whitespace such as `"a  b"` -> `"a b"`), and leading whitespace may differ
+///   by at most one uniform indent shift across the entire block.
+fn find_whitespace_edited_indices<'a>(
+    src_file_path: &str,
+    dst_file_path: &str,
+    pairs: &[(&'a NormLine, &'a NormLine)],
+) -> Vec<usize> {
+    if is_indentation_sensitive_file(src_file_path) || is_indentation_sensitive_file(dst_file_path)
+    {
+        return pairs
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (s, d))| if s.raw != d.raw { Some(idx) } else { None })
+            .collect();
+    }
+
+    // Determine the dominant uniform leading-indent shift among non-blank lines
+    // whose non-leading content matches verbatim.
+    let mut shift_votes: Vec<(IndentShift<'a>, usize)> = Vec::new();
+    for &(s, d) in pairs {
+        if s.raw.is_empty() && d.raw.is_empty() {
+            continue;
+        }
+        let (s_lead, s_body) = split_leading_ws(&s.raw);
+        let (d_lead, d_body) = split_leading_ws(&d.raw);
+        if s_body != d_body || s_body.is_empty() {
+            continue;
+        }
+        let shift = compute_indent_shift(s_lead, d_lead);
+        if shift == IndentShift::Incompatible {
+            continue;
+        }
+        if let Some((_, count)) = shift_votes.iter_mut().find(|(k, _)| *k == shift) {
+            *count += 1;
+        } else {
+            shift_votes.push((shift, 1));
+        }
+    }
+
+    let expected_shift = shift_votes
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        .map_or(IndentShift::Same, |(shift, _)| shift);
+
+    let mut edited = Vec::new();
+    for (idx, &(s, d)) in pairs.iter().enumerate() {
+        if s.raw.is_empty() && d.raw.is_empty() {
+            continue;
+        }
+        let (s_lead, s_body) = split_leading_ws(&s.raw);
+        let (d_lead, d_body) = split_leading_ws(&d.raw);
+        if s_body != d_body {
+            edited.push(idx);
+            continue;
+        }
+        if s_body.is_empty() {
+            // Whitespace-only non-empty line: require exact raw match.
+            if s.raw != d.raw {
+                edited.push(idx);
+            }
+            continue;
+        }
+        if compute_indent_shift(s_lead, d_lead) != expected_shift {
+            edited.push(idx);
+        }
+    }
+    edited
+}
+
+fn find_span_whitespace_edited_lines(
+    src: &LineSegment,
+    src_start: usize,
+    dst: &LineSegment,
+    dst_start: usize,
+    len: usize,
+) -> Vec<u32> {
+    let pairs: Vec<(&NormLine, &NormLine)> = src.lines[src_start..src_start + len]
+        .iter()
+        .zip(dst.lines[dst_start..dst_start + len].iter())
+        .collect();
+    find_whitespace_edited_indices(&src.file_path, &dst.file_path, &pairs)
+        .into_iter()
+        .map(|idx| dst.lines[dst_start + idx].line_no)
+        .collect()
 }
 
 /// Normalize a source line by trimming leading/trailing whitespace and
@@ -240,24 +416,45 @@ pub fn detect_moves_and_copies(files: &[DiffFile]) -> MoveDetectionSummary {
     for span in merged_exact {
         let src = &removed_segments[span.src_seg];
         let dst = &added_segments[span.dst_seg];
-        let kind = if copied_file_paths.contains(&dst.file_path) {
-            MoveBlockKind::PureCopy
+        let ws_edited_lines =
+            find_span_whitespace_edited_lines(src, span.src_start, dst, span.dst_start, span.src_len);
+        if ws_edited_lines.is_empty() {
+            let kind = if copied_file_paths.contains(&dst.file_path) {
+                MoveBlockKind::PureCopy
+            } else {
+                MoveBlockKind::PureMove
+            };
+            blocks.push(build_block_match(
+                kind,
+                src,
+                span.src_start,
+                span.src_len,
+                dst,
+                span.dst_start,
+                span.dst_len,
+                span.src_len,
+                span.non_trivial_count,
+                0,
+                Vec::new(),
+            ));
         } else {
-            MoveBlockKind::PureMove
-        };
-        blocks.push(build_block_match(
-            kind,
-            src,
-            span.src_start,
-            span.src_len,
-            dst,
-            span.dst_start,
-            span.dst_len,
-            span.src_len,
-            span.non_trivial_count,
-            0,
-            Vec::new(),
-        ));
+            let changed_count = ws_edited_lines.len();
+            let pure_matched = span.src_len.saturating_sub(changed_count);
+            let pure_non_trivial = span.non_trivial_count.min(pure_matched);
+            blocks.push(build_block_match(
+                MoveBlockKind::EditedMove,
+                src,
+                span.src_start,
+                span.src_len,
+                dst,
+                span.dst_start,
+                span.dst_len,
+                pure_matched,
+                pure_non_trivial,
+                changed_count,
+                ws_edited_lines,
+            ));
+        }
     }
 
     // Pass 2: Detect edited moves among remaining unmatched removed/added runs
@@ -294,6 +491,7 @@ pub fn detect_moves_and_copies(files: &[DiffFile]) -> MoveDetectionSummary {
 
 fn collect_segments(hunk: &DiffHunk, kind: DiffLineKind, out: &mut Vec<LineSegment>) {
     let mut current: Vec<NormLine> = Vec::new();
+    let mut non_trivial_count = 0usize;
     for line in &hunk.lines {
         if line.kind == kind {
             let line_no = match kind {
@@ -302,8 +500,12 @@ fn collect_segments(hunk: &DiffHunk, kind: DiffLineKind, out: &mut Vec<LineSegme
             };
             let norm = normalize_code_line(&line.content);
             let non_trivial = is_non_trivial_line(&norm);
+            if non_trivial {
+                non_trivial_count += 1;
+            }
             current.push(NormLine {
                 line_no,
+                raw: line.content.clone(),
                 norm,
                 non_trivial,
             });
@@ -311,14 +513,17 @@ fn collect_segments(hunk: &DiffHunk, kind: DiffLineKind, out: &mut Vec<LineSegme
             out.push(LineSegment {
                 file_path: hunk.file_path.clone(),
                 hunk_id: hunk.id.clone(),
+                non_trivial_count,
                 lines: std::mem::take(&mut current),
             });
+            non_trivial_count = 0;
         }
     }
     if !current.is_empty() {
         out.push(LineSegment {
             file_path: hunk.file_path.clone(),
             hunk_id: hunk.id.clone(),
+            non_trivial_count,
             lines: current,
         });
     }
@@ -333,6 +538,11 @@ fn find_exact_spans(
 ) -> Vec<ExactSpan> {
     let mut index: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     for (s_idx, seg) in sources.iter().enumerate() {
+        if seg.lines.len() < MIN_MOVE_NON_TRIVIAL_LINES
+            || seg.non_trivial_count < MIN_MOVE_NON_TRIVIAL_LINES
+        {
+            continue;
+        }
         for (l_idx, line) in seg.lines.iter().enumerate() {
             if !line.non_trivial {
                 continue;
@@ -340,14 +550,23 @@ fn find_exact_spans(
             if !allow_used_sources && used_sources[s_idx][l_idx] {
                 continue;
             }
-            index.entry(line.norm.as_str()).or_default().push((s_idx, l_idx));
+            let entry = index.entry(line.norm.as_str()).or_default();
+            if entry.len() < MAX_ANCHOR_CANDIDATES {
+                entry.push((s_idx, l_idx));
+            }
         }
     }
 
     let mut spans = Vec::new();
-    let mut visited_diagonals: BTreeSet<(usize, usize, isize)> = BTreeSet::new();
+    let mut visited_diagonals: HashSet<(usize, usize, isize)> = HashSet::new();
+    let mut diagonal_checks = 0usize;
 
-    for (t_idx, t_seg) in targets.iter().enumerate() {
+    'target_loop: for (t_idx, t_seg) in targets.iter().enumerate() {
+        if t_seg.lines.len() < MIN_MOVE_NON_TRIVIAL_LINES
+            || t_seg.non_trivial_count < MIN_MOVE_NON_TRIVIAL_LINES
+        {
+            continue;
+        }
         for (tl_idx, t_line) in t_seg.lines.iter().enumerate() {
             if !t_line.non_trivial || used_targets[t_idx][tl_idx] {
                 continue;
@@ -356,6 +575,10 @@ fn find_exact_spans(
                 continue;
             };
             for &(s_idx, sl_idx) in candidates {
+                if diagonal_checks >= MAX_DIAGONAL_CHECKS {
+                    break 'target_loop;
+                }
+                diagonal_checks += 1;
                 let diag = sl_idx as isize - tl_idx as isize;
                 if !visited_diagonals.insert((s_idx, t_idx, diag)) {
                     continue;
@@ -703,9 +926,14 @@ fn detect_edited_moves(
     let add_runs = collect_unused_runs(added_segments, used_added);
 
     let mut candidates: Vec<(usize, usize, EditedMatchCandidate)> = Vec::new();
-    for (r_idx, &(r_seg, r_start, r_len)) in rem_runs.iter().enumerate() {
+    let mut pair_checks = 0usize;
+    'pair_loop: for (r_idx, &(r_seg, r_start, r_len)) in rem_runs.iter().enumerate() {
         let src_slice = &removed_segments[r_seg].lines[r_start..r_start + r_len];
         for (a_idx, &(a_seg, a_start, a_len)) in add_runs.iter().enumerate() {
+            if pair_checks >= MAX_EDITED_MOVE_PAIR_CHECKS {
+                break 'pair_loop;
+            }
+            pair_checks += 1;
             let dst_slice = &added_segments[a_seg].lines[a_start..a_start + a_len];
             // Skip in-place edits in the exact same hunk at the exact same location.
             if removed_segments[r_seg].hunk_id == added_segments[a_seg].hunk_id
@@ -713,7 +941,12 @@ fn detect_edited_moves(
             {
                 continue;
             }
-            if let Some(cand) = align_edited_move(src_slice, dst_slice) {
+            if let Some(cand) = align_edited_move(
+                &removed_segments[r_seg].file_path,
+                &added_segments[a_seg].file_path,
+                src_slice,
+                dst_slice,
+            ) {
                 candidates.push((r_idx, a_idx, cand));
             }
         }
@@ -768,7 +1001,12 @@ struct EditedMatchCandidate {
     changed_target_lines: Vec<u32>,
 }
 
-fn align_edited_move(src: &[NormLine], dst: &[NormLine]) -> Option<EditedMatchCandidate> {
+fn align_edited_move(
+    src_file_path: &str,
+    dst_file_path: &str,
+    src: &[NormLine],
+    dst: &[NormLine],
+) -> Option<EditedMatchCandidate> {
     let n = src.len();
     let m = dst.len();
     // Bound DP matrix size to keep analysis sub-millisecond on large diffs.
@@ -820,6 +1058,7 @@ fn align_edited_move(src: &[NormLine], dst: &[NormLine]) -> Option<EditedMatchCa
 
     let mut matched_dst = vec![false; m];
     let mut matched_src = vec![false; n];
+    let mut matched_pairs: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     let mut j = 0;
     let mut matched_lines = 0usize;
@@ -829,6 +1068,7 @@ fn align_edited_move(src: &[NormLine], dst: &[NormLine]) -> Option<EditedMatchCa
         if src[i].norm == dst[j].norm {
             matched_src[i] = true;
             matched_dst[j] = true;
+            matched_pairs.push((i, j));
             matched_lines += 1;
             if src[i].non_trivial {
                 non_trivial_matched += 1;
@@ -839,6 +1079,27 @@ fn align_edited_move(src: &[NormLine], dst: &[NormLine]) -> Option<EditedMatchCa
             i += 1;
         } else {
             j += 1;
+        }
+    }
+
+    // Demote any normalized-matched pair whose raw content or indentation
+    // violates pure-move rules into a changed line so material whitespace edits
+    // are never counted as unchanged matches.
+    if !matched_pairs.is_empty() {
+        let pair_refs: Vec<(&NormLine, &NormLine)> = matched_pairs
+            .iter()
+            .map(|&(si, dj)| (&src[si], &dst[dj]))
+            .collect();
+        for edited_pair_idx in
+            find_whitespace_edited_indices(src_file_path, dst_file_path, &pair_refs)
+        {
+            let (si, dj) = matched_pairs[edited_pair_idx];
+            matched_src[si] = false;
+            matched_dst[dj] = false;
+            matched_lines = matched_lines.saturating_sub(1);
+            if src[si].non_trivial {
+                non_trivial_matched = non_trivial_matched.saturating_sub(1);
+            }
         }
     }
 
@@ -976,19 +1237,28 @@ fn accept_copy_spans(
             .then_with(|| b.src_len.cmp(&a.src_len))
             .then_with(|| a.dst_seg.cmp(&b.dst_seg))
             .then_with(|| a.dst_start.cmp(&b.dst_start))
+            .then_with(|| a.src_seg.cmp(&b.src_seg))
+            .then_with(|| a.src_start.cmp(&b.src_start))
     });
 
     for span in spans {
         if any_used(&used_targets[span.dst_seg], span.dst_start, span.dst_len) {
             continue;
         }
+        let src = &sources[span.src_seg];
+        let dst = &targets[span.dst_seg];
+        if !find_span_whitespace_edited_lines(src, span.src_start, dst, span.dst_start, span.src_len)
+            .is_empty()
+        {
+            continue;
+        }
         mark_used(&mut used_targets[span.dst_seg], span.dst_start, span.dst_len);
         blocks.push(build_block_match(
             MoveBlockKind::PureCopy,
-            &sources[span.src_seg],
+            src,
             span.src_start,
             span.src_len,
-            &targets[span.dst_seg],
+            dst,
             span.dst_start,
             span.dst_len,
             span.src_len,
@@ -1111,7 +1381,7 @@ fn summarize_annotations(files: &[DiffFile], blocks: Vec<MoveBlockMatch>) -> Mov
                     MoveBlockKind::PureMove => pure_lines += contribution,
                     MoveBlockKind::EditedMove => {
                         edited_lines += contribution;
-                        if is_target {
+                        if is_target || is_source {
                             edited_changed_lines += m.changed_line_count;
                         }
                     }
@@ -1139,12 +1409,12 @@ fn summarize_annotations(files: &[DiffFile], blocks: Vec<MoveBlockMatch>) -> Mov
                 ((logic_changed as f64 / raw_changed as f64) * 10_000.0).round() / 10_000.0
             };
 
-            let classification = if raw_changed > 0 && clamped_pure == raw_changed {
+            let classification = if raw_changed > 0 && clamped_pure == raw_changed && logic_changed == 0 {
                 HunkChangeKind::PureMove
-            } else if raw_changed > 0 && clamped_copied == raw_changed {
+            } else if raw_changed > 0 && clamped_copied == raw_changed && logic_changed == 0 {
                 HunkChangeKind::PureCopy
             } else if clamped_edited > 0 || (clamped_pure > 0 && clamped_pure * 2 >= raw_changed) {
-                if logic_changed == 0 && clamped_pure > 0 {
+                if logic_changed == 0 && clamped_edited == 0 && clamped_pure > 0 {
                     HunkChangeKind::PureMove
                 } else {
                     HunkChangeKind::EditedMove
@@ -1180,19 +1450,24 @@ fn summarize_annotations(files: &[DiffFile], blocks: Vec<MoveBlockMatch>) -> Mov
         }
 
         let file_total = file_pure + file_edited + file_copied + file_logic;
-        let file_classification = if file_total > 0 && file_pure == file_total && file_logic == 0 {
-            HunkChangeKind::PureMove
-        } else if file_total > 0 && file_copied == file_total && file_logic == 0 {
-            HunkChangeKind::PureCopy
-        } else if file_edited > 0 || (file_pure > 0 && file_pure * 2 >= file_total) {
-            if file_logic == 0 && file_pure > 0 {
+        let file_classification =
+            if file_total > 0 && file_pure == file_total && file_logic == 0 && file_edited == 0 {
                 HunkChangeKind::PureMove
+            } else if file_total > 0
+                && file_copied == file_total
+                && file_logic == 0
+                && file_edited == 0
+            {
+                HunkChangeKind::PureCopy
+            } else if file_edited > 0 || (file_pure > 0 && file_pure * 2 >= file_total) {
+                if file_logic == 0 && file_edited == 0 && file_pure > 0 {
+                    HunkChangeKind::PureMove
+                } else {
+                    HunkChangeKind::EditedMove
+                }
             } else {
-                HunkChangeKind::EditedMove
-            }
-        } else {
-            HunkChangeKind::LogicEdit
-        };
+                HunkChangeKind::LogicEdit
+            };
         let file_collapsible = matches!(
             file_classification,
             HunkChangeKind::PureMove | HunkChangeKind::PureCopy

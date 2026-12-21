@@ -175,6 +175,7 @@ async function runSyntheticSurvivalIteration(timeoutMs) {
       orphanPids,
       generationTransitioned: seenGenerations.has(1) && seenGenerations.has(2),
       totalFrames: allFrames.length,
+      sequenceProbeSupported: true,
       trackedPids: iterationPids,
     };
   } finally {
@@ -233,11 +234,12 @@ async function runLiveSurvivalIteration({ command, extraArgs, readyMarker, timeo
 
     return {
       handoffMs,
-      droppedSequences: 0,
-      duplicateSequences: 0,
+      droppedSequences: null,
+      duplicateSequences: null,
       orphanPids,
       generationTransitioned: trackedPids.length === 2 && trackedPids[0] !== trackedPids[1],
       totalFrames: 0,
+      sequenceProbeSupported: false,
       trackedPids,
     };
   } finally {
@@ -273,6 +275,9 @@ export async function runScenario(ctx) {
   let totalDropped = 0;
   let totalDuplicates = 0;
   let totalOrphans = 0;
+  let totalFramesObserved = 0;
+  let minFramesObserved = Infinity;
+  let allSequenceProbed = true;
   let allTransitioned = true;
 
   for (let i = 0; i < totalIterations; i += 1) {
@@ -287,16 +292,26 @@ export async function runScenario(ctx) {
         : await runSyntheticSurvivalIteration(timeoutMs);
 
     allTrackedPids.push(...res.trackedPids);
-    totalDropped += res.droppedSequences;
-    totalDuplicates += res.duplicateSequences;
     totalOrphans += res.orphanPids;
+    totalFramesObserved += res.totalFrames;
+    if (res.totalFrames < minFramesObserved) {
+      minFramesObserved = res.totalFrames;
+    }
+    if (!res.sequenceProbeSupported) {
+      allSequenceProbed = false;
+    } else {
+      totalDropped += res.droppedSequences;
+      totalDuplicates += res.duplicateSequences;
+    }
     if (!res.generationTransitioned) allTransitioned = false;
 
     if (i < warmup) {
       warmupHandoff.push(res.handoffMs);
     } else {
       handoffSamples.push(res.handoffMs);
-      droppedSamples.push(res.droppedSequences);
+      if (res.sequenceProbeSupported) {
+        droppedSamples.push(res.droppedSequences);
+      }
       orphanSamples.push(res.orphanPids);
     }
   }
@@ -306,33 +321,53 @@ export async function runScenario(ctx) {
     unit: 'ms',
     direction: 'lower_is_better',
   });
-  const droppedSummary = summarizeSamples(droppedSamples, {
-    unit: 'count',
-    direction: 'lower_is_better',
-    decimals: 0,
-  });
   const orphanSummary = summarizeSamples(orphanSamples, {
     unit: 'count',
     direction: 'lower_is_better',
     decimals: 0,
   });
 
+  const metrics = {
+    handoff_ms: handoffSummary,
+    ...(allSequenceProbed
+      ? {
+          dropped_sequences: summarizeSamples(droppedSamples, {
+            unit: 'count',
+            direction: 'lower_is_better',
+            decimals: 0,
+          }),
+        }
+      : {}),
+    orphan_pids: orphanSummary,
+  };
+
+  const sequenceCheck = allSequenceProbed
+    ? {
+        name: 'Zero dropped or duplicate sequence numbers',
+        supported: true,
+        passed:
+          totalFramesObserved > 0 &&
+          minFramesObserved > 0 &&
+          totalDropped === 0 &&
+          totalDuplicates === 0,
+        detail: `${totalDropped} dropped, ${totalDuplicates} duplicate across ${totalFramesObserved} frames in ${totalIterations} handovers`,
+      }
+    : {
+        name: 'Zero dropped or duplicate sequence numbers',
+        supported: false,
+        passed: null,
+        reason: 'live stream continuity requires sequence probe',
+        detail: 'live stream continuity requires sequence probe',
+      };
+
   return {
     id,
     name,
     description,
     mode,
-    metrics: {
-      handoff_ms: handoffSummary,
-      dropped_sequences: droppedSummary,
-      orphan_pids: orphanSummary,
-    },
+    metrics,
     checks: [
-      {
-        name: 'Zero dropped or duplicate sequence numbers',
-        passed: totalDropped === 0 && totalDuplicates === 0,
-        detail: `${totalDropped} dropped, ${totalDuplicates} duplicate across ${totalIterations} handovers`,
-      },
+      sequenceCheck,
       {
         name: 'Zero orphan/ghost child PIDs after teardown',
         passed: totalOrphans === 0,
@@ -345,11 +380,17 @@ export async function runScenario(ctx) {
       },
     ],
     highlights: [
-      `Handover p50: ${handoffSummary.p50.toFixed(2)} ms (p95: ${handoffSummary.p95.toFixed(2)} ms) with ${totalDropped} dropped frames and ${totalOrphans} orphan PIDs`,
+      allSequenceProbed
+        ? `Handover p50: ${handoffSummary.p50.toFixed(2)} ms (p95: ${handoffSummary.p95.toFixed(2)} ms) with ${totalDropped} dropped frames and ${totalOrphans} orphan PIDs`
+        : `Handover p50: ${handoffSummary.p50.toFixed(2)} ms (p95: ${handoffSummary.p95.toFixed(2)} ms) with ${totalOrphans} orphan PIDs (stream continuity unsupported in live mode without sequence probe)`,
     ],
     metadata: {
-      totalDroppedSequences: totalDropped,
-      totalDuplicateSequences: totalDuplicates,
+      sequenceContinuity: allSequenceProbed
+        ? { supported: true }
+        : { supported: false, reason: 'live stream continuity requires sequence probe' },
+      framesObserved: totalFramesObserved,
+      totalDroppedSequences: allSequenceProbed ? totalDropped : null,
+      totalDuplicateSequences: allSequenceProbed ? totalDuplicates : null,
       totalOrphanPids: totalOrphans,
       trackedPids: allTrackedPids,
     },

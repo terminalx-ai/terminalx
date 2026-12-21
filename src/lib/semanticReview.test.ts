@@ -6,6 +6,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import {
+  MAX_AI_RAW_OUTPUT_CHARS,
+  MAX_AUTOFIX_PROMPT_CHARS,
   analyzeSemanticDiff,
   buildClientAutofixPrompt,
   buildSemanticAutofixPrompt,
@@ -307,5 +309,41 @@ describe("semanticReview pure client helpers", () => {
       harnessUsed: "opencode",
       modelUsed: "qwen3-coder",
     });
+  });
+
+  it("scans pathological 32,000-newline unclosed fences in linear time (< 50ms) and rejects oversized output", () => {
+    const pathological = "```json" + "\n".repeat(32_000);
+    const start = performance.now();
+    expect(() => parseClientAiFindings(pathological, "codex")).toThrow(/No valid JSON findings/);
+    const elapsed = performance.now() - start;
+    expect(elapsed).toBeLessThan(50);
+
+    const oversized = "a".repeat(MAX_AI_RAW_OUTPUT_CHARS + 1);
+    expect(() => parseClientAiFindings(oversized, "codex")).toThrow(/exceeds maximum supported size/);
+  });
+
+  it("returns only actually included findingIds when client autofix prompt truncates", () => {
+    const bigExplanation = "e".repeat(1_800);
+    const bigFix = "f".repeat(1_800);
+    const findings: ReviewFinding[] = Array.from({ length: 25 }, (_, i) =>
+      makeFinding({
+        id: `fnd-trunc-${i}`,
+        filePath: `src/mod_${String(i).padStart(2, "0")}.ts`,
+        startLine: i + 1,
+        endLine: i + 1,
+        explanation: bigExplanation,
+        suggestedFix: bigFix,
+      }),
+    );
+
+    const payload = buildClientAutofixPrompt(findings, "/workspace/app");
+    expect(payload.findingCount).toBeLessThan(findings.length);
+    expect(payload.findingIds).toHaveLength(payload.findingCount);
+    expect(payload.prompt.length).toBeLessThanOrEqual(MAX_AUTOFIX_PROMPT_CHARS);
+    for (const id of payload.findingIds) {
+      const f = findings.find((item) => item.id === id);
+      expect(f).toBeDefined();
+      expect(payload.prompt).toContain(f!.filePath);
+    }
   });
 });

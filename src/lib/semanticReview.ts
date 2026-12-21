@@ -419,6 +419,12 @@ export function mergeReviewFindings(
   return sortFindingsBySeverity(merged);
 }
 
+/** Maximum raw AI model output length accepted by the client parser (2 MiB). */
+export const MAX_AI_RAW_OUTPUT_CHARS = 2 * 1024 * 1024;
+
+/** Maximum character budget for generated 1-click autofix prompts. */
+export const MAX_AUTOFIX_PROMPT_CHARS = 32_000;
+
 /** Pure client-side fallback for building a surgical 1-click autofix payload without IPC. */
 export function buildClientAutofixPrompt(
   findings: readonly ReviewFinding[],
@@ -429,43 +435,79 @@ export function buildClientAutofixPrompt(
   }
 
   const ordered = sortFindingsBySeverity(findings);
-  const counts = countFindingsBySeverity(ordered);
   const byFile = groupFindingsByFile(ordered);
-  const targetFiles = [...byFile.keys()];
-  const findingIds = ordered.map((f) => f.id);
 
-  const lines: string[] = [
+  const prefixLines: string[] = [
     "Apply surgical fixes for the following semantic review findings.",
   ];
   const dir = workspaceDir?.trim();
   if (dir) {
-    lines.push(`Workspace: ${dir}`);
+    prefixLines.push(`Workspace: ${dir}`);
   }
-  lines.push(
-    `Scope: ${ordered.length} finding(s) across ${targetFiles.length} file(s) (${counts.critical} critical, ${counts.warning} warning, ${counts.info} info).`,
-    "Constraints: make minimal, well-scoped edits strictly addressing the listed lines; preserve unrelated behavior; add or update targeted tests where appropriate; run relevant checks to verify.",
+  const constraintsLine =
+    "Constraints: make minimal, well-scoped edits strictly addressing the listed lines; preserve unrelated behavior; add or update targeted tests where appropriate; run relevant checks to verify.";
+  const scopeReserve = 160;
+  const truncationNotice = "\n... (additional findings truncated to fit prompt limit)\n";
+  const prefixText = `${prefixLines.join("\n")}\n`;
+  const bodyBudget = Math.max(
+    0,
+    MAX_AUTOFIX_PROMPT_CHARS - prefixText.length - constraintsLine.length - 1 - scopeReserve - truncationNotice.length,
   );
 
-  for (const [filePath, fileFindings] of byFile.entries()) {
-    lines.push("", `### ${filePath}`);
+  let body = "";
+  const includedIds: string[] = [];
+  const includedFiles: string[] = [];
+  let criticalCount = 0;
+  let warningCount = 0;
+  let infoCount = 0;
+  let truncated = false;
+
+  outer: for (const [filePath, fileFindings] of byFile.entries()) {
+    const header = `\n### ${filePath}\n`;
+    let headerWritten = false;
     for (const f of fileFindings) {
       const span = f.startLine === f.endLine ? `L${f.startLine}` : `L${f.startLine}-L${f.endLine}`;
-      lines.push(`- [${f.severity} / ${f.category}] \`${f.filePath}:${span}\` — ${f.title}`);
-      lines.push(`  Reason: ${f.explanation}`);
+      let entry = `- [${f.severity} / ${f.category}] \`${f.filePath}:${span}\` — ${f.title}\n  Reason: ${f.explanation}\n`;
       if (f.suggestedFix?.trim()) {
-        lines.push(`  Suggested fix: ${f.suggestedFix.trim()}`);
+        entry += `  Suggested fix: ${f.suggestedFix.trim()}\n`;
       }
+      const needed = headerWritten ? entry.length : header.length + entry.length;
+      if (body.length + needed > bodyBudget) {
+        truncated = true;
+        break outer;
+      }
+      if (!headerWritten) {
+        body += header;
+        includedFiles.push(filePath);
+        headerWritten = true;
+      }
+      body += entry;
+      includedIds.push(f.id);
+      if (f.severity === "critical") criticalCount += 1;
+      else if (f.severity === "warning") warningCount += 1;
+      else infoCount += 1;
     }
   }
 
+  if (includedIds.length === 0) {
+    throw new Error("No findings fit within the autofix prompt size limit.");
+  }
+
+  if (truncated) {
+    body += truncationNotice;
+  }
+
+  const scopeLine = `Scope: ${includedIds.length} finding(s) across ${includedFiles.length} file(s) (${criticalCount} critical, ${warningCount} warning, ${infoCount} info).\n`;
+  const prompt = `${prefixText}${scopeLine}${constraintsLine}\n${body}`;
+
   return {
-    prompt: lines.join("\n"),
-    findingIds,
-    targetFiles,
-    findingCount: ordered.length,
-    criticalCount: counts.critical,
-    warningCount: counts.warning,
-    infoCount: counts.info,
+    prompt,
+    findingIds: includedIds,
+    targetFiles: includedFiles,
+    findingCount: includedIds.length,
+    criticalCount,
+    warningCount,
+    infoCount,
   };
 }
 
@@ -515,7 +557,32 @@ function normalizeCategory(raw: unknown): FindingCategory | null {
   }
 }
 
+function extractClientFencedBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const open = text.indexOf("```", cursor);
+    if (open === -1) break;
+    const lineEnd = text.indexOf("\n", open + 3);
+    if (lineEnd === -1) break;
+    const info = text.slice(open + 3, lineEnd).trim().toLowerCase();
+    const bodyStart = lineEnd + 1;
+    const close = text.indexOf("```", bodyStart);
+    if (close === -1) break;
+    if (info === "" || info === "json") {
+      blocks.push(text.slice(bodyStart, close));
+    }
+    cursor = close + 3;
+  }
+  return blocks;
+}
+
 function extractClientJson(rawOutput: string): unknown {
+  if (rawOutput.length > MAX_AI_RAW_OUTPUT_CHARS) {
+    throw new Error(
+      `Model output exceeds maximum supported size (${MAX_AI_RAW_OUTPUT_CHARS} characters).`,
+    );
+  }
   const trimmed = rawOutput.trim();
   if (!trimmed) {
     throw new Error("Model output was empty.");
@@ -523,14 +590,12 @@ function extractClientJson(rawOutput: string): unknown {
   try {
     return JSON.parse(trimmed);
   } catch {
-    // Fall through to fenced block extraction.
+    // Fall through to linear fenced block extraction.
   }
 
-  const fenceRe = /```(?:json)?\s*\n([\s\S]*?)```/gi;
-  let match: RegExpExecArray | null;
-  while ((match = fenceRe.exec(trimmed)) !== null) {
+  for (const block of extractClientFencedBlocks(trimmed)) {
     try {
-      return JSON.parse(match[1].trim());
+      return JSON.parse(block.trim());
     } catch {
       // Try next block.
     }

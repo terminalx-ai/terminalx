@@ -125,7 +125,17 @@ export function renderMarkdownReport(results) {
       lines.push('| Check | Status | Details |');
       lines.push('| :--- | :--- | :--- |');
       for (const check of checks) {
-        lines.push(`| ${check.name} | ${check.passed ? 'PASS' : 'FAIL'} | ${check.detail ?? ''} |`);
+        const status =
+          check.supported === false
+            ? 'UNSUPPORTED'
+            : check.passed
+              ? 'PASS'
+              : 'FAIL';
+        const detail =
+          check.supported === false
+            ? (check.reason ?? check.detail ?? 'unsupported')
+            : (check.detail ?? '');
+        lines.push(`| ${check.name} | ${status} | ${detail} |`);
       }
       lines.push('');
     }

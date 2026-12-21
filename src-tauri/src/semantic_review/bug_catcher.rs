@@ -21,6 +21,9 @@ pub const MAX_AI_PROMPT_CHARS: usize = 48_000;
 /// Maximum character budget for generated 1-click autofix prompts.
 pub const MAX_AUTOFIX_PROMPT_CHARS: usize = 32_000;
 
+/// Maximum raw AI model output byte length accepted by [`parse_ai_findings`] (2 MiB).
+pub const MAX_AI_RAW_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
 /// Maximum findings accepted from a single AI response to guard memory usage.
 const MAX_AI_FINDINGS: usize = 200;
 
@@ -732,6 +735,11 @@ pub fn parse_ai_findings(
     harness: &str,
     model: Option<&str>,
 ) -> Result<ParsedAiFindings> {
+    if raw_output.len() > MAX_AI_RAW_OUTPUT_BYTES {
+        bail!(
+            "Model output exceeds maximum supported size ({MAX_AI_RAW_OUTPUT_BYTES} bytes)."
+        );
+    }
     let harness_clean = harness.trim();
     if harness_clean.is_empty() {
         bail!("Harness identifier must not be empty.");
@@ -799,6 +807,11 @@ pub fn parse_ai_findings(
 }
 
 fn extract_json_payload(raw: &str) -> Result<Value> {
+    if raw.len() > MAX_AI_RAW_OUTPUT_BYTES {
+        bail!(
+            "Model output exceeds maximum supported size ({MAX_AI_RAW_OUTPUT_BYTES} bytes)."
+        );
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         bail!("Model output was empty.");
@@ -846,46 +859,86 @@ fn extract_fenced_blocks(text: &str) -> Vec<&str> {
     blocks
 }
 
+/// Single-pass O(N) balanced-brace/bracket JSON scanner.
+///
+/// Tracks open delimiters and JSON string escapes in one linear scan so
+/// unmatched delimiters (e.g. `"{".repeat(100_000)`) are visited exactly once.
 fn scan_balanced_json(text: &str) -> Option<Value> {
-    for (start_idx, ch) in text.char_indices() {
-        if ch != '{' && ch != '[' {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut in_str = false;
-        let mut escaped = false;
-        for (rel_idx, c) in text[start_idx..].char_indices() {
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut min_fallback_depth = usize::MAX;
+    let mut fallback_spans: Vec<(usize, usize)> = Vec::new();
+
+    for (idx, ch) in text.char_indices() {
+        if in_str {
             if escaped {
                 escaped = false;
-                continue;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            } else if ch == '\n' || ch == '\r' {
+                // Valid JSON strings cannot contain unescaped raw newlines; reset
+                // string state so stray quotes in prose do not mask subsequent JSON.
+                in_str = false;
+                escaped = false;
             }
-            if in_str {
-                if c == '\\' {
-                    escaped = true;
-                } else if c == '"' {
-                    in_str = false;
-                }
-                continue;
+            continue;
+        }
+
+        match ch {
+            '"' if !stack.is_empty() => {
+                in_str = true;
             }
-            match c {
-                '"' => in_str = true,
-                '{' | '[' => depth += 1,
-                '}' | ']' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        let candidate = &text[start_idx..=start_idx + rel_idx];
-                        if let Ok(val) = serde_json::from_str::<Value>(candidate) {
-                            if matches!(val, Value::Object(_) | Value::Array(_)) {
-                                return Some(val);
+            '{' => {
+                stack.push(('}', idx));
+            }
+            '[' => {
+                stack.push((']', idx));
+            }
+            '}' | ']' => {
+                if let Some(&(expected, start_idx)) = stack.last() {
+                    if expected == ch {
+                        stack.pop();
+                        if stack.is_empty() {
+                            let candidate = &text[start_idx..=idx];
+                            if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+                                if matches!(val, Value::Object(_) | Value::Array(_)) {
+                                    return Some(val);
+                                }
+                            }
+                        } else {
+                            let depth = stack.len();
+                            if depth < min_fallback_depth {
+                                min_fallback_depth = depth;
+                                fallback_spans.clear();
+                                fallback_spans.push((start_idx, idx));
+                            } else if depth == min_fallback_depth {
+                                fallback_spans.push((start_idx, idx));
                             }
                         }
-                        break;
+                    } else {
+                        // Mismatched nesting cannot be valid JSON; drop broken outer frames.
+                        stack.clear();
                     }
                 }
-                _ => {}
+            }
+            _ => {}
+        }
+    }
+
+    // If an unclosed prose delimiter preceded a valid JSON object/array, inspect
+    // the shallowest closed spans (strictly disjoint, total length <= text.len()).
+    for (start_idx, end_idx) in fallback_spans {
+        let candidate = &text[start_idx..=end_idx];
+        if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+            if matches!(val, Value::Object(_) | Value::Array(_)) {
+                return Some(val);
             }
         }
     }
+
     None
 }
 
@@ -1020,6 +1073,10 @@ fn parse_category(s: &str) -> Option<FindingCategory> {
 
 /// Build a surgical, file- and line-anchored 1-click autofix prompt ready to
 /// dispatch directly into the active TerminalX session.
+///
+/// Only findings actually included in the built prompt (within
+/// [`MAX_AUTOFIX_PROMPT_CHARS`]) are returned in `finding_ids`, `target_files`,
+/// and summary counts.
 pub fn build_autofix_payload(
     findings: &[ReviewFinding],
     workspace_dir: Option<&str>,
@@ -1037,43 +1094,51 @@ pub fn build_autofix_payload(
     });
 
     let mut by_file: BTreeMap<&str, Vec<&ReviewFinding>> = BTreeMap::new();
+    for f in &ordered {
+        by_file.entry(f.file_path.as_str()).or_default().push(*f);
+    }
+
+    // Order file groups by highest severity first so critical findings are
+    // prioritized ahead of lower-severity findings if the prompt budget fills.
+    let mut ordered_files: Vec<(&str, Vec<&ReviewFinding>)> = by_file.into_iter().collect();
+    ordered_files.sort_by(|(path_a, list_a), (path_b, list_b)| {
+        let sev_a = list_a
+            .iter()
+            .map(|f| f.severity)
+            .min()
+            .unwrap_or(FindingSeverity::Info);
+        let sev_b = list_b
+            .iter()
+            .map(|f| f.severity)
+            .min()
+            .unwrap_or(FindingSeverity::Info);
+        sev_a.cmp(&sev_b).then_with(|| path_a.cmp(path_b))
+    });
+
+    let mut prefix = String::new();
+    prefix.push_str("Apply surgical fixes for the following semantic review findings.\n");
+    if let Some(dir) = workspace_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        prefix.push_str(&format!("Workspace: {dir}\n"));
+    }
+    let constraints = "Constraints: make minimal, well-scoped edits strictly addressing the listed lines; preserve unrelated behavior; add or update targeted tests where appropriate; run relevant checks to verify.\n";
+    const SCOPE_LINE_RESERVE: usize = 160;
+    const TRUNCATION_NOTICE: &str =
+        "\n... (additional findings truncated to fit prompt limit)\n";
+    let body_budget = MAX_AUTOFIX_PROMPT_CHARS.saturating_sub(
+        prefix.len() + constraints.len() + SCOPE_LINE_RESERVE + TRUNCATION_NOTICE.len(),
+    );
+
+    let mut body = String::new();
+    let mut finding_ids: Vec<String> = Vec::new();
+    let mut target_files_set: BTreeSet<String> = BTreeSet::new();
     let mut critical_count = 0usize;
     let mut warning_count = 0usize;
     let mut info_count = 0usize;
-    let mut finding_ids = Vec::with_capacity(ordered.len());
+    let mut truncated = false;
 
-    for f in &ordered {
-        by_file.entry(f.file_path.as_str()).or_default().push(*f);
-        finding_ids.push(f.id.clone());
-        match f.severity {
-            FindingSeverity::Critical => critical_count += 1,
-            FindingSeverity::Warning => warning_count += 1,
-            FindingSeverity::Info => info_count += 1,
-        }
-    }
-
-    let target_files: Vec<String> = by_file.keys().map(|k| (*k).to_string()).collect();
-
-    let mut prompt = String::new();
-    prompt.push_str("Apply surgical fixes for the following semantic review findings.\n");
-    if let Some(dir) = workspace_dir.map(str::trim).filter(|d| !d.is_empty()) {
-        prompt.push_str(&format!("Workspace: {dir}\n"));
-    }
-    prompt.push_str(&format!(
-        "Scope: {} finding(s) across {} file(s) ({critical_count} critical, {warning_count} warning, {info_count} info).\n",
-        ordered.len(),
-        target_files.len(),
-    ));
-    prompt.push_str(
-        "Constraints: make minimal, well-scoped edits strictly addressing the listed lines; preserve unrelated behavior; add or update targeted tests where appropriate; run relevant checks to verify.\n",
-    );
-
-    for (file_path, file_findings) in by_file {
+    'files: for (file_path, file_findings) in ordered_files {
         let header = format!("\n### {file_path}\n");
-        if prompt.len() + header.len() >= MAX_AUTOFIX_PROMPT_CHARS {
-            break;
-        }
-        prompt.push_str(&header);
+        let mut file_header_written = false;
 
         for f in file_findings {
             let line_span = if f.start_line == f.end_line {
@@ -1088,19 +1153,59 @@ pub fn build_autofix_payload(
             if let Some(fix) = f.suggested_fix.as_deref().filter(|s| !s.is_empty()) {
                 entry.push_str(&format!("  Suggested fix: {fix}\n"));
             }
-            if prompt.len() + entry.len() > MAX_AUTOFIX_PROMPT_CHARS {
-                prompt.push_str("\n... (additional findings truncated to fit prompt limit)\n");
-                break;
+
+            let needed = if file_header_written {
+                entry.len()
+            } else {
+                header.len() + entry.len()
+            };
+            if body.len() + needed > body_budget {
+                truncated = true;
+                break 'files;
             }
-            prompt.push_str(&entry);
+
+            if !file_header_written {
+                body.push_str(&header);
+                target_files_set.insert(file_path.to_string());
+                file_header_written = true;
+            }
+            body.push_str(&entry);
+            finding_ids.push(f.id.clone());
+            match f.severity {
+                FindingSeverity::Critical => critical_count += 1,
+                FindingSeverity::Warning => warning_count += 1,
+                FindingSeverity::Info => info_count += 1,
+            }
         }
     }
+
+    if finding_ids.is_empty() {
+        bail!("No findings fit within the autofix prompt size limit.");
+    }
+
+    if truncated {
+        body.push_str(TRUNCATION_NOTICE);
+    }
+
+    let target_files: Vec<String> = target_files_set.into_iter().collect();
+    let finding_count = finding_ids.len();
+    let scope_line = format!(
+        "Scope: {finding_count} finding(s) across {} file(s) ({critical_count} critical, {warning_count} warning, {info_count} info).\n",
+        target_files.len(),
+    );
+
+    let mut prompt =
+        String::with_capacity(prefix.len() + scope_line.len() + constraints.len() + body.len());
+    prompt.push_str(&prefix);
+    prompt.push_str(&scope_line);
+    prompt.push_str(constraints);
+    prompt.push_str(&body);
 
     Ok(AutofixPayload {
         prompt,
         finding_ids,
         target_files,
-        finding_count: ordered.len(),
+        finding_count,
         critical_count,
         warning_count,
         info_count,

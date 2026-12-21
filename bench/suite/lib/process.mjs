@@ -234,22 +234,30 @@ export async function sampleProcessRssKb(pid) {
  * Spawn a process and wait for a line matching `readyPattern` on stdout (or stderr
  * if `matchStderr` is true). Returns timing, child handle, and matched line.
  *
+ * On readiness timeout, the spawned child process is immediately terminated
+ * (`SIGTERM` -> `SIGKILL`) and reaped before rejecting the promise so no live
+ * or orphan child processes leak.
+ *
  * @param {string} command
  * @param {string[]} args
  * @param {object} options
  * @param {RegExp} options.readyPattern
  * @param {number} [options.timeoutMs=15000]
+ * @param {number} [options.terminateGraceMs=500]
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {string} [options.cwd]
  * @param {boolean} [options.matchStderr=false]
+ * @param {(child: import('node:child_process').ChildProcess) => void} [options.onSpawn]
  */
 export function spawnAndWaitForReady(command, args, options) {
   const {
     readyPattern,
     timeoutMs = 15000,
+    terminateGraceMs = 500,
     env = process.env,
     cwd = process.cwd(),
     matchStderr = false,
+    onSpawn,
   } = options;
 
   const startNs = process.hrtime.bigint();
@@ -259,21 +267,47 @@ export function spawnAndWaitForReady(command, args, options) {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  onSpawn?.(child);
 
   return new Promise((resolve, reject) => {
     let settled = false;
     let stdoutBuf = '';
     let stderrBuf = '';
 
+    function destroyStdio() {
+      try {
+        child.stdin?.destroy();
+      } catch {
+        // Ignore.
+      }
+      try {
+        child.stdout?.destroy();
+      } catch {
+        // Ignore.
+      }
+      try {
+        child.stderr?.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       cleanup();
-      reject(
-        new Error(
-          `Timed out after ${timeoutMs}ms waiting for ready marker ${readyPattern}. stderr: ${stderrBuf.slice(-400)}`,
-        ),
+      destroyStdio();
+      const timeoutErr = new Error(
+        `Timed out after ${timeoutMs}ms waiting for ready marker ${readyPattern}. stderr: ${stderrBuf.slice(-400)}`,
       );
+      if (child.pid) {
+        timeoutErr.pid = child.pid;
+      }
+      void terminateChild(child, terminateGraceMs)
+        .catch(() => {})
+        .finally(() => {
+          reject(timeoutErr);
+        });
     }, timeoutMs);
 
     function cleanup() {
@@ -318,7 +352,16 @@ export function spawnAndWaitForReady(command, args, options) {
       if (settled) return;
       settled = true;
       cleanup();
-      reject(err);
+      destroyStdio();
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        void terminateChild(child, terminateGraceMs)
+          .catch(() => {})
+          .finally(() => {
+            reject(err);
+          });
+      } else {
+        reject(err);
+      }
     }
 
     function onExit(code, signal) {

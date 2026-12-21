@@ -177,8 +177,10 @@ export function BugCatcherPanel({
     [orderedFindings, effectiveDispatchedIds],
   );
 
+  const canAutofix = Boolean(onAutofix);
+
   const handleDispatch = async (targetFindings: readonly ReviewFinding[]) => {
-    if (targetFindings.length === 0) return;
+    if (!onAutofix || targetFindings.length === 0) return;
     setAutofixError(null);
     const ids = targetFindings.map((f) => f.id);
     setDispatchingIds((prev) => {
@@ -188,10 +190,17 @@ export function BugCatcherPanel({
     });
     try {
       const payload = await resolveAutofixPayload(targetFindings, workspaceDir);
-      await onAutofix?.(payload, targetFindings);
+      const includedIdSet = new Set(payload.findingIds);
+      const deliveredFindings = targetFindings.filter((f) => includedIdSet.has(f.id));
+      const deliveredIds = deliveredFindings.map((f) => f.id);
+      if (deliveredIds.length === 0) {
+        setAutofixError("No findings were included in the autofix prompt.");
+        return;
+      }
+      await onAutofix(payload, deliveredFindings);
       setLocalDispatchedIds((prev) => {
         const next = new Set(prev);
-        for (const id of ids) next.add(id);
+        for (const id of deliveredIds) next.add(id);
         return next;
       });
     } catch (err) {
@@ -508,7 +517,8 @@ export function BugCatcherPanel({
                           ? "default"
                           : "secondary"
                     }
-                    disabled={isDispatching || isDispatched}
+                    disabled={!canAutofix || isDispatching || isDispatched}
+                    title={!canAutofix ? "Connect an active session to dispatch autofix" : undefined}
                     data-testid={`bug-catcher-autofix-${finding.id}`}
                     onClick={() => {
                       void handleDispatch([finding]);
@@ -562,7 +572,8 @@ export function BugCatcherPanel({
             size="xs"
             variant="accent"
             data-testid="bug-catcher-autofix-all"
-            disabled={dispatchingIds.size > 0}
+            disabled={!canAutofix || dispatchingIds.size > 0}
+            title={!canAutofix ? "Connect an active session to dispatch autofix" : undefined}
             onClick={() => {
               const pending = orderedFindings.filter((f) => !effectiveDispatchedIds.has(f.id));
               void handleDispatch(pending);

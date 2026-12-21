@@ -606,3 +606,198 @@ fn loads_and_analyzes_real_git_repository_diff() {
     assert_eq!(report.summary.total_groups, 1);
     assert!(report.summary.logic_changed_line_count > 0);
 }
+
+#[test]
+fn parser_treats_sql_comments_and_cpp_increments_inside_hunks_as_content() {
+    let diff = r#"diff --git a/db/query.sql b/db/query.sql
+--- a/db/query.sql
++++ b/db/query.sql
+@@ -1,3 +1,2 @@
+ SELECT id FROM users;
+--- obsolete sql comment
+ SELECT name FROM users;
+diff --git a/src/counter.cpp b/src/counter.cpp
+--- a/src/counter.cpp
++++ b/src/counter.cpp
+@@ -1,2 +1,4 @@
+ int counter = 0;
++++counter;
++++ counter;
+ return counter;
+"#;
+
+    let files = parser::parse_unified_diff(diff);
+    assert_eq!(files.len(), 2);
+
+    assert_eq!(files[0].path, "db/query.sql");
+    assert_eq!(files[0].deletions, 1);
+    assert_eq!(files[0].additions, 0);
+    let sql_removed: Vec<&str> = files[0].hunks[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind == DiffLineKind::Removed)
+        .map(|l| l.content.as_str())
+        .collect();
+    assert_eq!(sql_removed, vec!["-- obsolete sql comment"]);
+
+    assert_eq!(files[1].path, "src/counter.cpp");
+    assert_eq!(files[1].additions, 2);
+    assert_eq!(files[1].deletions, 0);
+    let cpp_added: Vec<&str> = files[1].hunks[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind == DiffLineKind::Added)
+        .map(|l| l.content.as_str())
+        .collect();
+    assert_eq!(cpp_added, vec!["++counter;", "++ counter;"]);
+}
+
+#[test]
+fn rejects_oversized_raw_diff_without_silent_truncation() {
+    let oversized = "a".repeat(parser::MAX_DIFF_BYTES + 1);
+    let err = try_analyze_unified_diff(&oversized, None, None).expect_err("oversized diff");
+    assert!(err.to_string().contains("exceeds maximum supported size"));
+}
+
+#[test]
+fn move_detection_does_not_hide_internal_whitespace_or_python_indent_edits() {
+    // 1. Internal string literal whitespace change in Rust must be EditedMove, not PureMove.
+    let rust_diff = r#"diff --git a/src/old_fmt.rs b/src/old_fmt.rs
+--- a/src/old_fmt.rs
++++ b/src/old_fmt.rs
+@@ -1,7 +1,1 @@
+ // header
+-pub fn build_banner(name: &str) -> String {
+-    let prefix = "hello  world";
+-    let suffix = name.trim();
+-    let combined = format!("{prefix}: {suffix}");
+-    combined.to_uppercase()
+-}
+diff --git a/src/new_fmt.rs b/src/new_fmt.rs
+new file mode 100644
+--- /dev/null
++++ b/src/new_fmt.rs
+@@ -0,0 +1,6 @@
++pub fn build_banner(name: &str) -> String {
++    let prefix = "hello world";
++    let suffix = name.trim();
++    let combined = format!("{prefix}: {suffix}");
++    combined.to_uppercase()
++}
+"#;
+    let rust_report = analyze_unified_diff(rust_diff, None, None);
+    assert_eq!(rust_report.move_detection.blocks.len(), 1);
+    assert_eq!(
+        rust_report.move_detection.blocks[0].kind,
+        MoveBlockKind::EditedMove
+    );
+    assert_eq!(rust_report.move_detection.blocks[0].changed_line_count, 1);
+    assert_eq!(
+        rust_report.move_detection.blocks[0].changed_target_lines,
+        vec![2]
+    );
+    assert!(rust_report
+        .move_detection
+        .hunk_annotations
+        .iter()
+        .all(|a| !a.collapsible));
+
+    // 2. Indentation change in Python must never classify as PureMove.
+    let py_diff = r#"diff --git a/app/old_jobs.py b/app/old_jobs.py
+--- a/app/old_jobs.py
++++ b/app/old_jobs.py
+@@ -1,7 +1,1 @@
+ # header
+-def process_items(items, enabled):
+-    total = 0
+-    if enabled:
+-        total += len(items)
+-        log_processed(total)
+-    return total
+diff --git a/app/new_jobs.py b/app/new_jobs.py
+new file mode 100644
+--- /dev/null
++++ b/app/new_jobs.py
+@@ -0,0 +1,6 @@
++def process_items(items, enabled):
++    total = 0
++    if enabled:
++        total += len(items)
++    log_processed(total)
++    return total
+"#;
+    let py_report = analyze_unified_diff(py_diff, None, None);
+    assert_eq!(py_report.move_detection.blocks.len(), 1);
+    assert_eq!(
+        py_report.move_detection.blocks[0].kind,
+        MoveBlockKind::EditedMove
+    );
+    assert_eq!(
+        py_report.move_detection.blocks[0].changed_target_lines,
+        vec![5]
+    );
+    assert!(py_report
+        .move_detection
+        .hunk_annotations
+        .iter()
+        .all(|a| !a.collapsible));
+}
+
+#[test]
+fn ai_json_parser_caps_size_and_scans_unmatched_braces_in_linear_time() {
+    let oversized = "{".repeat(bug_catcher::MAX_AI_RAW_OUTPUT_BYTES + 1);
+    let err = bug_catcher::parse_ai_findings(&oversized, "codex", None)
+        .expect_err("oversized model output");
+    assert!(err.to_string().contains("exceeds maximum supported size"));
+
+    // Pathological unmatched braces followed by a valid findings object.
+    let mut pathological = "{".repeat(20_000);
+    pathological.push_str(
+        r#"{"findings":[{"severity":"warning","category":"correctness","filePath":"src/a.rs","startLine":10,"title":"Check edge case","explanation":"Handle empty input."}]}"#,
+    );
+    let parsed = bug_catcher::parse_ai_findings(&pathological, "claude", None)
+        .expect("extracts valid JSON after unmatched prose braces");
+    assert_eq!(parsed.findings.len(), 1);
+    assert_eq!(parsed.findings[0].file_path, "src/a.rs");
+}
+
+#[test]
+fn autofix_payload_reports_only_included_finding_ids_when_truncated() {
+    let long_explanation = "x".repeat(1_800);
+    let long_fix = "y".repeat(1_800);
+    let findings: Vec<ReviewFinding> = (0..25)
+        .map(|i| ReviewFinding {
+            id: format!("fnd-{i:02}"),
+            severity: if i < 5 {
+                FindingSeverity::Critical
+            } else {
+                FindingSeverity::Warning
+            },
+            category: FindingCategory::Correctness,
+            file_path: format!("src/mod_{i:02}.rs"),
+            start_line: (i as u32) + 1,
+            end_line: (i as u32) + 1,
+            title: format!("Finding #{i}"),
+            explanation: long_explanation.clone(),
+            suggested_fix: Some(long_fix.clone()),
+            confidence: 0.9,
+            harness_used: "static-analyzer".into(),
+            model_used: None,
+        })
+        .collect();
+
+    let payload = bug_catcher::build_autofix_payload(&findings, Some("/repo"))
+        .expect("truncated autofix payload");
+    assert!(payload.finding_count < findings.len());
+    assert_eq!(payload.finding_ids.len(), payload.finding_count);
+    assert_eq!(
+        payload.critical_count + payload.warning_count + payload.info_count,
+        payload.finding_count
+    );
+    assert!(payload.prompt.len() <= bug_catcher::MAX_AUTOFIX_PROMPT_CHARS);
+    // Every returned finding ID must correspond to a file present in the prompt.
+    for id in &payload.finding_ids {
+        let finding = findings.iter().find(|f| &f.id == id).expect("finding exists");
+        assert!(payload.prompt.contains(&finding.file_path));
+    }
+}

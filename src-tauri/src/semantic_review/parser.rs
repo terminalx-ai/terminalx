@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
+use anyhow::{bail, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -92,6 +93,17 @@ struct PendingHunk {
     lines: Vec<DiffLine>,
     cur_old: u32,
     cur_new: u32,
+    old_remaining: u32,
+    new_remaining: u32,
+}
+
+/// Parse unified git diff text into structured [`DiffFile`] entries, rejecting
+/// inputs larger than [`MAX_DIFF_BYTES`] upfront without silent truncation.
+pub fn try_parse_unified_diff(raw_diff: &str) -> Result<Vec<DiffFile>> {
+    if raw_diff.len() > MAX_DIFF_BYTES {
+        bail!("Diff exceeds maximum supported size ({MAX_DIFF_BYTES} bytes).");
+    }
+    Ok(parse_unified_diff(raw_diff))
 }
 
 /// Parse unified git diff text into structured [`DiffFile`] entries.
@@ -100,21 +112,87 @@ pub fn parse_unified_diff(raw_diff: &str) -> Vec<DiffFile> {
         return Vec::new();
     }
 
-    let bounded = if raw_diff.len() > MAX_DIFF_BYTES {
-        let mut end = MAX_DIFF_BYTES;
-        while end > 0 && !raw_diff.is_char_boundary(end) {
-            end -= 1;
-        }
-        &raw_diff[..end]
-    } else {
-        raw_diff
-    };
-
     let mut files: Vec<PendingFile> = Vec::new();
     let mut current: Option<PendingFile> = None;
 
-    for raw_line in bounded.lines() {
+    for raw_line in raw_diff.lines() {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+
+        let in_active_hunk = current
+            .as_ref()
+            .and_then(|file| file.hunks.last())
+            .is_some_and(|hunk| hunk.old_remaining > 0 || hunk.new_remaining > 0);
+
+        // While inside an active hunk (remaining old or new line counts > 0),
+        // treat `-`, `+`, ` `, blank context, and `\ No newline` lines strictly
+        // as hunk content so deleted `-- ` (e.g. SQL comments) or added `++ `
+        // (e.g. C++ prefix increment) are never misinterpreted as file headers.
+        if in_active_hunk {
+            if let Some(hunk) = current.as_mut().and_then(|file| file.hunks.last_mut()) {
+                if line.starts_with("\\ No newline at end of file") {
+                    continue;
+                }
+                if let Some(content) = line.strip_prefix('+') {
+                    let line_no = hunk.cur_new;
+                    hunk.cur_new = hunk.cur_new.saturating_add(1);
+                    hunk.new_remaining = hunk.new_remaining.saturating_sub(1);
+                    hunk.lines.push(DiffLine {
+                        kind: DiffLineKind::Added,
+                        content: content.to_string(),
+                        old_line: None,
+                        new_line: Some(line_no),
+                    });
+                    continue;
+                }
+                if let Some(content) = line.strip_prefix('-') {
+                    let line_no = hunk.cur_old;
+                    hunk.cur_old = hunk.cur_old.saturating_add(1);
+                    hunk.old_remaining = hunk.old_remaining.saturating_sub(1);
+                    hunk.lines.push(DiffLine {
+                        kind: DiffLineKind::Removed,
+                        content: content.to_string(),
+                        old_line: Some(line_no),
+                        new_line: None,
+                    });
+                    continue;
+                }
+                if let Some(content) = line.strip_prefix(' ') {
+                    let old_no = hunk.cur_old;
+                    let new_no = hunk.cur_new;
+                    hunk.cur_old = hunk.cur_old.saturating_add(1);
+                    hunk.cur_new = hunk.cur_new.saturating_add(1);
+                    hunk.old_remaining = hunk.old_remaining.saturating_sub(1);
+                    hunk.new_remaining = hunk.new_remaining.saturating_sub(1);
+                    hunk.lines.push(DiffLine {
+                        kind: DiffLineKind::Context,
+                        content: content.to_string(),
+                        old_line: Some(old_no),
+                        new_line: Some(new_no),
+                    });
+                    continue;
+                }
+                if line.is_empty() {
+                    // Some diff producers omit the leading space on blank context lines.
+                    let old_no = hunk.cur_old;
+                    let new_no = hunk.cur_new;
+                    hunk.cur_old = hunk.cur_old.saturating_add(1);
+                    hunk.cur_new = hunk.cur_new.saturating_add(1);
+                    hunk.old_remaining = hunk.old_remaining.saturating_sub(1);
+                    hunk.new_remaining = hunk.new_remaining.saturating_sub(1);
+                    hunk.lines.push(DiffLine {
+                        kind: DiffLineKind::Context,
+                        content: String::new(),
+                        old_line: Some(old_no),
+                        new_line: Some(new_no),
+                    });
+                    continue;
+                }
+                // A non-hunk-prefixed line (such as `diff --git` or `@@ ` after an
+                // under-filled hunk) closes the active hunk so headers parse cleanly.
+                hunk.old_remaining = 0;
+                hunk.new_remaining = 0;
+            }
+        }
 
         if let Some((a_path, b_path)) = parse_diff_git_header(line) {
             if let Some(prev) = current.take() {
@@ -532,6 +610,8 @@ fn parse_hunk_header(line: &str) -> Option<PendingHunk> {
         lines: Vec::new(),
         cur_old: if old_start == 0 { 1 } else { old_start },
         cur_new: if new_start == 0 { 1 } else { new_start },
+        old_remaining: old_count,
+        new_remaining: new_count,
     })
 }
 
