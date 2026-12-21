@@ -76,7 +76,9 @@ fn mint_six_digit_pin() -> String {
 
 /// Validate a redirect URI per OAuth 2.1 / RFC 8252:
 /// - `https://` with non-empty host, no credentials, no fragment; OR
-/// - `http://` strictly on loopback (`localhost`, `127.0.0.1`, `::1`).
+/// - `http://` strictly on loopback (`localhost`, `127.0.0.1`, `::1`); OR
+/// - RFC 8252 §7.1 private-use app schemes (e.g. `cursor://...`, `vscode://...`,
+///   `com.example.app://...`), explicitly blocking dangerous browser schemes.
 pub fn validate_redirect_uri(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
@@ -86,27 +88,57 @@ pub fn validate_redirect_uri(raw: &str) -> Result<String, String> {
     if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
         return Err("redirect_uri must not contain credentials or a fragment.".into());
     }
-    let Some(host) = parsed.host() else {
-        return Err("redirect_uri must include a host.".into());
-    };
-    match parsed.scheme() {
-        "https" => Ok(trimmed.to_string()),
+    let scheme = parsed.scheme();
+    match scheme {
+        "https" => {
+            if parsed.host().is_none() {
+                return Err("redirect_uri must include a host.".into());
+            }
+            Ok(trimmed.to_string())
+        }
         "http" => {
-            let is_loopback = match host {
-                url::Host::Domain(d) => {
-                    let l = d.trim_end_matches('.').to_ascii_lowercase();
-                    l == "localhost" || l.ends_with(".localhost")
-                }
-                url::Host::Ipv4(ip) => ip.is_loopback(),
-                url::Host::Ipv6(ip) => ip.is_loopback(),
+            let Some(host) = parsed.host() else {
+                return Err("redirect_uri must include a host.".into());
             };
-            if is_loopback {
+            if crate::mcp_policy::is_loopback_host(&host) {
                 Ok(trimmed.to_string())
             } else {
                 Err("Non-loopback redirect_uri must use https://.".into())
             }
         }
-        _ => Err("redirect_uri must use https:// (or http:// on loopback).".into()),
+        "javascript" | "data" | "vbscript" | "file" | "blob" | "about" | "ftp" | "ws" | "wss" => {
+            Err("redirect_uri scheme is not allowed.".into())
+        }
+        custom => {
+            // RFC 8252 §7.1 private-use URI scheme for native desktop MCP clients (e.g. Cursor).
+            let valid_scheme = custom.len() >= 2
+                && custom.len() <= 64
+                && custom.as_bytes()[0].is_ascii_lowercase()
+                && custom
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'));
+            if valid_scheme && trimmed.starts_with(&format!("{custom}://")) && parsed.host().is_some() {
+                Ok(trimmed.to_string())
+            } else {
+                Err("redirect_uri must use https://, loopback http://, or a valid native app scheme.".into())
+            }
+        }
+    }
+}
+
+/// Build the per-response Content-Security-Policy header for the OAuth consent page
+/// so browsers allow the `302 Found` redirect after form POST to `redirect_uri`'s
+/// origin (or native app scheme) while blocking every other form destination.
+pub fn consent_csp_for_redirect(redirect_uri: &str) -> String {
+    let extra = url::Url::parse(redirect_uri).ok().map(|u| match u.scheme() {
+        "http" | "https" => u.origin().ascii_serialization(),
+        other => format!("{other}:"),
+    });
+    match extra {
+        Some(target) if !target.is_empty() && !target.contains([';', '\r', '\n', ' ']) => format!(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {target}; frame-ancestors 'none'"
+        ),
+        _ => "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'".into(),
     }
 }
 
@@ -473,8 +505,18 @@ impl McpOAuthState {
         }
         let now = now_epoch_secs();
         guard.pending_auths.retain(|_, p| p.expires_at > now);
-        if guard.pending_auths.len() >= MAX_PENDING_AUTHS {
-            return Err(OAuthError::new("temporarily_unavailable", "Too many pending authorization prompts."));
+        // Evict the oldest pending authorization when full so an attacker cannot
+        // exhaust MAX_PENDING_AUTHS and lock out legitimate consent prompts.
+        while guard.pending_auths.len() >= MAX_PENDING_AUTHS {
+            let Some(oldest_key) = guard
+                .pending_auths
+                .iter()
+                .min_by_key(|(_, p)| p.expires_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            guard.pending_auths.remove(&oldest_key);
         }
         let requested_scopes = McpScopes::parse_space_separated(scope.unwrap_or("mcp:read"))
             .clamp_to_policy(policy);
@@ -491,6 +533,15 @@ impl McpOAuthState {
         };
         guard.pending_auths.insert(csrf_nonce, pending.clone());
         Ok(pending)
+    }
+
+    /// Look up an active pending authorization by CSRF nonce (used to re-render
+    /// the HTML consent page with an inline error banner on a mistyped PIN).
+    pub fn pending_authorization(&self, csrf_nonce: &str) -> Option<PendingAuthorization> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_epoch_secs();
+        guard.pending_auths.retain(|_, p| p.expires_at > now);
+        guard.pending_auths.get(csrf_nonce).cloned()
     }
 
     /// Complete the interactive consent form submission: verifies CSRF nonce,
@@ -523,10 +574,12 @@ impl McpOAuthState {
             ));
         }
 
-        // Verify local 6-digit Consent PIN (constant-time, brute-force bounded, single-use).
+        // Verify local 6-digit Consent PIN (strip formatting spaces like "482 910",
+        // constant-time compare, brute-force bounded, single-use).
+        let normalized_pin: String = submitted_pin.chars().filter(|c| !c.is_whitespace()).collect();
         let pin_ok = match guard.pin.as_mut() {
             Some(active) if active.expires_at > now && active.failed_attempts < PIN_MAX_ATTEMPTS => {
-                if crate::hooks::token_matches(&active.pin, submitted_pin.trim()) {
+                if crate::hooks::token_matches(&active.pin, &normalized_pin) {
                     true
                 } else {
                     active.failed_attempts += 1;
@@ -910,9 +963,9 @@ pub fn render_consent_html(
         {cloud_box}
       </div>
       <label class="pin-label" for="pin">6-Digit TerminalX Consent PIN</label>
-      <input id="pin" name="pin" type="text" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="one-time-code" placeholder="000000" />
+      <input id="pin" name="pin" type="text" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="000 000" />
       <div class="actions">
-        <button class="secondary" type="submit" name="decision" value="deny">Deny</button>
+        <button class="secondary" type="submit" name="decision" value="deny" formnovalidate>Deny</button>
         <button class="primary" type="submit" name="decision" value="approve">Approve</button>
       </div>
     </form>
@@ -1043,5 +1096,53 @@ mod tests {
         }
         assert!(oauth.active_consent_pin().is_none(), "PIN must be invalidated after 5 failed attempts");
         assert!(oauth.complete_authorize(&pending.csrf_nonce, &pin.pin, true, McpScopes::read_only(), policy).is_err());
+    }
+
+    #[test]
+    fn redirect_uri_allows_cursor_native_scheme_and_spaced_pin_and_evicts_oldest_pending() {
+        assert!(validate_redirect_uri("cursor://anysphere.cursor-mcp/oauth/callback").is_ok());
+        assert!(validate_redirect_uri("vscode://terminalx.mcp/callback").is_ok());
+        assert!(validate_redirect_uri("javascript://alert(1)").is_err());
+        assert!(validate_redirect_uri("file:///etc/passwd").is_err());
+        assert!(validate_redirect_uri("http://evil.example.com/cb").is_err());
+
+        let csp = consent_csp_for_redirect("https://chatgpt.com/connector_platform_oauth_redirect");
+        assert!(csp.contains("form-action 'self' https://chatgpt.com;"));
+        let cursor_csp = consent_csp_for_redirect("cursor://anysphere.cursor-mcp/oauth/callback");
+        assert!(cursor_csp.contains("form-action 'self' cursor:;"));
+
+        let oauth = McpOAuthState::in_memory();
+        let policy = ExternalMcpPolicy::safe_default();
+        let client = oauth
+            .register_client(
+                Some("Cursor"),
+                vec!["cursor://anysphere.cursor-mcp/oauth/callback".into()],
+            )
+            .unwrap();
+        let challenge = pkce_s256_challenge("verifier-with-more-than-43-characters-abcdef123456");
+        // Fill past MAX_PENDING_AUTHS: oldest pending entry is evicted so legitimate consent never deadlocks.
+        let mut last_nonce = String::new();
+        for _ in 0..(MAX_PENDING_AUTHS + 5) {
+            let p = oauth
+                .begin_authorize(
+                    &client.client_id,
+                    &client.redirect_uris[0],
+                    "code",
+                    &challenge,
+                    "S256",
+                    None,
+                    None,
+                    policy,
+                )
+                .unwrap();
+            last_nonce = p.csrf_nonce;
+        }
+        // Formatted PIN with a space ("123 456") succeeds.
+        let pin = oauth.generate_consent_pin().pin;
+        let spaced = format!("{} {}", &pin[..3], &pin[3..]);
+        let redir = oauth
+            .complete_authorize(&last_nonce, &spaced, true, McpScopes::read_only(), policy)
+            .unwrap();
+        assert!(redir.starts_with("cursor://anysphere.cursor-mcp/oauth/callback?code="));
     }
 }

@@ -46,15 +46,17 @@ function formatRemaining(expiresAtSecs: number, nowSecs: number): string {
   return mins > 0 ? `${mins}m ${secs.toString().padStart(2, "0")}s` : `${secs}s`;
 }
 
-function formatTimestamp(epochSecs: number): string {
+function formatTimestamp(value: number | string): string {
   try {
-    return new Date(epochSecs * 1000).toLocaleTimeString([], {
+    const date = typeof value === "number" ? new Date(value * 1000) : new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
     });
   } catch {
-    return String(epochSecs);
+    return String(value);
   }
 }
 
@@ -83,6 +85,9 @@ export function ExternalMcpSettings() {
     try {
       const next = await externalMcp.status();
       syncStatus(next);
+      if (next.activePin) {
+        setNowSecs(Math.floor(Date.now() / 1000));
+      }
       setError(null);
     } catch (e: unknown) {
       setError(formatError(e));
@@ -269,6 +274,10 @@ export function ExternalMcpSettings() {
     try {
       const updated = await externalMcp.tunnelStart();
       syncStatus(updated);
+      if (snippetsOpen) {
+        const refreshedSnippets = await externalMcp.clientConfig(false);
+        setSnippets(refreshedSnippets);
+      }
       setNotice("HTTPS quick tunnel is active. Use the HTTPS MCP URL + a Consent PIN to connect ChatGPT or Grok.");
     } catch (e: unknown) {
       setError(formatError(e));
@@ -284,6 +293,10 @@ export function ExternalMcpSettings() {
     try {
       const updated = await externalMcp.tunnelStop();
       syncStatus(updated);
+      if (snippetsOpen) {
+        const refreshedSnippets = await externalMcp.clientConfig(false);
+        setSnippets(refreshedSnippets);
+      }
       setNotice("Stopped HTTPS tunnel.");
     } catch (e: unknown) {
       setError(formatError(e));
@@ -642,7 +655,7 @@ export function ExternalMcpSettings() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-foreground">Streamable HTTP (Groq / OpenAI / Remote)</span>
+                  <span className="text-xs font-medium text-foreground">Streamable HTTP (Cursor / Remote Clients)</span>
                   <Button
                     size="sm"
                     variant="outline"
@@ -654,6 +667,22 @@ export function ExternalMcpSettings() {
                 </div>
                 <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-2xs text-foreground border border-hairline">
                   {snippets.httpJson}
+                </pre>
+              </div>
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-foreground">Groq / OpenAI Responses API (MCP Tool)</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void copyText("responsesApiJson", snippets.responsesApiJson, "Groq / OpenAI API config")}
+                  >
+                    <Copy aria-hidden className="size-3" />
+                    Copy
+                  </Button>
+                </div>
+                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-2xs text-foreground border border-hairline">
+                  {snippets.responsesApiJson}
                 </pre>
               </div>
             </div>
@@ -766,11 +795,11 @@ export function ExternalMcpSettings() {
                             {formatTimestamp(entry.timestamp)}
                           </td>
                           <td className="px-2.5 py-1.5 text-foreground">
-                            {entry.clientLabel}
+                            {entry.client}
                             <span className="ml-1 text-muted-foreground">({entry.authKind})</span>
                           </td>
                           <td className="px-2.5 py-1.5 font-mono text-foreground">
-                            {entry.target ?? entry.method}
+                            {entry.target}
                           </td>
                           <td className="px-2.5 py-1.5">
                             <span

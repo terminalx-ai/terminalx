@@ -43,18 +43,28 @@ struct RunningServer {
 }
 
 struct ManagedTunnel {
-    child: Child,
+    child: Arc<Mutex<Option<Child>>>,
     public_url: String,
 }
 
+fn kill_child_handle(handle: &Arc<Mutex<Option<Child>>>) {
+    if let Some(mut child) = handle.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 impl ManagedTunnel {
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    fn stop(&self) {
+        kill_child_handle(&self.child);
     }
 
-    fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+    fn is_alive(&self) -> bool {
+        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_mut() {
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
+        }
     }
 }
 
@@ -68,6 +78,8 @@ impl Drop for ManagedTunnel {
 struct ManagerInner {
     running: Option<RunningServer>,
     tunnel: Option<ManagedTunnel>,
+    starting_tunnel: Option<Arc<Mutex<Option<Child>>>>,
+    shutting_down: bool,
     last_error: Option<String>,
 }
 
@@ -173,14 +185,21 @@ impl ExternalMcpManager {
         }
     }
 
-    /// Stop both any running `cloudflared` tunnel and the local HTTP server.
+    /// Stop both any running/starting `cloudflared` tunnel and the local HTTP server.
     pub fn stop_all(&self) {
-        let (old_running, old_tunnel) = {
+        let (old_running, old_tunnel, old_starting) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.last_error = None;
-            (guard.running.take(), guard.tunnel.take())
+            (
+                guard.running.take(),
+                guard.tunnel.take(),
+                guard.starting_tunnel.take(),
+            )
         };
-        if let Some(mut tunnel) = old_tunnel {
+        if let Some(starting) = old_starting {
+            kill_child_handle(&starting);
+        }
+        if let Some(tunnel) = old_tunnel {
             tunnel.stop();
         }
         if let Some(running) = old_running {
@@ -190,6 +209,10 @@ impl ExternalMcpManager {
 
     /// Clean shutdown hook invoked on app exit / main window teardown.
     pub fn shutdown(&self) {
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutting_down = true;
+        }
         self.stop_all();
     }
 
@@ -229,12 +252,18 @@ impl ExternalMcpManager {
 
         let target_port = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(tunnel) = guard.tunnel.as_mut() {
+            if guard.shutting_down {
+                bail!("TerminalX is shutting down.");
+            }
+            if let Some(tunnel) = guard.tunnel.as_ref() {
                 if tunnel.is_alive() {
                     return Ok(tunnel.public_url.clone());
                 }
             }
             guard.tunnel = None;
+            if guard.starting_tunnel.is_some() {
+                bail!("An HTTPS tunnel is already starting.");
+            }
             let Some(running) = guard.running.as_ref() else {
                 bail!("Enable and start the External MCP Server before starting an HTTPS tunnel.");
             };
@@ -260,6 +289,19 @@ impl ExternalMcpManager {
             .stderr
             .take()
             .context("capture cloudflared stderr for tunnel URL")?;
+
+        // Track the spawned child IMMEDIATELY so shutdown()/stop_tunnel() kills it
+        // even if triggered while waiting for cloudflared to print its URL.
+        let child_handle = Arc::new(Mutex::new(Some(child)));
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutting_down || guard.running.is_none() {
+                drop(guard);
+                kill_child_handle(&child_handle);
+                bail!("External MCP Server stopped while the HTTPS tunnel was starting.");
+            }
+            guard.starting_tunnel = Some(Arc::clone(&child_handle));
+        }
 
         let (tx, rx) = mpsc::channel::<Result<String, String>>();
         std::thread::Builder::new()
@@ -294,31 +336,53 @@ impl ExternalMcpManager {
         let public_url = match rx.recv_timeout(TUNNEL_START_TIMEOUT) {
             Ok(Ok(url)) => url,
             Ok(Err(detail)) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.starting_tunnel = None;
+                }
+                kill_child_handle(&child_handle);
                 bail!("{detail}");
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.starting_tunnel = None;
+                }
+                kill_child_handle(&child_handle);
                 bail!("Timed out waiting for cloudflared to assign an https://*.trycloudflare.com URL.");
             }
         };
 
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.starting_tunnel = None;
+        if guard.shutting_down {
+            drop(guard);
+            kill_child_handle(&child_handle);
+            bail!("TerminalX is shutting down.");
+        }
         let Some(running) = guard.running.as_ref() else {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(guard);
+            kill_child_handle(&child_handle);
             bail!("External MCP Server stopped while the HTTPS tunnel was starting.");
         };
         if running.handle.bound_addr.port() != target_port {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(guard);
+            kill_child_handle(&child_handle);
             bail!("External MCP Server port changed while the HTTPS tunnel was starting.");
+        }
+        let still_alive = child_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        if !still_alive {
+            drop(guard);
+            kill_child_handle(&child_handle);
+            bail!("HTTPS tunnel was cancelled during startup.");
         }
         running.handle.state.set_public_url(Some(public_url.clone()));
         guard.tunnel = Some(ManagedTunnel {
-            child,
+            child: child_handle,
             public_url: public_url.clone(),
         });
         guard.last_error = None;
@@ -327,15 +391,19 @@ impl ExternalMcpManager {
 
     /// Stop the managed `cloudflared` tunnel and restore any user-configured `public_url`.
     pub fn stop_tunnel(&self, fallback_public_url: Option<String>) {
-        let old_tunnel = {
+        let (old_tunnel, old_starting) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let old = guard.tunnel.take();
+            let starting = guard.starting_tunnel.take();
             if let Some(running) = guard.running.as_ref() {
                 running.handle.state.set_public_url(fallback_public_url);
             }
-            old
+            (old, starting)
         };
-        if let Some(mut tunnel) = old_tunnel {
+        if let Some(starting) = old_starting {
+            kill_child_handle(&starting);
+        }
+        if let Some(tunnel) = old_tunnel {
             tunnel.stop();
         }
     }
@@ -451,10 +519,25 @@ impl ExternalMcpManager {
             }
         }))?;
 
+        let responses_api_json = serde_json::to_string_pretty(&serde_json::json!({
+            "tools": [
+                {
+                    "type": "mcp",
+                    "server_label": "terminalx",
+                    "server_url": effective_url,
+                    "headers": {
+                        "Authorization": auth_header_value
+                    },
+                    "require_approval": "always"
+                }
+            ]
+        }))?;
+
         Ok(ExternalMcpClientSnippets {
             mcp_url: effective_url,
             stdio_json,
             http_json,
+            responses_api_json,
             bearer_token,
         })
     }
@@ -538,6 +621,7 @@ pub struct ExternalMcpClientSnippets {
     pub mcp_url: String,
     pub stdio_json: String,
     pub http_json: String,
+    pub responses_api_json: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bearer_token: Option<String>,
 }

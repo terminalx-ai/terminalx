@@ -29,11 +29,11 @@ export interface AuthorizedClientView {
 }
 
 export interface McpAuditEntry {
-  timestamp: number;
-  clientLabel: string;
+  timestamp: string;
+  client: string;
   authKind: string;
   method: string;
-  target?: string | null;
+  target: string;
   allowed: boolean;
   reason?: string | null;
 }
@@ -58,6 +58,7 @@ export interface ExternalMcpClientSnippets {
   mcpUrl: string;
   stdioJson: string;
   httpJson: string;
+  responsesApiJson: string;
   bearerToken?: string | null;
 }
 

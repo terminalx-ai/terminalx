@@ -34,7 +34,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::mcp_oauth::{render_consent_html, McpOAuthState, OAuthError};
+use crate::mcp_oauth::{consent_csp_for_redirect, render_consent_html, McpOAuthState, OAuthError};
 use crate::mcp_policy::{ExternalMcpPolicy, McpAuditLog, McpScopes};
 use crate::mcp_server::{handle_json_value_with_mode, McpExposureMode, ToolExecutor};
 
@@ -46,7 +46,6 @@ const MAX_BATCH_SIZE: usize = 32;
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 const MAX_TRACKED_SESSIONS: usize = 1024;
 const SESSION_ID_HEADER: &str = "mcp-session-id";
-const CONSENT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'";
 
 #[derive(Debug, Clone)]
 pub struct HttpMcpConfig {
@@ -97,15 +96,9 @@ pub fn validate_public_url(raw: &str) -> Result<String> {
     }
     if parsed.scheme() != "https" {
         let is_loopback = parsed.scheme() == "http"
-            && match parsed.host() {
-                Some(url::Host::Domain(d)) => {
-                    let l = d.trim_end_matches('.').to_ascii_lowercase();
-                    l == "localhost" || l.ends_with(".localhost")
-                }
-                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                None => false,
-            };
+            && parsed
+                .host()
+                .is_some_and(|h| crate::mcp_policy::is_loopback_host(&h));
         if !is_loopback {
             bail!("Public URL must use https:// (http:// is allowed only for loopback).");
         }
@@ -286,11 +279,34 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for MaybeConnectInfo {
     }
 }
 
-fn peer_ip(connect: MaybeConnectInfo) -> IpAddr {
-    connect
+fn peer_ip(
+    connect: MaybeConnectInfo,
+    headers: &HeaderMap,
+    state: &ExternalMcpServerState,
+) -> IpAddr {
+    let direct = connect
         .0
         .map(|addr| addr.ip())
-        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    // When traffic arrives via a local HTTPS reverse proxy / cloudflared tunnel,
+    // bucket per-IP rate limits by CF-Connecting-IP (strictly parsed) so remote
+    // brute-force attempts cannot exhaust the 127.0.0.1 rate-limit bucket for local clients.
+    if direct.is_loopback()
+        && state
+            .public_url
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    {
+        if let Some(cf_ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+        {
+            return cf_ip;
+        }
+    }
+    direct
 }
 
 fn is_allowed_origin(origin: &str, allow_remote: bool, public_url: Option<&str>) -> bool {
@@ -310,15 +326,9 @@ fn is_allowed_origin(origin: &str, allow_remote: bool, public_url: Option<&str>)
             }
         }
     }
-    match parsed.host() {
-        Some(url::Host::Domain(host)) => {
-            let lower = host.trim_end_matches('.').to_ascii_lowercase();
-            lower == "localhost" || lower.ends_with(".localhost")
-        }
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
+    parsed
+        .host()
+        .is_some_and(|h| crate::mcp_policy::is_loopback_host(&h))
 }
 
 fn check_origin(headers: &HeaderMap, state: &ExternalMcpServerState) -> Option<Response> {
@@ -476,13 +486,29 @@ async fn handle_authorization_server_metadata(
 async fn handle_oauth_register(
     State(state): State<Arc<ExternalMcpServerState>>,
     connect: MaybeConnectInfo,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ip = peer_ip(connect);
+    if let Some(err) = check_origin(&headers, &state) {
+        return err;
+    }
+    let ip = peer_ip(connect, &headers, &state);
     if state.oauth.is_rate_limited(ip) {
         return oauth_err_response(
             StatusCode::TOO_MANY_REQUESTS,
             OAuthError::new("temporarily_unavailable", "Too many registration attempts."),
+        );
+    }
+    // Require application/json Content-Type to prevent CORS-simple text/plain browser CSRF.
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+    if !is_json {
+        state.oauth.record_failure(ip);
+        return oauth_err_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            OAuthError::new("invalid_client_metadata", "Content-Type must be application/json."),
         );
     }
     let payload: Value = match serde_json::from_slice(&body) {
@@ -532,24 +558,37 @@ fn parse_query_map(raw: &str) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-fn html_consent_response(status: StatusCode, html: String) -> Response {
-    (
+fn html_consent_response(status: StatusCode, redirect_uri: &str, html: String) -> Response {
+    let csp = consent_csp_for_redirect(redirect_uri);
+    let mut resp = (
         status,
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
-            (header::CONTENT_SECURITY_POLICY, CONSENT_CSP),
             (header::X_FRAME_OPTIONS, "DENY"),
         ],
         html,
     )
-        .into_response()
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&csp) {
+        resp.headers_mut().insert(header::CONTENT_SECURITY_POLICY, val);
+    }
+    resp
 }
 
 async fn handle_oauth_authorize_get(
     State(state): State<Arc<ExternalMcpServerState>>,
+    connect: MaybeConnectInfo,
+    headers: HeaderMap,
     uri: Uri,
 ) -> Response {
+    let ip = peer_ip(connect, &headers, &state);
+    if state.oauth.is_rate_limited(ip) {
+        return oauth_err_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            OAuthError::new("temporarily_unavailable", "Too many authorization attempts."),
+        );
+    }
     let q = parse_query_map(uri.query().unwrap_or_default());
     let client_id = q.get("client_id").map(String::as_str).unwrap_or_default();
     let redirect_uri = q.get("redirect_uri").map(String::as_str).unwrap_or_default();
@@ -573,17 +612,28 @@ async fn handle_oauth_authorize_get(
         oauth_state,
         policy,
     ) {
-        Ok(pending) => html_consent_response(StatusCode::OK, render_consent_html(&pending, policy, None)),
-        Err(err) => oauth_err_response(StatusCode::BAD_REQUEST, err),
+        Ok(pending) => html_consent_response(
+            StatusCode::OK,
+            &pending.redirect_uri,
+            render_consent_html(&pending, policy, None),
+        ),
+        Err(err) => {
+            state.oauth.record_failure(ip);
+            oauth_err_response(StatusCode::BAD_REQUEST, err)
+        }
     }
 }
 
 async fn handle_oauth_authorize_post(
     State(state): State<Arc<ExternalMcpServerState>>,
     connect: MaybeConnectInfo,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ip = peer_ip(connect);
+    if let Some(err) = check_origin(&headers, &state) {
+        return err;
+    }
+    let ip = peer_ip(connect, &headers, &state);
     if state.oauth.is_rate_limited(ip) {
         return oauth_err_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -614,6 +664,15 @@ async fn handle_oauth_authorize_post(
         }
         Err(err) => {
             state.oauth.record_failure(ip);
+            if err.code == "invalid_pin" {
+                if let Some(pending) = state.oauth.pending_authorization(csrf_nonce) {
+                    return html_consent_response(
+                        StatusCode::BAD_REQUEST,
+                        &pending.redirect_uri,
+                        render_consent_html(&pending, policy, Some(&err.description)),
+                    );
+                }
+            }
             oauth_err_response(StatusCode::BAD_REQUEST, err)
         }
     }
@@ -641,7 +700,10 @@ async fn handle_oauth_token(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ip = peer_ip(connect);
+    if let Some(err) = check_origin(&headers, &state) {
+        return err;
+    }
+    let ip = peer_ip(connect, &headers, &state);
     if state.oauth.is_rate_limited(ip) {
         return oauth_err_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -694,6 +756,9 @@ async fn handle_oauth_revoke(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Some(err) = check_origin(&headers, &state) {
+        return err;
+    }
     let form = parse_token_params(&headers, &body);
     if let Some(token) = form.get("token") {
         state.oauth.revoke_token(token);
@@ -707,7 +772,7 @@ async fn handle_mcp_get(
     connect: MaybeConnectInfo,
     headers: HeaderMap,
 ) -> Response {
-    let ip = peer_ip(connect);
+    let ip = peer_ip(connect, &headers, &state);
     if let Err(err) = authenticate_mcp(&headers, &state, ip) {
         return *err;
     }
@@ -760,7 +825,7 @@ async fn handle_mcp_delete(
     connect: MaybeConnectInfo,
     headers: HeaderMap,
 ) -> Response {
-    let ip = peer_ip(connect);
+    let ip = peer_ip(connect, &headers, &state);
     if let Err(err) = authenticate_mcp(&headers, &state, ip) {
         return *err;
     }
@@ -826,7 +891,7 @@ async fn handle_mcp_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ip = peer_ip(connect);
+    let ip = peer_ip(connect, &headers, &state);
     let caller = match authenticate_mcp(&headers, &state, ip) {
         Ok(id) => id,
         Err(err) => return *err,
@@ -1281,6 +1346,20 @@ mod tests {
             "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"]
         })
         .to_string();
+        // Cross-origin and non-JSON (CORS-simple text/plain) DCR requests are rejected.
+        let (status, _, _) = raw_http(
+            addr,
+            &post_req("/oauth/register", None, &[("Origin", "https://evil.example")], &reg_body),
+        )
+        .await;
+        assert_eq!(status, 403);
+        let (status, _, _) = raw_http(
+            addr,
+            &post_req("/oauth/register", None, &[("Content-Type", "text/plain")], &reg_body),
+        )
+        .await;
+        assert_eq!(status, 415);
+
         let (status, _, body) = raw_http(addr, &post_req("/oauth/register", None, &[], &reg_body)).await;
         assert_eq!(status, 201);
         let reg: Value = serde_json::from_str(&body).unwrap();
@@ -1300,17 +1379,37 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert!(head.to_ascii_lowercase().contains("content-security-policy:"));
+        let lower_head = head.to_ascii_lowercase();
+        assert!(lower_head.contains("content-security-policy:"));
+        assert!(lower_head.contains("form-action 'self' https://chatgpt.com"));
         assert!(html.contains("Authorize ChatGPT"));
+        assert!(html.contains("formnovalidate"));
         // Extract csrf_nonce from hidden input
         let marker = "name=\"csrf_nonce\" value=\"";
         let start = html.find(marker).unwrap() + marker.len();
         let end = html[start..].find('"').unwrap() + start;
         let csrf = &html[start..end];
 
-        // Generate local 6-digit PIN and submit consent approval (read-only scope chosen).
+        // Generate local 6-digit PIN; wrong PIN re-renders HTML with inline error banner.
         let pin = oauth.generate_consent_pin().pin;
-        let form = format!("csrf_nonce={csrf}&pin={pin}&decision=approve");
+        let wrong_pin = if pin == "000000" { "111111" } else { "000000" };
+        let bad_form = format!("csrf_nonce={csrf}&pin={wrong_pin}&decision=approve");
+        let (status, _, err_html) = raw_http(
+            addr,
+            &post_req(
+                "/oauth/authorize",
+                None,
+                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &bad_form,
+            ),
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert!(err_html.contains("Invalid or expired 6-digit TerminalX Consent PIN"));
+
+        // Submitting the valid PIN (even formatted with a space) succeeds with 302 redirect.
+        let spaced_pin = format!("{}%20{}", &pin[..3], &pin[3..]);
+        let form = format!("csrf_nonce={csrf}&pin={spaced_pin}&decision=approve");
         let (status, head, _) = raw_http(
             addr,
             &post_req(

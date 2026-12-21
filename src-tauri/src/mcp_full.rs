@@ -861,7 +861,11 @@ pub fn validate_full_tool_call_with_policy(
         return Err(format!("Unknown tool: {name}"));
     }
     check_tool_boundary_policy(name, arguments, policy)?;
-    validate_full_tool_call(name, arguments, policy.read_only)
+    validate_full_tool_call(name, arguments, policy.read_only)?;
+    if let Ok((cmd, _, _)) = full_control_request(name, arguments.clone(), json!({})) {
+        crate::mcp_policy::check_resolved_control_command_policy(&cmd, policy)?;
+    }
+    Ok(())
 }
 
 /// Validate a full-mode tool call against `--read-only` policy.
@@ -876,8 +880,10 @@ pub fn validate_full_tool_call(name: &str, arguments: &Value, read_only: bool) -
         if name == "browser_inspect" && arguments.get("clear").and_then(Value::as_bool) == Some(true) {
             return Err("browser_inspect with `clear: true` is disabled in --read-only mode.".into());
         }
-        if name == "browser_screenshot" && arguments.get("path").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty()) {
-            return Err("browser_screenshot with an explicit output `path` is disabled in --read-only mode.".into());
+        if matches!(name, "browser_screenshot" | "simulator_screenshot")
+            && arguments.get("path").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty())
+        {
+            return Err(format!("{name} with an explicit output `path` is disabled in --read-only mode."));
         }
         return Ok(());
     }
@@ -1897,6 +1903,17 @@ mod tests {
         let save_shot = make_call("browser_screenshot", json!({ "path": "/tmp/out.png" }));
         assert_eq!(
             handle_message_with_mode(&exec, &save_shot, McpExposureMode::Full(ro_policy)).unwrap()["error"]["code"],
+            -32602
+        );
+        let save_sim_shot = make_call("simulator_screenshot", json!({ "path": "/tmp/sim.png" }));
+        assert_eq!(
+            handle_message_with_mode(&exec, &save_sim_shot, McpExposureMode::Full(ro_policy)).unwrap()["error"]["code"],
+            -32602
+        );
+        // Cloud artifacts_manage(show) without org is blocked when allow_cloud is false.
+        let cloud_artifact_show = make_call("artifacts_manage", json!({ "action": "show", "artifact": "spec-1" }));
+        assert_eq!(
+            handle_message_with_mode(&exec, &cloud_artifact_show, McpExposureMode::Full(ro_policy)).unwrap()["error"]["code"],
             -32602
         );
 

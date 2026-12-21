@@ -110,6 +110,7 @@ beforeEach(() => {
           mcpUrl: currentStatus.effectiveUrl ?? "http://127.0.0.1:7742/mcp",
           stdioJson: '{"mcpServers":{"terminalx":{"command":"terminalx","args":["mcp","--full","--read-only"]}}}',
           httpJson: '{"mcpServers":{"terminalx":{"type":"streamable-http"}}}',
+          responsesApiJson: '{"tools":[{"type":"mcp","server_label":"terminalx"}]}',
           bearerToken: includeToken ? "secret-token-value-1234567890123456" : null,
         };
         return snippets;
@@ -183,8 +184,8 @@ describe("ExternalMcpSettings", () => {
       ],
       recentAudit: [
         {
-          timestamp: 1766000100,
-          clientLabel: "ChatGPT",
+          timestamp: "2026-12-21T14:00:00Z",
+          client: "ChatGPT",
           authKind: "oauth",
           method: "tools/call",
           target: "machines_manage",
@@ -198,10 +199,11 @@ describe("ExternalMcpSettings", () => {
     await screen.findByText("ChatGPT");
     expect(screen.getByText("mcp:read")).toBeTruthy();
 
-    // Open audit log and verify denied cross-machine attempt is shown.
+    // Open audit log and verify denied cross-machine attempt renders client name and valid time.
     fireEvent.click(screen.getByRole("button", { name: /Recent External MCP Activity/i }));
     expect(screen.getByText("machines_manage")).toBeTruthy();
     expect(screen.getByText("Denied")).toBeTruthy();
+    expect(screen.queryByText("Invalid Date")).toBeNull();
 
     // Revoke client.
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));

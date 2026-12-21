@@ -173,6 +173,18 @@ impl McpScopes {
     }
 }
 
+/// Shared loopback host check for URLs (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`).
+pub fn is_loopback_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(d) => {
+            let lower = d.trim_end_matches('.').to_ascii_lowercase();
+            lower == "localhost" || lower.ends_with(".localhost")
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    }
+}
+
 fn value_has_prefix(val: Option<&Value>, prefix: &str) -> bool {
     val.and_then(Value::as_str)
         .map(str::trim)
@@ -200,7 +212,7 @@ pub fn targets_paired_machine(tool: &str, arguments: &Value) -> bool {
     if non_empty_str(obj.get("machine")) {
         return true;
     }
-    for key in ["project", "session", "target", "worktree", "childrenOf"] {
+    for key in ["project", "session", "sessionId", "target", "worktree", "childrenOf"] {
         if value_has_prefix(obj.get(key), "machine:") {
             return true;
         }
@@ -219,7 +231,7 @@ pub fn targets_paired_machine(tool: &str, arguments: &Value) -> bool {
 
 /// Returns `true` if calling `tool` with `arguments` would access TerminalX Cloud.
 pub fn targets_cloud(tool: &str, arguments: &Value) -> bool {
-    if tool == "cloud_manage" {
+    if matches!(tool, "cloud_manage" | "artifacts_manage") {
         return true;
     }
     let Some(obj) = arguments.as_object() else {
@@ -228,12 +240,12 @@ pub fn targets_cloud(tool: &str, arguments: &Value) -> bool {
     if obj.get("cloud").and_then(Value::as_bool) == Some(true) {
         return true;
     }
-    if matches!(tool, "projects_list" | "sessions_list" | "artifacts_manage")
+    if matches!(tool, "projects_list" | "sessions_list")
         && non_empty_str(obj.get("org"))
     {
         return true;
     }
-    for key in ["project", "session", "target", "workspace"] {
+    for key in ["project", "session", "sessionId", "target", "workspace"] {
         if value_has_prefix(obj.get(key), "cloud:") {
             return true;
         }
@@ -241,6 +253,24 @@ pub fn targets_cloud(tool: &str, arguments: &Value) -> bool {
     obj.get("targets")
         .and_then(Value::as_array)
         .is_some_and(|arr| arr.iter().any(|item| value_has_prefix(Some(item), "cloud:")))
+}
+
+/// Defense-in-depth policy check on the resolved control command name.
+pub fn check_resolved_control_command_policy(
+    command: &str,
+    policy: ExternalMcpPolicy,
+) -> Result<(), String> {
+    if command.starts_with("machine.") && !policy.allow_paired_machines {
+        return Err(format!(
+            "Control command `{command}` targets a paired machine, which is blocked by server policy."
+        ));
+    }
+    if (command.starts_with("cloud.") || command.starts_with("artifacts.")) && !policy.allow_cloud {
+        return Err(format!(
+            "Control command `{command}` targets TerminalX Cloud, which is blocked by server policy."
+        ));
+    }
+    Ok(())
 }
 
 /// Enforce cross-machine and cloud boundaries on an MCP resource URI.
@@ -379,10 +409,18 @@ mod tests {
         assert!(!targets_paired_machine("sessions_list", &json!({"project": "terminalx"})));
 
         assert!(targets_cloud("cloud_manage", &json!({"action": "status"})));
+        assert!(targets_cloud("artifacts_manage", &json!({"action": "show", "artifact": "spec-1"})));
+        assert!(targets_cloud("artifacts_manage", &json!({"action": "list"})));
         assert!(targets_cloud("projects_list", &json!({"cloud": true})));
         assert!(targets_cloud("sessions_list", &json!({"org": "procyon"})));
         assert!(targets_cloud("send_prompt", &json!({"target": "cloud:ws1/s1", "text": "hi"})));
+        assert!(targets_cloud("share_manage", &json!({"action": "status", "sessionId": "cloud:ws1/s1"})));
+        assert!(targets_paired_machine("share_manage", &json!({"action": "status", "sessionId": "machine:mac1:s1"})));
         assert!(!targets_cloud("issues_list", &json!({"project": "terminalx", "provider": "github"})));
+        assert!(check_resolved_control_command_policy("machine.status", ExternalMcpPolicy::safe_default()).is_err());
+        assert!(check_resolved_control_command_policy("artifacts.show", ExternalMcpPolicy::safe_default()).is_err());
+        assert!(check_resolved_control_command_policy("cloud.list", ExternalMcpPolicy::safe_default()).is_err());
+        assert!(check_resolved_control_command_policy("sessions.list", ExternalMcpPolicy::safe_default()).is_ok());
     }
 
     #[test]
