@@ -684,6 +684,31 @@ fn agent_repo_trust_is_hash_bound_and_invalidated_on_config_change() {
 }
 
 #[test]
+fn agent_repo_trust_matches_across_primary_and_clean_worktrees() {
+    let _home = super::super::temp_home();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]).unwrap();
+    git(repo.path(), &["config", "user.email", "test@example.com"]).unwrap();
+    git(repo.path(), &["config", "user.name", "Test"]).unwrap();
+    std::fs::write(repo.path().join("README.md"), "hi\n").unwrap();
+    git(repo.path(), &["add", "README.md"]).unwrap();
+    git(repo.path(), &["commit", "-q", "-m", "init"]).unwrap();
+    let wt_dir = tempfile::tempdir().unwrap();
+    let worktree = wt_dir.path().join("wt");
+    git(repo.path(), &["worktree", "add", "-q", "-b", "wt-branch", worktree.to_str().unwrap()]).unwrap();
+
+    // Approving in the worktree also trusts the primary checkout when config files match.
+    approve_agent_trust(&worktree).unwrap();
+    assert!(is_agent_trusted(&worktree));
+    assert!(is_agent_trusted(repo.path()));
+
+    // Modifying .claude/settings.json in the worktree immediately invalidates trust.
+    std::fs::create_dir_all(worktree.join(".claude")).unwrap();
+    std::fs::write(worktree.join(".claude/settings.json"), r#"{"hooks":{}}"#).unwrap();
+    assert!(!is_agent_trusted(&worktree));
+}
+
+#[test]
 fn store_configuration_batch_1() {
     precedence_is_per_key_and_managed_values_cannot_be_written_or_reset();
     trust_is_bound_to_repository_and_exact_bytes_including_script_changes();

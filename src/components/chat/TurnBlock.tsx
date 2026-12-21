@@ -876,7 +876,7 @@ function ThinkingElapsed({ since, active = true }: { since?: number; active?: bo
 /** A failed turn's one error: its words, the error rows that said the same and fold into it, and when it ended. */
 type Failure = { text: string; detail?: string; merged: Set<string>; seq?: number };
 
-function failureOf(turn: Turn): Failure | null {
+export function failureOf(turn: Turn): Failure | null {
   // A stopped turn did not fail: its reply reads as an answer and its footer says it stopped.
   if (!turn.completed || turn.completed.status === "ok" || turn.completed.status === "aborted") return null;
   const errors = turn.work.filter((w): w is Extract<WorkItem, { kind: "error" }> => w.kind === "error");

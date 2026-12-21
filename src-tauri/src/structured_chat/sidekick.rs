@@ -1557,6 +1557,7 @@ pub fn build_sidekick_session_config(
         effort: plan.sidekick.effort.clone(),
         permission_mode,
         provider_session_id: None,
+        fork_from: None,
         account_key: "local".to_string(),
         env: BTreeMap::new(),
         extra_args: Vec::new(),

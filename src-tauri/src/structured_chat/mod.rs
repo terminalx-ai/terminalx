@@ -4134,6 +4134,7 @@ done
             effort: None,
             permission_mode: Some("default".into()),
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: Default::default(),
             extra_args: Vec::new(),
