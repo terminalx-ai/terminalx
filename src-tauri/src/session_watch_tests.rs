@@ -6593,6 +6593,9 @@ fn structured_stdio_attention_resolves_to_running_then_idle_without_sticky_reloa
 
     {
         let mut rt = rig.rt.lock().unwrap();
+        let log_path = store::log_path(SESSION, TAB).unwrap();
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        rt.log_path = log_path;
         rt.engine = Engine::StructuredStdio(TabStructuredState {
             session_key: format!("{SESSION}:{TAB}"),
             provider: ProviderKind::Antigravity,
@@ -6690,6 +6693,12 @@ fn cli_attention_resolves_to_running_on_progress_and_turn_completion_clears_orph
         "tabs": [{ "id": TAB, "harness": "claude", "status": "in_progress", "created": index::now() }]
     })).unwrap();
     index::save(&[entry]).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        let log_path = store::log_path(SESSION, TAB).unwrap();
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        rt.log_path = log_path;
+    }
 
     // 1. CLI TUI permission_prompt notification moves tab to Waiting without pending/recovery.
     rig.hook("Notification", json!({ "notification_type": "permission_prompt", "message": "Approve?" }));
@@ -6766,6 +6775,9 @@ fn reconcile_lapsed_retires_superseded_asks_as_cancelled_without_raising_needs_a
     index::save(&[entry]).unwrap();
     {
         let mut rt = rig.rt.lock().unwrap();
+        let log_path = store::log_path(SESSION, TAB).unwrap();
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        rt.log_path = log_path;
         // Simulate a historical log where an ask was never formally decided before TurnCompleted(Ok).
         rig.manager.publish(
             &mut rt,
