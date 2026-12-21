@@ -45,6 +45,7 @@ function message(error: unknown): string {
 export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, className, file, node: _node, ...props }: Props) {
   const prefs = usePrefs();
   const hasWorkspace = !!context.cwd && !!context.sessionId;
+  const hasSession = !!context.sessionId;
   const browserPreference = hasWorkspace ? prefs.linkBrowser : "system";
   const primaryBrowser = browserPreference === "terminalx" ? "terminalx" : "system";
   const alternateBrowser = primaryBrowser === "system" ? "terminalx" : "system";
@@ -62,12 +63,11 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
   const [inspected, setInspected] = useState<{ identity: string; info: LocalPathInfo } | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [chooserIdentity, setChooserIdentity] = useState<string | null>(null);
-  const [confirmExternal, setConfirmExternal] = useState<{ identity: string; info: LocalPathInfo; mode: "external" | "outside" } | null>(null);
+  const [confirmExternal, setConfirmExternal] = useState<{ identity: string; info: LocalPathInfo } | null>(null);
   const [rememberChoice, setRememberChoice] = useState(false);
   const asksForBrowser = destination.kind === "web" && browserPreference === "ask";
   const chooserOpen = asksForBrowser && chooserIdentity === identity;
-  const confirmState = destination.kind === "local" && confirmExternal?.identity === identity ? confirmExternal : null;
-  const confirmOpen = confirmState?.info ?? null;
+  const confirmOpen = destination.kind === "local" && confirmExternal?.identity === identity ? confirmExternal.info : null;
   const popoverOpen = chooserOpen || !!confirmOpen;
   const info = inspected?.identity === identity ? inspected.info : null;
 
@@ -116,7 +116,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
       setError(BLOCKED_EXTERNAL_PATH_MESSAGE);
       return;
     }
-    setConfirmExternal({ identity, info: resolved, mode: "external" });
+    setConfirmExternal({ identity, info: resolved });
   }, [identity]);
 
   const activate = (alternate = false) => {
@@ -140,12 +140,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
       run(async () => {
         const resolved = await inspectChatFile(destination, context);
         if (currentIdentity.current !== identity) return;
-        if (hasWorkspace && !chatLinkNeedsExternalOpen(resolved)) {
-          if (resolved.outsideWorkspace) {
-            setError(null);
-            setConfirmExternal({ identity, info: resolved, mode: "outside" });
-            return;
-          }
+        if (hasSession && !chatLinkNeedsExternalOpen(resolved)) {
           await openChatLinkInternally(destination, context, resolved);
           return;
         }
@@ -161,13 +156,6 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
     setConfirmExternal(null);
     if (!target || destination.kind !== "local") return;
     run(() => openChatLinkExternally(destination, context, target));
-  };
-
-  const confirmAndOpenInternal = () => {
-    const target = confirmOpen;
-    setConfirmExternal(null);
-    if (!target || destination.kind !== "local") return;
-    run(() => openChatLinkInternally(destination, context, target));
   };
 
   const revealConfirmed = () => {
@@ -256,18 +244,9 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               {info.kind === "directory" ? (
                 <ContextMenuItem onSelect={() => requestExternalOpen(info)}>Open in {fileManager}</ContextMenuItem>
               ) : <>
-                {hasWorkspace && chatLinkCanOpenInternally(info) && (
-                  <ContextMenuItem
-                    onSelect={() => {
-                      if (info.outsideWorkspace) {
-                        setError(null);
-                        setConfirmExternal({ identity, info, mode: "outside" });
-                        return;
-                      }
-                      run(() => openChatLinkInternally(destination, context, info));
-                    }}
-                  >
-                    Open internally
+                {hasSession && chatLinkCanOpenInternally(info) && (
+                  <ContextMenuItem onSelect={() => run(() => openChatLinkInternally(destination, context, info))}>
+                    Open in Right Sidebar
                   </ContextMenuItem>
                 )}
                 {!isBlockedExternalPath(info.path) && (
@@ -290,7 +269,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
         <Popover.Portal>
           {confirmOpen ? (
             <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
-              aria-label={confirmState?.mode === "outside" ? "Open file outside workspace" : "Confirm external open"}
+              aria-label="Confirm external open"
               sideOffset={4}
               align="start"
               collisionPadding={8}
@@ -298,11 +277,9 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               onClick={(event) => event.stopPropagation()}
             >
               <p className="text-xs font-medium text-foreground">
-                {confirmState?.mode === "outside"
-                  ? "This file is outside the active workspace."
-                  : confirmOpen.kind === "directory"
-                    ? `Open this folder in ${fileManager}?`
-                    : "Open this file with its default application?"}
+                {confirmOpen.kind === "directory"
+                  ? `Open this folder in ${fileManager}?`
+                  : "Open this file with its default application?"}
               </p>
               <code className="break-all rounded bg-well px-2 py-1 font-mono text-2xs text-muted-foreground" data-testid="confirm-external-path">
                 {confirmOpen.path}
@@ -312,18 +289,9 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
                 {confirmOpen.kind === "file" && (
                   <Button tabIndex={0} size="xs" variant="outline" onClick={revealConfirmed}>{revealInFileManager}</Button>
                 )}
-                {confirmState?.mode === "outside" ? (
-                  <>
-                    {!isBlockedExternalPath(confirmOpen.path) && (
-                      <Button tabIndex={0} size="xs" variant="outline" onClick={confirmAndOpenExternal}>Open in default app</Button>
-                    )}
-                    <Button tabIndex={0} size="xs" variant="secondary" onClick={confirmAndOpenInternal}>Open in TerminalX</Button>
-                  </>
-                ) : (
-                  <Button tabIndex={0} size="xs" variant="secondary" onClick={confirmAndOpenExternal}>
-                    {confirmOpen.kind === "directory" ? `Open in ${fileManager}` : "Open"}
-                  </Button>
-                )}
+                <Button tabIndex={0} size="xs" variant="secondary" onClick={confirmAndOpenExternal}>
+                  {confirmOpen.kind === "directory" ? `Open in ${fileManager}` : "Open"}
+                </Button>
               </div>
             </Popover.Content>
           ) : (

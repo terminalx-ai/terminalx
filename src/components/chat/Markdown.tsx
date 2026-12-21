@@ -19,6 +19,7 @@ import { LinkedCode } from "./LinkedCode";
 import { StepResultRow } from "./StepResultRow";
 import { parseStepResult } from "@/lib/stepResult";
 import { openImageViewer } from "@/lib/imageViewer";
+import { openPanelImage } from "@/lib/editors";
 
 function wrapCodePlugin(base: CodeHighlighterPlugin): CodeHighlighterPlugin {
   const langs = base.getSupportedLanguages().filter((lang) => isCommonShikiLang(lang));
@@ -213,10 +214,10 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
     // A picture on this computer is drawn under the message (ChatMedia); the web view cannot load its path.
     img: ({ src, alt }: { src?: string | Blob; alt?: string }) => {
       if (typeof src !== "string") return null;
-      if (/^data:image\//i.test(src)) return <ViewableImage src={src} alt={alt} />;
+      if (/^data:image\//i.test(src)) return <ViewableImage src={src} alt={alt} linkContext={linkContext} />;
       if (/^https?:/i.test(src)) {
         if (!remoteImages || isLoopbackImageUrl(src)) return <span>{alt || "Remote image"} (image blocked)</span>;
-        return <ViewableImage src={src} alt={alt} />;
+        return <ViewableImage src={src} alt={alt} linkContext={linkContext} />;
       }
       return null;
     },
@@ -273,10 +274,19 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
  * An image in a reply, inline as Markdown draws it, that opens the image viewer. Not a button: it may sit inside a
  * link (a badge), where a button is invalid; there the click is the link's, and the viewer stays out of it.
  */
-function ViewableImage({ src, alt }: { src: string; alt?: string }) {
+function ViewableImage({ src, alt, linkContext }: { src: string; alt?: string; linkContext?: ChatLinkContext }) {
   const view = (event: { currentTarget: HTMLElement; preventDefault: () => void }) => {
     if (event.currentTarget.closest("a")) return;
     event.preventDefault();
+    if (linkContext?.sessionId && !linkContext.sessionId.startsWith("checkout:")) {
+      openPanelImage(linkContext.sessionId, {
+        src,
+        name: alt || "Image",
+        root: linkContext.fileRoot ?? linkContext.cwd,
+        source: linkContext.fileSourceKey,
+      });
+      return;
+    }
     openImageViewer([{ src, name: alt || "Image" }]);
   };
   return (

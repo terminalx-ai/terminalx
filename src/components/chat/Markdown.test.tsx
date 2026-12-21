@@ -12,7 +12,7 @@ import { setPrefs } from "@/lib/prefs";
 vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "light" }) }));
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn().mockResolvedValue("page"), openBrowserPage: vi.fn().mockResolvedValue("page") }));
-vi.mock("@/lib/editors", () => ({ fileKind: () => "text", hasFileTabs: () => false, openFile: vi.fn(), openPanelFile: vi.fn() }));
+vi.mock("@/lib/editors", () => ({ fileKind: () => "text", hasFileTabs: () => false, openFile: vi.fn(), openPanelFile: vi.fn(), openPanelImage: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn(), revealItemInDir: vi.fn() }));
 
 const context = { sessionId: "render-origin", cwd: "/workspace" };
@@ -185,7 +185,7 @@ describe("rendered chat links", () => {
     expect(after).toBe(before);
     expect(screen.getByRole("menuitem", { name: "Checking destination…" })).toBeTruthy();
     resolve({ path: "/workspace/README.md", root: "/workspace", rel: "README.md", kind: "file", text: true });
-    expect(await screen.findByRole("menuitem", { name: "Open internally" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open in Right Sidebar" })).toBeTruthy();
   });
 
   it("routes keyboard-generated and middle-click activations exactly once each", async () => {
