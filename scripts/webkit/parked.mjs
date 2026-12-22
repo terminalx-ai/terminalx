@@ -21,6 +21,10 @@ export const parked = new Map([
     waits: "where a bot's \"Works in\" and its channels' state and activity go: the page that has them cannot be opened since bad3aeae5",
     fails: /waiting for getByTestId\('bot-drawer-settings'\)\.getByTestId\('bot-settings'\)/,
   }],
+  ["bot-move-and-github-login", {
+    waits: "where a bot is moved or brought back, a listed person's GitHub login is set, and another bot is added to who can ask: only that same page does these (bad3aeae5)",
+    fails: /waiting for getByTestId\('bot-drawer-settings'\)\.getByTestId\('bot-runs-on-cloud'\)/,
+  }],
 ]);
 
 const WAITING = "PARKED, waiting on a product decision: ";

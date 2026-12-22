@@ -117,6 +117,70 @@ async function measurePopup(page, selector) {
   }, selector);
 }
 
+/** The dialogs only the old settings page opens (parked): measure each and close it. */
+async function popups(page, drawer) {
+  const results = {};
+  const close = async (selector) => {
+    if (selector === "[role=dialog]") {
+      const child = page.locator("[role=dialog]:not([data-testid=bot-drawer-settings])").first();
+      const closeBtn = child.locator("button[aria-label='Close'], button:has-text('Cancel')").first();
+      if (await closeBtn.count()) await closeBtn.click();
+      else await page.keyboard.press("Escape");
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await page.waitForFunction((selector) => {
+      const open = [...document.querySelectorAll(selector)].filter((element) => element.getBoundingClientRect().width > 0 && element.getAttribute("data-testid") !== "bot-drawer-settings");
+      return open.length === 0;
+    }, selector);
+  };
+  const measureChildDialog = async (selector) => page.evaluate((selector) => {
+    const popups = [...document.querySelectorAll(selector)].filter((element) => element.getBoundingClientRect().width > 0 && element.getAttribute("data-testid") !== "bot-drawer-settings");
+    if (popups.length !== 1) return [`${popups.length} open ${selector}`];
+    const popup = popups[0];
+    const box = popup.getBoundingClientRect();
+    const problems = [];
+    if (box.left < -1 || box.top < -1 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1) problems.push(`${selector} leaves the window`);
+    const overlap = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+    const label = (element) => (element.getAttribute("aria-label") || element.textContent || element.tagName).trim().slice(0, 40);
+    const controls = [...popup.querySelectorAll("button, input, select, [role=menuitem], [role=menuitemradio], h2")].filter((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.bottom > box.top && rect.top < box.bottom;
+    });
+    for (const control of controls) {
+      const rect = control.getBoundingClientRect();
+      if (rect.left < box.left - 1 || rect.right > box.right + 1) problems.push(`"${label(control)}" spills out of ${selector}`);
+    }
+    for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) {
+      if (controls[i].contains(controls[j]) || controls[j].contains(controls[i])) continue;
+      if (overlap(controls[i].getBoundingClientRect(), controls[j].getBoundingClientRect())) problems.push(`"${label(controls[i])}" overlaps "${label(controls[j])}"`);
+    }
+    return problems;
+  }, selector);
+  // PRO-482: the place pickers Runs on opens (the cloud workspaces listed, or how to get one; the paired machines).
+  for (const [card, name] of [["bot-runs-on-cloud", "cloud workspace"], ["bot-runs-on-machine", "machine"]]) {
+    await drawer.getByTestId(card).scrollIntoViewIfNeeded();
+    await drawer.getByTestId(card).click();
+    await page.locator("[role=dialog][data-testid=bot-move-dialog]").waitFor();
+    results[`the move to a ${name} dialog`] = await measureChildDialog("[role=dialog]");
+    await close("[role=dialog]");
+  }
+  // PRO-480: a person's GitHub login, from their row's menu.
+  const person = drawer.getByTestId("bot-asker").nth(1);
+  await person.scrollIntoViewIfNeeded();
+  await person.getByTestId("bot-asker-may").click();
+  await page.getByTestId("bot-asker-github").click();
+  await page.locator("[role=dialog]:not([data-testid=bot-drawer-settings])").first().waitFor();
+  results["the GitHub login dialog"] = await measureChildDialog("[role=dialog]");
+  await close("[role=dialog]");
+  await drawer.getByTestId("bot-asker-add").scrollIntoViewIfNeeded();
+  await drawer.getByTestId("bot-asker-add").click();
+  await page.locator("[role=menu]").waitFor();
+  results["the Add a person or a bot list"] = await measurePopup(page, "[role=menu]");
+  await close("[role=menu]");
+  return results;
+}
+
 const shots = process.env.BOT_SETTINGS_SHOTS;
 const server = await serve();
 const browser = await launch();
@@ -160,7 +224,14 @@ try {
     }
     await page.setViewportSize(viewports[0]);
     await row("Who can ask").click();
-    const askers = await drawer.getByTestId("bot-subpage-whoCanAsk").getByRole("button", { name: /^Remove / }).count();
+    const who = drawer.getByTestId("bot-subpage-whoCanAsk");
+    const removers = who.getByRole("button", { name: /^Remove / });
+    const askers = await removers.count();
+    // A person is added by email, GitHub handle or name.
+    await who.getByRole("textbox").fill("@octo-reviewer");
+    await who.getByRole("button", { name: "Add", exact: true }).click();
+    await removers.nth(askers).waitFor();
+    const added = await page.evaluate(() => window.__PW_STUB__.answers.bot_list().bots.find((bot) => bot.id === "b1").whoCanAsk.at(-1));
     await drawer.getByTestId("bot-subpage-back").click();
     await row("Permissions").click();
     await drawer.getByTestId("bot-subpage-permissions").getByRole("button", { name: /^Read (&|and) report/ }).click();
@@ -169,8 +240,9 @@ try {
     const access = await row("Permissions").textContent();
     failed += report(`${name}: who can ask, and access`, {
       "the three askers are listed": askers === 3,
+      "a person is added by their GitHub handle": added?.kind === "person" && added.github === "octo-reviewer" && added.may === "ask",
       "Read and report is saved and shown": /Read (&|and) report/.test(access),
-    }, { askers, access });
+    }, { askers, added, access });
     // Close settings drawer and verify header menu + its three dialogs (agent, rename, delete).
     await drawer.getByTestId("bot-drawer-close").click();
     await drawer.waitFor({ state: "detached" });
@@ -200,6 +272,11 @@ try {
         "places it does not know are shown": (await drawer.getByTestId("bot-works-in-unknown").count()) === (orgs ? 1 : 2),
         "what reached it and what it posted": (await drawer.getByTestId("bot-channel-activity").getByRole("listitem").count()) === 3,
       });
+    });
+    // PRO-482, PRO-480: moving a bot, the GitHub login of someone listed, and adding another bot.
+    failed += await runParked("bot-move-and-github-login", page, async () => {
+      const found = await popups(page, drawer);
+      failed += report(`${name}: move, GitHub login and Add dialogs`, Object.fromEntries(Object.entries(found).map(([what, problems]) => [`${what} fits`, problems.length === 0])), found);
     });
     await page.close();
   }

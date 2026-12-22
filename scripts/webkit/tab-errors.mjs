@@ -62,6 +62,10 @@ try {
     // Close the claude chat, the one in front, with ⌘W: its agent will not stop.
     const front = (await chats()).find((chat) => chat.front).id;
     await page.keyboard.press("Meta+w");
+    // The agent waits for an answer, so the app asks before it stops it.
+    const ask = page.getByRole("dialog", { name: /^Close “claude tab”/ }).or(page.getByRole("alertdialog", { name: /^Close “claude tab”/ }));
+    await ask.getByRole("button", { name: "Stop and close", exact: true }).click();
+    await ask.waitFor({ state: "detached" });
     const closing = alerts.filter({ hasText: "Couldn't close the chat" });
     await closing.waitFor();
     const closeText = (await closing.textContent()) ?? "";

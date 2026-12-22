@@ -61,6 +61,11 @@ const shots = process.env.PANE_SPLIT_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
 const extra = `(${setup.toString()})();`;
 let failed = 0;
+/** Which half of the 1440 px window the keyboard is in. */
+const focusedSide = (page) => page.evaluate(() => (document.activeElement.getBoundingClientRect().left < 800 ? "left" : "right"));
+/** Remember the transcripts on screen, and say later whether each is still the same node in the page. */
+const keep = (page) => page.evaluate(() => { window.__KEPT__ = [...document.querySelectorAll("main [data-chat-scroller]")].filter((node) => getComputedStyle(node).visibility === "visible"); });
+const kept = (page) => page.evaluate(() => window.__KEPT__.map((node) => node.isConnected));
 const drag = async (page, from, to, finish = true) => {
   const box = await from.boundingBox();
   assert(box);
@@ -108,6 +113,16 @@ try {
     assert.ok(side[0].text.includes("Streaming a1 update 3") && !side[0].text.includes("a2 update") && side[1].text.includes("Streaming a2 update 3") && !side[1].text.includes("a1 update"), "each pane shows its own chat");
     assert.ok(side[0].right <= side[1].left + 1, "the panes stand side by side");
     if (shots) await page.screenshot({ path: join(shots, `${colorScheme}-agents.png`) });
+
+    // ⌘⌥] moves the focus to the next pane and back, and neither chat is drawn anew when the other takes the focus.
+    await keep(page);
+    const right = await focusedSide(page);
+    await page.keyboard.press("Meta+Alt+]");
+    await page.waitForFunction((was) => (document.activeElement.getBoundingClientRect().left < 800 ? "left" : "right") !== was, right);
+    assert.equal(await focusedSide(page), right === "right" ? "left" : "right", "⌘⌥] focuses the other pane");
+    await page.keyboard.press("Meta+Alt+]");
+    await page.waitForFunction((was) => (document.activeElement.getBoundingClientRect().left < 800 ? "left" : "right") === was, right);
+    assert.deepEqual(await kept(page), [true, true], "both chats stay mounted");
 
     // The divider gives one pane more room, and both stay on screen.
     const at = await divider.boundingBox();
@@ -162,6 +177,28 @@ try {
       await again.locator('main [data-testid^="split-pane-header-"]').nth(1).waitFor();
     });
     await again.close();
+
+    // ⌘⌥⇧O (⌘\ too) moves the chat in front to a pane of its own beside the others, which stay on screen.
+    const moved = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra, colorScheme });
+    const shown = (id) => moved.locator(`#session-agent-panel-${id}[aria-hidden="false"] [data-chat-scroller]`);
+    await openReview(moved);
+    await moved.keyboard.press("Meta+Alt+Shift+O");
+    await moved.getByRole("separator", { name: "Resize tab panes" }).waitFor();
+    await shown("a1").waitFor();
+    await shown("a2").waitFor();
+    const [one, two] = [await shown("a1").boundingBox(), await shown("a2").boundingBox()];
+    assert.ok(two.x + two.width <= one.x + 1, "the moved chat is on the right, the other on the left");
+    await keep(moved);
+    const side0 = await focusedSide(moved);
+    await moved.keyboard.press("Meta+Alt+]");
+    await moved.waitForFunction((was) => (document.activeElement.getBoundingClientRect().left < 800 ? "left" : "right") !== was, side0);
+    assert.deepEqual(await kept(moved), [true, true], "both chats stay mounted when the other takes the focus");
+    await moved.reload();
+    await moved.getByTestId("workspace-panes").waitFor();
+    await shown("a1").waitFor();
+    await shown("a2").waitFor();
+    console.log(`ok  ${colorScheme}: ⌘⌥⇧O puts two chats side by side, ⌘⌥] moves between them, and they are there after a restart`);
+    await moved.close();
   }
 } finally {
   await browser.close();
