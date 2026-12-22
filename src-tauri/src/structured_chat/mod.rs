@@ -112,6 +112,11 @@ pub struct StructuredSessionInfo {
     /// instance-pinned prompt delivery (never serialized over IPC).
     #[serde(skip)]
     pub instance_id: u64,
+    /// True ONLY when this call spawned a brand-new driver instance; false when an
+    /// already-live session entry was reused (so cancelled callers never kill someone
+    /// else's replacement driver).
+    #[serde(skip)]
+    pub created_fresh: bool,
 }
 
 /// Lightweight per-tab state held inside `session::Engine::StructuredStdio`.
@@ -1550,6 +1555,7 @@ impl StructuredChatEngine {
             alive: true,
             spool: entry.spool.snapshot(),
             instance_id: entry.instance_id,
+            created_fresh: true,
         }))
     }
 
@@ -1574,6 +1580,7 @@ impl StructuredChatEngine {
             alive: true,
             spool: entry.spool.snapshot(),
             instance_id: entry.instance_id,
+            created_fresh: false,
         })
     }
 
@@ -1637,6 +1644,14 @@ impl StructuredChatEngine {
                     && crate::structured_chat::provider::is_secret_like_env_key(k)
                 {
                     redaction_secrets.push(RedactedSecret::new(v.clone()));
+                    self.secret_handles.register_redaction_secret_for_tab(
+                        &config.session_id,
+                        &config.tab_id,
+                        k,
+                        RedactedSecret::new(v.clone()),
+                        60 * 60 * 1000,
+                        now_ms,
+                    );
                 }
             }
         }

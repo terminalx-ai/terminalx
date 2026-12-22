@@ -443,7 +443,7 @@ impl Rig {
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
-            last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
+            last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
             route_switch_after_turn: false,

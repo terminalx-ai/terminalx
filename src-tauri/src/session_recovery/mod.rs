@@ -562,6 +562,29 @@ impl AutoResumeWorker {
         })
     }
 
+    /// Check after async PTY writer handoff that `dispatch_id` has NOT been cancelled
+    /// or superseded. Accepts both `Dispatching` (in-flight) and `Dispatched` (accepted
+    /// by scheduler while the async PTY writer finishes typing/submitting Enter).
+    pub fn confirm_dispatch_not_cancelled(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        dispatch_id: &str,
+    ) -> bool {
+        let key = entry_key(session_id, tab_id);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.dirty_persist {
+            return false;
+        }
+        state.entries.get(&key).is_some_and(|current| {
+            current.dispatch_id == dispatch_id
+                && matches!(
+                    current.status,
+                    AutoResumeStatus::Dispatching | AutoResumeStatus::Dispatched
+                )
+        })
+    }
+
     fn persist_snapshot(&self, rev: u64, snapshot: &PersistedState) {
         if let Err(err) = self.persist_snapshot_durable(rev, snapshot) {
             self.state
