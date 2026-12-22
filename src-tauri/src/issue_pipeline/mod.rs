@@ -32,7 +32,10 @@
 pub mod admission;
 pub mod carry;
 pub mod categories;
+// Nothing calls these two yet: the engine's own change does, and takes both `allow`s out.
+#[allow(dead_code)]
 pub mod ci_fix;
+#[allow(dead_code)]
 pub mod ci_fix_prompt;
 pub mod cloud_merge;
 #[cfg(feature = "desktop")]
