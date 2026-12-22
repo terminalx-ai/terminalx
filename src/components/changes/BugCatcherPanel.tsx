@@ -15,6 +15,7 @@ import {
   WandSparkles,
   X,
 } from "@/icons";
+import { AnalysisGapsNotice, type AnalysisGap } from "./AnalysisGaps";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -56,6 +57,8 @@ export interface BugCatcherPanelProps {
   dispatchedIds?: ReadonlySet<string>;
   /** Whether semantic analysis is currently running. */
   loading?: boolean;
+  /** Changed files the analysis did not see. */
+  gaps?: readonly AnalysisGap[];
   /** Optional error message if semantic analysis failed. */
   error?: string | null;
   /** Optional retry action when analysis errored. */
@@ -383,6 +386,7 @@ export function BugCatcherPanel({
   workspacePath,
   dispatchedIds: controlledDispatchedIds,
   loading = false,
+  gaps = [],
   error = null,
   onRetry,
   onAutofix,
@@ -703,6 +707,7 @@ export function BugCatcherPanel({
 
       {/* Findings List Body */}
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3 scrollbar-thin">
+        {!loading && !error && <AnalysisGapsNotice gaps={gaps} />}
         {loading ? (
           <div
             role="status"

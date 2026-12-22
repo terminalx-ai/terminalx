@@ -49,6 +49,7 @@ import { STATUS_LETTER } from "./FileList";
 import { useCombinedDiffContents, useContentsArriving } from "./CombinedDiffContents";
 import { useCombinedDiffModel } from "./CombinedDiffModel";
 import { CombinedDiffViewport, CombinedDiffWindow, CombinedDiffLines, COMBINED_FILE_WINDOW_THRESHOLD, COMBINED_LINE_WINDOW_THRESHOLD } from "./CombinedDiffWindow";
+import type { AnalysisGap } from "./AnalysisGaps";
 import { BugCatcherPanel } from "./BugCatcherPanel";
 import { SemanticModeToggle, SemanticReviewGuide, type SemanticViewMode } from "./SemanticReviewGuide";
 
@@ -253,6 +254,7 @@ export function CombinedDiffView({
   const [semanticLoading, setSemanticLoading] = useState(false);
   const [semanticError, setSemanticError] = useState<string | null>(null);
   const [semanticRetrySeq, setSemanticRetrySeq] = useState(0);
+  const [analysisGaps, setAnalysisGaps] = useState<readonly AnalysisGap[]>([]);
   const [dispatchedFindingIds, setDispatchedFindingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [postedPrComments, setPostedPrComments] = useState<
     Record<string, InlineReviewCommentResult>
@@ -339,6 +341,15 @@ export function CombinedDiffView({
     return `${localWorkspaceDir ?? ""}|${base ?? ""}|${head ?? ""}|${filesKey}|${semanticRetrySeq}`;
   }, [semanticActivated, externalSemanticReport, contentsArriving, model.files, localWorkspaceDir, base, head, semanticRetrySeq]);
 
+  // Given the text on screen, an analysis sees only what was read; reading the repository itself, it sees every file.
+  // A ref, so a status poll that rebuilds the contents does not start the analysis over.
+  const gapsNow = useRef<readonly AnalysisGap[]>([]);
+  gapsNow.current = !preloadedFiles && localWorkspaceDir ? [] : effectiveInputs.flatMap((file): AnalysisGap[] => {
+    if (file.isTooLarge) return [{ path: file.path, reason: "too-large" }];
+    const unread = !preloadedFiles && (!loadedMap[file.path] || loadedMap[file.path].error !== undefined);
+    return unread ? [{ path: file.path, reason: "unread" }] : [];
+  });
+
   // Lazily invoke semantic diff analysis ONLY after the user switches to Guide View or opens Bug Catcher.
   useEffect(() => {
     if (!semanticActivated || externalSemanticReport !== undefined || !semanticFingerprint) return;
@@ -348,6 +359,7 @@ export function CombinedDiffView({
     setSemanticLoading(true);
     setSemanticError(null);
 
+    const gaps = gapsNow.current;
     const request =
       !preloadedFiles && localWorkspaceDir
         ? analyzeSemanticDiff({
@@ -366,6 +378,7 @@ export function CombinedDiffView({
         if (cancelled) return;
         lastAnalyzedKeyRef.current = semanticFingerprint;
         setLoadedSemanticReport(report);
+        setAnalysisGaps(gaps);
         setSemanticLoading(false);
       })
       .catch((err: unknown) => {
@@ -990,6 +1003,7 @@ export function CombinedDiffView({
             viewMode="guide"
             hideModeToggle
             loading={semanticPending}
+            gaps={externalSemanticReport === undefined ? analysisGaps : undefined}
             error={semanticError}
             onRetry={() => {
               lastAnalyzedKeyRef.current = null;
@@ -1111,6 +1125,7 @@ export function CombinedDiffView({
             workspacePath={localWorkspaceDir}
             dispatchedIds={dispatchedFindingIds}
             loading={semanticPending}
+            gaps={externalSemanticReport === undefined ? analysisGaps : undefined}
             error={semanticError}
             onRetry={() => {
               lastAnalyzedKeyRef.current = null;

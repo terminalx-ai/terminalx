@@ -21,6 +21,7 @@ import {
   Sparkles,
   WandSparkles,
 } from "@/icons";
+import { AnalysisGapsNotice, type AnalysisGap } from "./AnalysisGaps";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
@@ -126,6 +127,8 @@ export interface SemanticReviewGuideProps {
   hideModeToggle?: boolean;
   /** Whether semantic analysis is in flight. */
   loading?: boolean;
+  /** Changed files the analysis did not see. */
+  gaps?: readonly AnalysisGap[];
   /** Error message if semantic analysis failed. */
   error?: string | null;
   /** Retry callback on analysis failure. */
@@ -217,6 +220,7 @@ export function SemanticReviewGuide({
   onViewModeChange,
   hideModeToggle = false,
   loading = false,
+  gaps = [],
   error = null,
   onRetry,
   workspaceDir,
@@ -599,6 +603,7 @@ export function SemanticReviewGuide({
       {/* Main Scrollable Stream */}
       <div className="min-h-0 flex-1 overflow-y-auto bg-well/25 p-3.5 scrollbar-thin">
         <div className="mx-auto max-w-4xl space-y-3.5">
+          {activeViewMode !== "flat" && !loading && !error && <AnalysisGapsNotice gaps={gaps} />}
           {activeViewMode === "flat" ? (
             <div
               data-testid="semantic-flat-handoff"

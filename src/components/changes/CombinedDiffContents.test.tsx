@@ -148,4 +148,21 @@ describe("waiting for text that is still arriving", () => {
     }
     expect(view.result.current).toBe(false);
   });
+
+  it("waits for a poll to read again what was there, but not for a file that no longer answers", () => {
+    const view = arriving({ loading: true, read: 2 });
+    act(() => void vi.advanceTimersByTime(CONTENTS_STALL_MS));
+    expect(view.result.current).toBe(false);
+    view.rerender({ loading: true, read: 0 });
+    expect(view.result.current).toBe(true);
+    view.rerender({ loading: true, read: 2 });
+    expect(view.result.current).toBe(false);
+    // This time only one comes back.
+    view.rerender({ loading: true, read: 0 });
+    view.rerender({ loading: true, read: 1 });
+    act(() => void vi.advanceTimersByTime(CONTENTS_STALL_MS - 1));
+    expect(view.result.current).toBe(true);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(view.result.current).toBe(false);
+  });
 });
