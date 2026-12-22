@@ -10,6 +10,9 @@ use tauri::Manager;
 use crate::{control::ControlError, issue_control::{Ask, Question}, sink::EventSink};
 
 pub const ACTIONS: &[&str] = &["open-autopilot", "toggle-merge", "toggle-conflicts", "start-autopilot", "adopt-pr"];
+/// The one error of the window that is passed on, as a fixed code and never as
+/// its text: it refused to turn automatic merge on for an agent.
+const PERSON_TURNS_ON_MERGE: &str = "personTurnsOnMerge";
 const RECOVERY: &str = "Use terminalx computer self-ui authorize --session SESSION --tab TAB --window main --actions ACTIONS. The person approves the bounded grant in TerminalX. For Autopilot without UI use terminalx pipelines start SESSION-OR-TAB [--adopt-pr].";
 
 #[derive(Clone, Serialize)]
@@ -190,6 +193,8 @@ fn reply(window: &str, id: &str, snapshot: Option<Snapshot>, error: Option<Strin
             return Err(denied("The UI result is outside the authorized session or controls."));
         }
         Ok(json!({"snapshot": snapshot, "actor": "agent", "action": request.action, "verified": true, "screenshotStatus": {"state":"skipped", "reason":"scoped_semantic_ui"}}))
+    } else if error.as_deref() == Some(PERSON_TURNS_ON_MERGE) {
+        Err(ControlError::new("forbidden", crate::issue_pipeline::engine::PERSON_TURNS_ON, None::<String>))
     } else {
         // Do not pass arbitrary DOM or exception text back through the boundary.
         Err(ControlError::new("window_stale", if error.is_some() { "The authorized session controls are unavailable or the action failed. Inspect the session before retrying." } else { "The UI returned no state." }, None::<String>))
@@ -335,6 +340,27 @@ mod tests {
         let heard = receiver.try_recv().unwrap().unwrap_err();
         assert!(heard.code == "forbidden" && heard.message.contains("Autopilot settings") && heard.message.contains("issue page"), "{heard:?}");
         assert!(!access().lock().unwrap().pending.contains_key(&id));
+    }
+    #[test]
+    fn the_windows_refusal_to_turn_automatic_merge_on_is_heard_and_no_other_text_of_it() {
+        let _home = crate::store::temp_home();
+        for (error, code) in [("personTurnsOnMerge", "forbidden"), ("personTurnsOnMerge: and more", "window_stale"), ("a private title", "window_stale")] {
+            let g = grant();
+            let id = uuid::Uuid::new_v4().to_string();
+            let (sender, receiver) = mpsc::channel();
+            let request = Request { id: id.clone(), session_id: g.session_id.clone(), tab_id: g.tab_id.clone(), action: "toggle-merge".into(), actions: g.actions.clone(), expires_at: g.expires_at, actor: g.actor.clone() };
+            {
+                let mut state = access().lock().unwrap();
+                state.grants.insert(g.id.clone(), g.clone());
+                state.pending.insert(id.clone(), Pending { grant: g.id.clone(), request, deadline: g.deadline, claimed: true, started: false, reply: sender });
+            }
+            reply("main", &id, None, Some(error.into())).unwrap();
+            let heard = receiver.try_recv().unwrap().unwrap_err();
+            assert_eq!(heard.code, code, "{error}");
+            assert_eq!(heard.message == crate::issue_pipeline::engine::PERSON_TURNS_ON, code == "forbidden");
+            assert!(!heard.message.contains(error), "{heard:?}");
+            assert!(revoke(&g.id));
+        }
     }
     #[test]
     fn revocation_cancels_in_flight_requests_and_expired_events_cannot_be_claimed() {
