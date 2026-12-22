@@ -392,40 +392,6 @@ export function getSessionSwarmInfo(
 }
 
 /**
- * Whether a live, non-superseded swarm bound to `sessionId` or `tabId` currently has
- * any non-coordinator worker in a `working` or `blocked` state.
- */
-export function hasActiveSwarmWorkers(
-  sessionId: string | undefined,
-  tabId?: string,
-): boolean {
-  const runtimeSid = extractRuntimeSessionId(sessionId);
-  const trimmedTabId = tabId?.trim();
-  if (!sessionId && !trimmedTabId) return false;
-  for (const record of snapshotCache.values()) {
-    const snap = record.snapshot;
-    if (snap.supersededBy?.trim() || supersededSwarmIds.has(snap.swarmId)) continue;
-    const members = membersOfSnapshot(snap);
-    const belongs = members.some((m) => {
-      const mSid = m.sessionId?.trim();
-      const mTid = m.tabId?.trim();
-      return (
-        (Boolean(sessionId) && (mSid === sessionId || (Boolean(runtimeSid) && mSid === runtimeSid))) ||
-        (Boolean(trimmedTabId) && mTid === trimmedTabId)
-      );
-    });
-    if (!belongs) continue;
-    const hasWorkingOther = members.some(
-      (m) =>
-        normalizeHandle(m.name) !== "coordinator" &&
-        (m.state === "working" || m.state === "blocked"),
-    );
-    if (hasWorkingOther) return true;
-  }
-  return false;
-}
-
-/**
  * Resolve the effective swarm ID to display for `sessionId`.
  * Uses `explicitOrActiveId` when it is not known to belong to a different session;
  * falls back to the persisted swarm resolved for `sessionId` when `explicitOrActiveId`
@@ -935,6 +901,32 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
   if (rootDir !== undefined) result.rootDir = rootDir;
   if (once) result.once = true;
   return result;
+}
+
+/**
+ * Toggle a leading `/swarm ` prefix on a composer draft so clicking the `+` menu Swarm
+ * option visibly opts in or out for the current prompt without hijacking future plain messages.
+ */
+export function toggleSwarmSlashPrefix(draft: string): string {
+  const parsed = parseSwarmCommand(draft);
+  if (parsed !== null) {
+    // Strip the leading `/swarm` token (and at most one following horizontal space run or
+    // single newline) while preserving multiline indentation. If inline flags were present,
+    // fall back to the parsed goal text so toggling off never leaves orphaned `--flag` tokens.
+    const hasInlineFlags =
+      parsed.workerCount !== undefined ||
+      parsed.model !== undefined ||
+      parsed.coordinatorModel !== undefined ||
+      parsed.workspaceMode !== undefined ||
+      parsed.machineTarget !== undefined ||
+      parsed.title !== undefined ||
+      parsed.rootDir !== undefined ||
+      parsed.once === true;
+    if (hasInlineFlags) return parsed.goal;
+    return draft.replace(/^\s*\/swarm(?:[ \t]+|\r?\n)?/i, "");
+  }
+  const rest = draft.replace(/^[ \t]+/, "");
+  return rest ? `/swarm ${rest}` : "/swarm ";
 }
 
 /** Validate a `/swarm` message before submission (mirroring `goalCommandProblem`). */

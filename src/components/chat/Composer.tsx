@@ -13,17 +13,17 @@ import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
   buildSwarmCoordinatorPrompt,
   deriveSwarmTitle,
-  hasActiveSwarmWorkers,
   MAX_SWARM_WORKERS,
   notifySwarmLaunched,
+  parseSwarmCommand,
   runningAgentsBeforeSwarmLaunch,
   swarmCommandProblem,
+  toggleSwarmSlashPrefix,
 } from "@/lib/swarmCommand";
 import {
   commitSwarmTaskLaunchToStickyConfig,
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
-  setSwarmStickyConfig,
   useCachedOrchestratorSettings,
   useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
@@ -1297,12 +1297,10 @@ export function Composer({
       effectiveConfig: effectiveSwarm,
     });
     if (swarmLaunch !== null) {
-      if (swarmLaunch.explicitCommand) {
-        const problem = swarmCommandProblem(text, !!sendable.length);
-        if (problem) {
-          setSwarmError(problem);
-          return;
-        }
+      const problem = swarmCommandProblem(text, !!sendable.length);
+      if (problem) {
+        setSwarmError(problem);
+        return;
       }
       setSwarmError(null);
       const parsedSwarm = swarmLaunch.parsed;
@@ -1316,136 +1314,111 @@ export function Composer({
         : launchRawSessionId;
       const projectId = remote ? (launchParsedMachine?.projectId ?? remoteSwarmProjectId) : undefined;
       const launchScopeKey = sessionId ?? `tab:${tab.id}`;
+      const launchSwarm = async (forceNewTask = false) => {
+        try {
+          const coordinatorAgent = parsedSwarm.coordinatorAgent ?? (tab.harness?.trim() || undefined);
+          const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
+          const coordinatorEffort = parsedSwarm.coordinatorEffort ?? (tab.effort?.trim() || undefined);
+          const localRootDir = parsedSwarm.rootDir || cwd || ".";
+          const explicitRemoteRootDir = parsedSwarm.rootDir?.trim() || undefined;
+          const snapshot = await createSwarm(
+            {
+              title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
+              goal: parsedSwarm.goal,
+              ...(remoteSwarmClient
+                ? explicitRemoteRootDir
+                  ? { rootDir: explicitRemoteRootDir }
+                  : {}
+                : { rootDir: localRootDir }),
+              ...(coordinatorAgent ? { coordinatorAgent } : {}),
+              ...(coordinatorModel ? { coordinatorModel } : {}),
+              ...(coordinatorEffort ? { coordinatorEffort } : {}),
+              ...(sessionId ? { sessionId } : {}),
+              ...(projectId ? { projectId } : {}),
+              tabId: tab.id,
+              newTask: true,
+              ...(forceNewTask ? { force: true } : {}),
+            },
+            remoteSwarmClient ?? undefined,
+          );
+          notifySwarmLaunched(snapshot);
+          commitSwarmTaskLaunchToStickyConfig(
+            launchScopeKey,
+            parsedSwarm,
+            remoteSwarmClient ?? undefined,
+          );
+          onSwarmCreated?.(snapshot);
+
+          const effectiveRootDir = snapshot.rootDir || (remoteSwarmClient ? explicitRemoteRootDir : localRootDir);
+          const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
+            swarmId: snapshot.swarmId,
+            tabAgent: coordinatorAgent ?? null,
+            tabModel: coordinatorModel ?? null,
+            tabEffort: coordinatorEffort ?? null,
+            title: snapshot.title,
+            rootDir: effectiveRootDir,
+          });
+          const images = attach.setAside();
+          onDraftChange("");
+          if (pasteChips.length > 0) {
+            setPasteChips([]);
+            setExpandedPasteId(null);
+          }
+          ref.current?.focus({ preventScroll: true });
+          try {
+            if (images.files.length) {
+              await onSend(coordinatorPrompt, images.images, false, images.files);
+            } else {
+              await onSend(coordinatorPrompt, images.images);
+            }
+            images.settle(true);
+          } catch (sendError) {
+            images.settle(false);
+            throw sendError;
+          }
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!forceNewTask && /working|active/i.test(msg)) {
+            showError(
+              "A previous swarm task still has active workers. Interrupt them to start the new task, or cancel to keep them running.",
+              error,
+              {
+                title: "Swarm workers still active",
+                copy: false,
+                key: `swarm-workers-active:${tab.id}`,
+                actions: [{ label: "Interrupt & start new task", run: () => { void launchSwarm(true); } }],
+              },
+            );
+            return;
+          }
+          showError("Couldn't start swarm", error);
+        }
+      };
+
       const running = runningAgentsBeforeSwarmLaunch(
         session?.tabs ?? [tab],
         tab.id,
         busy || tab.status === "in_progress",
       );
-      const hasWaitingSwarmWorker = (session?.tabs ?? []).some(
-        (t) => t.id !== tab.id && Boolean(t.swarmWorker) && t.status === "waiting",
-      );
-      const activeSwarmOrAgentsRunning =
-        running.currentTabRunning ||
-        running.otherRunningTabs.length > 0 ||
-        hasWaitingSwarmWorker ||
-        hasActiveSwarmWorkers(sessionId, tab.id);
-
-      // Plain follow-up messages sent while a swarm or agent turn is already running
-      // steer/reply to the active coordinator chat instead of launching a new swarm task
-      // or blocking the user with an "Agents are still running" error.
-      if (!swarmLaunch.explicitCommand && activeSwarmOrAgentsRunning) {
-        // Fall through to the normal composer send path below.
-      } else {
-        let fallThroughToNormalSend = false;
-        const launchSwarm = async (forceNewTask = false) => {
-          try {
-            const coordinatorAgent = parsedSwarm.coordinatorAgent ?? (tab.harness?.trim() || undefined);
-            const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
-            const coordinatorEffort = parsedSwarm.coordinatorEffort ?? (tab.effort?.trim() || undefined);
-            const localRootDir = parsedSwarm.rootDir || cwd || ".";
-            const explicitRemoteRootDir = parsedSwarm.rootDir?.trim() || undefined;
-            const snapshot = await createSwarm(
-              {
-                title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
-                goal: parsedSwarm.goal,
-                ...(remoteSwarmClient
-                  ? explicitRemoteRootDir
-                    ? { rootDir: explicitRemoteRootDir }
-                    : {}
-                  : { rootDir: localRootDir }),
-                ...(coordinatorAgent ? { coordinatorAgent } : {}),
-                ...(coordinatorModel ? { coordinatorModel } : {}),
-                ...(coordinatorEffort ? { coordinatorEffort } : {}),
-                ...(sessionId ? { sessionId } : {}),
-                ...(projectId ? { projectId } : {}),
-                tabId: tab.id,
-                newTask: true,
-                ...(forceNewTask ? { force: true } : {}),
-              },
-              remoteSwarmClient ?? undefined,
-            );
-            notifySwarmLaunched(snapshot);
-            if (swarmLaunch.explicitCommand) {
-              commitSwarmTaskLaunchToStickyConfig(
-                launchScopeKey,
-                parsedSwarm,
-                remoteSwarmClient ?? undefined,
-              );
-            }
-            onSwarmCreated?.(snapshot);
-
-            const effectiveRootDir = snapshot.rootDir || (remoteSwarmClient ? explicitRemoteRootDir : localRootDir);
-            const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
-              swarmId: snapshot.swarmId,
-              tabAgent: coordinatorAgent ?? null,
-              tabModel: coordinatorModel ?? null,
-              tabEffort: coordinatorEffort ?? null,
-              title: snapshot.title,
-              rootDir: effectiveRootDir,
-            });
-            const images = attach.setAside();
-            onDraftChange("");
-            if (pasteChips.length > 0) {
-              setPasteChips([]);
-              setExpandedPasteId(null);
-            }
-            ref.current?.focus({ preventScroll: true });
-            try {
-              if (images.files.length) {
-                await onSend(coordinatorPrompt, images.images, false, images.files);
-              } else {
-                await onSend(coordinatorPrompt, images.images);
-              }
-              images.settle(true);
-            } catch (sendError) {
-              images.settle(false);
-              throw sendError;
-            }
-          } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            if (!forceNewTask && /working|active/i.test(msg)) {
-              if (!swarmLaunch.explicitCommand) {
-                fallThroughToNormalSend = true;
-                return;
-              }
-              showError(
-                "A previous swarm task still has active workers. Interrupt them to start the new task, or cancel to keep them running.",
-                error,
-                {
-                  title: "Swarm workers still active",
-                  copy: false,
-                  key: `swarm-workers-active:${tab.id}`,
-                  actions: [{ label: "Interrupt & start new task", run: () => { void launchSwarm(true); } }],
-                },
-              );
-              return;
-            }
-            showError("Couldn't start swarm", error);
-          }
-        };
-
-        if (running.currentTabRunning || running.otherRunningTabs.length > 0) {
-          const otherCount = running.otherRunningTabs.length;
-          const subject = swarmLaunch.explicitCommand ? "Your /swarm command" : "Your prompt";
-          const detail =
-            running.currentTabRunning && otherCount > 0
-              ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. ${subject} is still in the composer.`
-              : running.currentTabRunning
-                ? `This tab is still running an active turn. Starting a swarm now may interrupt running work. ${subject} is still in the composer.`
-                : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. ${subject} is still in the composer.`;
-          showError(detail, undefined, {
-            title: "Agents are still running",
-            copy: false,
-            key: `swarm-running-agents:${tab.id}`,
-            actions: [{ label: "Start swarm anyway", run: () => { void launchSwarm(true); } }],
-          });
-          return;
-        }
-
-        await launchSwarm();
-        if (!fallThroughToNormalSend) return;
-        if (override === undefined && expandPasteChipsForSend(latestDraft.current, pasteChips).trim() !== text) return;
+      if (running.currentTabRunning || running.otherRunningTabs.length > 0) {
+        const otherCount = running.otherRunningTabs.length;
+        const detail =
+          running.currentTabRunning && otherCount > 0
+            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer.`
+            : running.currentTabRunning
+              ? "This tab is still running an active turn. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer."
+              : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. Your /swarm command is still in the composer.`;
+        showError(detail, undefined, {
+          title: "Agents are still running",
+          copy: false,
+          key: `swarm-running-agents:${tab.id}`,
+          actions: [{ label: "Start swarm anyway", run: () => { void launchSwarm(true); } }],
+        });
+        return;
       }
+
+      await launchSwarm();
+      return;
     }
     const goalProblem = goalCommandProblem(text, tab.harness, !!sendable.length, commands);
     if (goalProblem) {
@@ -1819,6 +1792,19 @@ export function Composer({
       setCaret(pos);
     });
   }, [draft, onDraftChange]);
+  const swarmDraftActive =
+    swarmAllowed && parseSwarmCommand(expandPasteChipsForSend(draft, pasteChips)) !== null;
+  const toggleSwarmDraft = useCallback(() => {
+    const next = toggleSwarmSlashPrefix(latestDraft.current);
+    onDraftChange(next);
+    setSwarmError(null);
+    setDismissedToken(null);
+    ref.current?.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      ref.current?.setSelectionRange(next.length, next.length);
+      setCaret(next.length);
+    });
+  }, [onDraftChange]);
   // The model picker's label, and its tooltip: the whole of it when the button has to truncate.
   // An alias reads as the version it is running, once someone has said which.
   const noModelsFound = noModels && modelsLoaded && !retryingModels;
@@ -2298,17 +2284,13 @@ export function Composer({
             planModeActive={pickedMode === "plan"}
             planModeLocked={modeLock}
             onTogglePlanMode={() => (isPlanMode ? exitPlanMode() : chooseMode(tab.harness, "plan", onSetMode))}
-            swarmActive={swarmAllowed && effectiveSwarm.enabled}
+            swarmActive={swarmDraftActive}
             swarmSummary={
-              swarmAllowed && effectiveSwarm.enabled
+              swarmDraftActive
                 ? `${effectiveSwarm.workers ? `${effectiveSwarm.workers}w` : "Auto"} · ${effectiveSwarm.workspaceMode === "branch" ? "branch" : effectiveSwarm.workspaceMode === "share" ? "same" : "coord"}`
                 : undefined
             }
-            onToggleSwarm={
-              swarmAllowed
-                ? () => setSwarmStickyConfig(swarmScopeKey, { enabled: !effectiveSwarm.enabled }, stickyRemoteTarget)
-                : undefined
-            }
+            onToggleSwarm={swarmAllowed ? toggleSwarmDraft : undefined}
             hasSnippets={snippets.length > 0}
             snippetsShortcut={snippetsShortcutHint}
             onOpenSnippets={() => setSnippetsOpen(true)}
