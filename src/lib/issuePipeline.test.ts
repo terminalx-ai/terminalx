@@ -582,7 +582,7 @@ it.each([
   ["what to do, after a name with a full stop in it", ["Node v18. build"], "A check failed on the reviewed commit: Node v18. build. Answer in the terminal.", "Answer in the terminal."],
   ["what to do, after more names than are listed", ["a", "b. c", "d", "e", "f", "g"], "Checks failed on the reviewed commit: a, b. c, d, e and 2 more. Answer in the terminal.", "Answer in the terminal."],
   ["another sentence", ["build"], "Still failing after 3 CI fixes: build.", "Still failing after 3 CI fixes: build."],
-  ["nothing that could be part of a name", ["lint"], "A check failed on the reviewed commit: Node v18. build. Answer in the terminal.", null],
+  ["the whole note, where its names are not the run's", ["lint"], "A check failed on the reviewed commit: Node v18. build. Answer in the terminal.", "A check failed on the reviewed commit: Node v18. build. Answer in the terminal."],
 ])("reads a failed check's note for what it adds: %s", async (_, names, note, detail) => {
   const { checksFailedDetail, pipelineSummary } = await load();
   const run = pipeline({ stage: "merge", state: "needsYou", reason: { kind: "checksFailed", names }, note });

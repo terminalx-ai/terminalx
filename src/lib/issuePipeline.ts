@@ -358,9 +358,8 @@ export function checksFailedDetail(pipeline: IssuePipeline): string | null {
   const names = Array.isArray(reason.names) ? reason.names : [];
   const listed = `${names.slice(0, 4).join(", ")}${names.length > 4 ? ` and ${names.length - 4} more` : ""}`;
   const lead = `${names.length === 1 ? "A check" : "Checks"} failed on the reviewed commit: ${listed}.`;
-  if (note.startsWith(lead)) return note.slice(lead.length).trim() || null;
-  // Its sentence with other names: which part is the instruction cannot be told, so none is claimed.
-  return /^(?:A check|Checks) failed on the reviewed commit: /.test(note) ? null : note;
+  // Anything else is told whole: a name said twice does no harm, an instruction left out does.
+  return note.startsWith(lead) ? note.slice(lead.length).trim() || null : note;
 }
 
 // ---- fixing failed checks
