@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -75,6 +75,19 @@ export function ExternalMcpSettings() {
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const syncStatus = useCallback((next: ExternalMcpStatusView) => {
     setStatus(next);
@@ -125,12 +138,22 @@ export function ExternalMcpSettings() {
   const copyWithFeedback = async (key: string, text: string, label: string) => {
     try {
       await copyText(text);
+      if (!mountedRef.current) return;
+      setError(null);
       setCopiedKey(key);
       setNotice(`Copied ${label} to clipboard.`);
-      window.setTimeout(() => {
-        setCopiedKey((cur) => (cur === key ? null : cur));
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedKey((cur) => (cur === key ? null : cur));
+        }
       }, 2000);
     } catch (e: unknown) {
+      if (!mountedRef.current) return;
+      setNotice(null);
       setError(`Could not copy to clipboard: ${formatError(e)}`);
     }
   };

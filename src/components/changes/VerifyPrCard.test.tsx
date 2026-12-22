@@ -246,6 +246,8 @@ beforeEach(() => {
   mocks.renderReport.mockReset();
   mocks.publishComment.mockReset();
   mocks.openExternalWebUrl.mockReset();
+  mocks.copyText.mockReset();
+  mocks.copyText.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -504,8 +506,6 @@ describe("VerifyPrCard", () => {
   });
 
   it("copies rendered markdown report and surfaces preflight validation errors", async () => {
-    mocks.copyText.mockClear();
-
     mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
     const runWithoutMarkdown = { ...passedRunRecord(), markdownReport: null };
     mocks.start.mockResolvedValue(runWithoutMarkdown);

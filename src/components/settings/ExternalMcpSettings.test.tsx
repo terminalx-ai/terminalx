@@ -227,6 +227,32 @@ describe("ExternalMcpSettings", () => {
     await waitFor(() =>
       expect(calls).toContainEqual(["copy_text", { text: "secret-token-value-1234567890123456" }]),
     );
-    expect(screen.getByRole("status").textContent).toContain("Copied static Bearer token to clipboard.");
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Copied static Bearer token to clipboard.");
+
+    // Copy URL also routes through copy_text.
+    fireEvent.click(screen.getByRole("button", { name: /Copy URL/i }));
+    await waitFor(() =>
+      expect(calls).toContainEqual(["copy_text", { text: "http://127.0.0.1:7742/mcp" }]),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("Copied MCP URL to clipboard."),
+    );
+  });
+
+  it("clears previous notice and surfaces an alert when clipboard copy fails", async () => {
+    render(<ExternalMcpSettings />);
+    await screen.findByText("External MCP Server");
+
+    invoke.mockImplementationOnce(async (command: string, args?: Record<string, unknown>) => {
+      calls.push([command, args]);
+      if (command === "copy_text") throw new Error("pbcopy failed");
+      return currentStatus;
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Copy URL/i }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not copy to clipboard:");
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
