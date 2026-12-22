@@ -173,6 +173,10 @@ pub struct BotSourceFields {
     /// owner chooses in the editor. Any other value is kept and read as `members`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_from: Option<String>,
+    /// When `true` on a watched local file, hold wakes in Pending approvals
+    /// instead of starting automatically (e.g. for files in shared folders).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_approval: Option<bool>,
     #[serde(flatten, default)]
     pub unknown: BTreeMap<String, Value>,
 }
