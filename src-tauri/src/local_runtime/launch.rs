@@ -648,7 +648,9 @@ fn retire_within(home: &Path, stop_all: impl FnOnce() -> Result<()>, fallback: F
         },
     }
     kill_holder(&home, Some(pid))?;
-    if !exited(pid, &socket, Duration::ZERO) { bail!("The TerminalX runtime (pid {pid}) did not exit."); }
+    // A killed process stops being identifiable before the kernel closes its
+    // socket (macOS), so its end is waited for, not only looked at.
+    if !exited(pid, &socket, Duration::from_secs(5)) { bail!("The TerminalX runtime (pid {pid}) did not exit."); }
     Ok(())
 }
 
