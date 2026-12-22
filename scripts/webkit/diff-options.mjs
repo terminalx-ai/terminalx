@@ -18,6 +18,7 @@ function pdf(color) {
 const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { ChangesPanel } from '/src/components/changes/ChangesPanel.tsx';
 import '/src/styles/app.css';
 function png(color) { const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 24; const ctx = canvas.getContext('2d'); ctx.fillStyle = color; ctx.fillRect(0, 0, 32, 24); return canvas.toDataURL().split(',')[1]; }
@@ -30,7 +31,7 @@ const source = {
   mediaContentAt: async (path, tree) => path.endsWith('.png') ? { mime: 'image/png', data: png(tree === 'base' ? 'red' : 'blue') } : { mime: 'application/pdf', data: tree === 'base' ? ${JSON.stringify(pdf("1 0 0"))} : ${JSON.stringify(pdf("0 0 1"))} },
   errorMessage: String,
 };
-createRoot(document.getElementById('root')).render(<div style={{width: '100%', height: '100vh'}}><ChangesPanel source={source} events={[]} version={0} active live={false}/></div>);
+createRoot(document.getElementById('root')).render(<TooltipProvider><div style={{width: '100%', height: '100vh'}}><ChangesPanel source={source} events={[]} version={0} active live={false}/></div></TooltipProvider>);
 `;
 const server = await createCheckServer({ server: { host: "127.0.0.1" }, plugins: [{
   resolveId(id) { if (id === "/diff-regression.tsx") return "\0diff-regression.tsx"; },
