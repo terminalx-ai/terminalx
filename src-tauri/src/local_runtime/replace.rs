@@ -1530,8 +1530,8 @@ mod tests {
             "runningTabs": [{"sessionId": "s1", "tabId": "t1", "harness": "claude", "status": tab_status}]});
         let shell = |exited: bool| crate::pty::ShellPane { id: "s1:1".into(), session_id: "s1".into(), title: Some("npm run dev".into()),
             renamed: false, docked: None, cwd: "/p".into(), exited, created: "2026-11-01T00:00:00Z".into() };
-        let table = |extra: &str| super::super::idle::parse(&format!("1 1 1 launchd\n100 1 100 terminalx-serve\n\
-            200 100 200 claude\n201 200 200 npm exec @playwright/mcp\n202 201 200 node\n203 200 200 cua\n150 100 150 -zsh\n{extra}")).unwrap();
+        let table = |extra: &str| super::super::idle::parse(&format!("1 1 1 S launchd\n100 1 100 S terminalx-serve\n\
+            200 100 200 S claude\n201 200 200 S npm exec @playwright/mcp\n202 201 200 S node\n203 200 200 S cua\n150 100 150 S -zsh\n{extra}")).unwrap();
         // The runtime (100) runs an agent (200) with its MCP servers, and a terminal's shell (150).
         let settled = table("");
         let left = || "Commands its agents left running, or processes that outlived what started them".to_string();
@@ -1543,10 +1543,10 @@ mod tests {
             "The terminal \u{201c}npm run dev\u{201d} in \u{201c}Fix login\u{201d}".to_string(),
         ]);
         // A command the agent's tool started, still running in its shell.
-        assert_eq!(shown_work(&sessions, &status("completed"), &[], &table("300 200 200 /bin/zsh\n301 300 200 node\n")).unwrap(), [left()]);
+        assert_eq!(shown_work(&sessions, &status("completed"), &[], &table("300 200 200 S /bin/zsh\n301 300 200 S node\n")).unwrap(), [left()]);
         // #730 review: a server whose shell exited, moved under launchd but still in the agent's group, which Stop All kills.
-        assert_eq!(shown_work(&sessions, &status("completed"), &[], &table("400 1 200 node\n")).unwrap(), [left()]);
-        assert_eq!(shown_work(&sessions, &status("completed"), &[], &table("999 1 999 node\n152 150 150 vim\n")).unwrap(), Vec::<String>::new(),
+        assert_eq!(shown_work(&sessions, &status("completed"), &[], &table("400 1 200 S node\n")).unwrap(), [left()]);
+        assert_eq!(shown_work(&sessions, &status("completed"), &[], &table("999 1 999 S node\n152 150 150 S vim\n")).unwrap(), Vec::<String>::new(),
             "processes not the runtime's are not its work, and a terminal's program counts with its terminal");
         assert!(shown_work(&sessions, &json!({"pid": 100}), &[], &settled).is_err(), "a status without its tabs is no reading");
     }
