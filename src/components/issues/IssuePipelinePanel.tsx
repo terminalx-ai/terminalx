@@ -250,6 +250,67 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
     </Button>
   ));
 
+  // Under a stop they stand in its box, beside the sentence they answer; else with the run's other buttons.
+  const failureButtons = (
+    <>
+      {!fixLater && ciFixButtonRow}
+      {failedChecks.length > 0 && (
+        <>
+          {/* With automatic fixing on, or stopped, a fix is one of its rounds: no way around the count. */}
+          {!place && !stop && !pipeline.fixChecks && (() => {
+            const sendTitle = !authorHere ? "The author session is not on this computer." : failedRuns.length === 0 ? "Send the author session what the failed checks report: name, text and link"
+              : failedChecks.every(hasActionsLog) ? "Send the failed check logs to the author session" : "Send the author session the failed check logs, and the name, text and link of the checks without one";
+            const sendDisabled = busy != null || !authorHere;
+            return (
+              <span className="inline-flex" title={sendTitle}>
+                <Button
+                  size="sm"
+                  variant="accent"
+                  disabled={sendDisabled}
+                  title={sendTitle}
+                  onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId), undefined, undefined, failedChecks)).then((said) => said && "Sent the failure to the author session."))}
+                >
+                  {busy === "sendFailure" ? <ProcessingMark size="icon" tone="current" decorative /> : <CornerUpLeft />}
+                  Send the failure to the author
+                </Button>
+              </span>
+            );
+          })()}
+          {!place && (() => {
+            const rerunTitle = failedRuns.length === 0 ? "Only a GitHub Actions run can be re-run from here." : undefined;
+            const rerunDisabled = busy != null || !authorCwd || failedRuns.length === 0;
+            return (
+              <span className="inline-flex" title={rerunTitle}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={rerunDisabled}
+                  title={rerunTitle}
+                  onClick={() =>
+                    void run("rerun", async () => {
+                      const authority = await gh.checkAuthority();
+                      for (const check of failedRuns) await gh.rerunCheck(authorCwd!, pipeline.pr!.url, check.url!, true, authority);
+                      return `Re-run requested for ${countOf(failedRuns.length, "Actions run")}. Autopilot waits on ${failedRuns.length === 1 ? "it" : "them"} once GitHub starts ${failedRuns.length === 1 ? "it" : "them"}.`;
+                    })
+                  }
+                >
+                  {busy === "rerun" ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />}
+                  Re-run check
+                </Button>
+              </span>
+            );
+          })()}
+          <Button size="sm" variant="outline" disabled={!runUrl} onClick={() => void openExternalWebUrl(runUrl!)}>
+            <ExternalLink />
+            Open the run
+          </Button>
+          {stop && authorCwd && failedRuns.length > 0 && <Button size="sm" variant="outline" aria-expanded={logOpen} onClick={() => setLogOpen((open) => !open)}>{logOpen ? "Hide the log" : "Show the log"}</Button>}
+        </>
+      )}
+      {fixLater && ciFixButtonRow}
+    </>
+  );
+
   return (
     <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2.5 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -310,19 +371,20 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
       </ol>
 
       {(stop || checks?.outcome === "failed") && (
-        <p role="status" data-testid="pipeline-check-failed" className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-          <span className="min-w-0">
-            <span className="font-medium text-foreground">
+          <div className="min-w-0 flex-1">
+            <p role="status" data-testid="pipeline-check-failed"><span className="font-medium text-foreground">
               {stop ? stop.text : `${namesOf(failedChecks)} failed on ${checks!.commit.slice(0, 7)}.`}
             </span>{" "}
-            Nothing is merged.{stop ? pipeline.ciFix?.allowed && " One more fix starts as soon as the author session is free." : place ? " Open the run to see why." : " The failure goes back to the author session, or you can run the check again."}
-          </span>
-        </p>
+            Nothing is merged.{stop ? pipeline.ciFix?.allowed && " One more fix starts as soon as the author session is free." : place ? " Open the run to see why." : " The failure goes back to the author session, or you can run the check again."}</p>
+            {stop && <div className="mt-2 flex flex-wrap items-center gap-1.5">{failureButtons}</div>}
+          </div>
+        </div>
       )}
 
-      {checks && <PipelineCheckList view={checks} now={now} />}
       {stop && logOpen && authorCwd && failedRuns[0] && <CheckLogView pr={pipeline.pr!} check={failedRuns[0]} source={{ checkLog: (prUrl, checkUrl, failed) => gh.checkLog(authorCwd, prUrl, checkUrl, failed), errorMessage }} onClose={() => setLogOpen(false)} />}
+      {checks && <PipelineCheckList view={checks} now={now} />}
       {!place && pipeline.ciFix && (pipeline.ciFix.round > 0 || !!pipeline.ciFix.history?.length) && <CiFixes ciFix={pipeline.ciFix} working={fixing != null} />}
 
       {!done && place && (
@@ -379,63 +441,9 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         </label>
       )}
 
-      {(primary || secondary.length > 0 || failedChecks.length > 0 || stopButtons.length > 0 || fixing) && (
+      {(primary || secondary.length > 0 || failedChecks.length > 0 || fixing) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {!fixLater && ciFixButtonRow}
-          {failedChecks.length > 0 && (
-            <>
-              {/* With automatic fixing on, or stopped, a fix is one of its rounds: no way around the count. */}
-              {!place && !stop && !pipeline.fixChecks && (() => {
-                const sendTitle = !authorHere ? "The author session is not on this computer." : failedRuns.length === 0 ? "Send the author session what the failed checks report: name, text and link"
-                  : failedChecks.every(hasActionsLog) ? "Send the failed check logs to the author session" : "Send the author session the failed check logs, and the name, text and link of the checks without one";
-                const sendDisabled = busy != null || !authorHere;
-                return (
-                  <span className="inline-flex" title={sendTitle}>
-                    <Button
-                      size="sm"
-                      variant="accent"
-                      disabled={sendDisabled}
-                      title={sendTitle}
-                      onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId), undefined, undefined, failedChecks)).then((said) => said && "Sent the failure to the author session."))}
-                    >
-                      {busy === "sendFailure" ? <ProcessingMark size="icon" tone="current" decorative /> : <CornerUpLeft />}
-                      Send the failure to the author
-                    </Button>
-                  </span>
-                );
-              })()}
-              {!place && (() => {
-                const rerunTitle = failedRuns.length === 0 ? "Only a GitHub Actions run can be re-run from here." : undefined;
-                const rerunDisabled = busy != null || !authorCwd || failedRuns.length === 0;
-                return (
-                  <span className="inline-flex" title={rerunTitle}>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={rerunDisabled}
-                      title={rerunTitle}
-                      onClick={() =>
-                        void run("rerun", async () => {
-                          const authority = await gh.checkAuthority();
-                          for (const check of failedRuns) await gh.rerunCheck(authorCwd!, pipeline.pr!.url, check.url!, true, authority);
-                          return `Re-run requested for ${countOf(failedRuns.length, "Actions run")}. Autopilot waits on ${failedRuns.length === 1 ? "it" : "them"} once GitHub starts ${failedRuns.length === 1 ? "it" : "them"}.`;
-                        })
-                      }
-                    >
-                      {busy === "rerun" ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />}
-                      Re-run check
-                    </Button>
-                  </span>
-                );
-              })()}
-              <Button size="sm" variant="outline" disabled={!runUrl} onClick={() => void openExternalWebUrl(runUrl!)}>
-                <ExternalLink />
-                Open the run
-              </Button>
-              {stop && authorCwd && failedRuns.length > 0 && <Button size="sm" variant="outline" aria-expanded={logOpen} onClick={() => setLogOpen((open) => !open)}>{logOpen ? "Hide the log" : "Show the log"}</Button>}
-            </>
-          )}
-          {fixLater && ciFixButtonRow}
+          {!stop && failureButtons}
           {fixing && <Button size="sm" variant="secondary" disabled={busy != null} title="Starts no further fix. The author session finishes its turn, and nothing it does then is pushed by itself."
             onClick={() => void run("stopCiFix", () => actOnPipeline(pipeline.id, "stopCiFix").then(() => "Fixing CI is stopped."))}>Stop fixing CI</Button>}
           {primary && (
