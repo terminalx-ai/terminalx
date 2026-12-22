@@ -154,7 +154,7 @@ function cell(row: SessionTableRow, column: TableColumnId, tabbable: boolean): R
   if (column === "name") return <span data-session-title className="block truncate">{row.name}</span>;
   // The session's own status, icon and label ('Checks failing · PR #781'). The
   // badge mounts only for visible rows, sharing the sidebar's cached status polling.
-  if (column === "status") return row.pipeline ? <PipelineChip headline={row.pipeline.headline} suffix={row.pipeline.pr && ` · PR #${row.pipeline.pr.number}`} title={row.pipeline.note} /> : row.session ? <SessionStatus session={row.session} className="max-w-full text-xs text-foreground" /> : row.status ?? <span className="text-faint">—</span>;
+  if (column === "status") return row.pipeline ? <PipelineChip headline={row.pipeline.headline} suffix={row.pipeline.pr && ` · PR #${row.pipeline.pr.number}`} title={[row.status, row.pipeline.note].filter(Boolean).join("\n")} className="font-normal" /> : row.session ? <SessionStatus session={row.session} className="max-w-full text-xs text-foreground" /> : row.status ?? <span className="text-faint">—</span>;
   if (column === "agent" && row.agent) return <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={String(row.agent)}>
     {row.agentId && <AgentMark id={row.agentId} decorative className="size-[13px]" />}<span className="truncate">{row.agent}</span>
   </span>;

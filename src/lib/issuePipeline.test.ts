@@ -532,8 +532,8 @@ describe("a pipeline on its session's card", () => {
     const failed = pipelineSummary(pipeline({ stage: "merge", state: "needsYou", pr, reason: { kind: "checksFailed", names: ["c1"] }, checks: checks("success", "failure"), note: "A check failed on the reviewed commit: c1." }));
     expect(failed).toMatchObject({ group: "needs", headline: { label: "A required check failed", tone: "failed" }, note: "A check failed on the reviewed commit: c1.", checks: { passed: 1, total: 2, failed: true } });
     expect(marks(failed)).toBe("done done done done failed");
-    const asked = pipelineSummary(pipeline({ stage: "work", state: "needsYou", reason: { kind: "authorNotDone" }, note: "Which deliveries?" }));
-    expect(asked).toMatchObject({ group: "needs", headline: { label: "Needs you", tone: "warning" }, pr: null, checks: null });
+    const asked = pipelineSummary(pipeline({ stage: "work", state: "needsYou", reason: { kind: "authorNotDone", detail: "Which deliveries?" }, note: "The author session has not reported the work done. Which deliveries?" }));
+    expect(asked).toMatchObject({ note: "Which deliveries?", group: "needs", headline: { label: "Needs you", tone: "warning" }, pr: null, checks: null });
     expect(marks(asked)).toBe("attention pending pending pending pending");
   });
 

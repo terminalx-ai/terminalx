@@ -342,6 +342,13 @@ export function checksHeadline(view: PipelineChecksView | null): PipelineHeadlin
 /** Said by the chip and the checks beside it, so the card's sentence starts at what is left for the reader. */
 const PASSED_LEAD = "Reviewed, checks passed. ";
 
+/** The one sentence a card has room for. What the author said comes at the end of its stop's note, where two lines would cut it off, so it stands alone. */
+function cardNote({ reason, note }: IssuePipeline): string | null {
+  const said = reason?.kind === "authorNotDone" && typeof reason.detail === "string" ? reason.detail.trim() : "";
+  if (said) return said;
+  return (note?.startsWith(PASSED_LEAD) ? note.slice(PASSED_LEAD.length) : note) || null;
+}
+
 /** The pipeline as its author's session shows it on the Overview. */
 export function pipelineSummary(pipeline: IssuePipeline): PipelineSummary {
   const failed = checksHeadline(pipelineChecksView(pipeline));
@@ -352,11 +359,10 @@ export function pipelineSummary(pipeline: IssuePipeline): PipelineSummary {
   const here: StageMark = failed ? "failed" : pipeline.state === "merged" ? "done" : pipeline.state === "readyToMerge" ? "ready"
     : group === "needs" ? "attention" : group === "working" ? "current" : "stopped";
   const counts = pipeline.checks && pipeline.state !== "merged" ? requiredCheckCounts(pipeline.checks.checks, pipeline.checks.required) : null;
-  const note = pipeline.note ?? null;
   return {
     group,
     headline: failed ?? pipelineListHeadline(pipeline),
-    note: note?.startsWith(PASSED_LEAD) ? note.slice(PASSED_LEAD.length) : note,
+    note: cardNote(pipeline),
     issue: pipeline.issue ? { identifier: pipeline.issue.identifier, title: pipeline.issue.title, url: pipeline.issue.url } : null,
     pr: pipeline.pr ? { number: pipeline.pr.number, url: pipeline.pr.url, state: pipeline.state === "merged" ? "merged" : closed ? "closed" : "open" } : null,
     checks: counts?.total ? { passed: counts.passed, total: counts.total, failed: counts.failed.length > 0 } : null,
