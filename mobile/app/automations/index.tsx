@@ -299,39 +299,89 @@ function AutomationsListScreen() {
             </View>
           </View>
 
-          <GlassIconButton
-            testID="automations-search-button"
-            label={searching ? "Close search" : "Search automations"}
-            size={40}
-            icon={
-              searching ? (
-                <X size={18} color={palette.ink} strokeWidth={2} />
-              ) : (
-                <Search size={18} color={palette.ink} strokeWidth={2} />
-              )
-            }
-            onPress={() => (searching ? closeSearch() : setSearching(true))}
-          />
+          {!layout.isSplit ? (
+            <GlassIconButton
+              testID="automations-search-button"
+              label={searching ? "Close search" : "Search automations"}
+              size={40}
+              icon={
+                searching ? (
+                  <X size={18} color={palette.ink} strokeWidth={2} />
+                ) : (
+                  <Search size={18} color={palette.ink} strokeWidth={2} />
+                )
+              }
+              onPress={() => (searching ? closeSearch() : setSearching(true))}
+            />
+          ) : null}
 
-          <GlassIconButton
-            testID="automations-refresh-button"
-            label="Refresh automations"
-            size={40}
-            disabled={state.loading}
-            icon={<RefreshCw size={17} color={palette.ink} strokeWidth={2} />}
-            onPress={() => void handleRefresh()}
-          />
+          {!layout.isSplit ? (
+            <GlassIconButton
+              testID="automations-refresh-button"
+              label="Refresh automations"
+              size={40}
+              disabled={state.loading}
+              icon={<RefreshCw size={17} color={palette.ink} strokeWidth={2} />}
+              onPress={() => void handleRefresh()}
+            />
+          ) : null}
 
           <GlassIconButton
             testID="new-automation-button"
             label="New automation"
-            size={40}
+            size={layout.isSplit ? 36 : 40}
             prominent
             disabled={!canCreateInScope}
-            icon={<Plus size={20} color={palette.accentInk} strokeWidth={2.3} />}
+            icon={<Plus size={layout.isSplit ? 18 : 20} color={palette.accentInk} strokeWidth={2.3} />}
             onPress={openCreate}
           />
         </View>
+
+        {layout.isSplit ? (
+          <View testID="automations-split-tools" style={styles.splitToolsRow}>
+            <Pressable
+              testID="automations-search-button"
+              accessibilityRole="button"
+              accessibilityLabel={searching ? "Close search" : "Search automations"}
+              onPress={() => (searching ? closeSearch() : setSearching(true))}
+              style={({ pressed }) => [
+                styles.splitToolChip,
+                {
+                  backgroundColor: searching ? palette.selected : palette.raised,
+                  borderColor: palette.border,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}
+            >
+              {searching ? (
+                <X size={14} color={palette.ink} strokeWidth={2} />
+              ) : (
+                <Search size={14} color={palette.muted} strokeWidth={2} />
+              )}
+              <Text style={[styles.splitToolLabel, { color: palette.ink }]}>
+                {searching ? "Close" : "Search"}
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="automations-refresh-button"
+              accessibilityRole="button"
+              accessibilityLabel="Refresh automations"
+              disabled={state.loading}
+              onPress={() => void handleRefresh()}
+              style={({ pressed }) => [
+                styles.splitToolChip,
+                {
+                  backgroundColor: palette.raised,
+                  borderColor: palette.border,
+                  opacity: state.loading ? 0.45 : pressed ? 0.72 : 1,
+                },
+              ]}
+            >
+              <RefreshCw size={14} color={palette.muted} strokeWidth={2} />
+              <Text style={[styles.splitToolLabel, { color: palette.ink }]}>Refresh</Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {/* Segmented Scope Filter: All / Local / Organization */}
         <View
@@ -347,15 +397,19 @@ function AutomationsListScreen() {
                   ? localCount
                   : orgCount;
             const showOfflinePill = option.key === "local" && state.localOffline;
+            const displayLabel =
+              layout.isSplit && option.key === "organization" ? "Org" : option.label;
             return (
               <Pressable
                 key={option.key}
                 testID={`scope-filter-${option.key}`}
                 accessibilityRole="button"
+                accessibilityLabel={option.label}
                 accessibilityState={{ selected: active }}
                 onPress={() => setScope(option.key)}
                 style={[
                   styles.segmentButton,
+                  layout.isSplit && styles.segmentButtonCompact,
                   active
                     ? {
                         backgroundColor: palette.card,
@@ -365,9 +419,9 @@ function AutomationsListScreen() {
                     : null,
                 ]}
               >
-                {option.key === "local" ? (
+                {!layout.isSplit && option.key === "local" ? (
                   <Laptop size={13} color={active ? palette.accent : palette.muted} />
-                ) : option.key === "organization" ? (
+                ) : !layout.isSplit && option.key === "organization" ? (
                   <Cloud size={13} color={active ? palette.accent : palette.muted} />
                 ) : null}
                 <Text
@@ -377,7 +431,7 @@ function AutomationsListScreen() {
                     { color: active ? palette.ink : palette.muted, fontWeight: active ? "600" : "500" },
                   ]}
                 >
-                  {option.label}
+                  {displayLabel}
                 </Text>
                 {showOfflinePill ? (
                   <View style={[styles.offlinePill, { backgroundColor: palette.card }]}>
@@ -844,6 +898,28 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 5,
+  },
+  segmentButtonCompact: {
+    gap: 4,
+    paddingHorizontal: 4,
+  },
+  splitToolsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  splitToolChip: {
+    minHeight: 32,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  splitToolLabel: {
+    fontSize: 12.5,
+    fontWeight: "600",
   },
   segmentLabel: {
     fontSize: 13,

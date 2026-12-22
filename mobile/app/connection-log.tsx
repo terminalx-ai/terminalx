@@ -5,6 +5,7 @@ import { useApp } from "@mobile/state/AppProvider";
 import { useConnectionLogs } from "@mobile/state/connection-log-store";
 import type { ConnectionLogEntry } from "@mobile/transport/connection";
 import { Card } from "@mobile/ui/primitives";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 
 const LOG_TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -33,6 +34,7 @@ export default function ConnectionLogScreen() {
   const reversed = useMemo(() => [...logs].reverse(), [logs]);
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
   const renderItem = useCallback(
     ({ item, index }: { item: ConnectionLogEntry; index: number }) => (
       <ConnectionLogRow entry={item} first={index === 0} last={index === reversed.length - 1} />
@@ -45,7 +47,7 @@ export default function ConnectionLogScreen() {
     renderItem={renderItem}
     contentInsetAdjustmentBehavior="automatic"
     style={{ backgroundColor: palette.page }}
-    contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 24 }]}
+    contentContainerStyle={[styles.page, { paddingBottom: Math.max(insets.bottom, tabBarInset) + 24 }]}
     initialNumToRender={25}
     maxToRenderPerBatch={25}
     windowSize={7}
