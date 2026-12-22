@@ -136,14 +136,14 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
               ]}
             />
           )}
-          {/* The menu has both; the toolbar's own buttons give way first when it narrows. */}
+          {/* The menu has both; the toolbar's own buttons give way first when it narrows, and are out at the panel's default 400 px so the file's name fits. */}
           <WithTooltip label="Copy file contents" keys={copyKeys}>
-            <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" className="hidden @min-[400px]/editor-toolbar:inline-flex" disabled={contentsDisabled} onClick={onCopy}>
+            <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" className="hidden @min-[480px]/editor-toolbar:inline-flex" disabled={contentsDisabled} onClick={onCopy}>
               <Copy />
             </Button>
           </WithTooltip>
           <WithTooltip label="Download">
-            <Button variant="ghost" size="icon-xs" aria-label="Download" className="hidden @min-[400px]/editor-toolbar:inline-flex" disabled={contentsDisabled} onClick={onDownload}>
+            <Button variant="ghost" size="icon-xs" aria-label="Download" className="hidden @min-[480px]/editor-toolbar:inline-flex" disabled={contentsDisabled} onClick={onDownload}>
               <Download />
             </Button>
           </WithTooltip>

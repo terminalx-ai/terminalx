@@ -167,3 +167,13 @@ it("downloads a cloud workspace's file as its text", async () => {
     unregister();
   }
 });
+
+it("leaves Copy and Download to the menu at the side panel's default width, so the file's name fits", async () => {
+  await mount("docs/scripts.md");
+  // The panel starts 400 px wide (prefs.ts): the buttons come in only where the breadcrumb has room beside them.
+  for (const name of ["Copy file contents", "Download"]) {
+    const from = Number(/@min-\[(\d+)px\]\/editor-toolbar:inline-flex/.exec(screen.getByRole("button", { name, hidden: true }).className)?.[1]);
+    expect(from).toBe(480);
+    expect(from).toBeGreaterThan(400);
+  }
+});
