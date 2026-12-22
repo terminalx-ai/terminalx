@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   detectImportSources: vi.fn(),
   listImportDomains: vi.fn(),
   profiles: vi.fn(),
+  startAgentSetup: vi.fn(async () => {}),
+  discoverSshConfigHosts: vi.fn(),
 }));
 
 vi.mock("@/lib/sessions", () => ({
@@ -28,6 +30,14 @@ vi.mock("@/lib/sessions", () => ({
 
 vi.mock("@/lib/agentReadiness", () => ({
   checkAgentReadiness: mocks.checkAgentReadiness,
+}));
+
+vi.mock("@/lib/agentSetupFlow", () => ({
+  startAgentSetup: mocks.startAgentSetup,
+}));
+
+vi.mock("@/lib/sshConfigDiscovery", () => ({
+  discoverSshConfigHosts: mocks.discoverSshConfigHosts,
 }));
 
 vi.mock("@/lib/projectStart", () => ({
@@ -88,6 +98,7 @@ beforeEach(() => {
   mocks.detectImportSources.mockResolvedValue([]);
   mocks.listImportDomains.mockResolvedValue([]);
   mocks.profiles.mockResolvedValue([{ id: "default", label: "Default", created: "" }]);
+  mocks.discoverSshConfigHosts.mockResolvedValue([]);
 });
 
 afterEach(cleanup);
@@ -128,5 +139,40 @@ describe("OnboardingChecklist", () => {
 
     fireEvent.click(screen.getByTestId("onboarding-import-browser"));
     expect(await screen.findByTestId("browser-import-dialog")).toBeTruthy();
+  });
+
+  it("supports inline sign-in on signed-out agents, shows SSH host summary, and launches 60s guided flow", async () => {
+    mocks.discoverSshConfigHosts.mockResolvedValue([
+      { alias: "devbox", hostName: "10.0.0.10", user: "dev", port: 22 },
+    ]);
+    const onLaunchQuickSetup = vi.fn();
+    render(<OnboardingChecklist onLaunchQuickSetup={onLaunchQuickSetup} />);
+
+    const codexSignIn = await screen.findByTestId("onboarding-signin-codex");
+    fireEvent.click(codexSignIn);
+    expect(mocks.startAgentSetup).toHaveBeenCalledWith("codex", "login", { chain: false });
+
+    const sshSummary = await screen.findByTestId("onboarding-ssh-summary");
+    expect(sshSummary.textContent).toContain("1 SSH host found in ~/.ssh/config");
+
+    fireEvent.click(screen.getByTestId("onboarding-open-quick-setup"));
+    expect(onLaunchQuickSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes signed-out Antigravity sign-in into Agents settings (or Quick Setup) for full code exchange", async () => {
+    mocks.store.harnesses = [
+      { id: "antigravity", name: "Antigravity", binary: "agy", available: true, installable: false, installHint: "", installUrl: "", caps },
+    ];
+    mocks.checkAgentReadiness.mockResolvedValue({
+      state: "signed_out",
+      checkedAt: "2026-12-22T00:00:00Z",
+      version: "1.0.0",
+    });
+    const onOpenAgentsSettings = vi.fn();
+    render(<OnboardingChecklist onOpenAgentsSettings={onOpenAgentsSettings} />);
+
+    const agySignIn = await screen.findByTestId("onboarding-signin-antigravity");
+    fireEvent.click(agySignIn);
+    expect(onOpenAgentsSettings).toHaveBeenCalledTimes(1);
   });
 });

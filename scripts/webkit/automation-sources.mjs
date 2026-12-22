@@ -61,7 +61,7 @@ try {
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/automation-sources-test`);
     await page.getByRole("heading", { name: "New automation" }).waitFor();
 
-    // Every width uses the unified Onyx Radix Select trigger combobox (0 native <select>s).
+    // Every width uses the unified Radix Select trigger combobox (0 native <select>s).
     assert.equal(await page.locator("select").count(), 0, `${width}px zero native <select> elements`);
     const pick = async (name) => {
       await page.getByRole("combobox", { name: "Automation trigger", exact: true }).click();

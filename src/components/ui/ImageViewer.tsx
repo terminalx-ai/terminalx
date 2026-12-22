@@ -37,7 +37,7 @@ export function ImageViewerHost() {
   return (
     <DialogPrimitive.Root open={!!viewer} onOpenChange={(open) => !open && closeImageViewer()}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-(--z-dialog-overlay) bg-black/90 backdrop-blur-md data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-(--z-dialog-overlay) bg-(--scrim-strong) backdrop-blur-md data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out" />
         <DialogPrimitive.Content
           aria-describedby={undefined}
           data-testid="image-viewer"
@@ -211,13 +211,13 @@ function Viewer({ images, index }: { images: { src: string; name: string; path?:
   return (
     <>
       <DialogPrimitive.Title className="sr-only">{image.name}</DialogPrimitive.Title>
-      <header className="pointer-events-none relative z-10 flex items-center justify-between gap-3 px-4 py-3 text-white">
-        <span className="min-w-0 truncate text-xs text-white/85" title={image.path ?? image.name}>
+      <header className="pointer-events-none relative z-10 flex items-center justify-between gap-3 px-4 py-3 text-on-scrim">
+        <span className="min-w-0 truncate text-xs text-on-scrim/85" title={image.path ?? image.name}>
           {image.name}
-          {images.length > 1 && <span className="ml-2 tabular-nums text-white/50">{index + 1} of {images.length}</span>}
+          {images.length > 1 && <span className="ml-2 tabular-nums text-on-scrim-muted">{index + 1} of {images.length}</span>}
         </span>
         <DialogPrimitive.Close asChild>
-          <button type="button" aria-label="Close" className="pointer-events-auto flex size-8 items-center justify-center rounded-full bg-white/10 text-white/85 hover:bg-white/20 hover:text-white focus-visible:outline-2 focus-visible:outline-white/60">
+          <button type="button" aria-label="Close" className="pointer-events-auto flex size-8 items-center justify-center rounded-full bg-on-scrim/10 text-on-scrim/85 hover:bg-on-scrim/20 hover:text-on-scrim focus-visible:outline-2 focus-visible:outline-on-scrim/60">
             <X className="size-4" />
           </button>
         </DialogPrimitive.Close>
@@ -239,7 +239,7 @@ function Viewer({ images, index }: { images: { src: string; name: string; path?:
           alt={image.name}
           draggable={false}
           onLoad={(event) => setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
-          className={cn("absolute left-1/2 top-1/2 max-w-none origin-center shadow-2xl outline outline-1 -outline-offset-1 outline-white/10", !natural && "opacity-0")}
+          className={cn("absolute left-1/2 top-1/2 max-w-none origin-center shadow-2xl outline outline-1 -outline-offset-1 outline-on-scrim/10", !natural && "opacity-0")}
           style={{ width: natural?.w, height: natural?.h, marginLeft: natural ? -natural.w / 2 : 0, marginTop: natural ? -natural.h / 2 : 0, transform, imageRendering: view.scale > 4 ? "pixelated" : undefined }}
         />
         {images.length > 1 && (
@@ -251,21 +251,21 @@ function Viewer({ images, index }: { images: { src: string; name: string; path?:
       </div>
 
       <footer className="relative z-10 flex justify-center px-4 pb-5 pt-3">
-        <div role="toolbar" aria-label="Image" className="flex items-center gap-0.5 rounded-full bg-neutral-900 p-1 text-white/85 shadow-lg ring-1 ring-white/10">
+        <div role="toolbar" aria-label="Image" className="flex items-center gap-0.5 rounded-full bg-scrim-surface p-1 text-on-scrim/85 shadow-lg ring-1 ring-on-scrim/10">
           <Tool label="Zoom out (−)" onClick={() => zoomAt(view.scale / STEP)}><Minus /></Tool>
-          <button type="button" onClick={() => fit()} title="Fit to window (0)" className="h-8 min-w-14 rounded-full px-2 text-xs tabular-nums hover:bg-white/10" data-testid="image-viewer-zoom">
+          <button type="button" onClick={() => fit()} title="Fit to window (0)" className="h-8 min-w-14 rounded-full px-2 text-xs tabular-nums hover:bg-on-scrim/10" data-testid="image-viewer-zoom">
             {percent}%
           </button>
           <Tool label="Zoom in (+)" onClick={() => zoomAt(view.scale * STEP)}><Plus /></Tool>
-          <span aria-hidden className="mx-1 h-4 w-px bg-white/15" />
+          <span aria-hidden className="mx-1 h-4 w-px bg-on-scrim/15" />
           <Tool label="Fit to window (0)" onClick={() => fit()} active={fitted}><Expand /></Tool>
-          <button type="button" onClick={() => actual()} title="Actual size (1)" className={cn("h-8 rounded-full px-2.5 text-xs hover:bg-white/10", !fitted && Math.abs(view.scale - 1) < 0.001 && "bg-white/15")}>1:1</button>
+          <button type="button" onClick={() => actual()} title="Actual size (1)" className={cn("h-8 rounded-full px-2.5 text-xs hover:bg-on-scrim/10", !fitted && Math.abs(view.scale - 1) < 0.001 && "bg-on-scrim/15")}>1:1</button>
           <Tool label="Rotate (R)" onClick={rotate}><RotateCw /></Tool>
-          <span aria-hidden className="mx-1 h-4 w-px bg-white/15" />
+          <span aria-hidden className="mx-1 h-4 w-px bg-on-scrim/15" />
           <Tool label="Copy image" onClick={() => void copy()}><Copy /></Tool>
           {openOutside && <Tool label="Open in default app" onClick={openOutside}><ExternalLink /></Tool>}
         </div>
-        {note && <span role="status" className="absolute bottom-16 rounded-full bg-neutral-900 px-3 py-1 text-xs text-white/90 ring-1 ring-white/10">{note}</span>}
+        {note && <span role="status" className="absolute bottom-16 rounded-full bg-scrim-surface px-3 py-1 text-xs text-on-scrim/90 ring-1 ring-on-scrim/10">{note}</span>}
       </footer>
     </>
   );
@@ -273,7 +273,7 @@ function Viewer({ images, index }: { images: { src: string; name: string; path?:
 
 function Tool({ label, onClick, active = false, children }: { label: string; onClick: () => void; active?: boolean; children: React.ReactNode }) {
   return (
-    <button type="button" aria-label={label} title={label} onClick={onClick} className={cn("flex size-8 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-white/60 [&_svg]:size-4", active && "bg-white/15")}>
+    <button type="button" aria-label={label} title={label} onClick={onClick} className={cn("flex size-8 items-center justify-center rounded-full hover:bg-on-scrim/10 focus-visible:outline-2 focus-visible:outline-on-scrim/60 [&_svg]:size-4", active && "bg-on-scrim/15")}>
       {children}
     </button>
   );
@@ -288,7 +288,7 @@ function StepButton({ side, onClick }: { side: "left" | "right"; onClick: () => 
       onPointerDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       onClick={onClick}
-      className={cn("absolute top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-neutral-900/80 text-white/85 ring-1 ring-white/10 hover:bg-neutral-800 hover:text-white", side === "left" ? "left-4" : "right-4")}
+      className={cn("absolute top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-scrim-surface/80 text-on-scrim/85 ring-1 ring-on-scrim/10 hover:bg-scrim-surface hover:text-on-scrim", side === "left" ? "left-4" : "right-4")}
     >
       <Icon className="size-5" />
     </button>

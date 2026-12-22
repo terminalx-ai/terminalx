@@ -108,7 +108,7 @@ function isElevatedScope(scope: string): boolean {
 }
 
 /**
- * Calm Onyx anti-clickjacking approval dialog for pending Shared Loopback MCP
+ * Calm anti-clickjacking approval dialog for pending Shared Loopback MCP
  * Gateway server additions.
  *
  * Enforces the UI side of Rust's `min_arm_ms = 400` anti-clickjacking guard:

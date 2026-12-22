@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PanelRightClose, X } from "@/icons";
+import { X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
+import { HEADER_ICON_BUTTON, PanelToggleButton } from "@/components/ui/PanelToggleButton";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { cn } from "@/lib/cn";
 import { shortPath } from "@/lib/paths";
@@ -129,11 +130,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
     {reviewPanes}
     {editors.length > 0 && collapsed && !reviewShown && (
       <div className="flex h-full w-9 shrink-0 flex-col items-center border-l border-hairline bg-card pt-2">
-        <WithTooltip label={`Show ${editors.length} open file${editors.length === 1 ? "" : "s"}`}>
-          <Button variant="ghost" size="icon-xs" aria-label="Show editor pane" onClick={() => setPaneCollapsed(sessionId, false)}>
-            <PanelRightClose className="rotate-180" />
-          </Button>
-        </WithTooltip>
+        <PanelToggleButton side="right" open={false} label="editor pane" onToggle={() => setPaneCollapsed(sessionId, false)} />
         <span className="mt-2 rounded-full bg-veil-raised px-1.5 text-2xs tabular-nums text-faint">{editors.length}</span>
       </div>
     )}
@@ -222,16 +219,13 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
             );
           })}
         </div>
-        <WithTooltip label="Hide editor pane">
-          <Button variant="ghost" size="icon-xs" aria-label="Hide editor pane" onClick={() => setPaneCollapsed(sessionId, true)}>
-            <PanelRightClose />
-          </Button>
-        </WithTooltip>
         <WithTooltip label="Close all files" shortcut="files.closeAll">
-          <Button variant="ghost" size="icon-xs" aria-label="Close all files" onClick={() => void closeAllEditors(sessionId, !standalone)}>
+          <Button variant="ghost" size="icon-sm" aria-label="Close all files" className={HEADER_ICON_BUTTON} onClick={() => void closeAllEditors(sessionId, !standalone)}>
             <X />
           </Button>
         </WithTooltip>
+        {/* Last in the strip: the pane's one Show/Hide, which the folded edge above takes over while it is hidden. */}
+        <PanelToggleButton side="right" open label="editor pane" onToggle={() => setPaneCollapsed(sessionId, true)} />
       </div>
       <div className="relative min-h-0 flex-1">
         {editors.map((e) => (

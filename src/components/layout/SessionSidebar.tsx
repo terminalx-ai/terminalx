@@ -8,13 +8,15 @@ import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
-import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
+import { FoldBody } from "@/components/ui/Fold";
+import { UnreadDot } from "@/components/ui/UnreadDot";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { UpdateButton } from "./UpdateNotice";
 import { showPanelTab } from "@/lib/panelTab";
@@ -62,7 +64,6 @@ import { agent, errorMessage } from "@/lib/api";
 import { reportError, showError } from "@/lib/errorToasts";
 import { effectiveSidebarGroupBy, getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { openWorkspaceSplitPane } from "@/lib/workspaceSplitTree";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import { branchSessionsAsTabs } from "@/lib/tabLayouts";
 import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout";
 import { showDetachedRename } from "@/lib/branchToasts";
@@ -108,6 +109,8 @@ import { helperActivity, legacyReviewerSessions, useIssuePipelines } from "@/lib
 
 import { bySavedOrder, customSessionOrder, useSidebarOrder, type SidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarSortList, SidebarSortGroup, SidebarOrderError, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
+import { SidebarRowShapeContext, StatusGroupContext, statusGroupOfMark } from "./StatusGroups";
+import { SessionHoverCard, sessionCardFacts } from "./SessionHoverCard";
 import { RowSignal, useRowSignal } from "@/components/ui/StatusSignal";
 
 const canon = trimTrailingSeparators;
@@ -1279,7 +1282,7 @@ export function ArchivedSidebarView({
               </div>
               <ul className="flex flex-col [--indent:10px]">
                 {groupByStatus ? (
-                  <SortableStatusGroups sessions={items} scope={`local-section:${section.id}:archived`}>
+                  <SortableStatusGroups sessions={items} scope={`local-section:${section.id}:archived`} filtered={!!needle}>
                     {(session) => archivedRow(session)}
                   </SortableStatusGroups>
                 ) : (
@@ -1299,7 +1302,7 @@ export function ArchivedSidebarView({
               </div>
               <ul className="flex flex-col [--indent:10px]">
                 {groupByStatus ? (
-                  <SortableStatusGroups sessions={group.sessions} scope={`local:archived:${canon(group.path)}`}>
+                  <SortableStatusGroups sessions={group.sessions} scope={`local:archived:${canon(group.path)}`} filtered={!!needle}>
                     {(session) => archivedRow(session, group.branches[session.id] || null, group.branches[session.id] ? `${group.name} · ${group.branches[session.id]}` : group.name)}
                   </SortableStatusGroups>
                 ) : (
@@ -1318,7 +1321,7 @@ export function ArchivedSidebarView({
               </div>
               <ul className="flex flex-col">
                 {groupByStatus ? (
-                  <SortableStatusGroups sessions={grouped.chats} scope="local:archived:chats">
+                  <SortableStatusGroups sessions={grouped.chats} scope="local:archived:chats" filtered={!!needle}>
                     {(session) => archivedRow(session, null)}
                   </SortableStatusGroups>
                 ) : (
@@ -1685,7 +1688,6 @@ function ProjectGroup({
   const [sharedMemoryOpen, setSharedMemoryOpen] = useState(false);
   const menu = useRowMenu();
   const prefs = usePrefs();
-  const reduced = useReducedMotion();
   // Show a checkbox per conversation while picking. A single branch row
   // otherwise represents every tab, including tabs that aren't visible.
   const tabbedBranch = branchSessionsAsTabs(prefs);
@@ -1940,13 +1942,7 @@ function ProjectGroup({
         )}
       </DropdownMenu>
       {/* The branches slide open and closed: a grid row that grows from nothing to its content's height, which a height alone cannot animate. */}
-      <div
-        className={cn("grid", !reduced && "transition-[grid-template-rows,opacity] duration-200 ease-out", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
-        aria-hidden={!open}
-        inert={!open}
-        data-testid="project-branches"
-      >
-        <div className="min-h-0 overflow-hidden">
+      <FoldBody open={open} testId="project-branches">
       {/* Rows are inset and rounded; their content is indented by `--indent` under the project's name. */}
       <RunFamiliesContext.Provider value={families}>
       <ul className="flex flex-col [--indent:10px] [--indent-2:24px]">
@@ -1970,8 +1966,7 @@ function ProjectGroup({
         )}
       </ul>
       </RunFamiliesContext.Provider>
-        </div>
-      </div>
+      </FoldBody>
       {renaming !== null && (
         <RenameBranchDialog
           key={renaming}
@@ -2006,7 +2001,7 @@ export function RemovedWorkspaces({ id, count, opened, children }: { id: string;
         <span className="min-w-0 truncate">Removed workspaces ({count})</span>
         <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")} />
       </button>
-      {expanded && <ul className="flex flex-col">{children}</ul>}
+      <FoldBody open={expanded}><ul className="flex flex-col">{children}</ul></FoldBody>
     </li>
   );
 }
@@ -2032,7 +2027,7 @@ export function ArchivedSessions({ id, count, opened, children }: { id: string; 
         <span className="min-w-0 truncate">Archived ({count})</span>
         <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")} />
       </button>
-      {expanded && <ul className="flex flex-col">{children}</ul>}
+      <FoldBody open={expanded}><ul className="flex flex-col">{children}</ul></FoldBody>
     </li>
   );
 }
@@ -2453,7 +2448,7 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
 
       <Sub>
         <SubTrigger>
-          <Ellipsis /> More
+          <EllipsisVertical /> More
         </SubTrigger>
         <SubContent className="w-56 rounded-xl p-1.5">
           <MoveToLocalSectionItems sessionIds={ids} home={projectName ?? undefined} contextMenu={contextMenu} />
@@ -2654,7 +2649,7 @@ export function ConversationRow({
   const visibility = useSidebarVisibility();
   const prefs = usePrefs();
   const quickJump = useContext(QuickJumpContext);
-  const { selectedSessionId, workspaces } = useSessionStore();
+  const { selectedSessionId, workspaces, projects, chatsPath, harnesses } = useSessionStore();
   // A lead (PRO-281): its workers nest under it and fold with it; folded, their marks come up to its row. A lead
   // its coordinator started is one of its coordinator's rows and a lead too, with its own workers (PRO-364).
   const { workersOf } = useContext(RunFamiliesContext);
@@ -2694,10 +2689,16 @@ export function ConversationRow({
   // One status for all the sessions the row stands for: read out for screen readers; visual marks/pills stay opt-in.
   const rowStatus = useSessionRowStatus(peers);
   const quietSignal = useRowSignal(session.id, rowStatus.icon === "working");
+  // Inside a status group, a pill or mark that says what its header says is dropped as a repeat.
+  const inStatusGroup = useContext(StatusGroupContext);
+  // The status and list layouts draw a row in one of two fixed shapes; a worker under its lead keeps its own.
+  const rowShape = useContext(SidebarRowShapeContext);
+  const shape = worker ? null : rowShape;
+  const repeatsGroup = inStatusGroup !== null && statusGroupOfMark(rowStatus.icon) === inStatusGroup;
   const showingDiffStats = visibility.showRowExtras && hasRowDiffStats(peers, workspaces, rowStatus);
-  const statusPill = visibility.showStatusPills && !worker && !runLead && !removed && !session.archived ? rowStatusPill(rowStatus, { hasDiffStats: showingDiffStats }) : null;
+  const statusPill = visibility.showStatusPills && !worker && !runLead && !removed && !session.archived && !repeatsGroup ? rowStatusPill(rowStatus, { hasDiffStats: showingDiffStats }) : null;
   // Without marks or pills a row still says when it needs you or has failed, with one quiet dot (working stays faint).
-  const calmMark = !visibility.showStatusPills && !visibility.showStatusMarks && !worker && !runLead && !removed && !session.archived ? rowStatusPill(rowStatus) : null;
+  const calmMark = !visibility.showStatusPills && !visibility.showStatusMarks && !worker && !runLead && !removed && !session.archived && !repeatsGroup ? rowStatusPill(rowStatus) : null;
   // A row is its name and its age: which agent runs it is in the chat, and where it works is in its tooltip.
   // A quick chat under Chats says where it runs: its scratch folder, or the folder it was pointed at (#1464).
   const branchName = locationLabel ?? label ?? branch ?? (isQuickChat(session) ? quickChatPlace(session) : null);
@@ -2709,6 +2710,10 @@ export function ConversationRow({
     prefs.sidebarSubtitleWorktree && !worker && !removed
       ? (session.worktreeName || (branch && branch !== "main" && branch !== "master" ? branch : null))
       : null;
+  const suffix = shape !== "one" ? null
+    : visibility.showDraftPreview && draft ? <DraftPreview text={draft} />
+    : worktreeSubtitle ? <span className="min-w-0 truncate">{worktreeSubtitle}</span>
+    : null;
   const prInfo = session.rowStatus?.branchStatus?.pr ?? null;
   const prState: "merged" | "draft" | "failing" | "open" | null =
     rowStatus.icon === "merged" || prInfo?.state === "MERGED"
@@ -2740,6 +2745,44 @@ export function ConversationRow({
     null;
   const providerStack = useMemo(() => uniqueProviderStack(session.tabs, frontLocalTabId), [session.tabs, frontLocalTabId]);
   const highlightRow = selected;
+  // What ends the row's line: its quick-jump key, else its run's progress, its model, or its PR, line counts or age.
+  const trailing = showJumpBadge ? (
+    <kbd
+      data-testid="quick-jump-badge"
+      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-2xs font-medium text-muted-foreground tabular-nums hairline"
+    >
+      {isMac ? "⌘" : "Ctrl+"}{jumpSlot}
+    </kbd>
+  ) : runLead && summary ? <LeadTrailing family={family} folded={folded} summary={summary} fallback={<SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />} />
+    : worker ? <WorkerTier piece={piece} found={found} session={session} />
+    : <SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />;
+  // Unread is the title in the foreground colour and this dot, never bold: bold widens the text and re-truncates it.
+  const unreadDot = unread ? <UnreadDot className={yieldsToRowActions} /> : null;
+  // Without marks or pills, one quiet pinwheel says the row works, needs you or failed.
+  const calmDot = calmMark && quietSignal?.state !== "offline" ? (() => {
+    const pinwheelState = pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone];
+    return (
+      <span
+        aria-hidden
+        title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
+        data-testid="row-status-dot"
+        data-status-tone={calmMark.tone}
+        className={cn("inline-flex shrink-0", yieldsToRowActions)}
+      >
+        {pinwheelState === "working"
+          ? <WorkingIndicator decorative />
+          : <StatusPinwheel state={pinwheelState} decorative />}
+      </span>
+    );
+  })() : null;
+  // In the status and list layouts the marks and the time share a slot at least as wide as the archive and ⋮ that
+  // cover it on hover, so the title never re-truncates as the time changes or the actions show.
+  const slotted = <span data-row-slot className="col-start-2 row-span-2 row-start-1 flex min-w-12 shrink-0 items-center justify-end gap-1.5">{unreadDot}{calmDot}{trailing}</span>;
+  // A two-line row's second line: where it is, its project and branch.
+  const subline = shape === "two" ? (() => {
+    const link = conversationLink(session, projects, chatsPath ? canon(chatsPath) : null, workspaces);
+    return [link?.name, link?.branch ?? session.branch].filter(Boolean).join(" · ");
+  })() : "";
   return (
     <li ref={sort.ref} style={sort.style} className={family ? "[--own-indent:var(--indent,0px)]" : undefined} data-lead={family ? session.id : undefined} data-worker={worker ? session.id : undefined}
       data-try={worker && found ? found.number : undefined} data-earlier-try={earlierTry ? "" : undefined}>
@@ -2751,13 +2794,14 @@ export function ConversationRow({
             actionRow,
             // Clean single-line session row indented under its project folder, with soft rounded selection fill.
             "relative flex items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 transition-colors duration-150",
-            worker ? "min-h-8 py-1" : "min-h-8 py-1",
+            shape === "two" ? "h-11.5" : "min-h-8 py-1",
             highlightRow ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover",
             picked && "bg-pill-working-bg ring-1 ring-inset ring-pill-working-border",
           )}
-          // A folded lead's hover card says more than a title would.
-          title={folded ? undefined : [location ?? (branchName ? `${branchName} · ${title}` : title), helper].filter(Boolean).join("\n")}
+          // Where the row lives, for tests and scripts: people read it, and more, in the row's hover card.
+          data-row-place={folded ? undefined : [location ?? (branchName ? `${branchName} · ${title}` : title), helper].filter(Boolean).join("\n")}
           data-folded-lead={folded ? "" : undefined}
+          data-row-lines={shape === "two" ? "2" : shape ? "1" : undefined}
           data-row-selected={highlightRow ? "true" : undefined}
           data-row-picked={picked ? "true" : undefined}
           {...{ [ROW_ATTRIBUTE]: ids.length ? ids.join(" ") : undefined }}
@@ -2808,15 +2852,20 @@ export function ConversationRow({
             // Named by its title, without the PR, counts or age after it; a branch's row reads out its branch first,
             // as it is no longer drawn (PRO-384).
             aria-label={named === "branch" ? `${branchName ?? "No branch"}${removed ? " (workspace removed)" : merged ? " (merged)" : ""}, ${title}` : `${title}${removed ? " (workspace removed)" : session.archived && !inArchive ? " (archived)" : ""}`}
-            className="flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"
+            className={shape === "two"
+              // Two lines on the left, the right slot level with both.
+              ? "grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] content-center items-center gap-x-2 rounded-sm text-left outline-none"
+              : "flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"}
           >
             <span className="flex w-full min-w-0 items-center gap-2">
               {/* Leading status icons stay behind visibility.showStatusMarks; multi-provider sessions show overlapping brand icons inline instead of nested child rows. */}
-              {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
+              {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks && !repeatsGroup ? <StatusMarkIcon status={rowStatus} decorative /> : null}
               <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
-              {/* Unread is the title in bold: same line height, so the row keeps its size. */}
-              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "font-semibold text-foreground")}>{title}</span>
+              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
+              {/* An idle row stays one line, so what a second line would say follows its title, giving way to it. */}
+              {suffix && <span data-testid="row-suffix" className="flex max-w-[45%] shrink-0 items-center text-xs text-faint">{suffix}</span>}
+              {!shape && unreadDot}
               {botBadge && (
                 <span
                   data-testid="row-bot-badge"
@@ -2843,22 +2892,7 @@ export function ConversationRow({
                   {statusPill.label}
                 </span>
               )}
-              {calmMark && quietSignal?.state !== "offline" && (() => {
-                const pinwheelState = pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone];
-                return (
-                  <span
-                    aria-hidden
-                    title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
-                    data-testid="row-status-dot"
-                    data-status-tone={calmMark.tone}
-                    className={cn("inline-flex shrink-0", yieldsToRowActions)}
-                  >
-                    {pinwheelState === "working"
-                      ? <WorkingIndicator decorative />
-                      : <StatusPinwheel state={pinwheelState} decorative />}
-                  </span>
-                );
-              })()}
+              {!shape && calmDot}
               {quietSignal && (quietSignal.state === "offline" || !calmMark) && (
                 <span data-testid="row-status-signal" data-signal={quietSignal.state} className={cn("inline-flex shrink-0 items-center gap-1.5", yieldsToRowActions)}>
                   <RowSignal signal={quietSignal} />
@@ -2890,26 +2924,23 @@ export function ConversationRow({
                   )}
                 </span>
               )}
-              {showJumpBadge ? (
-                <kbd
-                  data-testid="quick-jump-badge"
-                  className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-2xs font-medium text-muted-foreground tabular-nums hairline"
-                >
-                  {isMac ? "⌘" : "Ctrl+"}{jumpSlot}
-                </kbd>
-              ) : runLead && summary ? <LeadTrailing family={family} folded={folded} summary={summary} fallback={<SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />} />
-                : worker ? <WorkerTier piece={piece} found={found} session={session} />
-                : <SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />}
+              {shape === "two" ? null : shape ? slotted : trailing}
             </span>
-            {worktreeSubtitle && (
+            {/* The second line: where it is, or, with draft previews on, the unsent draft in its place (the height stays). */}
+            {shape === "two" && (visibility.showDraftPreview && draft
+              ? <span className="col-start-1 flex h-4 w-full min-w-0 items-center"><DraftPreview text={draft} /></span>
+              : <span data-testid="row-subline" className="col-start-1 h-4 w-full min-w-0 truncate text-xs leading-4 text-muted-foreground">{subline}</span>)}
+            {shape === "two" && slotted}
+            {!shape && worktreeSubtitle && (
               <span data-testid="row-worktree-subtitle" className="flex w-full min-w-0 items-center gap-1 text-xs text-faint">
                 <GitBranch aria-hidden className="size-3 shrink-0 opacity-75" />
                 <span className="min-w-0 truncate">{worktreeSubtitle}</span>
               </span>
             )}
-            {visibility.showDraftPreview && <DraftPreview text={draft} />}
+            {!shape && visibility.showDraftPreview && <DraftPreview text={draft} />}
           </button>)}
-          <RowActions open={menu.open}>
+          {/* In the status and list layouts the actions take the fixed slot the time sits in. */}
+          <RowActions open={menu.open} className={shape ? "right-2" : undefined}>
             {!session.bot?.home && <ArchiveRowButton session={session} title={title} />}
             {session.archived && <UnarchiveButton session={session} title={title} />}
             {inArchive && session.archived && <DeleteArchivedButton session={session} title={title} />}
@@ -2938,7 +2969,15 @@ export function ConversationRow({
   );
 
   function withLeadHover(button: ReactElement) {
-    return folded && runLead && summary ? <LeadHoverCard family={family} summary={summary} title={title}>{button}</LeadHoverCard> : button;
+    if (folded && runLead && summary) return <LeadHoverCard family={family} summary={summary} title={title}>{button}</LeadHoverCard>;
+    // Every other row's card: its full title, project, where it runs, branch, agent and status (read when it opens).
+    const facts = () => sessionCardFacts(session, {
+      link: conversationLink(session, projects, chatsPath ? canon(chatsPath) : null, workspaces),
+      harnesses,
+      status: rowStatus.label,
+      unread,
+    });
+    return <SessionHoverCard title={title} facts={facts} notes={[location, helper].filter((note): note is string => !!note)}>{button}</SessionHoverCard>;
   }
 }
 const NO_PEERS: SessionEntry[] = [];

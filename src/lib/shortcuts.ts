@@ -172,6 +172,8 @@ const STANDARD_ACTIONS = [
   { id: "session.focusOtherPane", label: "Focus next pane", group: "Session", keys: ["mod+alt+]"] },
   // PRO-232: expand or collapse every folded turn and tool call in the open chat (17.04).
   { id: "session.expandAllToolCalls", label: "Expand all tool calls", group: "Session", keys: ["mod+alt+o"] },
+  // The terminal drawer under the chat: physical Ctrl+` everywhere (⌃` on macOS, where ⌘` cycles windows).
+  { id: "session.toggleTerminalDrawer", label: "Toggle terminal drawer", group: "Session", keys: ["mod+`"], macKeys: ["ctrl+`"] },
   { id: "chat.previousPrompt", label: "Previous prompt", group: "Session", keys: ["alt+shift+up"], scope: "context" },
   { id: "chat.nextPrompt", label: "Next prompt", group: "Session", keys: ["alt+shift+down"], scope: "context" },
   // PRO-232: copy concise markdown transcript of the active chat tab (03.27).

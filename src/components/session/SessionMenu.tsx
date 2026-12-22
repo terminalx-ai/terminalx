@@ -3,7 +3,7 @@ import { openPairPhone } from "@/lib/pairing";
 import { copyText } from "@/lib/clipboard";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useState, type ReactNode } from "react";
-import { Archive, ArrowLeftRight, CircleDot, Copy, Ellipsis, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
+import { Archive, ArrowLeftRight, CircleDot, Copy, EllipsisVertical, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
 import { message } from "@tauri-apps/plugin-dialog";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { openShareDialog } from "@/components/cloud/CloudShareDialog";
@@ -30,6 +30,7 @@ import type { ShortcutId } from "@/lib/shortcuts";
 import type { SessionEntry } from "@/types/session";
 import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { cn } from "@/lib/cn";
+import { HEADER_ICON_BUTTON } from "@/components/layout/HeaderChrome";
 import { RepoMirrorButton, useRepoMirror } from "./RepoMirrorControl";
 
 /** The tab's chat or terminal switch, as the header has it. */
@@ -56,7 +57,7 @@ function pathBasename(path: string): string {
  * (the sidebar's menus, the Changes panel, the tab's view switch); a row
  * with a shortcut shows the keys the keymap has for it now.
  */
-export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue, overflowItems, className }: {
+export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue, overflowItems, trigger = "inline", className }: {
   session: SessionEntry;
   /** The branch checked out in the session's folder, or null when detached. */
   branch: string | null;
@@ -70,6 +71,11 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
   onContinue: (() => void) | null;
   /** Extra overflow items rendered at the end of the menu for narrow headers. */
   overflowItems?: ReactNode;
+  /**
+   * "header": ⋮ at the start of a title strip's button group, named More actions, its menu lined up with its
+   * end. "inline" (the default): the quiet … beside a title.
+   */
+  trigger?: "inline" | "header";
   className?: string;
 }) {
   // The crumb has no room for another control: starting a mirror is a row
@@ -178,7 +184,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
   useShortcut("session.copyLink", copyCloudLink, { enabled: cloud && !!cloudModel && !cloudModel.machine && !!cloudWebUrl && !privacy.enabled });
   return (
     <>
-      {mirror.on && <RepoMirrorButton mirror={mirror} />}
+      {trigger === "inline" && mirror.on && <RepoMirrorButton mirror={mirror} />}
       {mirror.dialog}
       {renamingBranch && branch && (
         <RenameBranchDialog
@@ -190,14 +196,20 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
         />
       )}
       <DropdownMenu open={open} onOpenChange={onOpenChange}>
-        <WithTooltip label="Session actions">
+        <WithTooltip label={trigger === "header" ? "More actions" : "Session actions"}>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-xs" aria-label="Session actions" className={cn("ml-0.5 shrink-0 text-faint transition-colors hover:bg-surface-hover hover:text-foreground", className)} data-testid="session-menu-trigger">
-              <Ellipsis />
+            <Button
+              variant="ghost"
+              size={trigger === "header" ? "icon-sm" : "icon-xs"}
+              aria-label="Session actions"
+              className={cn(trigger === "header" ? cn(HEADER_ICON_BUTTON, "shrink-0") : "ml-0.5 shrink-0 text-faint transition-colors hover:bg-surface-hover hover:text-foreground", className)}
+              data-testid="session-menu-trigger"
+            >
+              <EllipsisVertical />
             </Button>
           </DropdownMenuTrigger>
         </WithTooltip>
-        <DropdownMenuContent align="start" className="min-w-[16rem] max-w-[22rem] shadow-elevated" data-testid="session-menu">
+        <DropdownMenuContent align={trigger === "header" ? "end" : "start"} className="min-w-[16rem] max-w-[22rem] shadow-elevated" data-testid="session-menu">
           {!cloud && !quick && (
             <>
               <DropdownMenuItem data-row="target" onSelect={() => showPanelTab("changes")} title="Changes compares against this branch. Choose another in the Changes panel.">
@@ -315,6 +327,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      {trigger === "header" && mirror.on && <RepoMirrorButton mirror={mirror} />}
     </>
   );
 }

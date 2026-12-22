@@ -277,12 +277,29 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
                         }).unwrap_or(State::Unknown)
                 }
                 "antigravity" => {
-                    let cfg = crate::agent_accounts::antigravity_login::load_auth_config("local");
-                    if cfg.has_api_key {
-                        login_method = Some("API key".to_owned());
-                        State::Ready
-                    } else {
-                        State::Unknown
+                    use crate::agent_accounts::antigravity_login::{
+                        has_saved_oauth_credentials, load_auth_config, AntigravityAuthMethod,
+                    };
+                    let cfg = load_auth_config("local");
+                    match cfg.auth_method {
+                        AntigravityAuthMethod::GeminiApiKey
+                        | AntigravityAuthMethod::AgentPlatform => {
+                            if cfg.has_api_key {
+                                login_method = Some("API key".to_owned());
+                                State::Ready
+                            } else {
+                                State::SignedOut
+                            }
+                        }
+                        AntigravityAuthMethod::OauthPersonal
+                        | AntigravityAuthMethod::OauthBusiness => {
+                            if has_saved_oauth_credentials("local") {
+                                login_method = Some("Google account".to_owned());
+                                State::Ready
+                            } else {
+                                State::SignedOut
+                            }
+                        }
                     }
                 }
                 "opencode" => {

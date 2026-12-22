@@ -13,8 +13,6 @@ import {
   Hash,
   Home,
   MessageSquare,
-  PanelLeft,
-  PanelRight,
   Pause,
   Play,
   Plus,
@@ -33,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
+import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
 import { errorMessage } from "@/lib/api";
@@ -366,9 +365,7 @@ function TitleStrip({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: bool
   if (sidebarOpen) return null;
   return (
     <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center px-2" style={{ paddingLeft: unscaledTitlebarInset(inset) }}>
-      <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
-        <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={onToggleSidebar}><PanelLeft /></Button>
-      </WithTooltip>
+      <PanelToggleButton side="left" open={false} label="sidebar" shortcut="app.toggleSidebar" onToggle={onToggleSidebar} />
       <WindowControls />
     </header>
   );
@@ -426,49 +423,42 @@ function BotHeader({
     <header
       data-tauri-drag-region="deep"
       data-testid="bot-header"
-      className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-chat pr-2.5"
+      className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline bg-chat pr-2.5"
       style={{ paddingLeft: sidebarOpen ? 10 : unscaledTitlebarInset(titlebarInset) }}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {!sidebarOpen && (
-          <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Show sidebar"
-              onClick={onToggleSidebar}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
-            >
-              <PanelLeft className="size-3.5" />
-            </Button>
-          </WithTooltip>
+          // The sidebar's own header has its Hide; this Show is here only while the sidebar is closed.
+          <PanelToggleButton side="left" open={false} compact label="sidebar" shortcut="app.toggleSidebar" className="shrink-0" onToggle={onToggleSidebar} />
         )}
 
         {/* Back & forward navigation arrows */}
         <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Bots"
-            title={canGoBack ? "Back" : "Back to Bots"}
-            onClick={() => (canGoBack ? goBack() : showBotsTeam())}
-            className="text-muted-foreground hover:text-foreground"
-            data-testid="bot-back-team"
-          >
-            <ArrowLeft className="size-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Forward"
-            title="Forward"
-            disabled={!canGoForward}
-            onClick={() => goForward()}
-            className="text-muted-foreground hover:text-foreground disabled:opacity-35"
-            data-testid="bot-nav-forward"
-          >
-            <ArrowRight className="size-3.5" />
-          </Button>
+          <WithTooltip label={canGoBack ? "Back" : "Back to Bots"}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Bots"
+              onClick={() => (canGoBack ? goBack() : showBotsTeam())}
+              className="text-muted-foreground hover:text-foreground"
+              data-testid="bot-back-team"
+            >
+              <ArrowLeft className="size-3.5" />
+            </Button>
+          </WithTooltip>
+          <WithTooltip label="Forward">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Forward"
+              disabled={!canGoForward}
+              onClick={() => goForward()}
+              className="text-muted-foreground hover:text-foreground disabled:opacity-35"
+              data-testid="bot-nav-forward"
+            >
+              <ArrowRight className="size-3.5" />
+            </Button>
+          </WithTooltip>
         </div>
 
         <h1 className="sr-only">{bot.name}</h1>
@@ -550,26 +540,21 @@ function BotHeader({
       <div className="flex shrink-0 items-center gap-1">
         {!inspectorOpen && <BotMenu bot={bot} onDeleted={() => showBotsTeam(true)} />}
 
-        <WithTooltip label={inspectorOpen ? "Hide right panel" : "Show right panel"}>
-          <Button
-            size="xs"
-            variant={inspectorOpen ? "secondary" : "ghost"}
-            aria-pressed={inspectorOpen}
-            aria-label="Inspector"
-            onClick={onToggleInspector}
-            data-testid="bot-inspector-toggle"
-            className="gap-1"
-          >
-            <PanelRight className="size-3.5" />
-            {trouble ? (
-              <span className="rounded-full bg-destructive/15 px-1 text-2xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-inspector-count-error">!</span>
-            ) : asking > 0 ? (
-              <span className="rounded-full bg-warning/15 px-1.5 text-2xs font-medium tabular-nums text-warning" aria-label={`${asking} need you`} data-testid="bot-inspector-count">
-                {asking}
-              </span>
-            ) : null}
-          </Button>
-        </WithTooltip>
+        <PanelToggleButton
+          side="right"
+          compact
+          open={inspectorOpen}
+          label="right panel"
+          onToggle={onToggleInspector}
+          data-testid="bot-inspector-toggle"
+          badge={trouble ? (
+            <span className="rounded-full bg-destructive/15 px-1 text-2xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-inspector-count-error">!</span>
+          ) : asking > 0 ? (
+            <span className="rounded-full bg-warning/15 px-1.5 text-2xs font-medium tabular-nums text-warning" aria-label={`${asking} need you`} data-testid="bot-inspector-count">
+              {asking}
+            </span>
+          ) : null}
+        />
 
         {!sidebarOpen && <WindowControls />}
       </div>

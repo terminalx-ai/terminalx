@@ -408,7 +408,7 @@ describe("Bots: V2.1 flat bot cards, Team Brief drawer & live spend (45.04)", ()
   const iris = bot("i", "Iris", { roleTemplateId: "ux-designer", roleTitle: "UX designer", reportsTo: "a", worksIn: ["personal", "org-1"] });
   const ghost = bot("g", "Ghost", { roleTemplateId: "from-the-future", roleTitle: "Future role", reportsTo: "gone", runsOn: "cloudWorkspace", worksIn: [], paused: { at: "2026-11-20T11:00:00Z", by: "owner" } });
 
-  it("renders clean single-column Onyx bot cards with live spend, hides empty NeedsYou bar, and wires Setup to openBotInspector", async () => {
+  it("renders clean single-column bot cards with live spend, hides empty NeedsYou bar, and wires Setup to openBotInspector", async () => {
     mocks.api.spentToday.mockImplementation(async (id: string) => ({ usd: id === "a" ? 0.94 : id === "i" ? 1.56 : 0, day: "2026-11-20" }));
     await boot(listOf(4, [atlas, iris, ghost]));
     render(<Screen />);

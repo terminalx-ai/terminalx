@@ -1,5 +1,5 @@
 import "@testing-library/dom";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () =>
   new Proxy(
@@ -17,6 +17,9 @@ vi.mock("@/icons", () =>
 );
 import { createInitialVoiceModeState } from "@/lib/voiceMode";
 import { VoiceModeBar } from "./VoiceModeBar";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(cleanup);
 

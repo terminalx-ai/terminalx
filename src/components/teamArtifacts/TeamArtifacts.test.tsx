@@ -27,7 +27,8 @@ vi.mock("@/lib/drafts", async (importOriginal) => ({
 vi.mock("@/lib/sessions", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), openAgents: f.openAgents }));
 
 import { openTeamArtifact, resetTeamArtifacts, teamArtifactOrg } from "@/lib/teamArtifacts";
-import { TeamPanel, publishedAgo } from "./TeamPanel";
+import { TeamPanel, TeamPanelShowStrip, publishedAgo } from "./TeamPanel";
+import { useState } from "react";
 import { ArtifactsTab, TemplatePicker, matchTemplates } from "./ArtifactsTab";
 import { ArtifactHistory, ArtifactViewer, ARTIFACT_PAGE_POLICY, sandboxedDocument } from "./ArtifactViewer";
 import { PublishDialog } from "./shared";
@@ -278,7 +279,7 @@ it("a slug a teammate took after the dialog looked is refused by the server and 
   expect((screen.getByRole("button", { name: "Publish" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-it("uses Onyx custom checkboxes inside PublishDialog (zero unstyled native checkboxes)", async () => {
+it("uses the app's custom checkboxes inside PublishDialog (zero unstyled native checkboxes)", async () => {
   await publishTemplate("Migration plan");
   const dialog = screen.getByTestId("team-artifact-publish");
   const checkboxes = within(dialog).getAllByRole("checkbox");
@@ -302,4 +303,32 @@ it("renders TeamArtifactsPublishSetting and reports declined confirmations clean
   fireEvent.click(toggle);
   const reason = await screen.findByTestId("team-artifacts-publish-reason");
   expect(reason.textContent).toContain("you refused the confirmation");
+});
+
+it("shows or hides the overview's Team panel with one toggle at a time, the icon matching its state", async () => {
+  // The overview's frame: the panel while shown, else the folded edge with its Show toggle.
+  function Dock() {
+    const [shown, setShown] = useState(true);
+    return shown ? <TeamPanel orgId="org" selectedId={null} onCollapse={() => setShown(false)} /> : <TeamPanelShowStrip onShow={() => setShown(true)} />;
+  }
+  render(<Dock />);
+  const toggles = () => screen.queryAllByRole("button", { name: /team panel/i });
+  const icon = (button: HTMLElement) => button.querySelector("svg")?.getAttribute("data-icon");
+
+  const panel = await screen.findByTestId("team-panel");
+  expect(toggles()).toHaveLength(1);
+  const hide = screen.getByRole("button", { name: "Hide team panel" });
+  expect(icon(hide)).toBe("panel-right-filled");
+  expect(hide.getAttribute("data-state")).toBe("open");
+  expect(within(panel.querySelector("header")!).getAllByRole("button").at(-1)).toBe(hide);
+
+  fireEvent.click(hide);
+  expect(screen.queryByTestId("team-panel")).toBeNull();
+  expect(toggles()).toHaveLength(1);
+  const show = screen.getByRole("button", { name: "Show team panel" });
+  expect(icon(show)).toBe("panel-right");
+  expect(show.getAttribute("data-state")).toBe("closed");
+
+  fireEvent.click(show);
+  expect(await screen.findByTestId("team-panel")).toBeTruthy();
 });

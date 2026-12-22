@@ -543,6 +543,29 @@ pub fn prepare_account(cwd: &str, exe: &Path, root: &Path, id: &str) -> Result<P
     Ok(Prepared { home, hooks_live })
 }
 
+/// Build an isolated managed Codex home for an ephemeral borrowed grant so
+/// borrowed credentials never touch or contaminate the default managed `CODEX_HOME`.
+/// Enforces `cli_auth_credentials_store = "file"` and links `auth.json` strictly
+/// to `auth_file` while sharing `sessions` with the default managed root.
+pub fn prepare_isolated(home: &Path, auth_file: &Path, cwd: &str, exe: &Path, root: &Path) -> Result<Prepared> {
+    let _building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    crate::cloud_grants::prepare_private_dir(home)?;
+    let user = user_root().filter(|u| u.is_dir());
+    if let Some(user) = &user {
+        for name in LINKED.iter().filter(|name| **name != "auth.json") {
+            if let Err(e) = link(home, user, name) {
+                log::warn!("codex isolated home: {e:#}");
+            }
+        }
+    }
+    force_link(auth_file, &home.join("auth.json")).context("link borrowed auth.json into isolated Codex home")?;
+    let shared = crate::store::ensure_dir(root.join("codex"))?;
+    let sessions = crate::store::ensure_dir(shared.join("sessions"))?;
+    force_link(&sessions, &home.join("sessions")).context("share Codex sessions with isolated home")?;
+    let hooks_live = finish_home(home, user, cwd, exe, true)?;
+    Ok(Prepared { home: home.to_path_buf(), hooks_live })
+}
+
 fn prepare_account_in(home: &Path, account: &Path, user: Option<PathBuf>, shared: &Path, cwd: &str, exe: &Path) -> Result<bool> {
     crate::agent_accounts::create_private(home)?;
     let user = user.filter(|u| u.is_dir());
@@ -715,6 +738,47 @@ fn prepare_native_in(native: &Path, user: Option<PathBuf>, cwd: &str, cloud_auth
     write_config(&config_path, &user_toml, &previous, cwd, &BTreeMap::new(), false, mcp_exe.as_deref())?;
     dismiss_update_prompt(native);
     Ok(())
+}
+
+/// Build an isolated hook-free native Codex home for an ephemeral borrowed grant
+/// (used by native stdio and structured Codex launches) so borrowed credentials
+/// never touch the shared native home and always enforce `cli_auth_credentials_store = "file"`.
+pub fn prepare_native_isolated(home: &Path, auth_file: &Path, cwd: &str, root: &Path) -> Result<PathBuf> {
+    let _building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    crate::cloud_grants::prepare_private_dir(home)?;
+    let user = user_root().filter(|u| u.is_dir());
+    if let Some(user) = &user {
+        for name in LINKED.iter().filter(|name| **name != "auth.json") {
+            if let Err(e) = link(home, user, name) {
+                log::warn!("isolated native codex home: {e:#}");
+            }
+        }
+    }
+    force_link(auth_file, &home.join("auth.json"))
+        .context("link borrowed auth.json into isolated native Codex home")?;
+    let shared = crate::store::ensure_dir(root.join(NATIVE_HOME))?;
+    let sessions = crate::store::ensure_dir(shared.join("sessions"))?;
+    force_link(&sessions, &home.join("sessions"))
+        .context("share native Codex sessions with isolated home")?;
+    let hooks_path = home.join("hooks.json");
+    let hooks = serde_json::to_vec_pretty(&no_hooks())?;
+    if std::fs::read(&hooks_path).ok().as_deref() != Some(hooks.as_slice()) {
+        crate::store::write_atomic(&hooks_path, &hooks)?;
+    }
+    let config_path = home.join("config.toml");
+    let previous = std::fs::read_to_string(&config_path).unwrap_or_default();
+    let user_toml = user
+        .map(|u| u.join("config.toml"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let mcp_exe = crate::store::settings::load()
+        .experimental
+        .agent_tools_mcp
+        .then(|| std::env::current_exe().ok())
+        .flatten();
+    write_config(&config_path, &user_toml, &previous, cwd, &BTreeMap::new(), true, mcp_exe.as_deref())?;
+    dismiss_update_prompt(home);
+    Ok(home.to_path_buf())
 }
 
 /// The native home of added Codex account `id` (#980): what [`prepare_native`]

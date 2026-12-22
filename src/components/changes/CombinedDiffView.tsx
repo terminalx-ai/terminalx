@@ -26,6 +26,7 @@ import type { GitSource } from "@/lib/gitSource";
 import { dirName, fileName } from "@/lib/paths";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import {
+  SEMANTIC_REVIEW_CAPABILITY,
   analyzeSemanticDiff,
   buildPrCommentRevisionId,
   type AutofixPayload,
@@ -34,6 +35,7 @@ import {
   type ReviewFinding,
   type SemanticReviewReport,
 } from "@/lib/semanticReview";
+import { hasUnifiedCapability, type UnifiedWorkspaceRoutingInput } from "@/lib/unifiedWorkspace";
 import { useViewedChanges } from "@/lib/viewedChanges";
 import type { ChangedFile } from "@/types/session";
 import {
@@ -330,6 +332,18 @@ export function CombinedDiffView({
     return null;
   }, [workspacePath, workspaceDir, source]);
 
+  const remoteSemanticCapable = Boolean(
+    source?.cloud && hasUnifiedCapability(source.remoteClient, SEMANTIC_REVIEW_CAPABILITY),
+  );
+  const remoteSemanticRouting = useMemo<UnifiedWorkspaceRoutingInput | undefined>(() => {
+    if (!source?.cloud) return undefined;
+    return {
+      client: source.remoteClient ?? null,
+      targetKey: source.key,
+      repo: source.remoteRepo ?? null,
+    };
+  }, [source?.cloud, source?.remoteClient, source?.key, source?.remoteRepo]);
+
   const semanticActivated = reviewViewMode === "guide" || bugCatcherOpen;
   const effectiveSemanticReport = externalSemanticReport ?? loadedSemanticReport;
   const semanticPending = semanticLoading || (contentsArriving && !effectiveSemanticReport);
@@ -338,17 +352,31 @@ export function CombinedDiffView({
   const semanticFingerprint = useMemo(() => {
     if (!semanticActivated || externalSemanticReport !== undefined || contentsArriving) return null;
     const filesKey = model.files.map((f) => `${f.path}:${f.contentHash}`).join(",");
-    return `${localWorkspaceDir ?? ""}|${base ?? ""}|${head ?? ""}|${filesKey}|${semanticRetrySeq}`;
-  }, [semanticActivated, externalSemanticReport, contentsArriving, model.files, localWorkspaceDir, base, head, semanticRetrySeq]);
+    return `${localWorkspaceDir ?? ""}|${remoteSemanticCapable ? source?.key ?? "" : ""}|${base ?? ""}|${head ?? ""}|${filesKey}|${semanticRetrySeq}`;
+  }, [
+    semanticActivated,
+    externalSemanticReport,
+    contentsArriving,
+    model.files,
+    localWorkspaceDir,
+    remoteSemanticCapable,
+    source?.key,
+    base,
+    head,
+    semanticRetrySeq,
+  ]);
 
   // Given the text on screen, an analysis sees only what was read; reading the repository itself, it sees every file.
   // A ref, so a status poll that rebuilds the contents does not start the analysis over.
   const gapsNow = useRef<readonly AnalysisGap[]>([]);
-  gapsNow.current = !preloadedFiles && localWorkspaceDir ? [] : effectiveInputs.flatMap((file): AnalysisGap[] => {
-    if (file.isTooLarge) return [{ path: file.path, reason: "too-large" }];
-    const unread = !preloadedFiles && (!loadedMap[file.path] || loadedMap[file.path].error !== undefined);
-    return unread ? [{ path: file.path, reason: "unread" }] : [];
-  });
+  gapsNow.current =
+    !preloadedFiles && (localWorkspaceDir || (source?.cloud && remoteSemanticCapable))
+      ? []
+      : effectiveInputs.flatMap((file): AnalysisGap[] => {
+          if (file.isTooLarge) return [{ path: file.path, reason: "too-large" }];
+          const unread = !preloadedFiles && (!loadedMap[file.path] || loadedMap[file.path].error !== undefined);
+          return unread ? [{ path: file.path, reason: "unread" }] : [];
+        });
 
   // Lazily invoke semantic diff analysis ONLY after the user switches to Guide View or opens Bug Catcher.
   useEffect(() => {
@@ -361,17 +389,25 @@ export function CombinedDiffView({
 
     const gaps = gapsNow.current;
     const request =
-      !preloadedFiles && localWorkspaceDir
+      !preloadedFiles && source?.cloud && remoteSemanticCapable && remoteSemanticRouting
         ? analyzeSemanticDiff({
-            cwd: localWorkspaceDir,
+            remote: remoteSemanticRouting,
+            repo: source.remoteRepo ?? null,
             baseRef: base ?? null,
             headRef: head ?? null,
           })
-        : analyzeSemanticDiff({
-            rawDiff: buildUnifiedDiffFromModel(model.files),
-            baseRef: base ?? null,
-            headRef: head ?? null,
-          });
+        : !preloadedFiles && localWorkspaceDir
+          ? analyzeSemanticDiff({
+              cwd: localWorkspaceDir,
+              baseRef: base ?? null,
+              headRef: head ?? null,
+            })
+          : analyzeSemanticDiff({
+              rawDiff: buildUnifiedDiffFromModel(model.files),
+              baseRef: base ?? null,
+              headRef: head ?? null,
+              ...(remoteSemanticRouting ? { remote: remoteSemanticRouting } : {}),
+            });
 
     void request
       .then((report) => {
@@ -397,6 +433,10 @@ export function CombinedDiffView({
     loadedSemanticReport,
     preloadedFiles,
     localWorkspaceDir,
+    remoteSemanticCapable,
+    remoteSemanticRouting,
+    source?.cloud,
+    source?.remoteRepo,
     base,
     head,
     model.files,
@@ -1011,6 +1051,8 @@ export function CombinedDiffView({
             }}
             workspaceDir={localWorkspaceDir}
             workspacePath={localWorkspaceDir}
+            remoteSemanticRouting={remoteSemanticRouting}
+            remoteSemanticCapable={remoteSemanticCapable}
             onJumpToFile={(filePath) => handleJumpToFilePath(filePath)}
             dispatchedFindingIds={dispatchedFindingIds}
             onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
@@ -1123,6 +1165,8 @@ export function CombinedDiffView({
             findings={semanticFindings}
             workspaceDir={localWorkspaceDir}
             workspacePath={localWorkspaceDir}
+            remoteSemanticRouting={remoteSemanticRouting}
+            remoteSemanticCapable={remoteSemanticCapable}
             dispatchedIds={dispatchedFindingIds}
             loading={semanticPending}
             gaps={externalSemanticReport === undefined ? analysisGaps : undefined}

@@ -128,7 +128,7 @@ for (const ready of [false, true]) {
     })()`,
   });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
-  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
   const card = page.getByTestId("cloud-start-progress");
   if (!ready) {
     await page.getByTestId("cloud-session-loading").waitFor();
@@ -735,7 +735,7 @@ for (const terminalSwitch of [false, true]) {
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
   await joined(page);
   // The side panel is the one `aside` inside the main slot, next to the header.
-  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
   await page.locator("main aside").first().waitFor();
   await page.locator('main [data-testid="panel-presence"][data-side="right"][data-state="open"]').waitFor();
   for (const { viewport, collapsed } of [
@@ -800,7 +800,7 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4, permissionMode } }, { width: 960, height: 700 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
   await joined(page);
-  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
   await page.locator("main aside").first().waitFor();
   await page.locator('main [data-testid="panel-presence"][data-side="right"][data-state="open"]').waitFor();
   const chip = page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]');

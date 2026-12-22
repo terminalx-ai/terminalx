@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { Check, ChevronRight, Copy, Ellipsis, Info, Plus, Trash2 } from "@/icons";
+import { Check, ChevronRight, Copy, EllipsisVertical, Info, Plus, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -493,7 +493,7 @@ export function MachineCard({ machine, onOpen, onRemove }: { machine: PairedMach
             aria-label={`More for ${machine.name}`}
             className="absolute right-8 top-1/2 -translate-y-1/2 text-faint opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
           >
-            <Ellipsis />
+            <EllipsisVertical />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">

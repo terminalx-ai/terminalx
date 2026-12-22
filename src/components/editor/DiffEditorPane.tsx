@@ -31,6 +31,7 @@ import { changedSince, useFileSource } from "@/lib/workspaceFiles";
 import { useSessionThreads } from "@/components/changes/ReviewThreads";
 import { EditorPane } from "./EditorPane";
 import { MediaPane } from "./MediaPane";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /** A review tab: the scope's stacked files (PRO-392), or one file with its Entire file, Preview and Edit modes. */
 export function DiffEditorPane({ entry, visible }: { entry: DiffEditorEntry; visible: boolean }) {
@@ -286,8 +287,12 @@ function DiffEditorContent({
       <PathChip path={entry.rel} size={tooLarge ? pair?.size : undefined} />
       {changedFile && <DiffStats additions={changedFile.additions} deletions={changedFile.deletions} />}
       <Segmented aria-label="Diff view" value={mode} onChange={(next) => void setDiffMode(entry.id, next)} options={modes} className="ml-1" />
-      {scope === "all" && <Button variant="ghost" size="icon-xs" aria-label="Refresh diff" title="Refresh diff" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}</Button>}
-      {copy && <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" title="Copy file contents" onClick={copy}>{copied === "done" ? <Check /> : <Copy />}</Button>}
+      {scope === "all" && <WithTooltip label="Refresh diff">
+        <Button variant="ghost" size="icon-xs" aria-label="Refresh diff" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}</Button>
+      </WithTooltip>}
+      {copy && <WithTooltip label="Copy file contents">
+        <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" onClick={copy}>{copied === "done" ? <Check /> : <Copy />}</Button>
+      </WithTooltip>}
       {mode === "diff" && !media && !binary && !tooLarge && <DiffModeToggle />}
       {!pair?.deleted && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={entry.rel} />}
       <DiffViewOptionsMenu fileKey={diffFileKey(source.key, entry.rel)} openExternal={openExternal} onCopy={copy} onDiscard={canDiscard ? () => setDiscarding(true) : undefined} discardLabel={`Discard changes to ${entry.rel}`} />

@@ -30,6 +30,7 @@ import { openManualDownload } from "@/lib/updateErrors";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { repoFile } from "@/lib/repo";
 import { openSendFeedback } from "@/lib/localDiagnostics";
+import { openQuickSetup } from "@/lib/quickSetup";
 
 function useUiHangWatchdog() {
   const watchdogRef = useRef<UiHangWatchdog | null>(null);
@@ -379,6 +380,15 @@ export function AboutHelpSection({ onOpenDiagnostics }: { onOpenDiagnostics?: ()
             onClick={openSendFeedback}
           >
             Send feedback
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="rounded-full"
+            data-testid="about-open-quick-setup"
+            onClick={openQuickSetup}
+          >
+            Quick setup
           </Button>
           <Button
             size="sm"

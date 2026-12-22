@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Right Panel & Workbench Panes Onyx parity regression suite in real WebKit (Dark & Light):
+// Right Panel & Workbench Panes parity regression suite in real WebKit (Dark & Light):
 // - "Changes" tab label (zero duplicate "Review" tab pill beside "Review ▾" menu)
 // - 0px hover shift on FileList/ReviewFileList rows (invisible overlay at rest, click-through scrim)
 // - 0px hover shift on inactive WorkspaceTabStrip tabs
@@ -56,7 +56,7 @@ function setup({ mode, panelWidth }) {
 
   const session = {
     id: "s-rp",
-    title: "Right panel Onyx parity",
+    title: "Right panel parity",
     projectPath: "/repos/terminalx",
     cwd,
     worktreeName: "right-parity",
@@ -269,10 +269,10 @@ function setup({ mode, panelWidth }) {
     list_remote_dev_proxies: () => [],
     list_skills: () => [
       {
-        name: "onyx-design-audit",
-        description: "Verify semantic type scale and zero-shift hover geometry.",
-        dirPath: "/skills/onyx-design-audit",
-        skillFilePath: "/skills/onyx-design-audit/SKILL.md",
+        name: "ui-design-audit",
+        description: "Check the type scale and hover geometry for layout shifts.",
+        dirPath: "/skills/ui-design-audit",
+        skillFilePath: "/skills/ui-design-audit/SKILL.md",
         source: "plugin",
         sourceLabel: "Plugin",
         roots: ["/skills"],
@@ -333,21 +333,22 @@ try {
     });
 
     await sidebar(page);
-    await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel Onyx parity/ }).first().click();
+    await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel parity/ }).first().click();
     await page.locator("[data-right-panel]").waitFor();
 
     // 1. Verify vertical Overview Hub action list + live sections + default collapsed 40px bottom terminal dock (unclipped at 300px too!), then open Changes tab.
+    // With zero tabs open the launcher is already on screen, so the header shows no lone +.
+    const zeroTabPlus = await page.evaluate(() => ({
+      tabs: document.querySelectorAll('[data-right-panel] [role="tablist"] [role="tab"]').length,
+      plus: document.querySelectorAll('[data-testid="right-panel-new-tab"]').length,
+    }));
     if ((await page.getByTestId("hub-open-changes").count()) === 0) {
       await page.getByTestId("right-panel-new-tab").click();
     }
     const hubStripMetrics = await page.evaluate(() => {
       const list = document.querySelector('[data-testid="hub-action-list"]');
       const hub = document.querySelector('[data-testid="right-panel-new-tab-hub"]');
-      const dock = document.querySelector('[data-testid="panel-terminal"]');
-      const dockToggle = dock?.querySelector('button[aria-expanded]');
-      const dockHide = dock?.querySelector('[data-testid="terminal-dock-hide"]');
       const listRect = list?.getBoundingClientRect();
-      const dockRect = dock?.getBoundingClientRect();
       const hasAllSections = [
         "hub-section-prs",
         "hub-section-subagents",
@@ -362,9 +363,7 @@ try {
         hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
         hasAllSections,
         nativeControls: hub ? hub.querySelectorAll('select, input[type="checkbox"]').length : 1,
-        dockVisible: !!dock && (dockRect?.height ?? 0) > 0,
-        dockCollapsed: dockToggle?.getAttribute("aria-expanded") === "false" && (dockRect?.height ?? 999) <= 44,
-        hasDockHide: !!dockHide,
+        noDock: !document.querySelector('[data-right-panel] [data-testid="panel-terminal"]'),
       };
     });
     // Also verify narrow 300px Overview + bottom dock ("Device" tab unclipped inside tablist).
@@ -374,18 +373,8 @@ try {
     await page.waitForTimeout(80);
     const narrowOverview300 = await page.evaluate(() => {
       const hub = document.querySelector('[data-testid="right-panel-new-tab-hub"]');
-      const dock = document.querySelector('[data-testid="panel-terminal"]');
-      const hideBtn = dock?.querySelector('[data-testid="terminal-dock-hide"]');
-      const dockBox = dock?.getBoundingClientRect();
-      const hideBox = hideBtn?.getBoundingClientRect();
       return {
         hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
-        dockFits:
-          !!dockBox &&
-          !!hideBox &&
-          dock.scrollWidth <= dock.clientWidth + 1 &&
-          hideBox.right <= dockBox.right + 1 &&
-          hideBox.width > 0,
       };
     });
     await page.evaluate(() => {
@@ -590,14 +579,12 @@ try {
     const turnReviewMetrics = await page.evaluate(() => {
       const hdr = document.querySelector('[data-testid="turn-review-header"]');
       const sheet = document.querySelector("[data-right-panel-sheet]");
-      const sidebarToggleButtons = [...(hdr?.querySelectorAll("button") ?? [])].filter((b) =>
-        /sidebar/i.test(b.getAttribute("aria-label") ?? ""),
-      );
+      const sidebarToggleButtons = [...(hdr?.querySelectorAll("button[data-panel-toggle]") ?? [])];
       const promptSpan = hdr?.querySelector("span.truncate");
       const toggleBtn = hdr?.querySelector('[data-testid="toggle-agent-edits-rail"]');
       return {
         sidebarToggleCount: sidebarToggleButtons.length,
-        togglePressedBeforeOpen: toggleBtn?.getAttribute("aria-pressed"),
+        toggleStateBeforeOpen: toggleBtn?.getAttribute("data-state"),
         railHiddenBeforeOpen: !document.querySelector('[data-testid="agent-edits-rail"]'),
         promptWidthAt300: Math.round(promptSpan?.getBoundingClientRect().width ?? 0),
         sheetOverflowAt300: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
@@ -614,7 +601,7 @@ try {
       const sBox = sheet?.getBoundingClientRect();
       const rBox = rail?.getBoundingClientRect();
       return {
-        togglePressedWhenOpen: toggleBtn?.getAttribute("aria-pressed"),
+        toggleStateWhenOpen: toggleBtn?.getAttribute("data-state"),
         hasBackdrop: !!backdrop,
         sheetOverflowWithRail: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
         railInsideSheet: !!sBox && !!rBox && rBox.left >= sBox.left - 1 && rBox.right <= sBox.right + 1 && rBox.width > 0,
@@ -623,15 +610,14 @@ try {
     await page.keyboard.press("Escape");
     await page.getByTestId("agent-edits-rail").waitFor({ state: "detached" });
     const railDismissedByEscape =
-      (await page.getByTestId("toggle-agent-edits-rail").getAttribute("aria-pressed")) === "false";
+      (await page.getByTestId("toggle-agent-edits-rail").getAttribute("data-state")) === "closed";
     await page.getByTestId("turn-review-clear").click();
     await page.evaluate(() => {
       document.documentElement.style.setProperty("--panel-w", "420px");
     });
 
-    // 12c. Direct 1-click Hide bottom terminal dock button hides the dock cleanly.
-    await page.getByTestId("terminal-dock-hide").click();
-    const dockHiddenAfterClick = (await page.getByTestId("panel-terminal").count()) === 0;
+    // 12c. A local session's dock is in the terminal drawer under the chat, not at the foot of this panel.
+    const noDockInPanel = (await page.locator('[data-right-panel] [data-testid="panel-terminal"]').count()) === 0;
 
     // 13. SwarmBoardView at 420px: activate live swarm via /swarm, then open Swarm tab via + hub (quiet swarm per #1828), verify roving keyboard tabs + zero horizontal overflow.
     const composer = page.locator("[data-composer-box]").first();
@@ -657,25 +643,22 @@ try {
     });
 
     failed += report(`right-panel-parity (${mode})`, {
-      "Vertical Overview Hub action list, live sections, 300px dock fit & Hide button":
+      "Vertical Overview Hub action list, live sections, and no dock at its foot":
         hubStripMetrics.listH > 0 &&
         !hubStripMetrics.listOverflow &&
         !hubStripMetrics.hubOverflow &&
         hubStripMetrics.hasAllSections &&
         hubStripMetrics.nativeControls === 0 &&
-        hubStripMetrics.dockVisible &&
-        hubStripMetrics.dockCollapsed &&
-        hubStripMetrics.hasDockHide &&
+        hubStripMetrics.noDock &&
         !narrowOverview300.hubOverflow &&
-        narrowOverview300.dockFits &&
-        dockHiddenAfterClick,
+        noDockInPanel,
       "Turn-scoped Review has single Agent Edits toggle, readable 300px prompt & 1-click dismissible overlay rail":
         turnReviewMetrics.sidebarToggleCount === 1 &&
-        turnReviewMetrics.togglePressedBeforeOpen === "false" &&
+        turnReviewMetrics.toggleStateBeforeOpen === "closed" &&
         turnReviewMetrics.railHiddenBeforeOpen &&
         turnReviewMetrics.promptWidthAt300 >= 24 &&
         !turnReviewMetrics.sheetOverflowAt300 &&
-        railAt300.togglePressedWhenOpen === "true" &&
+        railAt300.toggleStateWhenOpen === "open" &&
         railAt300.hasBackdrop &&
         !railAt300.sheetOverflowWithRail &&
         railAt300.railInsideSheet &&
@@ -700,6 +683,8 @@ try {
         snapText.includes("Stabilize right panel hover geometry") && hasInsertBtn,
       "SplitPaneTree draws the two-way workbench as two panes, each with its header":
         splitPaneCount === 2,
+      "No lone + in the panel header while zero tabs are open":
+        zeroTabPlus.tabs > 0 || zeroTabPlus.plus === 0,
       "Artifacts tab shows Session | Team toggle when local + org coexist":
         hasSessionTeam,
       "Terminal opens first-class multi-tab right-panel terminals (#1829)":
@@ -715,7 +700,7 @@ try {
       "BrowserPanel StartPage surfaces live localhost port chip + routes artifact:// URL":
         livePortDetected && browserTabCount >= 1,
       "RightPanelPluginsTab shows inline installed skills/plugins/MCP with status pills":
-        pluginsInstalledText.includes("onyx-design-audit") &&
+        pluginsInstalledText.includes("ui-design-audit") &&
         pluginsInstalledText.includes("Installed") &&
         pluginsInstalledText.includes("github") &&
         hasCustomizationsBtn,
@@ -728,7 +713,7 @@ try {
       turnReviewMetrics,
       railAt300,
       railDismissedByEscape,
-      dockHiddenAfterClick,
+      noDockInPanel,
       hubChangesText,
       changesTabText,
       fileRowMetrics,

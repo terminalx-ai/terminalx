@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, errorMessage, type RepoMirrorStatus } from "@/lib/api";
 import type { SessionEntry } from "@/types/session";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 export type RepoMirror = { on: boolean; eligible: boolean; label: string; show: () => void; dialog: ReactNode };
 
@@ -92,10 +93,12 @@ export function useRepoMirror(session: SessionEntry): RepoMirror {
 /** The title bar's icon for a mirror: its state, and the way to its dialog. */
 export function RepoMirrorButton({ mirror }: { mirror: RepoMirror }) {
   return (
-    <Button variant="ghost" size="icon-xs" aria-label={mirror.label} title={mirror.label} onClick={mirror.show}
-      className={mirror.on ? "shrink-0 text-primary" : "shrink-0 text-faint hover:text-foreground"}>
-      <FolderSync />
-    </Button>
+    <WithTooltip label={mirror.label}>
+      <Button variant="ghost" size="icon-xs" aria-label={mirror.label} onClick={mirror.show}
+        className={mirror.on ? "shrink-0 text-primary" : "shrink-0 text-faint hover:text-foreground"}>
+        <FolderSync />
+      </Button>
+    </WithTooltip>
   );
 }
 

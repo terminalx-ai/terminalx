@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RepoMirrorStatus } from "@/lib/api";
 import type { SessionEntry } from "@/types/session";
@@ -9,6 +9,9 @@ vi.mock("@/lib/api", () => ({
   errorMessage: (error: unknown) => String(error),
 }));
 import { RepoMirrorControl } from "./RepoMirrorControl";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const session = { id: "local-session", projectPath: "/repo", cwd: "/repo/worktree", worktreeName: "feature", worktreeRemoved: false } as SessionEntry;
 const off: RepoMirrorStatus = { root: "/repo", source: null, active: false, error: null };

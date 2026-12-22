@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, Copy, Ellipsis, Folder, FolderGit2, Pencil, Pin, PinOff, Plus } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, Copy, EllipsisVertical, Folder, FolderGit2, Pencil, Pin, PinOff, Plus } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { Button } from "@/components/ui/button";
@@ -80,7 +80,7 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
           <AsyncDropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Project menu for ${name}`}>
-                <Ellipsis />
+                <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-56">
@@ -250,7 +250,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
             <AsyncDropdownMenu {...menu.root}>
               <DropdownMenuTrigger asChild {...menu.trigger}>
                 <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>
-                  <Ellipsis />
+                  <EllipsisVertical />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-56">

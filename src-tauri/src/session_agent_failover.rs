@@ -354,6 +354,20 @@ impl SessionManager {
         self.agent_failover.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    pub(super) fn is_failover_handed_off(&self, session_id: &str, tab_id: &str) -> bool {
+        self.failover_memory()
+            .tabs
+            .get(&key_of(session_id, tab_id))
+            .is_some_and(|t| t.handed_off)
+    }
+
+    pub(super) fn is_failover_active_or_handed_off(&self, session_id: &str, tab_id: &str) -> bool {
+        self.failover_memory()
+            .tabs
+            .get(&key_of(session_id, tab_id))
+            .is_some_and(|t| t.handed_off || t.in_flight)
+    }
+
     /// Observe every main-tab payload under the tab's lock: record quota limits
     /// and schedule automatic failover once the turn closes.
     pub(super) fn agent_failover_observe(&self, rt: &TabRuntime, payload: &Payload) {
@@ -688,7 +702,8 @@ impl SessionManager {
             return Ok(SwitchOutcome::TryNext);
         }
 
-        // 4. Success: record hop, mark source tab handed off, publish status, log, and notify UI.
+        // 4. Success: record hop, mark source tab handed off, cancel any pending auto-resume
+        // timer on the source tab so work transferred to the replacement agent never double-runs.
         {
             let mut memory = self.failover_memory();
             memory.record_hop(session_id, now);
@@ -696,6 +711,7 @@ impl SessionManager {
             tab.handed_off = true;
             tab.limit_pending = false;
         }
+        let _ = self.auto_resume.cancel(session_id, source_tab_id, "superseded");
         let text = format!(
             "Switched automatically from {from_label} to {to_label}: {from_label} hit its usage limit."
         );

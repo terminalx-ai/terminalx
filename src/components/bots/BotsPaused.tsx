@@ -239,7 +239,7 @@ function Stat({
   );
 }
 
-/** Calm single-column paused bot card matching BotsView's Onyx card grammar. */
+/** Calm single-column paused bot card matching BotsView's card grammar. */
 function PausedCard({
   bot,
   orgs,

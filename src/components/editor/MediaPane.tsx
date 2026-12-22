@@ -9,6 +9,7 @@ import { openImageViewer } from "@/lib/imageViewer";
 import { changedSince, fileErrorText, useFileSource, type FileState } from "@/lib/workspaceFiles";
 import { AttachmentToolbar } from "./AttachmentToolbar";
 import { FileCrumb, FileStatusBadge, useFileChange } from "./FileCrumb";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 const PdfSurface = lazy(() => import("./PdfSurface"));
 
@@ -261,16 +262,17 @@ function ImageSurface({ src, name, onError }: { src: string; name: string; onErr
       <Button variant="ghost" size="icon-xs" aria-label="Zoom in" disabled={!size} onClick={() => changeZoom(1.25)}><ZoomIn /></Button>
       <span className="text-faint">{zoom === null ? "Fit" : `${Math.round(zoom * 100)}%`}</span>
       {size && <span className="ml-auto text-faint tabular-nums">{size.width} × {size.height}</span>}
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        className={size ? undefined : "ml-auto"}
-        aria-label="Fullscreen preview"
-        title="Open fullscreen lightbox"
-        onClick={() => openImageViewer([{ src, name }])}
-      >
-        <Maximize2 />
-      </Button>
+      <WithTooltip label="Open fullscreen lightbox">
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className={size ? undefined : "ml-auto"}
+          aria-label="Fullscreen preview"
+          onClick={() => openImageViewer([{ src, name }])}
+        >
+          <Maximize2 />
+        </Button>
+      </WithTooltip>
     </div>
     <div
       ref={host}

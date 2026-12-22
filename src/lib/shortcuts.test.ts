@@ -95,6 +95,20 @@ describe("the shortcut registry", () => {
     expect(keycaps("mod+r", true)).toEqual(["⌘", "R"]);
   });
 
+  // The terminal drawer under the chat: physical Ctrl+` on every platform (⌃` on macOS, where ⌘` cycles windows).
+  it("toggles the terminal drawer on Ctrl+` everywhere, a key no other action or the terminal has", () => {
+    expect(SHORTCUT_ACTIONS.find((entry) => entry.id === "session.toggleTerminalDrawer")).toMatchObject({ label: "Toggle terminal drawer", group: "Session" });
+    for (const [mac, chord] of [[true, "ctrl+`"], [false, "mod+`"]] as const) {
+      const keymap = resolveKeymap({}, mac);
+      expect(keymap["session.toggleTerminalDrawer"]).toEqual([chord]);
+      expect(SHORTCUT_ACTIONS.filter((entry) => keymap[entry.id].includes(chord)).map((entry) => entry.id)).toEqual(["session.toggleTerminalDrawer"]);
+      expect(bindingProblem("session.toggleTerminalDrawer", chord, mac)).toBeNull();
+      expect(isTerminalReserved(chord, mac)).toBe(false);
+      expect(keycaps(chord, mac)).toEqual(mac ? ["⌃", "`"] : ["Ctrl", "`"]);
+    }
+    expect(matchesShortcut(key({ key: "`", code: "Backquote", ctrlKey: true }), "session.toggleTerminalDrawer")).toBe(true);
+  });
+
   it("gives Home a default on both platforms while respecting custom or disabled bindings", () => {
     for (const mac of [true, false]) {
       expect(resolveKeymap({}, mac)["app.home"]).toEqual(["mod+alt+0"]);

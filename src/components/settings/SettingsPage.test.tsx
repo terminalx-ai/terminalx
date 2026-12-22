@@ -651,7 +651,7 @@ describe("Usage auto-refresh interval", () => {
   });
 });
 
-describe("Centered Onyx Settings modal and row links", () => {
+describe("Centered Settings modal and row links", () => {
   it("renders a centered 24px-radius modal over a light dimmed scrim with grouped left nav and closes on backdrop click", () => {
     const onBack = vi.fn();
     render(<SettingsPage onBack={onBack} />);

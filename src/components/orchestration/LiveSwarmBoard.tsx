@@ -235,22 +235,31 @@ export function LiveSwarmBoard({
     };
   }, [remoteTargetKey, rpcClient, resolvedRemoteTarget]);
 
-  const isRemoteSession = Boolean(sessionId && !isLocalKey(sessionId));
+  const isRemoteSession = Boolean(
+    (sessionId && !isLocalKey(sessionId)) ||
+      (resolvedRemoteTarget && resolvedRemoteTarget.kind !== "local"),
+  );
   const explicitRpcSupported = rpcClient ? rpcClient.hasCapability("swarm/1") : null;
   const [probedRemoteSwarm, setProbedRemoteSwarm] = useState(false);
+  const [probingRemoteSwarm, setProbingRemoteSwarm] = useState(false);
 
   useEffect(() => {
     if (!isRemoteSession || explicitRpcSupported !== null || !remoteOptions) {
       setProbedRemoteSwarm(false);
+      setProbingRemoteSwarm(false);
       return undefined;
     }
     let active = true;
+    setProbingRemoteSwarm(true);
     void resolveRemoteSwarmClient(remoteOptions)
       .then((remoteCtx) => {
         if (active) setProbedRemoteSwarm(Boolean(remoteCtx?.client.hasCapability("swarm/1")));
       })
       .catch(() => {
         if (active) setProbedRemoteSwarm(false);
+      })
+      .finally(() => {
+        if (active) setProbingRemoteSwarm(false);
       });
     return () => {
       active = false;
@@ -355,7 +364,7 @@ export function LiveSwarmBoard({
     session: stickySwarm,
   });
 
-  if (!effectiveSwarmId && !resolving) {
+  if (!effectiveSwarmId && !resolving && !probingRemoteSwarm) {
     const showLocalOnlyHint = isRemoteSession && !remoteSwarmSupported;
     return (
       <div
@@ -396,7 +405,7 @@ export function LiveSwarmBoard({
     );
   }
 
-  if ((resolving || loading) && !state) {
+  if ((resolving || loading || probingRemoteSwarm) && !state) {
     return (
       <div
         data-testid="live-swarm-loading"

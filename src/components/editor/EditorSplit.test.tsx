@@ -13,7 +13,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
 }));
 import { api, fs, git } from "@/lib/api";
-import { closeAllEditors, closeEditor, dropEditors, getEditors, openSplitFile, openDiff, openPanelFile, setActiveEditor, setLastFocused, type FileEditorEntry } from "@/lib/editors";
+import { closeAllEditors, closeEditor, dropEditors, getEditors, openDiff, openPanelFile, openSplitFile, setActiveEditor, setLastFocused, type FileEditorEntry } from "@/lib/editors";
 import { confirmInApp as ask } from "@/lib/confirm";
 import { liveEditorsFor } from "@/lib/editorViews";
 import { selectSessionTab } from "@/lib/terminal";
@@ -419,4 +419,29 @@ it("preserves unsaved local right-panel edits across unmount/remount while keepi
   render(<TooltipProvider><FileViewer entry={mdEntry} visible /></TooltipProvider>);
   expect(await screen.findByText("# Hello panel")).toBeTruthy();
   expect(screen.getByRole("radio", { name: "Preview" }).getAttribute("aria-checked")).toBe("true");
+});
+
+it("shows or hides the editor pane with one toggle at a time: Hide last in the strip, Show on the folded edge", async () => {
+  openSplitFile(CHECKOUT, "/workspace", "photo.png");
+  render(<TooltipProvider><EditorSplit sessionId={CHECKOUT} active /></TooltipProvider>);
+  await screen.findByRole("img", { name: "photo.png" });
+  const toggles = () => screen.queryAllByRole("button", { name: /editor pane|open files?$/i });
+
+  expect(toggles()).toHaveLength(1);
+  const hide = screen.getByRole("button", { name: "Hide editor pane" });
+  expect(hide.getAttribute("data-state")).toBe("open");
+  expect(hide.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-filled");
+  const strip = screen.getByRole("tablist", { name: "Open files" });
+  expect(Array.from(strip.querySelectorAll("button")).at(-1)).toBe(hide);
+
+  fireEvent.click(hide);
+  expect(toggles()).toHaveLength(1);
+  const show = screen.getByRole("button", { name: "Show editor pane" });
+  expect(show.getAttribute("data-state")).toBe("closed");
+  const icon = show.querySelector("svg");
+  expect(icon?.getAttribute("data-icon")).toBe("panel-right");
+  expect(icon?.getAttribute("class") ?? "").not.toContain("rotate");
+
+  fireEvent.click(show);
+  expect(screen.getByRole("button", { name: "Hide editor pane" })).toBeTruthy();
 });

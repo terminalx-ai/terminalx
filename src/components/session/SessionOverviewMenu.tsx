@@ -33,6 +33,7 @@ import {
 } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { FoldBody } from "@/components/ui/Fold";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { isDrawableImage } from "@/components/chat/AttachmentPreview";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
@@ -511,7 +512,7 @@ function OverviewSection({
           )}
         </span>
       </button>
-      {expanded && <div className="flex flex-col gap-0.5 px-2 pb-2.5">{children}</div>}
+      <FoldBody open={expanded} className="flex flex-col gap-0.5 px-2 pb-2.5">{children}</FoldBody>
     </section>
   );
 }

@@ -1,10 +1,13 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { refreshDataPrivacy, setDataPrivacy } from "@/lib/dataPrivacy";
 import { closeAllEditors, getEditors, isReviewEditor, openFile } from "@/lib/editors";
 import { localGitSource } from "@/lib/gitSource";
 import { FileDiff } from "@/components/changes/FileDiff";
 import { MediaPane } from "./MediaPane";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const native = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", async (original) => ({ ...(await original<object>()), invoke: native }));

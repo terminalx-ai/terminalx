@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { NavigationButtons } from "@/components/layout/NavigationButtons";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { ZenModeBar } from "@/components/layout/ZenModeHint";
 import { registerHotkey, registerShortcut } from "@/lib/hotkeys";
 import {
@@ -193,7 +194,7 @@ describe("PRO-134 navigation history stack", () => {
 
   it("renders title bar Back and Forward buttons reflecting history state", () => {
     bootNavigationHistory();
-    render(<NavigationButtons />);
+    render(<TooltipProvider><NavigationButtons /></TooltipProvider>);
     const back = screen.getByTestId("nav-back");
     const forward = screen.getByTestId("nav-forward");
     expect(back.hasAttribute("disabled")).toBe(true);

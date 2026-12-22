@@ -212,7 +212,7 @@ describe("row states from the server's list", () => {
     expect(within(sessionRow(`cloud:${ORG}:perf:s1`)).queryByTestId("status-working")).toBeNull();
   });
 
-  it("with several loaded workspaces, session tooltips retain workspace state", async () => {
+  it("with several loaded workspaces, a session's hover card says its workspace's state", async () => {
     await load([item("fix", { repositories: [acmeApi], lastActivityAt: 50, ...online(1) }), item("perf", { state: "suspended", repositories: [acmeApi], lastActivityAt: 40 })], {
       fix: { sessions: [session("s1", "Fix")], capabilities: ["session/1"] },
       perf: { sessions: [session("s2", "Perf")], capabilities: ["session/1"] },
@@ -220,7 +220,9 @@ describe("row states from the server's list", () => {
     mount();
     await screen.findAllByTestId("cloud-session-row");
     expect(screen.queryAllByTestId("cloud-workspace-group")).toHaveLength(0);
-    expect(sessionRow(`cloud:${ORG}:perf:s2`).title).toContain("Stopped");
+    const perf = sessionRow(`cloud:${ORG}:perf:s2`);
+    fireEvent.pointerMove(perf.matches("[data-row-trigger]") ? perf : perf.querySelector("[data-row-trigger]")!);
+    expect((await screen.findByTestId("session-hover", undefined, { timeout: 3000 })).textContent).toContain("Stopped");
     expect(within(sessionRow(`cloud:${ORG}:fix:s1`)).getByTestId("status-working")).toBeTruthy();
   });
 });

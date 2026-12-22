@@ -353,7 +353,7 @@ try {
 
     // Explicitly open the RightPanel and Swarm tab from the + Hub
     if (!(await page.locator("aside[data-right-panel]").isVisible().catch(() => false))) {
-      await page.locator('button[aria-label="Toggle panel"]').first().click();
+      await page.locator('button[aria-label="Show panel"]').first().click();
       await page.locator("aside[data-right-panel]").waitFor();
     }
     const swarmTabBtn = await openRightPanelTab(page, "swarm");

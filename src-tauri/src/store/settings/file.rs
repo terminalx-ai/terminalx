@@ -1496,4 +1496,24 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &second));
         assert_eq!(TEST_REFRESH_READS.with(|c| c.get()), 2);
     }
+
+    #[test]
+    fn onboarding_status_preference_persists_validates_and_resets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        let status = change_preferences(&path, patch(json!({"onboardingStatus": "completed"})), false, false).unwrap();
+        assert!(status.problem.is_none());
+        assert_eq!(status.preferences.get("onboardingStatus"), Some(&json!("completed")));
+        assert!(status.set_keys.contains(&"preferences.onboardingStatus".to_string()));
+
+        let dismissed = change_preferences(&path, patch(json!({"onboardingStatus": "dismissed"})), false, false).unwrap();
+        assert_eq!(dismissed.preferences.get("onboardingStatus"), Some(&json!("dismissed")));
+
+        let invalid = change_preferences(&path, patch(json!({"onboardingStatus": "invalid-state"})), false, false);
+        assert!(invalid.is_err());
+
+        let reset_status = reset(&path, "preferences.onboardingStatus").unwrap();
+        assert!(!reset_status.preferences.contains_key("onboardingStatus"));
+    }
 }

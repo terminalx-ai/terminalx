@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AiEditorBackend } from "@/lib/aiEdit";
 import { ComposerAiEditor } from "./ComposerAiEditor";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 function setup(answer: () => Promise<string>, draft = "fix teh prompt") {
   const backend: AiEditorBackend = { run: vi.fn(answer), cancel: vi.fn() };

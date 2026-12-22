@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { revealInFileManager } from "@/lib/platform";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fs } from "@/lib/api";
@@ -10,6 +10,9 @@ import { getPrefs, setPrefs } from "@/lib/prefs";
 import { registerFileSource, type FileSource } from "@/lib/workspaceFiles";
 import { save } from "@tauri-apps/plugin-dialog";
 import { EditorPane } from "./EditorPane";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@/lib/api", () => ({
   errorMessage: String,

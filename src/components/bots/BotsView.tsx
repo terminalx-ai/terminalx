@@ -383,7 +383,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
   );
 }
 
-/** Calm Onyx 4-card fleet overview with live team, activity, needs-you, and spend metrics. */
+/** Calm 4-card fleet overview with live team, activity, needs-you, and spend metrics. */
 function FleetStatusStrip({
   team,
   active,
@@ -583,7 +583,7 @@ function SomePausedHeld({ bots }: { bots: Bot[] }) {
   );
 }
 
-/** Clean single-column Onyx bot card with live status pill, mono metadata, and quick actions. */
+/** Clean single-column bot card with live status pill, mono metadata, and quick actions. */
 function BotCard({
   bot,
   bots,
@@ -803,7 +803,7 @@ function BotCard({
 }
 
 /**
- * Canonical 5-state Onyx status pill:
+ * Canonical 5-state status pill:
  * - Needs you / waiting = warning amber
  * - Working = info blue + WorkingIndicator
  * - Failed / error = destructive red

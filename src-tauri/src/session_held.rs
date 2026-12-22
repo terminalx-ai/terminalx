@@ -366,7 +366,7 @@ impl SessionManager {
         let prompt = PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files, hold_if_busy, mobile: None, agent: text.clone(), display: text, author, shared_connection: None };
         // As send_pressed does, hold sharing through admission for a shared tab.
         if prompt.author.is_none() { drop(sharing); }
-        self.send_admitted(admission, session, tab, prompt, images, None, CameFrom { origin: crate::recovery_log::Origin::Composer, by_person })
+        self.send_admitted(admission, session, tab, prompt, images, None, CameFrom { by_person, ..crate::recovery_log::Origin::Composer.into() })
     }
 
     /// Hold `item` as it is, already archived (PRO-310), and deliver it when

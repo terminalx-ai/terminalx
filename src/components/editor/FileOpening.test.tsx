@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FileTreeView } from "@/components/files/FileTreeView";
 import { QuickOpen } from "./QuickOpen";
 import { closeAllEditors, getEditors } from "@/lib/editors";
 import { takePanelFile } from "@/lib/panelTab";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const mocks = vi.hoisted(() => ({ hotkeys: new Map<string, () => void>(), name: "" }));
 vi.mock("@/lib/api", async (importOriginal) => ({

@@ -59,7 +59,8 @@ it("offers Show log and sends the attached log only after Ask agent to fix", asy
   expect(mocks.send).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Show log" }));
   expect(mocks.select).toHaveBeenCalledWith("s1");
-  expect(getPrefs()).toMatchObject({ panelOpen: true, panelTerminalOpen: true });
+  // The log is in the terminal drawer under the chat.
+  expect(getPrefs()).toMatchObject({ terminalDrawerOpen: true });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask agent to fix" })));
   expect(mocks.send).toHaveBeenCalledWith("t1", expect.stringContaining("<setup-log>\ndependency missing\n\n</setup-log>"), []);
   expect(mocks.send.mock.calls[0][1]).not.toContain("\x1b");

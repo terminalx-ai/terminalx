@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, MoreHorizontal, RefreshCw } from "@/icons";
+import { Check, Copy, EllipsisVertical, RefreshCw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { OrganizationPlan } from "@/lib/api";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -381,7 +381,7 @@ function MemberRow({
         )}
         {profiles && <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${name}`}><MoreHorizontal /></Button>
+            <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${name}`}><EllipsisVertical /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent onCloseAutoFocus={(event) => { if (profileOpen) event.preventDefault(); }}>
             <DropdownMenuItem onSelect={() => setProfileOpen(true)}>View profile</DropdownMenuItem>

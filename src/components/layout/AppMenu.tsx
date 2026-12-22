@@ -13,6 +13,8 @@ import { usePrefs } from "@/lib/prefs";
 import { useSessionStore } from "@/lib/sessions";
 import { useKeymap, type Keymap, type NativeMenuSection } from "@/lib/shortcuts";
 import { setStatusSettings, useStatusSelector } from "@/lib/status";
+import { cn } from "@/lib/cn";
+import { HEADER_ICON_BUTTON } from "./HeaderChrome";
 
 const TITLES: Record<NativeMenuSection, string> = { app: "TerminalX", file: "File", view: "View", go: "Go", help: "Help" };
 
@@ -32,7 +34,7 @@ export function AppMenu({ mac = isMac }: { mac?: boolean }) {
     <DropdownMenu>
       <WithTooltip label="Menu">
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label="Menu" className="text-faint hover:text-foreground">
+          <Button variant="ghost" size="icon-sm" aria-label="Menu" className={cn(HEADER_ICON_BUTTON, "text-faint")}>
             <Menu />
           </Button>
         </DropdownMenuTrigger>

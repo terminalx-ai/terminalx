@@ -9,7 +9,9 @@ import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, type Transcript, type Turn } from "@/lib/transcript";
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
+import { sanitizeRemoteTurn } from "./remoteTurn";
 import { countConsecutiveInvalidRequestFailures, SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
+import type { AutoResumeControls } from "@/lib/sessionAutoResume";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 export type { EditMessageRequest };
 import { parseTurnAnchorHash, TurnLinkContext, type EditablePromptFile } from "./MessageActions";
@@ -107,34 +109,6 @@ export function visibleTurns(tops: number[], top: number, viewport: number, tail
  * opened or folded in a turn is kept by the chat, not the turn, and a link to
  * a place in a turn not drawn draws every turn once to find it.
  */
-/** A URL the web view can load directly without invoking local `convertFileSrc` on a remote VM path. */
-function isLoadableMediaUrl(url: string): boolean {
-  return url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("http") || url.startsWith("asset:");
-}
-
-function sanitizeRemoteMessage<T extends { images?: { url: string; name?: string }[]; files?: FileRef[] }>(msg: T): T {
-  const hasRemoteImage = msg.images?.some((im) => !isLoadableMediaUrl(im.url)) ?? false;
-  const hasRemoteFilePath = msg.files?.some((f) => Boolean(f.path)) ?? false;
-  if (!hasRemoteImage && !hasRemoteFilePath) return msg;
-  return {
-    ...msg,
-    ...(hasRemoteImage && msg.images ? { images: msg.images.filter((im) => isLoadableMediaUrl(im.url)) } : {}),
-    ...(hasRemoteFilePath && msg.files ? { files: msg.files.map(({ path: _path, ...rest }) => ({ ...rest, path: "" })) } : {}),
-  };
-}
-
-function sanitizeRemoteTurn(turn: Turn): Turn {
-  const nextPrompt = turn.prompt ? sanitizeRemoteMessage(turn.prompt) : turn.prompt;
-  let workChanged = false;
-  const nextWork = turn.work.map((item) => {
-    if (item.kind !== "queued" && item.kind !== "message") return item;
-    const cleaned = sanitizeRemoteMessage(item);
-    if (cleaned !== item) workChanged = true;
-    return cleaned;
-  });
-  if (nextPrompt === turn.prompt && !workChanged) return turn;
-  return { ...turn, prompt: nextPrompt, ...(workChanged ? { work: nextWork } : {}) };
-}
 
 export const Chat = memo(function Chat({
   sessionId,
@@ -184,6 +158,7 @@ export const Chat = memo(function Chat({
   onRetryInNewChat,
   onContinueInNewChat,
   signIn,
+  autoResume,
   onRetry,
   onCompact,
   unavailable,
@@ -281,6 +256,8 @@ export const Chat = memo(function Chat({
   onContinueInNewChat?: () => void;
   /** How to sign the agent in again, offered on the last turn's card when it failed signed out. */
   signIn?: FailureSignIn;
+  /** Active usage-limit auto-resume state and controls for the latest failed turn. */
+  autoResume?: AutoResumeControls | null;
   /**
    * Send a failed turn's prompt again, as a new message. Not tied to `live`: a turn that failed with no recovery
    * standing leaves the tab idle, and sending wakes the agent as the composer would.
@@ -1013,6 +990,7 @@ export const Chat = memo(function Chat({
                 secondOpinionUnavailable={unavailable?.secondOpinion}
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 signIn={isLast && !sending ? signIn : undefined}
+                autoResume={isLast && !sending ? autoResume : undefined}
                 agent={agent}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}

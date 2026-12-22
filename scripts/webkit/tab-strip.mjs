@@ -195,7 +195,8 @@ const measure = (page) =>
 /** The title bar is in one piece: nothing over the window controls, nothing off the edge. */
 function fits(layout, { sidebarHidden = false } = {}) {
   const sessionActions = layout.actionButtons.find((button) => button.name === "Session actions");
-  const togglePanel = layout.actionButtons.find((button) => button.name === "Toggle panel");
+  // With the side panel open its toggle is in the panel's own header, and the chat's maximize ends this one.
+  const togglePanel = layout.actionButtons.find((button) => /^(Show|Hide) panel$/.test(button.name)) ?? layout.actionButtons.find((button) => button.name === "Zen mode");
   return {
     "the header does not overflow the window": !layout.headerOverflows && layout.actions.right <= layout.window + SLACK,
     "every action is inside the header": layout.actionButtons.length >= 2 && layout.actionButtons.every((button) => button.left >= layout.header.left - SLACK && button.right <= layout.header.right + SLACK),
@@ -287,7 +288,7 @@ for (const group of narrowGroups) {
     await page.setViewportSize(viewport);
     const hasPanel = (await page.locator("main aside").count()) > 0;
     if (hasPanel !== wantPanel) {
-      await page.getByRole("button", { name: "Toggle panel" }).click();
+      await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
       if (wantPanel) await page.locator('main [data-testid="panel-presence"][data-side="right"][data-state="open"]').waitFor();
       else await page.locator('main [data-testid="panel-presence"][data-side="right"]').waitFor({ state: "detached" });
     }

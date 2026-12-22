@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Activity, BookOpen, Check, ChartLine, CircleDot, Bug, CreditCard, Database, DatabaseZap, Download, Drama, Ellipsis, Flame, Github, Hash, Info, NotebookText, PenTool, Plus, RefreshCw, Search, SearchX, Server, Triangle, Users, X, type LucideIcon } from "@/icons";
+import { Activity, BookOpen, Check, ChartLine, CircleDot, Bug, CreditCard, Database, DatabaseZap, Download, Drama, EllipsisVertical, Flame, Github, Hash, Info, NotebookText, PenTool, Plus, RefreshCw, Search, SearchX, Server, Triangle, Users, X, type LucideIcon } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { AgentMark } from "@/components/AgentMark";
@@ -239,7 +239,7 @@ function ServerRow({ row, status, busy, canRemove, orgName, onCheck, onSignIn, o
     <td className="px-2 py-2.5"><StatusCell row={row} status={status} onCheck={onCheck} onSignIn={onSignIn} onAddShared={onAddShared} /></td>
     <td className="py-2.5 pr-2">
       <DropdownMenu>
-        <DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" disabled={busy} aria-label={`${row.name} actions`}><Ellipsis aria-hidden /></Button></DropdownMenuTrigger>
+        <DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" disabled={busy} aria-label={`${row.name} actions`}><EllipsisVertical aria-hidden /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {pending && <DropdownMenuItem onSelect={onAddShared}>{row.offer === "changed" ? "Add again at the new URL" : "Add for me"}</DropdownMenuItem>}
           {row.auth === "oauth" && !row.off && !pending && <DropdownMenuItem onSelect={onSignIn}>{row.hasSecret ? "Sign in again" : "Sign in"}</DropdownMenuItem>}

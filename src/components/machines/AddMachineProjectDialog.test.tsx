@@ -1,9 +1,12 @@
 import "@testing-library/dom";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceRpcError, type MachineClone, type MachineFolder, type MachineFolderListing, type MachineProject, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { MachineProjectNode, MachineSessionRow } from "@/lib/machineCatalog";
 import { pairedMachine } from "./machineFixtures.test-utils";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));

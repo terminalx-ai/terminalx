@@ -11,6 +11,7 @@ import { AccountAvatar } from "./AccountAvatar";
 import { RelayStatus } from "./RelayStatus";
 import { usePairing } from "@/lib/pairing";
 import { cn } from "@/lib/cn";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * The account in the sidebar: signed in, its picture and name opening the account menu (Settings, Log out);
@@ -45,39 +46,40 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
       // normal case and lives in Settings → Devices.
       <div className={cn("relative min-w-0", compact ? "shrink-0" : "w-full")}>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            {compact ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Account"
-                data-testid="sidebar-account-compact"
-                className={cn("relative rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", (relayDropped || sessionWarning) && "ring-1 ring-warning/60")}
-                title={[identity.email, identity.organization, sessionWarning ? account.status.lastError : null, relayDropped ? "Relay disconnected" : null].filter(Boolean).join(" · ")}
-              >
-                <AccountAvatar identity={identity} />
-                {sessionWarning && (
-                  <span aria-hidden data-testid="sidebar-account-warning" className="absolute top-1 right-1 size-2 rounded-full bg-warning ring-1 ring-background" />
-                )}
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", (privacy.enabled || relayDropped) && "h-auto py-1.5")}
-                title={[identity.email, identity.organization, sessionWarning ? account.status.lastError : null].filter(Boolean).join(" · ")}
-              >
-                <AccountAvatar identity={identity} />
-                <span className="min-w-0 flex-1 text-left">
-                  <span className="block truncate">{identity.name ?? identity.email}</span>
-                  {(privacy.enabled || relayDropped) && <span aria-hidden className="mt-0.5 block h-[15px]" />}
-                </span>
-                {sessionWarning && (
-                  <AlertTriangle aria-hidden data-testid="sidebar-account-warning" className="size-3.5 shrink-0 text-warning" />
-                )}
-                {plan && <span aria-hidden className="max-w-16 shrink-0 truncate rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
-              </Button>
-            )}
-          </DropdownMenuTrigger>
+          <WithTooltip label={compact ? [identity.email, identity.organization, sessionWarning ? account.status.lastError : null, relayDropped ? "Relay disconnected" : null].filter(Boolean).join(" · ") : undefined}>
+            <DropdownMenuTrigger asChild>
+              {compact ? (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Account"
+                  data-testid="sidebar-account-compact"
+                  className={cn("relative rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", (relayDropped || sessionWarning) && "ring-1 ring-warning/60")}
+                >
+                  <AccountAvatar identity={identity} />
+                  {sessionWarning && (
+                    <span aria-hidden data-testid="sidebar-account-warning" className="absolute top-1 right-1 size-2 rounded-full bg-warning ring-1 ring-background" />
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", (privacy.enabled || relayDropped) && "h-auto py-1.5")}
+                  title={[identity.email, identity.organization, sessionWarning ? account.status.lastError : null].filter(Boolean).join(" · ")}
+                >
+                  <AccountAvatar identity={identity} />
+                  <span className="min-w-0 flex-1 text-left">
+                    <span className="block truncate">{identity.name ?? identity.email}</span>
+                    {(privacy.enabled || relayDropped) && <span aria-hidden className="mt-0.5 block h-[15px]" />}
+                  </span>
+                  {sessionWarning && (
+                    <AlertTriangle aria-hidden data-testid="sidebar-account-warning" className="size-3.5 shrink-0 text-warning" />
+                  )}
+                  {plan && <span aria-hidden className="max-w-16 shrink-0 truncate rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
+                </Button>
+              )}
+            </DropdownMenuTrigger>
+          </WithTooltip>
           <DropdownMenuContent side="top" align="start" className="w-60">
             <div className="truncate px-2 py-1.5 text-xs text-muted-foreground" title={identity.email}>{identity.email}</div>
             {sessionWarning && (
@@ -126,19 +128,20 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
       : account.status.lastError ?? "Saved session couldn’t be read. Click to retry.";
     if (compact) {
       return (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={retrying ? "Retrying session" : "Session locked — retry"}
-          data-testid="sidebar-account-compact"
-          data-session-unreadable="true"
-          className="shrink-0 rounded-lg text-warning ring-1 ring-warning/60 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-          disabled={privacy.enabled || !account.ready || account.busy || retrying}
-          onClick={() => void handleRetry()}
-          title={unreadableTitle}
-        >
-          {retrying ? <ProcessingMark size="icon" tone="current" decorative /> : <AlertTriangle className="size-4" />}
-        </Button>
+        <WithTooltip label={unreadableTitle}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={retrying ? "Retrying session" : "Session locked — retry"}
+            data-testid="sidebar-account-compact"
+            data-session-unreadable="true"
+            className="shrink-0 rounded-lg text-warning ring-1 ring-warning/60 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            disabled={privacy.enabled || !account.ready || account.busy || retrying}
+            onClick={() => void handleRetry()}
+          >
+            {retrying ? <ProcessingMark size="icon" tone="current" decorative /> : <AlertTriangle className="size-4" />}
+          </Button>
+        </WithTooltip>
       );
     }
     return (
@@ -161,18 +164,19 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
   if (compact) {
     const label = "Sign in";
     return (
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label={label}
-        data-testid="sidebar-account-compact"
-        className="shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-        disabled={privacy.enabled || !account.ready || account.busy}
-        onClick={signInClick}
-        title={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? label}
-      >
-        {!account.ready ? <ProcessingMark size="icon" tone="current" decorative /> : <UserRound />}
-      </Button>
+      <WithTooltip label={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? label}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={label}
+          data-testid="sidebar-account-compact"
+          className="shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          disabled={privacy.enabled || !account.ready || account.busy}
+          onClick={signInClick}
+        >
+          {!account.ready ? <ProcessingMark size="icon" tone="current" decorative /> : <UserRound />}
+        </Button>
+      </WithTooltip>
     );
   }
   return (
@@ -215,31 +219,32 @@ function SigningInEntry({ compact, disabled }: { compact: boolean; disabled: boo
   const ring = "focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
-        {compact ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Finish signing in"
-            data-testid="sidebar-account-compact"
-            className={cn("shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground", ring)}
-            disabled={disabled}
-            title={WAITING_LABEL}
-          >
-            <ProcessingMark size="icon" tone="current" decorative />
-          </Button>
-        ) : (
-          <Button
-            variant="ghost"
-            className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover", ring)}
-            disabled={disabled}
-            title={WAITING_LABEL}
-          >
-            <ProcessingMark size="icon" tone="current" decorative className="shrink-0" />
-            <span className="min-w-0 truncate">Finish signing in</span>
-          </Button>
-        )}
-      </DropdownMenuTrigger>
+      <WithTooltip label={compact ? WAITING_LABEL : undefined}>
+        <DropdownMenuTrigger asChild>
+          {compact ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Finish signing in"
+              data-testid="sidebar-account-compact"
+              className={cn("shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground", ring)}
+              disabled={disabled}
+            >
+              <ProcessingMark size="icon" tone="current" decorative />
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover", ring)}
+              disabled={disabled}
+              title={WAITING_LABEL}
+            >
+              <ProcessingMark size="icon" tone="current" decorative className="shrink-0" />
+              <span className="min-w-0 truncate">Finish signing in</span>
+            </Button>
+          )}
+        </DropdownMenuTrigger>
+      </WithTooltip>
       <DropdownMenuContent side="top" align="start" className="w-60">
         <div className="px-2 py-1.5 text-xs text-muted-foreground">{WAITING_LABEL}</div>
         <DropdownMenuSeparator />

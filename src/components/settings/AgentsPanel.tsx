@@ -22,6 +22,8 @@ import { cn } from "@/lib/cn";
 import { refreshHarnesses } from "@/lib/sessions";
 import type { HarnessInfo } from "@/types/session";
 import { addedAccounts, AgentAccountsSection, useAgentAccountsView } from "./AgentAccounts";
+import { PairedMachineAuthBanner } from "./PairedMachineAuthBanner";
+import { isRemoteAuthRelayCli } from "@/lib/remoteAuthRelay";
 import { AgentConfigFileRow, AgentExecutableRow, shortPath } from "./AgentExecutable";
 import { OpenCodeAgent } from "./OpenCodeAgent";
 import { AntigravityAgent } from "./AntigravityAgent";
@@ -268,8 +270,22 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
   const value = readiness?.value ?? null;
   const checking = readiness?.checking ?? true;
   const recheck = () => { void refreshHarnesses().then(() => readiness?.refresh()).catch(() => readiness?.refresh()); };
-  if (harness.id === "opencode") return <OpenCodeAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />;
-  if (harness.id === "antigravity") return <AntigravityAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />;
+  if (harness.id === "opencode") {
+    return (
+      <>
+        <OpenCodeAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />
+        <PairedMachineAuthBanner harness="opencode" agentName={harness.name} onAuthenticated={recheck} />
+      </>
+    );
+  }
+  if (harness.id === "antigravity") {
+    return (
+      <>
+        <AntigravityAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />
+        <PairedMachineAuthBanner harness="antigravity" agentName={harness.name} onAuthenticated={recheck} />
+      </>
+    );
+  }
   if (takesApiKey(harness.id)) return <KeyedAgent harness={harness} checkRun={checkRun} readiness={value} checking={checking} refresh={readiness?.refresh} recheck={recheck} onLogin={onLogin} />;
   const custom = isCustomAgent(harness.id);
   return <div className="mt-4 flex flex-col gap-5">
@@ -286,6 +302,9 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
     {/* A custom ACP agent (Settings → Experimental): its own program, arguments and variables, with Edit and Remove. */}
     {custom ? <CustomAgentDetails harness={harness} /> : <>
       {value?.state !== "ready" && <div><AgentSetup harness={harness} value={value} checking={checking} onRefresh={recheck} headless /></div>}
+      {isRemoteAuthRelayCli(harness.id) && (
+        <PairedMachineAuthBanner harness={harness.id} agentName={harness.name} onAuthenticated={recheck} />
+      )}
       <AgentFiles harness={harness} onChanged={recheck} />
     </>}
   </div>;
@@ -502,6 +521,17 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
 
     {takesAccounts(harness.id) && <AgentAccountsSection harness={harness.id} agentName={harness.name} accounts={accounts} localReadiness={own} login={status}
       onChanged={() => { void login.refresh(); void refresh?.(); }} />}
+    {isRemoteAuthRelayCli(harness.id) && (
+      <PairedMachineAuthBanner
+        harness={harness.id}
+        agentName={harness.name}
+        onAuthenticated={() => {
+          void login.refresh();
+          void refresh?.();
+          recheck();
+        }}
+      />
+    )}
     <AgentFiles harness={harness} onChanged={recheck} />
   </div>;
 }

@@ -318,15 +318,17 @@ describe("a workspace's agent sessions (#1289)", () => {
     expect(row.querySelector("[data-status-pinwheel]")).toBeNull();
   });
 
-  it("marks an unread session the way a local one is: a bold title read out as unread, with no dot", async () => {
+  it("marks an unread session the way a local one is: the same title weight, the unread dot, read out as unread", async () => {
     liveTabs = [tabInfo({ status: "completed", title: "Finished work" })];
     render(view(connected()));
     const row = await screen.findByTestId("cloud-agent-session");
     await waitFor(() => expect(row.querySelector("[data-unread]")).toBeTruthy());
     const title = row.querySelector<HTMLElement>("[data-unread]")!;
     expect(title.textContent).toBe("Finished work");
-    expect(title.className).toContain("font-semibold");
+    expect(title.className).not.toContain("font-semibold");
+    expect(title.className).toContain("font-medium");
     expect(row.querySelector(".rounded-full.bg-accent")).toBeNull();
+    expect(row.querySelectorAll('[data-testid="row-unread-dot"]')).toHaveLength(1);
     const unread = within(row).getByTestId("cloud-agent-unread");
     expect(unread.className).toContain("sr-only");
     expect(unread.textContent).toBe("Unread");

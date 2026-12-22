@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AtSign, Copy, Ellipsis, Eye, LayoutTemplate, Search, Trash2, X } from "@/icons";
+import { AtSign, Copy, EllipsisVertical, Eye, LayoutTemplate, Search, Trash2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -108,7 +108,7 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon-xs" aria-label={`${template.title} actions`}
-                    className="absolute top-1.5 right-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><Ellipsis /></Button>
+                    className="absolute top-1.5 right-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><EllipsisVertical /></Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem disabled={!tabId} onSelect={() => insert(template)}><AtSign />Insert @{template.slug}</DropdownMenuItem>

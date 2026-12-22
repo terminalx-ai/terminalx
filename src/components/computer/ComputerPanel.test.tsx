@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalVmStatus } from "@/lib/api";
 
@@ -71,6 +71,9 @@ vi.mock("./VncView", async () => {
 
 import { ComputerPanel } from "./ComputerPanel";
 import { noteExperimentalSettings } from "@/lib/experimentalSettings";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 // Settings → Experimental → Local VM tasks, which a tab's computer choice is behind.
 const choosing = (localVmTasks: boolean) => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks });

@@ -11,7 +11,7 @@ import {
   Globe,
   Archive,
   CalendarClock,
-  Ellipsis,
+  EllipsisVertical,
   FolderOpen,
   GitBranch,
   GitFork,
@@ -294,7 +294,7 @@ function WorkspaceNode({
             <DropdownMenu {...menu.root}>
               <DropdownMenuTrigger asChild {...menu.trigger}>
                 <Button variant="ghost" size="icon-xs" aria-label={`Workspace menu for ${displayName}`}>
-                  <Ellipsis />
+                  <EllipsisVertical />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT}>
@@ -385,7 +385,7 @@ export function SessionNode({
             <NewTabButton session={session} />
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${session.title}`}>
-                <Ellipsis />
+                <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
           </RowActions>

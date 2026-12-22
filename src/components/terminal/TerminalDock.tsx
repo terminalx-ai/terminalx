@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { onRovingTabKeyDown } from "@/lib/rovingTabs";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeys } from "@/lib/hotkeys";
-import { ChevronDown, ChevronUp, Columns2, PanelBottomClose, Plus, Smartphone, X } from "@/icons";
+import { ChevronDown, ChevronUp, Columns2, Eraser, LayoutPanelBottomUndock, Maximize2, Minimize2, PanelBottomClose, Plus, Smartphone, X } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { ConnectedDevices, useConnectedDevices } from "@/components/pairing/ConnectedDevices";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { closeTerminal, dockPanes, openDockTerminal, selectSessionTab, useTerminals } from "@/lib/terminal";
+import { closeTerminal, dockPanes, moveTerminal, openDockTerminal, peekInstance, selectSessionTab, useTerminals } from "@/lib/terminal";
 import { useSessionStore } from "@/lib/sessions";
 import { visibleActions, type RepositoryAction } from "@/lib/repositoryActions";
 import type { ActionRun } from "@/lib/actionRunner";
@@ -49,8 +49,17 @@ export function runDot(runs: ActionRun[]) {
   return { label: runStateText(last) ?? "Exited", className: last.exitCode ? "bg-destructive" : "bg-muted-foreground" };
 }
 
+/** How the drawer under the chat hosts the dock: it owns open state, height and motion. */
+export type DockDrawer = {
+  /** Whether the drawer is open; closed, the dock stays mounted with its shells hidden. */
+  open: boolean;
+  maximized: boolean;
+  onToggleMaximize: () => void;
+  onClose: () => void;
+};
+
 /**
- * The right panel's terminals: shells in the session's folder, below the
+ * The session's terminals: shells in the session's folder, below the
  * panel's tabs. Any number of them, one shown at a time; folded, only the
  * tab row stays. They are the session's, so each window lists the same ones
  * and they close with the session.
@@ -59,13 +68,17 @@ export function TerminalDock({
   sessionId,
   cwd,
   onHideDock,
+  drawer,
 }: {
   sessionId: string;
   cwd: string;
   onHideDock?: () => void;
+  /** Hosted by the terminal drawer: always unfolded, with the drawer's own controls. */
+  drawer?: DockDrawer;
 }) {
   const prefs = usePrefs();
-  const open = prefs.panelTerminalOpen;
+  const open = drawer ? true : prefs.panelTerminalOpen;
+  const unfold = useCallback(() => setPrefs(drawer ? { terminalDrawerOpen: true } : { panelTerminalOpen: true }), [drawer]);
   const connected = useConnectedDevices();
   const deviceCount = connected.devices.length;
   const deviceTabId = useId();
@@ -115,7 +128,7 @@ export function TerminalDock({
     if (starting) return;
     setStarting(true);
     setError(null);
-    setPrefs({ panelTerminalOpen: true });
+    unfold();
     try {
       const pane = await openDockTerminal(sessionId, cwd);
       setPicked(pane.id);
@@ -124,7 +137,7 @@ export function TerminalDock({
     } finally {
       setStarting(false);
     }
-  }, [sessionId, cwd, starting]);
+  }, [sessionId, cwd, starting, unfold]);
 
   const splitTerminal = useCallback(async () => {
     if (starting) return;
@@ -134,7 +147,7 @@ export function TerminalDock({
     }
     setStarting(true);
     setError(null);
-    setPrefs({ panelTerminalOpen: true });
+    unfold();
     try {
       const pane = await openDockTerminal(sessionId, cwd);
       setPicked(pane.id);
@@ -144,17 +157,31 @@ export function TerminalDock({
     } finally {
       setStarting(false);
     }
-  }, [starting, panes.length, view, open, sessionId, cwd]);
+  }, [starting, panes.length, view, open, sessionId, cwd, unfold]);
 
   const show = (tab: string) => {
     setPicked(tab);
-    setPrefs({ panelTerminalOpen: true });
+    unfold();
   };
   const toggle = () => {
     if (open) return setPrefs({ panelTerminalOpen: false });
     if (showConnectedDevices) return show("device");
     if (!panes.length && !setup && view !== "device") return void add();
-    setPrefs({ panelTerminalOpen: true });
+    unfold();
+  };
+  // Opening an empty drawer starts a shell, as the old dock's Show terminal did.
+  const drawerOpen = drawer?.open ?? false;
+  const wasDrawerOpen = useRef(drawerOpen);
+  useEffect(() => {
+    const opened = drawerOpen && !wasDrawerOpen.current;
+    wasDrawerOpen.current = drawerOpen;
+    if (opened && !panes.length && !setup && picked === null) void add();
+  }, [drawerOpen, panes.length, setup, picked, add]);
+  const clearCurrent = () => {
+    if (!current) return;
+    const instance = peekInstance(current.id);
+    instance?.term.clear();
+    instance?.term.focus();
   };
   const setupMark = setupDot(setup);
   const runMark = runDot(runs);
@@ -180,10 +207,10 @@ export function TerminalDock({
     <section
       aria-label="Terminal"
       data-testid="panel-terminal"
-      className="relative flex shrink-0 flex-col border-t border-hairline bg-card"
-      style={open ? { height, maxHeight: "75%" } : undefined}
+      className={drawer ? "relative flex h-full min-h-0 flex-col bg-card" : "relative flex shrink-0 flex-col border-t border-hairline bg-card"}
+      style={open && !drawer ? { height, maxHeight: "75%" } : undefined}
     >
-      {open && (
+      {open && !drawer && (
         <div
           role="separator"
           aria-orientation="horizontal"
@@ -212,15 +239,17 @@ export function TerminalDock({
           className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
       )}
-      <div className={cn("flex h-10 shrink-0 items-center gap-0.5 bg-card px-1 @[340px]:gap-1 @[340px]:px-1.5", open && "border-b border-hairline")}>
-        <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} title={showConnectedDevices ? toggleLabel : undefined} aria-expanded={open} onClick={toggle} className="relative shrink-0 text-muted-foreground">
-          {open ? <ChevronDown /> : <ChevronUp />}
-          {showConnectedDevices && (
-            <span className="absolute -right-0.5 -top-0.5 rounded-full bg-card text-add" aria-hidden="true">
-              <Smartphone className="size-3" />
-            </span>
-          )}
-        </Button>
+      <div className={cn("flex h-10 shrink-0 items-center gap-0.5 bg-card px-1 @[340px]:gap-1 @[340px]:px-1.5", open && (drawer ? "shadow-[inset_0_-1px_0_var(--hairline)]" : "border-b border-hairline"))}>
+        {!drawer && <WithTooltip label={showConnectedDevices ? toggleLabel : undefined}>
+          <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} aria-expanded={open} onClick={toggle} className="relative shrink-0 text-muted-foreground">
+            {open ? <ChevronDown /> : <ChevronUp />}
+            {showConnectedDevices && (
+              <span className="absolute -right-0.5 -top-0.5 rounded-full bg-card text-add" aria-hidden="true">
+                <Smartphone className="size-3" />
+              </span>
+            )}
+          </Button>
+        </WithTooltip>}
         <div role="tablist" aria-label="Terminals" onKeyDown={onRovingTabKeyDown} className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
           <button type="button" role="tab" aria-selected={open && showingSetup} tabIndex={open && showingSetup || !anyTabSelected ? 0 : -1} title={setup ? setupStatus(setup) : "Setup"} onClick={() => show("setup")} className={dockTabClass(open && showingSetup)}>
             Setup<DockDot {...setupMark} />
@@ -310,14 +339,43 @@ export function TerminalDock({
               </Button>
             </WithTooltip>
           )}
-          {open && view === "terminal" && current && (
+          {drawer && <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-hairline" />}
+          {drawer && view === "terminal" && current && (
+            <WithTooltip label="Move to tab">
+              <Button variant="ghost" size="icon-xs" aria-label="Move to tab" onClick={() => void moveTerminal(current.id, false).catch((e) => setError(errorMessage(e)))} className="text-muted-foreground">
+                <LayoutPanelBottomUndock />
+              </Button>
+            </WithTooltip>
+          )}
+          {drawer && (
+            <WithTooltip label="Clear terminal">
+              <Button variant="ghost" size="icon-xs" aria-label="Clear terminal" disabled={view !== "terminal" || !current} onClick={clearCurrent} className="text-muted-foreground">
+                <Eraser />
+              </Button>
+            </WithTooltip>
+          )}
+          {drawer && (
+            <WithTooltip label={drawer.maximized ? "Restore terminal height" : "Maximize terminal height"}>
+              <Button variant="ghost" size="icon-xs" aria-label={drawer.maximized ? "Restore terminal height" : "Maximize terminal height"} aria-pressed={drawer.maximized} onClick={drawer.onToggleMaximize} className="text-muted-foreground">
+                {drawer.maximized ? <Minimize2 /> : <Maximize2 />}
+              </Button>
+            </WithTooltip>
+          )}
+          {drawer && (
+            <WithTooltip label="Close terminal drawer">
+              <Button variant="ghost" size="icon-xs" aria-label="Close terminal drawer" onClick={drawer.onClose} className="text-muted-foreground hover:text-foreground">
+                <X />
+              </Button>
+            </WithTooltip>
+          )}
+          {!drawer && open && view === "terminal" && current && (
             <WithTooltip label="Close active terminal">
               <Button variant="ghost" size="icon-xs" aria-label="Close active terminal" onClick={() => void closeTerminal(current.id)} className="text-muted-foreground">
                 <X />
               </Button>
             </WithTooltip>
           )}
-          <WithTooltip label="Hide bottom terminal dock">
+          {!drawer && <WithTooltip label="Hide bottom terminal dock">
             <Button
               variant="ghost"
               size="icon-xs"
@@ -330,7 +388,7 @@ export function TerminalDock({
             >
               <PanelBottomClose className="size-3.5" />
             </Button>
-          </WithTooltip>
+          </WithTooltip>}
         </div>
       </div>
       {open && (
@@ -367,8 +425,11 @@ export function TerminalDock({
                     : cn("inset-x-0", !isPrimary && "invisible"),
                 )}
               >
-                {/* The terminal's own header row (title, Move to tab, Clear); the dock's row has no Move button of its own. */}
-                <TerminalView id={pane.id} visible={visible} focused={isPrimary} redraw={false} moveToTab />
+                {/* The terminal's own header row (title, Move to tab, Clear); the dock's row has no Move button of its own.
+                    In the drawer those live in the drawer's header, so the shell gets the whole height. */}
+                {drawer
+                  ? <TerminalView id={pane.id} visible={drawer.open && visible} focused={drawer.open && isPrimary} redraw={false} shell />
+                  : <TerminalView id={pane.id} visible={visible} focused={isPrimary} redraw={false} moveToTab />}
                 {pane.exited && (
                   <span className="absolute bottom-2.5 left-3 rounded-full bg-popover px-2.5 py-1 text-2xs text-muted-foreground shadow-elevated hairline">
                     Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.

@@ -221,8 +221,9 @@ fn validate_resident_persona(persona: &ResidentPersona) -> Result<()> {
             .map_err(|e| rpc_err(RpcError::invalid(format!("invalid habit timezone '{}': {e}", habit.id))))?;
     }
     for path in &persona.operator_scope.allowed_repo_paths {
-        let trimmed = path.trim();
-        if trimmed.is_empty() || Path::new(trimmed).is_absolute() || trimmed.split(['/', '\\']).any(|c| c == "..") {
+        // As the scope itself reads it: `/etc` names no drive, so Windows does
+        // not call it absolute, yet it is outside the repository.
+        if resident_agents::normalize_relative_repo_path(path).is_err() {
             return Err(rpc_err(RpcError::invalid(format!(
                 "allowedRepoPaths entry '{path}' must be a repository-relative path without '..'"
             ))));
@@ -791,17 +792,26 @@ mod tests {
         assert_eq!(found["name"], "Custom Steward");
         assert_eq!(found["enabled"], true);
 
-        // Reject absolute paths in operatorScope.allowedRepoPaths
-        let bad = residents_update(json!({
+        // Only paths inside the repository in operatorScope.allowedRepoPaths
+        let allow = |path: &str| residents_update(json!({
             "id": first_id,
             "operatorScope": {
                 "enabled": true,
                 "allowedTools": ["read_file"],
-                "allowedRepoPaths": ["/etc/passwd"],
+                "allowedRepoPaths": [path],
                 "denyDestructive": true,
                 "maxConcurrentSessions": 1
             }
         }));
-        assert!(bad.is_err());
+        for outside in ["/etc/passwd", "\\etc\\passwd", "src/../../etc", "src\\..\\..\\etc", " "] {
+            assert!(allow(outside).is_err(), "{outside:?}");
+        }
+        #[cfg(windows)]
+        for outside in ["C:\\Windows", "C:Windows", "\\\\server\\share"] {
+            assert!(allow(outside).is_err(), "{outside:?}");
+        }
+        for inside in ["src", "src/phone", "src\\phone", "."] {
+            assert!(allow(inside).is_ok(), "{inside:?}");
+        }
     }
 }

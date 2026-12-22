@@ -134,9 +134,7 @@ pub fn build_acp_command(config: &StructuredSessionConfig) -> Command {
         }
     }
 
-    for (k, v) in &config.env {
-        cmd.env(k, v);
-    }
+    crate::structured_chat::provider::apply_config_env(&mut cmd, &config.env);
     apply_login_path(&mut cmd, &binary, &config.env);
     if let Some(ollama) = &config.ollama {
         apply_ollama_env(&mut cmd, ollama);

@@ -7,7 +7,7 @@
 // - Detail view summary grid, full-row click-to-expand, Duplicate modal, Escape back-to-list
 // - Create/Edit modal 2-col (wide) / 1-col (narrow) grid, 0 empty spacers, 0 overlaps, 0 sideways overflow
 // - Starter templates, Advanced section, all 4 triggers, Precheck 'Try it', Cmd/Ctrl+Enter, dirty Escape guard
-// - Organization view: local row lastRun + actions, Pause all, and Onyx CloudSchedulesDialog (24px, 0 native checkboxes)
+// - Organization view: local row lastRun + actions, Pause all, and CloudSchedulesDialog (24px, 0 native checkboxes)
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { transformWithEsbuild } from "vite";
@@ -416,7 +416,7 @@ try {
       assert.equal(await page.locator("select").count(), 0, `${mode}/${width}px list page zero native <select>s`);
       await page.getByTestId("automations-chat-setup-card").waitFor();
 
-      // Open inline New Automation canvas: verify 0 modal dialog, 0 native selects/time/date inputs, Onyx comboboxes, dropdown popover, More options templates/precheck/Advanced, dirty Escape guard
+      // Open inline New Automation canvas: verify 0 modal dialog, 0 native selects/time/date inputs, Radix comboboxes, dropdown popover, More options templates/precheck/Advanced, dirty Escape guard
       await page.getByRole("button", { name: "New", exact: true }).click();
       await page.getByTestId("automation-editor-canvas").waitFor();
       const editorLayout = await page.evaluate(() => {
@@ -438,7 +438,7 @@ try {
       assert.equal(editorLayout.nativeSelects, 0, `${mode}/${width}px zero native selects`);
       assert.equal(editorLayout.nativeTimeInputs, 0, `${mode}/${width}px zero native time inputs`);
       assert.equal(editorLayout.nativeDateInputs, 0, `${mode}/${width}px zero native date inputs`);
-      assert.equal(editorLayout.radixComboboxes >= 4, true, `${mode}/${width}px Onyx Radix comboboxes present`);
+      assert.equal(editorLayout.radixComboboxes >= 4, true, `${mode}/${width}px Radix comboboxes present`);
       assert.equal(editorLayout.sidewaysOverflow, false, `${mode}/${width}px zero sideways overflow`);
       assert.equal(Math.abs(editorLayout.colW - listCol.w) <= 0.5, true, `${mode}/${width}px Editor vs List width jump (${editorLayout.colW} vs ${listCol.w})`);
       assert.equal(Math.abs(editorLayout.colX - listCol.x) <= 0.5, true, `${mode}/${width}px Editor vs List X jump (${editorLayout.colX} vs ${listCol.x})`);
@@ -457,7 +457,7 @@ try {
       await page.getByRole("listbox").waitFor({ state: "detached" });
       assert.equal(await page.getByText(/Discard unsaved changes\?|Save changes as a draft\?/).count(), 0, `${mode}/${width}px Escape from TimePicker does not open Discard dialog`);
 
-      // Exercise Onyx dropdowns (Repeats -> Every N min / hrs interval preset + Weekdays & Time) and verify popover stays inside viewport
+      // Exercise the dropdowns (Repeats -> Every N min / hrs interval preset + Weekdays & Time) and verify popover stays inside viewport
       await page.getByRole("combobox", { name: "Repeats" }).click();
       const listbox = page.getByRole("listbox");
       await listbox.waitFor();
@@ -465,7 +465,7 @@ try {
         const r = el.getBoundingClientRect();
         return r.left >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1;
       });
-      assert.equal(listboxInside, true, `${mode}/${width}px Onyx dropdown popover inside viewport`);
+      assert.equal(listboxInside, true, `${mode}/${width}px dropdown popover inside viewport`);
       await page.getByRole("option", { name: "Every N min / hrs", exact: true }).click();
       await page.getByRole("combobox", { name: "Interval", exact: true }).click();
       await page.getByRole("option", { name: "4 hours", exact: true }).click();
@@ -506,10 +506,10 @@ try {
 
       assert.deepEqual(errors, [], `${mode}/${width}px zero page errors`);
       await page.close();
-      console.log(`ok automations-parity ${mode} ${width}px: 0px hover shift, inline canvas, 0 native selects, Onyx dropdowns/templates/precheck/dirty guard`);
+      console.log(`ok automations-parity ${mode} ${width}px: 0px hover shift, inline canvas, 0 native selects, dropdowns/templates/precheck/dirty guard`);
     }
 
-    // Organization view + CloudSchedulesDialog Onyx check
+    // Organization view + CloudSchedulesDialog check
     const orgPage = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: mode });
     const orgErrors = [];
     orgPage.on("pageerror", (error) => orgErrors.push(error.message));
@@ -526,7 +526,7 @@ try {
     await orgPage.keyboard.press("Escape");
     await orgPage.getByRole("menu").waitFor({ state: "detached" });
 
-    // Clicking cloud row opens Onyx 24px CloudSchedulesDialog with resolved workspace name and 0 native checkboxes
+    // Clicking cloud row opens the 24px CloudSchedulesDialog with resolved workspace name and 0 native checkboxes
     await orgPage.getByRole("button", { name: "Cloud PR triage & security scan", exact: true }).click();
     const dlg = orgPage.getByTestId("cloud-schedules-dialog");
     await dlg.waitFor();
@@ -547,9 +547,9 @@ try {
     assert.equal(dlgAudit.overflowX, false, `${mode} CloudSchedulesDialog zero overflow`);
     assert.deepEqual(orgErrors, [], `${mode} Org/Cloud view zero page errors`);
     await orgPage.close();
-    console.log(`ok automations-parity ${mode} org+cloud: local parity, resolved workspace name, 24px Onyx CloudSchedulesDialog (0 native checkboxes)`);
+    console.log(`ok automations-parity ${mode} org+cloud: local parity, resolved workspace name, 24px CloudSchedulesDialog (0 native checkboxes)`);
 
-    // IssuePipelineSettingsDialog Onyx check (24px radius, 0 native selects, Reviewer AgentModelField)
+    // IssuePipelineSettingsDialog check (24px radius, 0 native selects, Reviewer AgentModelField)
     const issueDlgPage = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: mode });
     const issueDlgErrors = [];
     issueDlgPage.on("pageerror", (error) => issueDlgErrors.push(error.message));
@@ -569,7 +569,7 @@ try {
     assert.equal(issueDlgAudit.reviewerField, 1, `${mode} IssuePipelineSettingsDialog has the shared agent, model and effort field for the reviewer`);
     assert.deepEqual(issueDlgErrors, [], `${mode} IssuePipelineSettingsDialog zero page errors`);
     await issueDlgPage.close();
-    console.log(`ok automations-parity ${mode} issue-pipeline: 24px Onyx dialog, 0 native selects, Reviewer AgentModelField`);
+    console.log(`ok automations-parity ${mode} issue-pipeline: 24px dialog, 0 native selects, Reviewer AgentModelField`);
   }
 } finally {
   await browser?.close();

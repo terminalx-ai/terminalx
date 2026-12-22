@@ -1903,24 +1903,25 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
-            // Simulate a slow WAN SSH channel closing `/health` empty after 180ms.
+            // Simulate a slow WAN SSH channel closing `/health` empty after 1.2s.
             let (mut s1, _) = listener.accept().unwrap();
             let mut buf = [0u8; 512];
             let _ = s1.read(&mut buf);
-            std::thread::sleep(Duration::from_millis(180));
+            std::thread::sleep(Duration::from_millis(1_200));
             drop(s1);
 
-            // Simulate a 150ms WAN RTT on the `/machine/1` WebSocket upgrade fallback.
+            // Simulate a 1s WAN RTT on the `/machine/1` WebSocket upgrade fallback.
             let (mut s2, _) = listener.accept().unwrap();
             let _ = s2.read(&mut buf);
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(1_000));
             let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
             let _ = s2.write_all(resp.as_bytes());
         });
 
-        // Total elapsed (~330ms) exceeds the per-step 250ms timeout, proving `/machine/1`
-        // gets its own full 250ms budget instead of being starved by `/health`'s 180ms RTT.
-        let probe = probe_health_over_loopback(port, Duration::from_millis(250));
+        // Together the two exceed the per-step 2s timeout, proving `/machine/1` gets its own
+        // full budget instead of being starved by `/health`. Each alone stays 800ms or more
+        // below it, as a busy computer may wake a thread that much later than asked.
+        let probe = probe_health_over_loopback(port, Duration::from_secs(2));
         handle.join().unwrap();
         assert!(probe.ok);
         assert_eq!(probe.status_code, Some(101));

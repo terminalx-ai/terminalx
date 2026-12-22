@@ -2270,16 +2270,18 @@ impl Terminals {
         let secret_store = self.secret_handles();
         let pane_secrets: Arc<Vec<crate::enterprise_secrets::RedactedSecret>> =
             if let Some((session_id, tab_id, explicit_handle_id)) = secret_scope {
+                let now_ms = crate::enterprise_secrets::current_unix_ms();
                 let explicit: Vec<String> = explicit_handle_id.into_iter().map(String::from).collect();
-                let (_applied, snapshot) = secret_store
+                let (_applied, mut snapshot) = secret_store
                     .apply_bound_handles_with(
                         session_id,
                         tab_id,
                         &explicit,
                         |k, v| cmd.env(k, v),
-                        crate::enterprise_secrets::current_unix_ms(),
+                        now_ms,
                     )
                     .map_err(|err| anyhow!("{err}"))?;
+                snapshot.extend(secret_store.redaction_snapshot_for_tab(session_id, tab_id, now_ms));
                 Arc::new(snapshot)
             } else {
                 Arc::new(Vec::new())

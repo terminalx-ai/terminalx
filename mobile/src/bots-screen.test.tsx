@@ -196,7 +196,7 @@ it("supports By bot expandable multi-session rows, + quick new session, and By s
   expect(container.querySelector("[data-testid='status-group-idle']")?.textContent).toContain("Iris");
 });
 
-it("uses the 5 canonical Onyx status colors in ui/bots.tsx", async () => {
+it("uses the 5 canonical bot status colors in ui/bots.tsx", async () => {
   const { botStatusColor } = await import("@mobile/ui/bots");
   const samplePalette = {
     warning: "#d6a744",

@@ -21,6 +21,7 @@ import {
   type SimulatorDevice,
 } from "@/lib/simulator";
 import { SimulatorScreen } from "./SimulatorScreen";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * Right-Panel Simulator tab: lists available & running iOS Simulators and Android
@@ -257,16 +258,17 @@ function PlatformSection({
                   Dock
                 </Button>
                 {device.booted && !device.physical && (
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    disabled={Boolean(bootingKey)}
-                    onClick={() => onShutdown(device)}
-                    title="Power off simulator"
-                    aria-label={`Power off ${device.name}`}
-                  >
-                    <Power className="size-3" />
-                  </Button>
+                  <WithTooltip label="Power off simulator">
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      disabled={Boolean(bootingKey)}
+                      onClick={() => onShutdown(device)}
+                      aria-label={`Power off ${device.name}`}
+                    >
+                      <Power className="size-3" />
+                    </Button>
+                  </WithTooltip>
                 )}
               </div>
             </div>

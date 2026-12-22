@@ -3,10 +3,11 @@ import { createPortal } from "react-dom";
 import { closestCenter, pointerWithin, DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDndContext, useDroppable, useSensor, useSensors, type Active, type Announcements, type CollisionDetection, type KeyboardCoordinateGetter, type Over } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy, type SortingStrategy } from "@dnd-kit/sortable";
 import { CSS, getEventCoordinates } from "@dnd-kit/utilities";
-import { StatusGroups } from "./StatusGroups";
-import { conversationTitle } from "@/lib/sessions";
+import { ActivityList, StatusGroups } from "./StatusGroups";
+import { conversationTitle, useSessionSelector } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 import { GripVertical } from "@/icons";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import { saveSidebarOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { editLocalSection, useLocalSections } from "@/lib/localSections";
@@ -79,10 +80,20 @@ export const useInSidebarDragScope = () => useContext(ScopeContext) !== null;
 /** Status groups retain the shared header/count/fold, each with an isolated drag scope.
  * Cloud callers use StatusGroups directly and never acquire local drag handles.
  */
-export function SortableStatusGroups({ sessions, children, scope, onAdd }: { sessions: SessionEntry[]; children: (session: SessionEntry) => ReactNode; scope?: string; onAdd?: () => void }) {
-  return <StatusGroups sessions={sessions} scope={scope} onAdd={onAdd} renderGroup={(rows, content) =>
+export function SortableStatusGroups({ sessions, children, scope, onAdd, filtered = false }: { sessions: SessionEntry[]; children: (session: SessionEntry) => ReactNode; scope?: string; onAdd?: () => void; filtered?: boolean }) {
+  // A folded group keeps the open session's row in view.
+  const activeId = useSessionSelector((store) => store.selectedSessionId);
+  return <StatusGroups sessions={sessions} scope={scope} onAdd={onAdd} filtered={filtered} activeId={activeId} renderGroup={(rows, content) =>
     <SidebarSortList items={rows.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{content}</SidebarSortList>
   }>{children}</StatusGroups>;
+}
+
+/** The flat list's active-first order (active sessions, then a folding Idle group), each run its own sortable list. */
+export function SortableActivityList({ sessions, children, onAdd, filtered = false }: { sessions: SessionEntry[]; children: (session: SessionEntry) => ReactNode; onAdd?: () => void; filtered?: boolean }) {
+  const activeId = useSessionSelector((store) => store.selectedSessionId);
+  return <ActivityList sessions={sessions} onAdd={onAdd} filtered={filtered} activeId={activeId} renderGroup={(rows, content) =>
+    <SidebarSortList items={rows.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{content}</SidebarSortList>
+  }>{children}</ActivityList>;
 }
 
 /**
@@ -360,12 +371,14 @@ export function useSidebarSortable(id: string) {
   const overlaid = list.rowDrag && sortable.isDragging;
   const style: CSSProperties = { transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition, position: "relative", zIndex: sortable.isDragging ? 10 : undefined, opacity: overlaid ? 0.4 : undefined };
   const handle = item && list.custom ? (
+    <WithTooltip label="Drag to reorder, or press Space">
     <button type="button" ref={sortable.setActivatorNodeRef} {...sortable.attributes} {...sortable.listeners}
-      aria-label={`Reorder ${item.name}`} title="Drag to reorder, or press Space"
+      aria-label={`Reorder ${item.name}`}
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
       className="flex size-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 active:cursor-grabbing">
       <GripVertical className="size-3" />
     </button>
+    </WithTooltip>
   ) : null;
   return { ref, style, handle };
 }
@@ -403,12 +416,14 @@ export function useSidebarSectionDrag(section: { id: string; name: string }, sor
   const headerRef = usePointerDrag(!!scope && sortable, sort.listeners, () => {});
   const style: CSSProperties = { transform: CSS.Translate.toString(sort.transform), transition: sort.transition, position: "relative", zIndex: sort.isDragging ? 10 : undefined, opacity: sort.isDragging ? 0.4 : undefined };
   const handle = scope && sortable ? (
+    <WithTooltip label="Drag to reorder sections, or press Space">
     <button type="button" ref={sort.setActivatorNodeRef} {...sort.attributes} {...sort.listeners}
-      aria-label={`Reorder section ${section.name}`} title="Drag to reorder sections, or press Space"
+      aria-label={`Reorder section ${section.name}`}
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
       className="flex size-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-faint opacity-0 outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 active:cursor-grabbing group-hover/row:opacity-100">
       <GripVertical className="size-3" />
     </button>
+    </WithTooltip>
   ) : null;
   return { ref, headerRef, style, handle, over: isOver };
 }

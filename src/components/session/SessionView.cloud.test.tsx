@@ -1142,7 +1142,8 @@ describe("the right panel of a cloud session", () => {
     fireEvent.click(options[0]!);
     // Review / Changes does not auto-open on cloud session connect.
     expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
-    fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+    // With no tab open the launcher is already shown and the header has no +.
+    if (!screen.queryByTestId("right-panel-new-tab-hub")) fireEvent.click(screen.getByTestId("right-panel-new-tab"));
     fireEvent.click(screen.getByTestId("hub-open-changes"));
     await waitFor(() => expect(runtime.methods("git.status").some((frame) => (frame.params as { repo: string }).repo === "api")).toBe(true));
     expect(await screen.findByText("0 of 1 viewed")).toBeTruthy();

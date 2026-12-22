@@ -7,6 +7,7 @@ import { RuntimeStartFailedDialog } from "@/components/RuntimeStartFailedDialog"
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage, type LocalRuntimeOutdated, type LocalRuntimeUnproven, type LocalRuntimeRestart, type LocalRuntimeRestartRefused, type LocalRuntimeWorkItem } from "@/lib/api";
 import { bootLocalRuntime, proveLocalRuntimeWindow, reconnectLocalRuntime, replaceLocalRuntime, restartLocalRuntime, useLocalRuntime } from "@/lib/localRuntime";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 const NOTICE_CARD =
   "pointer-events-auto flex w-full flex-col gap-2 rounded-xl bg-popover p-3.5 text-xs text-card-foreground tx-elevated animate-fade-in";
@@ -161,9 +162,11 @@ export function UnprovenNotice({ unproven, onHide }: { unproven: LocalRuntimeUnp
         <aside aria-label="Local runtime window" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD} data-testid="local-runtime-unpinned">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1 font-medium text-foreground">Bots are held less strictly on this runtime</div>
-            <button type="button" aria-label="Hide" title="Hide" onClick={onHide} className={DISMISS_BUTTON}>
-              <X className="size-3.5" />
-            </button>
+            <WithTooltip label="Hide">
+              <button type="button" aria-label="Hide" onClick={onHide} className={DISMISS_BUTTON}>
+                <X className="size-3.5" />
+              </button>
+            </WithTooltip>
           </div>
           <div className="max-h-32 space-y-1.5 overflow-y-auto break-words pr-1 text-muted-foreground scrollbar-thin">
             <p>{unproven.why}</p>
@@ -178,9 +181,11 @@ export function UnprovenNotice({ unproven, onHide }: { unproven: LocalRuntimeUnp
       <aside aria-label="Local runtime window" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD} data-testid="local-runtime-unproven">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1 font-medium text-foreground">This window can't change sessions or terminals</div>
-          <button type="button" aria-label="Hide" title="Hide" onClick={onHide} className={DISMISS_BUTTON}>
-            <X className="size-3.5" />
-          </button>
+          <WithTooltip label="Hide">
+            <button type="button" aria-label="Hide" onClick={onHide} className={DISMISS_BUTTON}>
+              <X className="size-3.5" />
+            </button>
+          </WithTooltip>
         </div>
         <div className="max-h-32 space-y-1.5 overflow-y-auto break-words pr-1 text-muted-foreground scrollbar-thin">
           <p>
@@ -282,9 +287,11 @@ function SwitchFailedNotice({ epoch, outdated, onHide }: { epoch: string; outdat
       <aside aria-label="Local runtime version" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1 font-medium text-foreground">TerminalX runtime was not updated</div>
-          <button type="button" aria-label="Hide" title="Hide" onClick={onHide} className={DISMISS_BUTTON}>
-            <X className="size-3.5" />
-          </button>
+          <WithTooltip label="Hide">
+            <button type="button" aria-label="Hide" onClick={onHide} className={DISMISS_BUTTON}>
+              <X className="size-3.5" />
+            </button>
+          </WithTooltip>
         </div>
         <div className="max-h-32 space-y-1.5 overflow-y-auto break-words pr-1 text-muted-foreground scrollbar-thin">
           <p>The runtime running your agents is {running ? `version ${running}` : "an earlier version"}; this app is {app}. {keeps ? "Handing it over" : "Moving"} to {app} failed, and it does not try again by itself.</p>

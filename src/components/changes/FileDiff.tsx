@@ -17,6 +17,7 @@ import { DiffPane } from "./DiffPane";
 import { EmptyState } from "./EmptyState";
 import { ImageRegionAnnotator } from "./ImageRegionAnnotator";
 import { safeImageDataUrl, type ImageRegionAnnotation } from "@/lib/imageAnnotations";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /** What a read returns in place of a file over the text preview limit. */
 export const TOO_LARGE = "<file too large to show>";
@@ -202,7 +203,9 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
             {annotatingImage ? "Done annotating" : "Annotate"}
           </Button>
         )}
-        {copy && <Button size="icon-xs" variant="ghost" aria-label="Copy file contents" title="Copy file contents" onClick={copy}>{copied ? <Check /> : <Copy />}</Button>}
+        {copy && <WithTooltip label="Copy file contents">
+          <Button size="icon-xs" variant="ghost" aria-label="Copy file contents" onClick={copy}>{copied ? <Check /> : <Copy />}</Button>
+        </WithTooltip>}
         {textView && <DiffModeToggle />}
         {externalPath && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={path} />}
         <DiffViewOptionsMenu fileKey={fileKey} openExternal={openExternal} onCopy={copy} onDiscard={onDiscard} discardLabel={`Discard changes to ${path}`} />

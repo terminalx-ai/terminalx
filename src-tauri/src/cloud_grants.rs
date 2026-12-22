@@ -546,9 +546,55 @@ pub fn open(secret: &StaticSecret, sealed: &SealedGrant) -> Result<Zeroizing<Vec
     Ok(Zeroizing::new(plaintext))
 }
 
-/// Seal deterministically: the server's half, for the shared vector and the
-/// fake server in the tests.
-#[cfg(test)]
+fn random_bytes_32() -> Zeroizing<[u8; 32]> {
+    use rand_core::RngCore as _;
+    let w0 = OsRng.next_u64().to_le_bytes();
+    let w1 = OsRng.next_u64().to_le_bytes();
+    let w2 = OsRng.next_u64().to_le_bytes();
+    let w3 = OsRng.next_u64().to_le_bytes();
+    Zeroizing::new([
+        w0[0], w0[1], w0[2], w0[3], w0[4], w0[5], w0[6], w0[7],
+        w1[0], w1[1], w1[2], w1[3], w1[4], w1[5], w1[6], w1[7],
+        w2[0], w2[1], w2[2], w2[3], w2[4], w2[5], w2[6], w2[7],
+        w3[0], w3[1], w3[2], w3[3], w3[4], w3[5], w3[6], w3[7],
+    ])
+}
+
+fn random_nonce_12() -> [u8; 12] {
+    use rand_core::RngCore as _;
+    let w0 = OsRng.next_u32().to_le_bytes();
+    let w1 = OsRng.next_u32().to_le_bytes();
+    let w2 = OsRng.next_u32().to_le_bytes();
+    [
+        w0[0], w0[1], w0[2], w0[3],
+        w1[0], w1[1], w1[2], w1[3],
+        w2[0], w2[1], w2[2], w2[3],
+    ]
+}
+
+/// Seal a grant payload for `recipient_public` using X25519-HKDF-SHA256 /
+/// A256GCM-KW / A256GCM with the full [`GrantHeader`] bound as AAD.
+pub fn seal(recipient_public: &[u8; 32], header: GrantHeader, plaintext: &[u8]) -> Result<SealedGrant> {
+    if [&header.workspace_id, &header.provider, &header.credential_id, &header.key_thumbprint, &header.grant_id]
+        .iter()
+        .any(|field| field.contains('\n'))
+    {
+        bail!("the grant header has a newline in a field");
+    }
+    let ephemeral = random_bytes_32();
+    let content_material = random_bytes_32();
+    let wrap_iv = random_nonce_12();
+    let iv = random_nonce_12();
+    let ephemeral_dh = StaticSecret::from(*ephemeral);
+    let shared = ephemeral_dh.diffie_hellman(&PublicKey::from(*recipient_public));
+    if !shared.was_contributory() {
+        bail!("the recipient public key is a low-order point");
+    }
+    Ok(seal_with(*ephemeral, *content_material, wrap_iv, iv, recipient_public, header, plaintext))
+}
+
+/// Seal deterministically: the server's half, for the shared vector, the
+/// fake server in the tests, and [`seal`].
 fn seal_with(ephemeral: [u8; 32], content_key: [u8; 32], wrap_iv: [u8; 12], iv: [u8; 12], recipient: &[u8; 32], header: GrantHeader, plaintext: &[u8]) -> SealedGrant {
     let secret = StaticSecret::from(ephemeral);
     let ephemeral_public = PublicKey::from(&secret).to_bytes();
@@ -1071,20 +1117,40 @@ struct CodexTokens<'a> {
     account_id: Option<&'a str>,
 }
 
+/// Serialize Codex's `auth.json` for a ChatGPT OAuth session using Codex's exact
+/// `TokenData` schema (`refresh_token: ""` — never a real refresh token).
+pub(crate) fn serialize_codex_chatgpt_auth_json(
+    access_token: &str,
+    id_token: &str,
+    account_id: Option<&str>,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let file = CodexAuthFile {
+        auth_mode: "chatgpt",
+        openai_api_key: None,
+        tokens: Some(CodexTokens {
+            id_token,
+            access_token,
+            refresh_token: "",
+            account_id,
+        }),
+        last_refresh: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+    };
+    serde_json::to_vec_pretty(&file).ok().map(Zeroizing::new)
+}
+
 /// The Codex `auth.json` for a grant, or `None` for a grant Codex does not
 /// read from a file.
 fn codex_auth_json(material: &Material) -> Option<Zeroizing<Vec<u8>>> {
-    let file = match material {
-        Material::CodexApiKey(key) => CodexAuthFile { auth_mode: "apikey", openai_api_key: Some(key.as_str()), tokens: None, last_refresh: None },
-        Material::CodexChatgpt { access_token, id_token, account_id, .. } => CodexAuthFile {
-            auth_mode: "chatgpt",
-            openai_api_key: None,
-            tokens: Some(CodexTokens { id_token: id_token.as_str(), access_token: access_token.as_str(), refresh_token: "", account_id: account_id.as_deref() }),
-            last_refresh: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-        },
-        _ => return None,
-    };
-    serde_json::to_vec_pretty(&file).ok().map(Zeroizing::new)
+    match material {
+        Material::CodexApiKey(key) => {
+            let file = CodexAuthFile { auth_mode: "apikey", openai_api_key: Some(key.as_str()), tokens: None, last_refresh: None };
+            serde_json::to_vec_pretty(&file).ok().map(Zeroizing::new)
+        }
+        Material::CodexChatgpt { access_token, id_token, account_id, .. } => {
+            serialize_codex_chatgpt_auth_json(access_token.as_str(), id_token.as_str(), account_id.as_deref())
+        }
+        _ => None,
+    }
 }
 
 // ------------------------------------------------------------- the store
@@ -2202,6 +2268,14 @@ pub struct LaunchGrant {
     /// Codex in a cloud workspace: the auth file the managed home links, or
     /// `Some(None)` for none at all. `None` elsewhere: the reader's own.
     pub codex_auth: Option<Option<PathBuf>>,
+    /// An isolated managed `CODEX_HOME` root directory for ephemeral borrowed grants
+    /// (PTY uses `<root>/pty`, native/structured uses `<root>/native`), keeping the
+    /// default managed Codex home completely untouched.
+    pub isolated_codex_home: Option<PathBuf>,
+    /// Present when this launch uses an ephemeral lent grant (`auth-relay/1`) so
+    /// revocation, replacement, or expiration can immediately retire running processes
+    /// and invalidate cached launch configurations.
+    pub lent_grant_id: Option<String>,
     launched: Option<Launched>,
     /// The agent account this Mac's launch resolved to (#980,
     /// `agent_accounts`): `local`, the saved key, or an added account.

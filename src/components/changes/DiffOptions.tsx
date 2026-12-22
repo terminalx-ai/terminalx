@@ -4,6 +4,7 @@ import { Segmented } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { setFileWrap, useDiffOptions, type DiffMode } from "@/lib/diffOptions";
 import { setPrefs } from "@/lib/prefs";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /** Unified and split as two icon toggles (rows / columns) in the diff header. */
 export function DiffModeToggle() {
@@ -34,11 +35,13 @@ export function DiffViewOptionsMenu({ fileKey, onCopy, onDiscard, discardLabel, 
 }) {
   const { hideWhitespace, wrap } = useDiffOptions(fileKey);
   return <DropdownMenu modal={false}>
-    <DropdownMenuTrigger asChild>
-      <Button variant="ghost" size="icon-xs" aria-label="View options" title="View options" className="data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
-        <EllipsisVertical />
-      </Button>
-    </DropdownMenuTrigger>
+    <WithTooltip label="View options">
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon-xs" aria-label="View options" className="data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
+          <EllipsisVertical />
+        </Button>
+      </DropdownMenuTrigger>
+    </WithTooltip>
     <DropdownMenuContent align="end" className="w-[262px]" data-testid="diff-view-options">
       <DropdownMenuLabel className="px-2.5 pt-2 pb-1">View options</DropdownMenuLabel>
       <DropdownMenuCheckboxItem indicator="box" className={item} checked={hideWhitespace} onSelect={(e) => e.preventDefault()}

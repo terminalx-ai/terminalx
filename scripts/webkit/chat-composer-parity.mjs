@@ -1,4 +1,4 @@
-// WebKit parity & regression check for the TerminalX Onyx Chat Timeline,
+// WebKit parity & regression check for the TerminalX Chat Timeline,
 // TurnChanges Summary Bar, Running Background Tasks & Watchers, Pinned Running Steps Box,
 // Secret Request Card, Rich Composer, Model Picker, Chat Find, and Voice Mode Bar
 // across Dark & Light themes and narrow viewports.
@@ -78,7 +78,7 @@ function setupChatParityFixture(opts) {
     projectPath: "/repos/terminalx",
     cwd: "/repos/terminalx/.raccoon/worktrees/chat-p3",
     worktreeName: "chat-p3",
-    branch: "ui/onyx-workbench-pass3-polish",
+    branch: "ui/chat-timeline-polish",
     worktreeRemoved: false,
     created: at(30),
     modified: at(1),
@@ -465,7 +465,7 @@ try {
     await page.keyboard.press("Escape");
     await settle(page, 80);
 
-    // Open ChatFind (Meta+F) and verify Onyx Checkbox toggles cleanly (no native select)
+    // Open ChatFind (Meta+F) and verify the Checkbox toggles cleanly (no native select)
     await page.locator('[data-find-scope="chat"]').click({ position: { x: 24, y: 24 } });
     await page.keyboard.press("Meta+f");
     await page.getByTestId("chat-find").waitFor({ timeout: 5000 });
@@ -484,7 +484,7 @@ try {
     await page.keyboard.press("Escape");
 
     failed += report(
-      `onyx-chat-composer-parity (${mode} 1280px)`,
+      `chat-composer-parity (${mode} 1280px)`,
       {
         "no page errors": pageErrors.length === 0,
         "zero native <select> and checkbox elements":
@@ -514,7 +514,7 @@ try {
         "turn-fold has 0px hover shift and expands cleanly": foldShift <= 0.5 && foldExpanded,
         "VoiceModeBar opens with zero overflow": !voiceOverflow,
         "the model picker stacks Favourites above its panes, without overflow": picker.stacked && !picker.overflows,
-        "ChatFind Onyx checkbox toggles Tool output cleanly":
+        "ChatFind checkbox toggles Tool output cleanly":
           findCheckboxCheckedBefore === true && findCheckboxCheckedAfter === false,
         "screen reader announcer mounts when enabled": mode !== "dark" || surfaceMetrics.hasSrAnnouncer,
       },
@@ -623,7 +623,7 @@ try {
     });
 
     failed += report(
-      `onyx-chat-composer-parity (${label} ${mode})`,
+      `chat-composer-parity (${label} ${mode})`,
       {
         "no page errors": pageErrors.length === 0,
         "zero native <select> and checkbox elements":

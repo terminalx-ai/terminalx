@@ -1,8 +1,11 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInlineDiffCommentStore, createReviewedFilesStore, type CombinedDiffFileInput } from "@/lib/diffReview";
 import { CombinedDiffView } from "./CombinedDiffView";
 import { COMBINED_LINE_CHUNK, CombinedDiffWindow } from "./CombinedDiffWindow";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const observations = new Map<Element, IntersectionObserverCallback>();
 class Observer {

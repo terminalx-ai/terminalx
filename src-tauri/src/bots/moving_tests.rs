@@ -251,6 +251,30 @@ fn imported_remote_bundle_disables_duties_quarantines_shell_commands_and_caps_ac
     });
     bundle.duties.push(watch_duty);
 
+    // Also attach an imported WatchTarget::File duty with require_approval unset:
+    // S-17 requires imported file watches to require owner approval so a remote
+    // bundle can never auto-run against a remote-supplied local path.
+    let mut file_watch_duty = bundle.duties[0].clone();
+    file_watch_duty.id = "imported-file-watch-duty".into();
+    file_watch_duty.name = "Imported File Watch".into();
+    file_watch_duty.enabled = true;
+    file_watch_duty.precheck = None;
+    file_watch_duty.event_trigger = Some(AutomationEventTrigger {
+        source: AutomationEventSource::Bot(BotSource {
+            kind: "watch".into(),
+            fields: BotSourceFields {
+                target: Some(WatchTarget::File),
+                value: Some("/Users/you/notes.md".into()),
+                require_approval: None,
+                ..Default::default()
+            },
+        }),
+        poll_interval_minutes: 5,
+        max_runs_per_tick: 1,
+        max_runs_per_day: None,
+    });
+    bundle.duties.push(file_watch_duty);
+
     let imported = import(&sink(), bundle, None).unwrap();
     // 1. Local access cap & pause state preserved (no privilege escalation!).
     assert_eq!(imported.bot.access, crate::bots::BotAccess::ReadReport, "cannot escalate past local ReadReport");
@@ -284,6 +308,14 @@ fn imported_remote_bundle_disables_duties_quarantines_shell_commands_and_caps_ac
         duties::run_watch(watch_imported, &AutomationPrecheck { command: "echo hi".into(), timeout_seconds: 10 }).is_err(),
         "quarantined duty must refuse watch command execution"
     );
+
+    let file_watch_imported = imported_duties.iter().find(|d| d.id == "imported-file-watch-duty").unwrap();
+    match file_watch_imported.event_trigger.as_ref().map(|t| &t.source) {
+        Some(AutomationEventSource::Bot(source)) => {
+            assert_eq!(source.fields.require_approval, Some(true), "imported WatchTarget::File must force require_approval = Some(true)");
+        }
+        other => panic!("expected Bot watch source, got {other:?}"),
+    }
     assert!(!imported.notes.is_empty(), "owner must be notified about disabled/quarantined duties and capped access");
 
     // 3. Brand-new local import with no prior local bot caps `Full` -> `AskOutward`.

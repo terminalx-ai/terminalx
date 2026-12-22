@@ -45,6 +45,10 @@ impl ActiveInstant {
             // out-pointer; available on all Windows 7+ systems.
             let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks_100ns) };
             debug_assert_ne!(ok, 0, "QueryUnbiasedInterruptTime failed");
+            // It counts from boot. A test puts a turn back by more than a build
+            // machine has been up, so theirs has been up for a day already.
+            #[cfg(test)]
+            let ticks_100ns = ticks_100ns + 24 * 60 * 60 * 10_000_000;
             Self { ticks_100ns }
         }
         #[cfg(not(windows))]
@@ -523,16 +527,19 @@ pub(crate) struct ScreenPromptState {
 /// Where a send came in, and whether that way in says a person sent it. Handed
 /// down with the send, so no other send can take it for its own.
 #[derive(Debug, Clone, Copy)]
-struct CameFrom {
+struct CameFrom<'a> {
     origin: crate::recovery_log::Origin,
     by_person: bool,
+    /// The automatic continuation it is, held to its dispatch until it is sent.
+    /// The app's own, so never a person's.
+    resumes: Option<&'a str>,
 }
 
 /// A phone's message and a shared session's guest's are a person's by where
 /// they come in. Every other way in has to say so.
-impl From<crate::recovery_log::Origin> for CameFrom {
+impl From<crate::recovery_log::Origin> for CameFrom<'_> {
     fn from(origin: crate::recovery_log::Origin) -> Self {
-        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share) }
+        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None }
     }
 }
 
@@ -1608,6 +1615,26 @@ pub struct TabRuntime {
     /// Set once the 401/auth retry-loop breaker aborts a stuck retry loop
     /// during the current turn, so one turn is interrupted at most once (PRO-610).
     auth_retry_loop_aborted: bool,
+    /// Set to `Some(turn_generation)` ONLY after a pure local-owner prompt is accepted
+    /// (not rejected or merely queued) without remote collaboration, mobile, shared-session,
+    /// or bot authority. Auto-resume is strictly gated on matching this exact generation.
+    turn_local_owner_generation: Option<u64>,
+    /// Monotonic counter incremented under the runtime lock whenever ANY non-local
+    /// input (mobile prompt/approval/question/raw terminal write, remote collaborator,
+    /// shared guest, or bot) touches this tab, preventing an in-flight desktop prompt
+    /// delivery from restoring `turn_local_owner_generation` after a concurrent invalidation.
+    non_local_input_rev: u64,
+    /// Monotonic counter incremented under the runtime lock on every `stop_with`,
+    /// fencing in-flight foreground startups, prewarms, and queued dispatches even
+    /// after `stop_with` finishes and resets `rt.stopping = false`.
+    stop_rev: u64,
+    /// Monotonic token matching the active `StructuredStdio` callback closure.
+    /// Cleared on Stop / grant retirement and rotated on replacement launches so
+    /// late asynchronous callbacks from retired drivers are dropped under `rt` lock.
+    structured_callback_token: Option<u64>,
+    /// Ephemeral lent grant ID (`auth-relay/1`) bound to this tab's running agent so
+    /// revocation, replacement, or expiry retires live processes and blocks further prompts.
+    lent_grant_id: Option<String>,
     /// An unanswered provider error and the diagnostic fingerprints a late Stop may repeat.
     /// Resuming work clears the pending outcome. It cannot make a diagnostic an assistant reply.
     pending_api_error: Option<[u8; 32]>,
@@ -1631,6 +1658,10 @@ pub struct TabRuntime {
     collaboration_stance: Option<(Arc<tui::Tail>, settings::Stance)>,
     collaboration_raw: Option<Arc<tui::Tail>>,
     collaboration_prompts: HashMap<u64, CollaborationPermit>,
+    /// Automatic continuation fencing metadata `(dispatch_id, expected_non_local_rev, expected_tab_rev)`
+    /// keyed by composer prompt `seq` so `enter_again()` retries never submit Enter
+    /// after mobile/non-local input modifies the composer or manual cancellation runs.
+    auto_resume_prompts: HashMap<u64, (String, u64, u64)>,
     collaboration_settings: HashMap<String, CollaborationPermit>,
     /// A mode the provider reported that a shared session may not be in, not
     /// stored yet: whether the session is shared is asked under the sharing
@@ -2034,6 +2065,11 @@ pub struct SessionManager {
     swarm_host: Arc<std::sync::OnceLock<Arc<crate::swarm_host::SwarmHost>>>,
     /// Active cross-device handoff fences blocking concurrent sends on fenced source tabs.
     handoff_fences: Arc<crate::fleet::SessionFenceRegistry>,
+    /// Automatic usage-limit / rate-limit recovery worker for sessions and Swarm workers.
+    auto_resume: Arc<crate::session_recovery::AutoResumeWorker>,
+    /// True only on local desktop runtimes (`desktop` feature or `RuntimeKind::Local`
+    /// local runtime owned by the desktop app), keeping remote/headless servers disabled.
+    auto_resume_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -2227,6 +2263,10 @@ struct PromptDelivery {
     /// Display text and archived attachments to preserve if waiting on an
     /// occupied CLI input box times out and moves the prompt to `held_queue`.
     held_fallback: Option<(String, Vec<ImageRef>, Vec<FileRef>)>,
+    /// Optional automatic-continuation fencing tuple
+    /// `(session_id, tab_id, dispatch_id, expected_non_local_rev, expected_tab_rev)`
+    /// checked under `TabRuntime` lock before typing and right before submitting Enter.
+    auto_resume: Option<(String, String, String, u64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2800,8 +2840,14 @@ impl SessionManager {
             );
         }
 
-        env.remove("TERMINALX_PORT");
-        env.remove("TERMINALX_PORTS");
+        env.insert(
+            "TERMINALX_PORT".to_string(),
+            crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string(),
+        );
+        env.insert(
+            "TERMINALX_PORTS".to_string(),
+            crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string(),
+        );
         if let Ok(ports) = index::workspace_ports::environment(cwd) {
             for (k, v) in ports {
                 env.insert(k, v);
@@ -2900,6 +2946,17 @@ impl SessionManager {
         effort: Option<String>,
         account_key: Option<String>,
     ) -> crate::structured_chat::provider::StructuredSessionConfig {
+        self.prepare_claude_prewarm_config_with_lent(cwd, model, permission_mode, effort, account_key).0
+    }
+
+    fn prepare_claude_prewarm_config_with_lent(
+        &self,
+        cwd: &str,
+        model: Option<String>,
+        permission_mode: Option<String>,
+        effort: Option<String>,
+        account_key: Option<String>,
+    ) -> (crate::structured_chat::provider::StructuredSessionConfig, bool) {
         use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
 
         let provider = ProviderKind::Claude;
@@ -2944,13 +3001,19 @@ impl SessionManager {
             },
         )
         .unwrap_or_default();
+        let is_lent_grant = grant.lent_grant_id.is_some();
+        let mut env_unset: Vec<String> = Vec::new();
         for (name, value) in &grant.env {
             match value {
                 Some(v) => {
+                    env_unset.retain(|u| u != name);
                     env.insert(name.clone(), v.clone());
                 }
                 None => {
                     env.remove(name);
+                    if !env_unset.iter().any(|u| u == name) {
+                        env_unset.push(name.clone());
+                    }
                 }
             }
         }
@@ -2999,33 +3062,41 @@ impl SessionManager {
             .filter(|e| !e.is_empty())
             .map(str::to_owned);
 
-        StructuredSessionConfig {
-            session_id: "prewarm".to_string(),
-            tab_id: "standby".to_string(),
-            provider,
-            cwd: PathBuf::from(cwd),
-            binary: resolved_binary,
-            model: effective_model,
-            effort: normalized_effort,
-            permission_mode: Some(permission_mode),
-            provider_session_id: None,
-            fork_from: None,
-            account_key: resolved_account_key,
-            env,
-            extra_args,
-            ollama: None,
-            custom_route: None,
-            auth_method: None,
-            api_key: None,
-            gcp_project: None,
-            gcp_location: None,
-            system_prompt_append,
-            mcp_servers: Vec::new(),
+        for name in env_unset {
+            env.entry(name)
+                .or_insert_with(|| crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string());
         }
+        (
+            StructuredSessionConfig {
+                session_id: "prewarm".to_string(),
+                tab_id: "standby".to_string(),
+                provider,
+                cwd: PathBuf::from(cwd),
+                binary: resolved_binary,
+                model: effective_model,
+                effort: normalized_effort,
+                permission_mode: Some(permission_mode),
+                provider_session_id: None,
+                fork_from: None,
+                account_key: resolved_account_key,
+                env,
+                extra_args,
+                ollama: None,
+                custom_route: None,
+                auth_method: None,
+                api_key: None,
+                gcp_project: None,
+                gcp_location: None,
+                system_prompt_append,
+                mcp_servers: Vec::new(),
+            },
+            is_lent_grant,
+        )
     }
 
     /// Pre-warm a standby Claude process inside this [`SessionManager`]'s
     /// owning [`crate::structured_chat::StructuredChatEngine`].
+    /// Never parks an ephemeral lent credential (`auth-relay/1`) in a background standby slot.
     pub fn prewarm_claude_standby(
         &self,
         cwd: &str,
@@ -3037,8 +3108,19 @@ impl SessionManager {
         crate::structured_chat::claude_prewarm::PrewarmOutcome,
         crate::structured_chat::claude_prewarm::ClaudePrewarmStats,
     )> {
-        let cfg =
-            self.prepare_claude_prewarm_config(cwd, model, permission_mode, effort, account_key);
+        let (cfg, is_lent_grant) = self.prepare_claude_prewarm_config_with_lent(
+            cwd,
+            model,
+            permission_mode,
+            effort,
+            account_key,
+        );
+        if is_lent_grant {
+            return Ok((
+                crate::structured_chat::claude_prewarm::PrewarmOutcome::Cancelled,
+                self.structured_chat.claude_prewarm_stats(),
+            ));
+        }
         let outcome = self.structured_chat.prewarm_claude_standby(&cfg)?;
         Ok((outcome, self.structured_chat.claude_prewarm_stats()))
     }
@@ -3128,18 +3210,29 @@ impl SessionManager {
         session_id: &str,
         tab_id: &str,
     ) -> Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync> {
+        self.structured_event_callback_for_token(rt_arc, session_id, tab_id, None)
+    }
+
+    fn structured_event_callback_for_token(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        session_id: &str,
+        tab_id: &str,
+        cb_token: Option<u64>,
+    ) -> Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync> {
         let mgr = self.clone();
         let rt_cb = Arc::clone(rt_arc);
         let sid_cb = session_id.to_string();
         let tid_cb = tab_id.to_string();
         let streamed_text = self.structured_text_buffer(session_id, tab_id);
         Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
-            mgr.handle_structured_stdio_event(
+            mgr.handle_structured_stdio_event_with_token(
                 &rt_cb,
                 &sid_cb,
                 &tid_cb,
                 &spooled.event,
                 &streamed_text,
+                cb_token,
             );
         })
     }
@@ -3198,25 +3291,28 @@ impl SessionManager {
         entry: &index::SessionEntry,
         tab: &TabEntry,
     ) -> StructuredLaunchSpec {
-        self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab).0
+        self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab)
+            .expect("prepare structured stdio launch")
+            .0
     }
 
     /// Like [`Self::prepare_structured_stdio_launch`], also returning any newly
-    /// minted Claude session id that must be persisted to `tab.provider_session_id`
-    /// once the structured child starts.
+    /// minted Claude session id and optional ephemeral lent grant id.
     fn prepare_structured_stdio_launch_with_minted(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
         entry: &index::SessionEntry,
         tab: &TabEntry,
-    ) -> (StructuredLaunchSpec, Option<String>) {
+    ) -> Result<(StructuredLaunchSpec, Option<String>, Option<String>, u64)> {
         use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
 
         let provider = ProviderKind::from_harness(&tab.harness);
         let session_id = entry.id.clone();
         let tab_id = tab.id.clone();
         let session_key = crate::structured_chat::tab_key(&session_id, &tab_id);
-        let on_event = self.structured_event_callback(rt_arc, &session_id, &tab_id);
+        let cb_token = self.starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let on_event =
+            self.structured_event_callback_for_token(rt_arc, &session_id, &tab_id, Some(cb_token));
 
         let resolved_binary = match &provider {
             ProviderKind::Claude => Self::resolve_claude_binary(),
@@ -3285,28 +3381,42 @@ impl SessionManager {
             extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
         }
         if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
-            match crate::harness::codex::home::prepare_native(tab_cwd, grant.codex_auth.clone())
+            let codex_home = if let (Some(isolated_root), Some(Some(auth_file))) =
+                (&grant.isolated_codex_home, &grant.codex_auth)
             {
-                Ok(codex_home) => {
-                    env.insert(
-                        "CODEX_HOME".to_string(),
-                        codex_home.to_string_lossy().into_owned(),
-                    );
-                }
-                Err(err) => {
-                    log::warn!(
-                        "prepare native Codex home with cloud grant for structured Codex launch: {err:#}"
-                    );
-                }
-            }
+                let native_home = isolated_root.join("native");
+                crate::harness::codex::home::prepare_native_isolated(
+                    &native_home,
+                    auth_file,
+                    tab_cwd,
+                    &store::root()?,
+                )
+                .context("prepare isolated lent native Codex home for structured Codex launch")?
+            } else {
+                crate::harness::codex::home::prepare_native(tab_cwd, grant.codex_auth.clone())
+                    .context("prepare native Codex home with cloud grant for structured Codex launch")?
+            };
+            env.insert(
+                "CODEX_HOME".to_string(),
+                codex_home.to_string_lossy().into_owned(),
+            );
         }
+        // Return `lent_grant_id` to callers; `TabRuntime.lent_grant_id` is updated ONLY
+        // after `start_session_with_lent_grant` succeeds so a stale preparation can never
+        // overwrite a newer replacement grant's runtime association.
+        let lent_grant_id = grant.lent_grant_id.clone();
+        let mut env_unset: Vec<String> = Vec::new();
         for (name, value) in &grant.env {
             match value {
                 Some(v) => {
+                    env_unset.retain(|u| u != name);
                     env.insert(name.clone(), v.clone());
                 }
                 None => {
                     env.remove(name);
+                    if !env_unset.iter().any(|u| u == name) {
+                        env_unset.push(name.clone());
+                    }
                 }
             }
         }
@@ -3507,6 +3617,13 @@ impl SessionManager {
             });
         }
 
+        // Propagate explicit env removals into `StructuredSessionConfig::env` via
+        // `ENV_UNSET_SENTINEL` so every structured command builder strips inherited
+        // parent-process credentials via `Command::env_remove`.
+        for name in env_unset {
+            env.entry(name)
+                .or_insert_with(|| crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string());
+        }
         let config = StructuredSessionConfig {
             session_id,
             tab_id,
@@ -3530,7 +3647,7 @@ impl SessionManager {
             system_prompt_append,
             mcp_servers,
         };
-        ((provider, session_key, config, on_event), minted_provider_session_id)
+        Ok(((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token))
     }
 
     /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
@@ -3551,8 +3668,45 @@ impl SessionManager {
         event: &crate::structured_chat::provider::StructuredEvent,
         streamed_text: &Mutex<String>,
     ) {
+        self.handle_structured_stdio_event_with_token(
+            rt_arc,
+            session_id,
+            tab_id,
+            event,
+            streamed_text,
+            None,
+        );
+    }
+
+    fn handle_structured_stdio_event_with_token(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        session_id: &str,
+        tab_id: &str,
+        event: &crate::structured_chat::provider::StructuredEvent,
+        streamed_text: &Mutex<String>,
+        cb_token: Option<u64>,
+    ) {
         use crate::structured_chat::provider::StructuredEvent;
         use crate::structured_chat::structured_event_to_payloads;
+
+        // Early-exit for cancelled/retired RuntimeRequests BEFORE generating or
+        // publishing any `QuestionsAsked` / `PermissionRequested` transcript card.
+        if let StructuredEvent::RuntimeRequest { request } = event {
+            if !self.structured_chat.is_request_open(&request.request_id) {
+                return;
+            }
+        }
+        // Early-exit if this callback belongs to a retired/replaced structured driver.
+        if let Some(tok) = cb_token {
+            let rt = rt_arc.lock().unwrap();
+            if rt.stopping
+                || !matches!(rt.engine, Engine::StructuredStdio(_))
+                || rt.structured_callback_token != Some(tok)
+            {
+                return;
+            }
+        }
 
         if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running, label, output_file } = event {
             let mut rt = rt_arc.lock().unwrap();
@@ -3683,11 +3837,30 @@ impl SessionManager {
         }
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
-        let mut next_queued: Option<PendingMessage> = None;
+        let mut next_queued: Option<(PendingMessage, u64, u64)> = None;
         let mut signed_out = false;
         let mut claim_queued = false;
         let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
+            // Re-validate active structured callback token and open request status
+            // under `rt` lock before mutating turn state or publishing any transcript
+            // payload (so retired drivers can never reopen a stopped turn, close a
+            // replacement turn, or publish a cancelled question card).
+            if let Some(tok) = cb_token {
+                if rt.stopping
+                    || !matches!(rt.engine, Engine::StructuredStdio(_))
+                    || rt.structured_callback_token != Some(tok)
+                {
+                    return;
+                }
+            }
+            if let StructuredEvent::RuntimeRequest { request } = event {
+                if !matches!(rt.engine, Engine::StructuredStdio(_))
+                    || !self.structured_chat.is_request_open(&request.request_id)
+                {
+                    return;
+                }
+            }
             if let StructuredEvent::TurnStarted { turn_id, .. } = event {
                 if !Self::should_publish_structured_turn_started(&rt, turn_id.as_deref()) {
                     return;
@@ -3844,22 +4017,28 @@ impl SessionManager {
                 }
             }
             if let StructuredEvent::RuntimeRequest { request } = event {
-                rt.pending.insert(
-                    request.request_id.clone(),
-                    PendingAsk {
-                        tool_use_id: request
-                            .tool_use_id
-                            .clone()
-                            .unwrap_or_else(|| request.request_id.clone()),
-                        tool_name: request
-                            .tool_name
-                            .clone()
-                            .unwrap_or_else(|| "Tool".to_string()),
-                        input: request.input.clone(),
-                        suggestions: Vec::new(),
-                    },
-                );
-                self.set_status(&mut rt, TabStatus::Waiting);
+                // Ignore late callbacks whose request was already cancelled by grant
+                // retirement or Stop so cancelled questions can never be recreated.
+                if matches!(rt.engine, Engine::StructuredStdio(_))
+                    && self.structured_chat.is_request_open(&request.request_id)
+                {
+                    rt.pending.insert(
+                        request.request_id.clone(),
+                        PendingAsk {
+                            tool_use_id: request
+                                .tool_use_id
+                                .clone()
+                                .unwrap_or_else(|| request.request_id.clone()),
+                            tool_name: request
+                                .tool_name
+                                .clone()
+                                .unwrap_or_else(|| "Tool".to_string()),
+                            input: request.input.clone(),
+                            suggestions: Vec::new(),
+                        },
+                    );
+                    self.set_status(&mut rt, TabStatus::Waiting);
+                }
             }
             if let StructuredEvent::RuntimeRequestResolved { request_id, reason } = event {
                 rt.pending.remove(request_id);
@@ -3942,6 +4121,7 @@ impl SessionManager {
                 let refused = matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
                 let worked = matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
                 self.agent_failover_observe(&rt, &payload);
+                self.auto_resume_observe(&rt, &payload);
                 self.publish(&mut rt, payload, None);
                 // As on the terminal path: a refused sign-in is reported so a fresh
                 // credential is fetched and the tab is told to sign in; a turn that
@@ -4006,8 +4186,16 @@ impl SessionManager {
                 log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
-        let queued_send_error = next_queued.and_then(|next| {
-            self.dispatch_structured_queued(rt_arc, session_id, tab_id, next).err()
+        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev)| {
+            self.dispatch_structured_queued(
+                rt_arc,
+                session_id,
+                tab_id,
+                next,
+                expected_turn_gen,
+                expected_stop_rev,
+            )
+            .err()
         });
         if let Some(message) = queued_send_error {
             self.observer.automation_failed(session_id, tab_id, &message);
@@ -4104,16 +4292,26 @@ impl SessionManager {
                 let Ok(rt_arc) = mgr.runtime(&entry.id, &tab.id) else {
                     return;
                 };
+                let prewarm_stop_rev = rt_arc.lock().unwrap().stop_rev;
                 // Re-read the freshest tab entry so a permission-mode toggle
                 // racing with background pre-warm is never clobbered.
                 let fresh_tab = index::get(&entry.id)
                     .ok()
                     .and_then(|s| s.tab(&tab.id).cloned())
                     .unwrap_or_else(|| tab.clone());
-                let ((provider, session_key, config, on_event), minted_provider_session_id) =
-                    mgr.prepare_structured_stdio_launch_with_minted(&rt_arc, &entry, &fresh_tab);
-                match mgr.structured_chat.start_session(config, Some(on_event)) {
-                    Ok(info) => {
+                let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token) =
+                    match mgr.prepare_structured_stdio_launch_with_minted(&rt_arc, &entry, &fresh_tab) {
+                        Ok(prepared) => prepared,
+                        Err(err) => {
+                            log::warn!("pre-warm structured stdio launch failed closed: {err:#}");
+                            return;
+                        }
+                    };
+                match mgr
+                    .structured_chat
+                    .prewarm_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
+                {
+                    Ok(Some(info)) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
                             let _ = index::update_tab(&entry.id, &tab.id, |t| {
                                 if t.provider_session_id.is_none() {
@@ -4137,9 +4335,28 @@ impl SessionManager {
                             }
                         }
                         let mut rt = rt_arc.lock().unwrap();
+                        let still_current = mgr
+                            .structured_chat
+                            .current_instance_id(&entry.id, &tab.id)
+                            == Some(info.instance_id);
+                        let adopted_by_fg = mgr.structured_chat.is_adopted_by_foreground(
+                            &entry.id,
+                            &tab.id,
+                            info.instance_id,
+                        );
                         if !rt.stopping
+                            && rt.stop_rev == prewarm_stop_rev
                             && !mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+                            && still_current
+                            && !adopted_by_fg
+                            && !rt.turn_open
                         {
+                            // Publish prewarmed engine metadata & callback token whether
+                            // `rt.engine` was `Engine::None` OR `Engine::StructuredStdio`
+                            // from a previously exited dead driver (preventing stale
+                            // `structured_callback_token` from discarding replacement output).
+                            rt.lent_grant_id = lent_grant_id;
+                            rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
                                     state.provider_session_id.clone()
@@ -4152,7 +4369,24 @@ impl SessionManager {
                                 provider,
                                 provider_session_id,
                             });
+                        } else if info.created_fresh
+                            && !adopted_by_fg
+                            && (rt.stopping
+                                || rt.stop_rev != prewarm_stop_rev
+                                || mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            // Atomically stop ONLY if still unadopted under `sessions` lock,
+                            // so a concurrent foreground adoption can never be terminated.
+                            drop(rt);
+                            mgr.structured_chat.stop_prewarm_if_unadopted(
+                                &entry.id,
+                                &tab.id,
+                                info.instance_id,
+                            );
                         }
+                    }
+                    Ok(None) => {
+                        // A live foreground driver already exists; leave it untouched.
                     }
                     Err(err) => {
                         log::debug!(
@@ -4179,11 +4413,14 @@ impl SessionManager {
         refs: Vec<ImageRef>,
         wire_images: Vec<(String, String)>,
         receipt: Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>,
+        auto_resume_dispatch_id: Option<&str>,
     ) -> Result<SendOutcome> {
         use crate::structured_chat::TabStructuredState;
 
         let session_id = entry.id.clone();
         let tab_id = tab.id.clone();
+        let expected_turn_gen = rt.turn_generation;
+        let stop_rev_before = rt.stop_rev;
 
         let needs_start = !matches!(rt.engine, Engine::StructuredStdio(_))
             || !self.structured_chat.is_alive(&session_id, &tab_id);
@@ -4196,9 +4433,37 @@ impl SessionManager {
             // files, or spawning/joining the provider process so status readers
             // and stdout callbacks never contend on this tab's lock.
             drop(rt);
-            let ((provider, session_key, config, on_event), minted_provider_session_id) =
-                self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab);
-            let info = match self.structured_chat.start_session(config, Some(on_event)) {
+            let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token) =
+                match self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab) {
+                    Ok(prepared) => prepared,
+                    Err(err) => {
+                        if let Some(tx) = receipt {
+                            let _ = tx.send(Err(err.to_string()));
+                        }
+                        let mut rt = rt_arc.lock().unwrap();
+                        self.set_status(&mut rt, TabStatus::Idle);
+                        return Err(err);
+                    }
+                };
+            // Fence against a Stop that started or completed during launch preparation.
+            {
+                let mut rt = rt_arc.lock().unwrap();
+                if rt.stopping || rt.stop_rev != stop_rev_before {
+                    let err = anyhow!("Turn was stopped during provider startup.");
+                    if let Some(tx) = receipt {
+                        let _ = tx.send(Err(err.to_string()));
+                    }
+                    if rt.stop_rev == stop_rev_before {
+                        rt.turn_open = false;
+                        self.set_status(&mut rt, TabStatus::Idle);
+                    }
+                    return Err(err);
+                }
+            }
+            let info = match self
+                .structured_chat
+                .start_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
+            {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
                         let _ = index::update_tab(&session_id, &tab_id, |t| {
@@ -4215,8 +4480,10 @@ impl SessionManager {
                         let _ = tx.send(Err(err.to_string()));
                     }
                     let mut rt = rt_arc.lock().unwrap();
-                    rt.turn_open = false;
-                    self.set_status(&mut rt, TabStatus::Idle);
+                    if rt.stop_rev == stop_rev_before {
+                        rt.turn_open = false;
+                        self.set_status(&mut rt, TabStatus::Idle);
+                    }
                     return Err(err);
                 }
             };
@@ -4227,17 +4494,43 @@ impl SessionManager {
                 }
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Idle);
+                drop(rt);
+                if info.created_fresh {
+                    self.structured_chat
+                        .stop_session_if_instance(&session_id, &tab_id, info.instance_id);
+                }
                 return Err(err);
             }
-            if rt.stopping {
-                let err = anyhow!(
-                    "Stop has not confirmed local process exit. Retry Stop before resuming."
-                );
+            // Revalidate Stop (including completed Stops via `stop_rev`) and automatic
+            // continuation dispatch AFTER reacquiring `TabRuntime` post-startup so a
+            // concurrent Stop or account switch retires ONLY a freshly created instance
+            // (never a reused replacement launch) and refuses delivery.
+            let cancelled_auto_resume = auto_resume_dispatch_id.is_some_and(|dispatch_id| {
+                !self.auto_resume.confirm_dispatch_active(&session_id, &tab_id, dispatch_id)
+                    || rt.turn_local_owner_generation != Some(expected_turn_gen)
+            });
+            if rt.stopping || rt.stop_rev != stop_rev_before || cancelled_auto_resume {
+                let err = if rt.stopping || rt.stop_rev != stop_rev_before {
+                    anyhow!(
+                        "Stop has not confirmed local process exit or turn was stopped during startup."
+                    )
+                } else {
+                    anyhow!(
+                        "auto-resume dispatch was cancelled or superseded during provider startup"
+                    )
+                };
                 if let Some(tx) = receipt {
                     let _ = tx.send(Err(err.to_string()));
                 }
-                rt.turn_open = false;
-                self.set_status(&mut rt, TabStatus::Idle);
+                if rt.stop_rev == stop_rev_before {
+                    rt.turn_open = false;
+                    self.set_status(&mut rt, TabStatus::Idle);
+                }
+                drop(rt);
+                if info.created_fresh {
+                    self.structured_chat
+                        .stop_session_if_instance(&session_id, &tab_id, info.instance_id);
+                }
                 return Err(err);
             }
             let provider_session_id = info.provider_session_id.or_else(|| {
@@ -4247,6 +4540,21 @@ impl SessionManager {
                     None
                 }
             });
+            // Synchronize the freshest persisted permission mode onto the live driver
+            // BEFORE delivering the prompt so a restrictive mode switch made while
+            // launch preparation/spawning was in flight is never overwritten by a stale
+            // `bypassPermissions` launch config.
+            if let Ok(latest_session) = index::get(&session_id) {
+                if let Some(latest_tab) = latest_session.tab(&tab_id) {
+                    let latest_mode =
+                        index::permission_mode_or_default(Some(&latest_tab.permission_mode));
+                    let _ = self
+                        .structured_chat
+                        .set_permission_mode(&session_id, &tab_id, &latest_mode);
+                }
+            }
+            rt.lent_grant_id = lent_grant_id;
+            rt.structured_callback_token = Some(cb_token);
             rt.engine = Engine::StructuredStdio(TabStructuredState {
                 session_key,
                 provider,
@@ -4508,7 +4816,194 @@ impl SessionManager {
             resume_fallback_tried: Arc::default(),
             swarm_host: Arc::new(std::sync::OnceLock::new()),
             handoff_fences: Arc::new(crate::fleet::SessionFenceRegistry::open_default()),
+            auto_resume: if cfg!(test) {
+                crate::session_recovery::AutoResumeWorker::new(None)
+            } else {
+                crate::session_recovery::AutoResumeWorker::open_default()
+            },
+            auto_resume_enabled: Arc::new(std::sync::atomic::AtomicBool::new(cfg!(feature = "desktop"))),
         };
+        {
+            struct ManagerAutoResumeDispatcher(SessionManager);
+            impl crate::session_recovery::AutoResumeDispatcher for ManagerAutoResumeDispatcher {
+                fn dispatch_auto_resume(
+                    &self,
+                    entry: &crate::session_recovery::AutoResumeEntry,
+                    prompt: &str,
+                ) -> Result<()> {
+                    let _ = self.0.send_auto_resume(
+                        &entry.session_id,
+                        &entry.tab_id,
+                        &entry.dispatch_id,
+                        prompt.to_string(),
+                    )?;
+                    Ok(())
+                }
+            }
+            let mut dispatch_mgr = manager.clone();
+            drop(dispatch_mgr.watcher_lifetime.take());
+            manager.auto_resume.attach_runtime(
+                Arc::clone(&manager.sink),
+                Arc::new(ManagerAutoResumeDispatcher(dispatch_mgr)),
+            );
+            if cfg!(feature = "desktop") && !cfg!(test) {
+                manager.auto_resume.start_background_loop();
+            }
+            // Register a weak revocation/expiry hook so retiring a lent grant immediately
+            // stops affected structured, native, and PTY tabs without creating a ref cycle.
+            if !cfg!(test) {
+                let weak_sc = Arc::downgrade(&manager.structured_chat);
+                let weak_tabs = Arc::downgrade(&manager.tabs);
+                let weak_terms = Arc::downgrade(&manager.terminals);
+                let weak_host = Arc::downgrade(&manager.host);
+                let weak_sink = Arc::downgrade(&manager.sink);
+                let weak_secrets = Arc::downgrade(&manager.secret_handles);
+                crate::remote::auth_relay::register_lent_grant_retire_hook(Arc::new(
+                    move |provider: &str, grant_id: &str| {
+                        if let Some(sc) = weak_sc.upgrade() {
+                            sc.retire_lent_grant(provider, grant_id);
+                        }
+                        if let Some(tabs) = weak_tabs.upgrade() {
+                            let matched: Vec<Arc<Mutex<TabRuntime>>> = tabs
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .values()
+                                .cloned()
+                                .collect();
+                            for rt_arc in matched {
+                                let retire_target = {
+                                    let mut rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+                                    if rt.harness == provider
+                                        && rt.lent_grant_id.as_deref() == Some(grant_id)
+                                    {
+                                        rt.lent_grant_id = None;
+                                        rt.structured_callback_token = None;
+                                        rt.turn_local_owner_generation = None;
+                                        let pane = match &rt.engine {
+                                            Engine::Cli(p) => Some(p.pane_id.clone()),
+                                            _ => None,
+                                        };
+                                        let had_child = rt.child.take().is_some();
+                                        let host_key = key_of(&rt.session_id, &rt.tab_id);
+                                        let mut emitted: Vec<AgentEvent> = Vec::new();
+                                        // Drain all pending asks & MCP questions so structured
+                                        // questions never stay permanently stuck after retirement.
+                                        let pending_ids: Vec<String> =
+                                            rt.pending.drain().map(|(id, _)| id).collect();
+                                        rt.mcp_questions.clear();
+                                        for request_id in pending_ids {
+                                            if let Some(secrets) = weak_secrets.upgrade() {
+                                                secrets.revoke_for_request(&request_id);
+                                            }
+                                            rt.seq += 1;
+                                            let ev = AgentEvent {
+                                                id: uuid::Uuid::now_v7().to_string(),
+                                                session_id: rt.session_id.clone(),
+                                                tab_id: rt.tab_id.clone(),
+                                                harness: rt.harness.clone(),
+                                                seq: rt.seq,
+                                                ts: index::now(),
+                                                message_ts: None,
+                                                prompt_request_id: None,
+                                                subagent: None,
+                                                payload: Payload::PermissionDecided {
+                                                    request_id,
+                                                    tool_use_id: None,
+                                                    allowed: false,
+                                                    label: "Cancelled".into(),
+                                                    automatic: true,
+                                                },
+                                            };
+                                            if let Ok(line) = serde_json::to_string(&ev) {
+                                                let _ = store::append_line(&rt.log_path, &line);
+                                            }
+                                            emitted.push(ev);
+                                        }
+                                        if rt.turn_open {
+                                            let duration_ms = rt
+                                                .turn_started_at
+                                                .map(|t| t.elapsed().as_millis() as u64);
+                                            rt.turn_open = false;
+                                            rt.open_tool_calls.clear();
+                                            rt.structured_active_subagents.clear();
+                                            rt.seq += 1;
+                                            let ev = AgentEvent {
+                                                id: uuid::Uuid::now_v7().to_string(),
+                                                session_id: rt.session_id.clone(),
+                                                tab_id: rt.tab_id.clone(),
+                                                harness: rt.harness.clone(),
+                                                seq: rt.seq,
+                                                ts: index::now(),
+                                                message_ts: None,
+                                                prompt_request_id: None,
+                                                subagent: None,
+                                                payload: Payload::TurnCompleted {
+                                                    status: TurnStatus::Error,
+                                                    final_text: Some(
+                                                        "Temporary lent credential expired or was revoked. Sign in again to continue."
+                                                            .into(),
+                                                    ),
+                                                    detail: None,
+                                                    duration_ms,
+                                                    usage: None,
+                                                    auth_failed: true,
+                                                    head: None,
+                                                },
+                                            };
+                                            if let Ok(line) = serde_json::to_string(&ev) {
+                                                let _ = store::append_line(&rt.log_path, &line);
+                                            }
+                                            emitted.push(ev);
+                                        }
+                                        if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                                            rt.engine = Engine::None;
+                                        }
+                                        let status_change = if rt.status != TabStatus::Idle {
+                                            rt.status = TabStatus::Idle;
+                                            Some((rt.session_id.clone(), rt.tab_id.clone(), rt.status))
+                                        } else {
+                                            None
+                                        };
+                                        Some((pane, had_child, host_key, emitted, status_change))
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some((pane_opt, had_child, host_key, emitted, status_change)) =
+                                    retire_target
+                                {
+                                    if let Some(sink) = weak_sink.upgrade() {
+                                        for ev in emitted {
+                                            sink.emit("agent_event", &ev);
+                                        }
+                                        if let Some((sid, tid, status)) = status_change {
+                                            sink.emit(
+                                                "tab_status",
+                                                &serde_json::json!({
+                                                    "sessionId": sid,
+                                                    "tabId": tid,
+                                                    "status": status,
+                                                }),
+                                            );
+                                        }
+                                    }
+                                    if let Some(pane_id) = pane_opt {
+                                        if let Some(terms) = weak_terms.upgrade() {
+                                            let _ = terms.kill(&pane_id);
+                                        }
+                                    }
+                                    if had_child {
+                                        if let Some(host) = weak_host.upgrade() {
+                                            host.kill(&host_key);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ));
+            }
+        }
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,
         // dropping a test fixture must release its thread and retained state.
@@ -4519,6 +5014,8 @@ impl SessionManager {
             while matches!(stop_watching.recv_timeout(std::time::Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
                 watcher.watch_tabs(recovery::Patience::DEFAULT, Instant::now(), |pane| watcher.terminals.last_output(pane));
             }
+            // Break the dispatcher -> SessionManager -> AutoResumeWorker reference cycle on drop.
+            watcher.auto_resume.shutdown();
         });
         manager
     }
@@ -5049,6 +5546,22 @@ impl SessionManager {
         if permit.as_ref().is_some_and(|permit| Self::check_collaboration_permit(permit, rt).is_err()) {
             return Nudged::Written(false);
         }
+        // Never retry Enter for an automatic continuation after mobile/non-local input
+        // modified the composer or cancelled the auto-resume dispatch.
+        if let Some((dispatch_id, expected_non_local_rev, expected_tab_rev)) =
+            rt.auto_resume_prompts.get(&seq)
+        {
+            if rt.non_local_input_rev != *expected_non_local_rev
+                || !self.auto_resume.confirm_dispatch_not_cancelled(
+                    &rt.session_id,
+                    &rt.tab_id,
+                    dispatch_id,
+                    *expected_tab_rev,
+                )
+            {
+                return Nudged::Written(false);
+            }
+        }
         let written = if permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) {
             self.terminals.pid(pane).context("terminal process missing")
                 .and_then(|pid| self.terminals.try_write_for_process(pane, pid, tui::SUBMIT))
@@ -5367,6 +5880,11 @@ impl SessionManager {
             turn_by_command: false,
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
+            turn_local_owner_generation: None,
+            non_local_input_rev: 0,
+            stop_rev: 0,
+            structured_callback_token: None,
+            lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: Instant::now(),
@@ -5376,7 +5894,7 @@ impl SessionManager {
             stalled_at: None,
             last_settings_report: None,
             collaboration_stance: None, collaboration_raw: None,
-            collaboration_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
+            collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
             route_switch_after_turn: false,
@@ -7075,7 +7593,7 @@ impl SessionManager {
     ) -> Result<SendOutcome> {
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None, false)
+            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None, crate::recovery_log::Origin::Programmatic.into())
         })
     }
 
@@ -7086,14 +7604,14 @@ impl SessionManager {
     pub(crate) fn send_from_person(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>) -> Result<SendOutcome> {
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None, true)
+            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None, CameFrom { by_person: true, ..crate::recovery_log::Origin::Programmatic.into() })
         })
     }
 
     /// [`Self::send`] for another session's agent, through the CLI or MCP: it
     /// does not restart an interrupted conflict resolver either.
     pub(crate) fn send_from_agent(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
-        self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, false)
+        self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, crate::recovery_log::Origin::Programmatic.into())
     }
 
     /// Whether the turn a tab is in began with a person's message. A CLI says
@@ -7103,6 +7621,32 @@ impl SessionManager {
         rt.is_some_and(|rt| {
             let rt = rt.lock().unwrap();
             rt.asker.turn && (rt.turn_open || !matches!(rt.engine, Engine::Cli(_)))
+        })
+    }
+
+    /// Dedicated auto-resume dispatch entry point: validates `dispatch_id` inside the
+    /// per-tab send admission lock so a racing manual send can never both cancel and let
+    /// the automatic continuation through.
+    pub(crate) fn send_auto_resume(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        dispatch_id: &str,
+        text: String,
+    ) -> Result<SendOutcome> {
+        let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
+        crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
+            self.send_pressed_inner(
+                session_id,
+                tab_id,
+                text,
+                Vec::new(),
+                None,
+                Vec::new(),
+                None,
+                None,
+                CameFrom { resumes: Some(dispatch_id), ..crate::recovery_log::Origin::Programmatic.into() },
+            )
         })
     }
 
@@ -7116,12 +7660,12 @@ impl SessionManager {
         let author = crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author), by_person)
+            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author), CameFrom { by_person, ..crate::recovery_log::Origin::Programmatic.into() })
         })
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>, by_person: bool) -> Result<SendOutcome> {
+    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>, from: CameFrom<'_>) -> Result<SendOutcome> {
         let files = crate::attachments::admit_refs(session_id, &files, images.len())?;
         if !files.is_empty() && tui::is_slash_command(&text) {
             bail!("A command cannot carry attached files.");
@@ -7132,16 +7676,22 @@ impl SessionManager {
         let admitted = received.at.elapsed();
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
+            if from.resumes.is_some() {
+                drop(sharing);
+                drop(admission);
+                self.forget_baseline(session_id, tab_id);
+                bail!("auto-resume is disabled on shared sessions without explicit owner confirmation");
+            }
             share.host_takeover(tab_id, chrono::Utc::now().timestamp_millis());
             self.sink.emit("session_share_changed", &serde_json::json!({ "sessionId": session_id, "state": share.snapshot(chrono::Utc::now().timestamp_millis(), true) }));
             let host = share.host.clone();
-            let outcome = self.send_admitted(&admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text.clone(), display: text, author: Some(host), shared_connection: None }, images, None, CameFrom { origin: crate::recovery_log::Origin::ShareHost, by_person });
+            let outcome = self.send_admitted(&admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text.clone(), display: text, author: Some(host), shared_connection: None }, images, None, CameFrom { origin: crate::recovery_log::Origin::ShareHost, ..from });
             drop(sharing);
             outcome
         } else {
             drop(sharing);
-            let origin = if pressed_at.is_some() { crate::recovery_log::Origin::Composer } else { crate::recovery_log::Origin::Programmatic };
-            self.send_display_admitted(&admission, session_id, tab_id, text.clone(), text, images, files, CameFrom { origin, by_person }, request_id, author)
+            let origin = if pressed_at.is_some() { crate::recovery_log::Origin::Composer } else { from.origin };
+            self.send_display_admitted(&admission, session_id, tab_id, text.clone(), text, images, files, CameFrom { origin, ..from }, request_id, author)
         };
         drop(admission);
         self.forget_baseline(session_id, tab_id);
@@ -7379,7 +7929,7 @@ impl SessionManager {
     /// representation to the transcript.
     #[allow(clippy::too_many_arguments)]
     fn send_display_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
-        session_id: &str, tab_id: &str, text: String, display_text: String, images: Vec<ImageInput>, files: Vec<FileRef>, from: CameFrom, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>,
+        session_id: &str, tab_id: &str, text: String, display_text: String, images: Vec<ImageInput>, files: Vec<FileRef>, from: CameFrom<'_>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>,
     ) -> Result<SendOutcome> {
         let outcome = self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text, display: display_text, author, shared_connection: None }, images, None, from);
         // The app declining to type into the tab's terminal is no error of
@@ -7472,11 +8022,11 @@ impl SessionManager {
     /// message its agent now has, which an issue pipeline stopped on its
     /// answer is waiting for (#725).
     #[allow(clippy::too_many_arguments)]
-    fn send_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
+    fn send_admitted<'a>(&self, admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, from: impl Into<CameFrom>,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, from: impl Into<CameFrom<'a>>,
     ) -> Result<SendOutcome> {
-        let from: CameFrom = from.into();
+        let from: CameFrom<'_> = from.into();
         self.note_sent(session_id, tab_id, &prompt.agent, from.by_person)?;
         let outcome = self.send_noted(admission, session_id, tab_id, prompt, images, receipt, from);
         if let Ok(rt) = self.runtime(session_id, tab_id) {
@@ -7506,11 +8056,22 @@ impl SessionManager {
     #[allow(clippy::too_many_arguments)]
     fn send_noted(&self, admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, mut prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, CameFrom { origin, by_person }: CameFrom,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, from: CameFrom<'_>,
     ) -> Result<SendOutcome> {
+        let CameFrom { origin, by_person, resumes } = from;
         // Authoritative cross-device handoff fence enforced under per-tab admission lock,
         // covering ordinary, confirmed, mobile, member, and programmatic sends atomically.
         self.handoff_fences.ensure_writable(session_id, tab_id)?;
+        // Enforce auto-resume cancellation & dispatch validation across EVERY ingress
+        // (composer, phone/mobile, shared-session, member, bot, programmatic) atomically
+        // under the common per-tab admission lock.
+        if let Some(dispatch_id) = resumes {
+            if !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
+                bail!("auto-resume dispatch was cancelled or superseded before send admission");
+            }
+        } else {
+            let _ = self.auto_resume.cancel(session_id, tab_id, "manual_resume");
+        }
         // Serialize note delivery with other sends; failed admission leaves the note pending.
         let revert_send = crate::checkpoints::send_lock(session_id, tab_id);
         let _revert_send = revert_send.lock().unwrap();
@@ -7530,11 +8091,44 @@ impl SessionManager {
             prompt.append_agent_context(ctx);
         }
         prompt.append_agent_context(&crate::checkpoints::context(&notes));
+        let is_local_owner_prompt = prompt.collaboration.is_none()
+            && prompt.mobile.is_none()
+            && prompt.shared_connection.is_none()
+            && prompt.author.is_none()
+            && prompt.bot.is_none();
         // What the send found, before it changed anything.
-        let found = self.runtime(session_id, tab_id).ok().map(|rt| { let rt = rt.lock().unwrap(); (rt.turn_open, rt.pending.len()) });
-        let outcome = self.deliver_admitted(admission, session_id, tab_id, prompt, images, receipt, by_person);
+        let found_and_rev = self.runtime(session_id, tab_id).ok().map(|rt| {
+            let rt = rt.lock().unwrap();
+            (rt.turn_open, rt.pending.len(), rt.non_local_input_rev)
+        });
+        let found = found_and_rev.map(|(open, pending, _)| (open, pending));
+        let non_local_rev_before = found_and_rev.map(|(_, _, rev)| rev);
+        let outcome = self.deliver_admitted(
+            admission,
+            session_id,
+            tab_id,
+            prompt,
+            images,
+            receipt,
+            from,
+        );
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
+        // Bind local-owner provenance ONLY when opening a genuinely new turn AND no
+        // non-local input (e.g. concurrent mobile raw terminal input, approval, or
+        // steering) touched this tab while delivery was in flight.
+        let was_turn_open = found.is_some_and(|(open, _)| open);
+        if let Ok(rt_arc) = self.runtime(session_id, tab_id) {
+            let mut rt = rt_arc.lock().unwrap();
+            if !is_local_owner_prompt {
+                rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+                rt.turn_local_owner_generation = None;
+            } else if non_local_rev_before.is_some_and(|rev| rt.non_local_input_rev != rev) {
+                rt.turn_local_owner_generation = None;
+            } else if !outcome.queued && !was_turn_open {
+                rt.turn_local_owner_generation = Some(rt.turn_generation);
+            }
+        }
         // A held follow-up has no user_message yet: it is not an answer, and
         // its revert notes stay pending until the held text is delivered.
         if let Some(event) = outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. })) {
@@ -7581,7 +8175,7 @@ impl SessionManager {
     #[allow(clippy::too_many_arguments)]
     fn deliver_admitted(&self, _admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, by_person: bool,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, CameFrom { by_person, resumes: auto_resume_dispatch_id, .. }: CameFrom<'_>,
     ) -> Result<SendOutcome> {
         self.accepting_work()?;
         crate::issue_pipeline::admission::check(session_id, tab_id)?;
@@ -7599,6 +8193,49 @@ impl SessionManager {
         self.accepting_work()?;
         if rt.stopping { bail!("Stop has not confirmed local process exit. Retry Stop before resuming."); }
         if rt.restart_claim.is_some() { bail!("The agent is restarting to apply its settings. Try again shortly."); }
+        // If this running tab was launched with an ephemeral lent grant that has been
+        // revoked, replaced, or expired, retire it immediately and refuse further input.
+        if let Some(ref lent_gid) = rt.lent_grant_id {
+            if !crate::remote::auth_relay::is_lent_grant_active(&tab.harness, lent_gid) {
+                let expired_gid = lent_gid.clone();
+                let pane_id = match &rt.engine {
+                    Engine::Cli(p) => Some(p.pane_id.clone()),
+                    _ => None,
+                };
+                let had_child = rt.child.take().is_some();
+                rt.lent_grant_id = None;
+                rt.structured_callback_token = None;
+                rt.turn_local_owner_generation = None;
+                self.clear_pending_asks(&mut rt, "Cancelled");
+                self.abort_open_turn_directly(&mut rt);
+                if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                    rt.engine = Engine::None;
+                }
+                self.set_stopped_status(&mut rt);
+                drop(rt);
+                self.structured_chat.retire_lent_grant(&tab.harness, &expired_gid);
+                if let Some(pid) = pane_id {
+                    let _ = self.terminals.kill(&pid);
+                }
+                if had_child {
+                    self.host.kill(&key_of(session_id, tab_id));
+                }
+                bail!("Temporary lent credential has expired or been revoked. Sign in again to continue.");
+            }
+        }
+        // Revalidate automatic continuation dispatch under the final tab runtime lock
+        // so concurrent Stop, account switch, agent failover, or non-local turn never race.
+        if let Some(dispatch_id) = auto_resume_dispatch_id {
+            if !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
+                bail!("auto-resume dispatch was cancelled or superseded before final delivery");
+            }
+            if rt.turn_local_owner_generation != Some(rt.turn_generation) {
+                bail!("auto-resume requires an active local-owner turn without remote/mobile/shared authority");
+            }
+            if self.is_failover_active_or_handed_off(session_id, tab_id) {
+                bail!("auto-resume suppressed because agent failover is active or completed for this tab");
+            }
+        }
         // The agent is moving off an organization route (PRO-310): what is
         // sent now waits for the next login, never reaching the old agent.
         // Held as the host's; a prompt with an authority of its own is not
@@ -7674,6 +8311,11 @@ impl SessionManager {
                 tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
             }
             rt = rt_arc.lock().unwrap();
+            if let Some(dispatch_id) = auto_resume_dispatch_id {
+                if rt.stopping || !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
+                    bail!("auto-resume dispatch was cancelled while checking fallback");
+                }
+            }
         }
         let (refs, wire_images) = Self::archive_images(session_id, &images)?;
 
@@ -7693,6 +8335,7 @@ impl SessionManager {
                 refs,
                 wire_images,
                 receipt,
+                auto_resume_dispatch_id,
             );
         }
 
@@ -7710,6 +8353,7 @@ impl SessionManager {
                 prompt,
                 refs,
                 receipt,
+                auto_resume_dispatch_id,
             );
         }
 
@@ -8602,7 +9246,7 @@ impl SessionManager {
     }
 
     /// Pop the next `StructuredStdio` queued message and mark its turn started.
-    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<PendingMessage> {
+    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<(PendingMessage, u64, u64)> {
         if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
             return None;
         }
@@ -8623,28 +9267,92 @@ impl SessionManager {
             None,
         );
         rt.open_turn();
+        let expected_turn_gen = rt.turn_generation;
+        let expected_stop_rev = rt.stop_rev;
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
-        Some(next)
+        Some((next, expected_turn_gen, expected_stop_rev))
     }
 
     /// Dispatch a previously claimed `StructuredStdio` queued prompt outside
     /// `Mutex<TabRuntime>`. Auto-starts the structured driver if the session
-    /// entry is missing and the tab exists in `index`.
+    /// entry is missing and the tab exists in `index`, while fencing against
+    /// concurrent Stop via `(expected_turn_gen, expected_stop_rev)` and pinning
+    /// both cleanup and final delivery to the exact engine `instance_id`.
     fn dispatch_structured_queued(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
         session_id: &str,
         tab_id: &str,
         next: PendingMessage,
+        expected_turn_gen: u64,
+        expected_stop_rev: u64,
     ) -> std::result::Result<(), String> {
-        if !self.structured_chat.is_alive(session_id, tab_id) {
+        // Fence against Stop that completed after `claim_next_structured_queued` released `rt`.
+        {
+            let rt = rt_arc.lock().unwrap();
+            if rt.stopping
+                || rt.stop_rev != expected_stop_rev
+                || !rt.turn_open
+                || rt.turn_generation != expected_turn_gen
+            {
+                return Ok(());
+            }
+        }
+        let mut target_instance_id = self.structured_chat.current_instance_id(session_id, tab_id);
+        if target_instance_id.is_none() || !self.structured_chat.is_alive(session_id, tab_id) {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
-                    let ((provider, session_key, config, on_event), minted_provider_session_id) =
-                        self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab);
-                    match self.structured_chat.start_session(config, Some(on_event)) {
-                        Ok(info) => {
+                    let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token) =
+                        match self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab) {
+                            Ok(prepared) => prepared,
+                            Err(err) => {
+                                let message = format!("{err:#}");
+                                let mut rt = rt_arc.lock().unwrap();
+                                if rt.stopping
+                                    || rt.stop_rev != expected_stop_rev
+                                    || !rt.turn_open
+                                    || rt.turn_generation != expected_turn_gen
+                                {
+                                    return Ok(());
+                                }
+                                self.publish(
+                                    &mut rt,
+                                    Payload::TurnCompleted {
+                                        status: TurnStatus::Error,
+                                        final_text: Some(message.clone()),
+                                        detail: None,
+                                        duration_ms: None,
+                                        usage: None,
+                                        auth_failed: false,
+                                        head: None,
+                                    },
+                                    None,
+                                );
+                                rt.turn_open = false;
+                                self.set_status(&mut rt, TabStatus::Completed);
+                                return Err(message);
+                            }
+                        };
+                    // Re-check before spawning so a Stop during launch prep never starts a driver.
+                    {
+                        let rt = rt_arc.lock().unwrap();
+                        if rt.stopping
+                            || rt.stop_rev != expected_stop_rev
+                            || !rt.turn_open
+                            || rt.turn_generation != expected_turn_gen
+                        {
+                            return Ok(());
+                        }
+                    }
+                    // Use non-evicting start (`prewarm_session_with_lent_grant`) so a stale
+                    // queued dispatcher can NEVER close a newer replacement driver (even with a
+                    // different grant binding) or mutate its permission mode.
+                    match self
+                        .structured_chat
+                        .prewarm_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
+                    {
+                        Ok(Some(info)) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
                                 let _ = index::update_tab(session_id, tab_id, |t| {
                                     if t.provider_session_id.is_none() {
@@ -8654,6 +9362,40 @@ impl SessionManager {
                                 });
                             }
                             let mut rt = rt_arc.lock().unwrap();
+                            if rt.stopping
+                                || rt.stop_rev != expected_stop_rev
+                                || !rt.turn_open
+                                || rt.turn_generation != expected_turn_gen
+                            {
+                                // Only stop if THIS dispatcher created a brand-new instance
+                                // (never killing a replacement driver reused by `start_session`).
+                                drop(rt);
+                                if info.created_fresh {
+                                    self.structured_chat.stop_session_if_instance(
+                                        session_id,
+                                        tab_id,
+                                        info.instance_id,
+                                    );
+                                }
+                                return Ok(());
+                            }
+                            target_instance_id = Some(info.instance_id);
+                            // Synchronize freshest persisted permission mode onto the newly
+                            // started driver before delivering the queued prompt.
+                            if let Ok(latest_session) = index::get(session_id) {
+                                if let Some(latest_tab) = latest_session.tab(tab_id) {
+                                    let latest_mode = index::permission_mode_or_default(Some(
+                                        &latest_tab.permission_mode,
+                                    ));
+                                    let _ = self.structured_chat.set_permission_mode(
+                                        session_id,
+                                        tab_id,
+                                        &latest_mode,
+                                    );
+                                }
+                            }
+                            rt.lent_grant_id = lent_grant_id;
+                            rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
                                     state.provider_session_id.clone()
@@ -8667,9 +9409,22 @@ impl SessionManager {
                                 provider_session_id,
                             });
                         }
+                        Ok(None) => {
+                            // A live driver already exists; re-check generation below (will exit
+                            // cleanly if a Stop/replacement occurred, or reuse if same instance).
+                            target_instance_id = target_instance_id
+                                .or_else(|| self.structured_chat.current_instance_id(session_id, tab_id));
+                        }
                         Err(err) => {
                             let message = err.to_string();
                             let mut rt = rt_arc.lock().unwrap();
+                            if rt.stopping
+                                || rt.stop_rev != expected_stop_rev
+                                || !rt.turn_open
+                                || rt.turn_generation != expected_turn_gen
+                            {
+                                return Ok(());
+                            }
                             self.publish(
                                 &mut rt,
                                 Payload::TurnCompleted {
@@ -8691,6 +9446,17 @@ impl SessionManager {
                 }
             }
         }
+        // Final Stop fence immediately before delivering the prompt pinned to `target_instance_id`.
+        {
+            let rt = rt_arc.lock().unwrap();
+            if rt.stopping
+                || rt.stop_rev != expected_stop_rev
+                || !rt.turn_open
+                || rt.turn_generation != expected_turn_gen
+            {
+                return Ok(());
+            }
+        }
         let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
             .message
             .images
@@ -8701,14 +9467,24 @@ impl SessionManager {
                 path: None,
             })
             .collect();
-        if let Err(err) = self.structured_chat.send_prompt_with_images(
+        if let Err(err) = self.structured_chat.send_prompt_with_images_for_instance(
             session_id,
             tab_id,
+            target_instance_id,
             &next.message.text,
             &prompt_images,
         ) {
             let message = err.to_string();
             let mut rt = rt_arc.lock().unwrap();
+            // Do not close a replacement turn or report an automation failure if Stop
+            // or a newer turn already superseded this stale queued prompt.
+            if rt.stopping
+                || rt.stop_rev != expected_stop_rev
+                || !rt.turn_open
+                || rt.turn_generation != expected_turn_gen
+            {
+                return Ok(());
+            }
             self.publish(
                 &mut rt,
                 Payload::TurnCompleted {
@@ -8781,8 +9557,15 @@ impl SessionManager {
                     if !rt.turn_open {
                         let next = self.claim_next_structured_queued(&mut rt);
                         drop(rt);
-                        if let Some(next) = next {
-                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next) {
+                        if let Some((next, expected_turn_gen, expected_stop_rev)) = next {
+                            if let Err(message) = self.dispatch_structured_queued(
+                                &rt_arc,
+                                session_id,
+                                tab_id,
+                                next,
+                                expected_turn_gen,
+                                expected_stop_rev,
+                            ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
                         }
@@ -8812,8 +9595,15 @@ impl SessionManager {
                                 None
                             }
                         };
-                        if let Some(next) = next {
-                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next) {
+                        if let Some((next, expected_turn_gen, expected_stop_rev)) = next {
+                            if let Err(message) = self.dispatch_structured_queued(
+                                &rt_arc,
+                                session_id,
+                                tab_id,
+                                next,
+                                expected_turn_gen,
+                                expected_stop_rev,
+                            ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
                         }
@@ -8948,10 +9738,110 @@ impl SessionManager {
         }
     }
 
+    /// Access the automatic usage-limit recovery worker owned by this session manager.
+    pub fn auto_resume(&self) -> Arc<crate::session_recovery::AutoResumeWorker> {
+        Arc::clone(&self.auto_resume)
+    }
+
+    /// Enable automatic usage-limit recovery for local desktop runtimes (`RuntimeKind::Local`)
+    /// where the user has direct countdown, snooze, and cancel controls. Remote/headless
+    /// servers never call this and keep automatic arming/dispatch disabled.
+    pub fn enable_local_auto_resume(&self) {
+        self.auto_resume_enabled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if !cfg!(test) {
+            self.auto_resume.start_background_loop();
+        }
+    }
+
+    fn auto_resume_observe(&self, rt: &TabRuntime, payload: &Payload) {
+        match payload {
+            Payload::UserMessage { queued: false, .. } => {
+                self.auto_resume.on_manual_resume(&rt.session_id, &rt.tab_id);
+                return;
+            }
+            Payload::TurnCompleted { status: TurnStatus::Ok, .. } => {
+                self.auto_resume.on_turn_succeeded(&rt.session_id, &rt.tab_id);
+                return;
+            }
+            _ => {}
+        }
+        // Only arm automatic usage-limit recovery on local desktop tabs owned by the
+        // local user (never on remote/headless runtimes or non-local-owner turns).
+        if !self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if rt.turn_local_owner_generation != Some(rt.turn_generation) {
+            return;
+        }
+        // Skip arming if agent failover already handed this tab off to another agent.
+        if self.is_failover_handed_off(&rt.session_id, &rt.tab_id) {
+            return;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Some(reset) = crate::session_recovery::extract_rate_limit_reset(payload, now_ms) {
+            let session_id = rt.session_id.clone();
+            let tab_id = rt.tab_id.clone();
+            let observed_gen = rt.turn_generation;
+            // Capture the tab's invalidation revision synchronously BEFORE leaving the
+            // runtime lock so any concurrent Stop, account switch, or manual send fences
+            // this async observer even when no timer exists yet.
+            let expected_rev = self.auto_resume.tab_revision(&session_id, &tab_id);
+            let mgr = self.clone();
+            // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
+            // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
+            std::thread::spawn(move || {
+                if mgr
+                    .sharing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .sessions
+                    .contains_key(&session_id)
+                {
+                    return;
+                }
+                if mgr.is_failover_handed_off(&session_id, &tab_id) {
+                    return;
+                }
+                if let Ok(rt_arc) = mgr.runtime(&session_id, &tab_id) {
+                    let rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if rt.stopping || rt.turn_local_owner_generation != Some(observed_gen) {
+                        return;
+                    }
+                }
+                let swarm_member = mgr
+                    .swarm_host
+                    .get()
+                    .and_then(|host| host.manager().lookup_member_by_tab(&session_id, &tab_id));
+                let (is_swarm_worker, swarm_id, worker_name) = match swarm_member {
+                    Some((sid, name)) => (true, Some(sid), Some(name)),
+                    None => (false, None, None),
+                };
+                let _ = mgr.auto_resume.arm_if_revision(
+                    crate::session_recovery::ArmAutoResumeRequest {
+                        session_id,
+                        tab_id,
+                        resets_at_ms: reset.resets_at_ms,
+                        window: reset.window,
+                        is_swarm_worker,
+                        swarm_id,
+                        worker_name,
+                    },
+                    expected_rev,
+                    now_ms,
+                );
+            });
+        }
+    }
+
     /// Kill the agent but keep resume state, so the next prompt resumes.
     pub fn stop(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        self.auto_resume.on_session_stopped(session_id, tab_id);
+        // Stop the agent and detach transcript tails BEFORE revoking tab secret
+        // handles so in-flight transcript readers still scrub lent OAuth tokens.
+        let res = self.stop_with(session_id, tab_id, false);
         self.secret_handles.revoke_for_tab(session_id, tab_id);
-        self.stop_with(session_id, tab_id, false)?;
+        res?;
         self.observer.automation_cancelled(session_id, tab_id, "The automation agent was stopped.");
         Ok(())
     }
@@ -9207,7 +10097,17 @@ impl SessionManager {
         self.mobile.invalidate_tab(session_id, tab_id);
         let key = key_of(session_id, tab_id);
         let rt_arc = self.runtime(session_id, tab_id)?;
-        self.pause_held_for_stop(&mut rt_arc.lock().unwrap());
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            // Clear local-owner turn provenance and advance `stop_rev` under the tab
+            // runtime lock BEFORE bumping invalidation revision so any in-flight
+            // foreground startup, prewarm, queued dispatch, or quota-failure observer
+            // is deterministically fenced even after `stop_with` completes.
+            rt.stop_rev = rt.stop_rev.wrapping_add(1);
+            rt.turn_local_owner_generation = None;
+            self.pause_held_for_stop(&mut rt);
+        }
+        self.auto_resume.on_session_stopped(session_id, tab_id);
         if matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
             return self.stop_codex_stdio(&rt_arc, keep_unread);
         }
@@ -9217,12 +10117,14 @@ impl SessionManager {
                 if rt.stop_in_flight {
                     bail!("Stop is already in progress.");
                 }
+                rt.stop_rev = rt.stop_rev.wrapping_add(1);
                 rt.stop_in_flight = true;
                 rt.stopping = true;
                 self.clear_pending_asks(&mut rt, "Cancelled");
                 self.withdraw_all_queued(&mut rt);
                 self.abort_open_turn_directly(&mut rt);
                 rt.engine = Engine::None;
+                rt.structured_callback_token = None;
                 rt.structured_bg_tasks.clear();
                 rt.structured_task_calls.clear();
                 if !rt.last_background_tasks.is_empty() {
@@ -9236,6 +10138,7 @@ impl SessionManager {
                 drop(rt);
                 let _ = self.structured_chat.stop_session(session_id, tab_id);
                 let mut rt = rt_arc.lock().unwrap();
+                rt.stop_rev = rt.stop_rev.wrapping_add(1);
                 rt.stopping = false;
                 rt.stop_in_flight = false;
                 return Ok(());
@@ -9245,11 +10148,13 @@ impl SessionManager {
             return self.stop_by_hand(&rt_arc);
         }
         let own_pane = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(TabEntry::pane_id)).unwrap_or_else(|| Self::pane_id(tab_id));
-        let (panes, pid) = {
+        let (panes, pid, had_structured) = {
             let mut rt = rt_arc.lock().unwrap();
             if rt.stop_in_flight { bail!("Stop is already in progress."); }
+            rt.stop_rev = rt.stop_rev.wrapping_add(1);
             rt.stop_in_flight = true;
             rt.stopping = true;
+            let had_structured = matches!(rt.engine, Engine::StructuredStdio(_));
             rt.queued.clear();
             self.with_provider_state(&rt, |state| state.queue.clear());
             // Only an agent's own process: the shell of a tab that is a
@@ -9282,6 +10187,7 @@ impl SessionManager {
             rt.child_pid = None;
             self.note_child(&rt);
             rt.engine = Engine::None;
+            rt.structured_callback_token = None;
             self.retire_provider(&rt);
             // A headless engine's process is gone too (`let_go_of_cli` has
             // done this for a CLI's).
@@ -9290,8 +10196,11 @@ impl SessionManager {
             if !(keep_unread && rt.status == TabStatus::Completed) {
                 self.set_stopped_status(&mut rt);
             }
-            (panes, pid)
+            (panes, pid, had_structured)
         };
+        if had_structured || self.structured_chat.is_alive(session_id, tab_id) {
+            let _ = self.structured_chat.stop_session(session_id, tab_id);
+        }
         let signalled = Instant::now();
         if let Some(panes) = &panes {
             if !pty::StoppingPane::wait_all(panes, RESTART_WAIT) {
@@ -9325,6 +10234,7 @@ impl SessionManager {
             self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::Connection);
             bail!("Another PTY launch still needs exit confirmation. Retry Stop before resuming.");
         }
+        rt.stop_rev = rt.stop_rev.wrapping_add(1);
         rt.stopping = false;
         rt.stopping_pid = None;
         self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
@@ -9345,7 +10255,6 @@ impl SessionManager {
     }
 
     pub fn close_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
-        self.secret_handles.revoke_for_tab(session_id, tab_id);
         crate::cloud_browser::end_tab(session_id, tab_id);
         // Send/queue admission and view-triggered starts cannot reopen the
         // process between its confirmed exit and removal of the open entry.
@@ -9357,6 +10266,8 @@ impl SessionManager {
         let pane = tab.pane_id();
         // An agent that would not exit leaves its tab open, and the reader is
         // told whose it was and how long it was given (PRO-291).
+        // `self.stop` revokes tab secret handles strictly AFTER stopping the agent
+        // and detaching transcript followers so in-flight readers stay scrubbed.
         if let Err(error) = self.stop(session_id, tab_id) {
             if recovery::exit_unconfirmed(&format!("{error:#}")) {
                 bail!(recovery::close_timed_out(agent_name(&tab.harness)));
@@ -9371,6 +10282,7 @@ impl SessionManager {
         }
         crate::session_ops::close_tab_entry(session_id, tab_id).map_err(anyhow::Error::msg)?;
         self.cleanup_tab_maps(session_id, tab_id, &pane);
+        self.secret_handles.revoke_for_tab(session_id, tab_id);
         self.observer.automation_failed(session_id, tab_id, "Its tab was closed.");
         self.sink.emit("session_updated", &index::get(session_id)?);
         self.sink.emit("tab_state_changed", &index::tab_state()?);
@@ -9403,12 +10315,15 @@ impl SessionManager {
     /// cannot launch into a directory or conversation while it is being
     /// deleted, and no other session's prompt waits for it (#727).
     pub(crate) fn delete_session(&self, session_id: &str) -> Result<()> {
-        self.secret_handles.revoke_for_session(session_id);
         use crate::issue_pipeline::admission::{fence, Kind, Scope, SESSION_DELETED};
         let _deleting = fence(Kind::Refuse(SESSION_DELETED), [Scope::Session(session_id.into())]);
         self.accepting_work()?;
         let entry = index::get(session_id)?;
+        // Confirm all agents and PTY transcript tails stopped BEFORE revoking session
+        // redaction handles so in-flight transcript readers never persist unredacted
+        // borrowed OAuth tokens (and failed deletions retain active redaction).
         self.stop_session_confirmed(&entry)?;
+        self.secret_handles.revoke_for_session(session_id);
         crate::session_ops::delete_session_blocking(self.sink.as_ref(), session_id, &|_| {})
             .map_err(anyhow::Error::msg)?;
         let prefix = format!("{session_id}/");
@@ -9565,6 +10480,13 @@ impl SessionManager {
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
+        // A mobile or remote-collaborator approval directs the active turn; invalidate
+        // unattended local-only recovery ownership immediately under the runtime lock.
+        if mobile.is_some() || policy.is_some() {
+            rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+            rt.turn_local_owner_generation = None;
+            let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
+        }
         // A cloud browser card in a Codex app-server tab (PRO-209): its hook
         // waits for the answer, which never goes to Codex.
         // Known by its BROWSER_ASKS entry first: a card whose entry or card is
@@ -9797,6 +10719,13 @@ impl SessionManager {
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
+        // A mobile or remote-collaborator question answer provides substantive guidance
+        // to the active turn; invalidate unattended local-only recovery immediately.
+        if mobile.is_some() || policy.is_some() {
+            rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+            rt.turn_local_owner_generation = None;
+            let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
+        }
         let ask = rt.pending.get(request_id).ok_or_else(|| anyhow!("that question is no longer open"))?;
         let tool_use_id = ask.tool_use_id.clone();
         let mut input = ask.input.clone();
@@ -9827,12 +10756,32 @@ impl SessionManager {
                 tx.send(Decision::Answers(input)).map_err(|_| anyhow!("the agent stopped waiting for that question"))?;
             }
             Engine::StructuredStdio(_) => {
-                self.structured_chat.respond_request(
+                if let Err(err) = self.structured_chat.respond_request(
                     session_id,
                     tab_id,
                     request_id,
                     crate::structured_chat::provider::StructuredDecision::Answers { answers },
-                )?;
+                ) {
+                    if !self.structured_chat.is_request_open(request_id) {
+                        rt.pending.remove(request_id);
+                        self.publish(
+                            &mut rt,
+                            Payload::PermissionDecided {
+                                request_id: request_id.into(),
+                                tool_use_id: Some(tool_use_id),
+                                allowed: false,
+                                label: "Cancelled".into(),
+                                automatic: true,
+                            },
+                            None,
+                        );
+                        if rt.pending.is_empty() && rt.status == TabStatus::Waiting {
+                            let next = if rt.turn_open { TabStatus::InProgress } else { TabStatus::Idle };
+                            self.set_status(&mut rt, next);
+                        }
+                    }
+                    return Err(err);
+                }
             }
             _ => bail!("that agent does not ask questions this way"),
         }
@@ -10355,6 +11304,7 @@ impl SessionManager {
     /// recorded.
     pub fn switch_account(&self, session_id: &str, tab_id: &str, account: &str) -> Result<bool> {
         let restarted = self.switch_account_on(session_id, tab_id, account)?;
+        self.auto_resume.on_account_switched(session_id, tab_id);
         // The person's own move: automatic switching leaves it there until
         // that account is full (#981).
         self.account_moved_by_hand(session_id, tab_id, account);
@@ -10371,10 +11321,16 @@ impl SessionManager {
         let accounts = crate::agent_keys::store()?.entry(agent)?;
         anyhow::ensure!(crate::agent_accounts::exists(&accounts, &account), "{}", crate::platform_profile::localize(&format!("That account is not one of {}'s on this Mac.", agent.label())));
         if let Some(rt_arc) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() {
-            let rt = rt_arc.lock().unwrap();
+            let mut rt = rt_arc.lock().unwrap();
             if let Some(refusal) = Self::by_hand_refusal(&rt, "its account") { bail!(refusal); }
             anyhow::ensure!(!rt.turn_open, "Wait for the turn to end, or stop it, before switching accounts.");
+            // Invalidate turn ownership under the runtime lock before bumping recovery
+            // revision or mutating the tab account so no racing observer can arm.
+            rt.turn_local_owner_generation = None;
         }
+        // Invalidate any pending/dispatching auto-resume BEFORE mutating the tab's account
+        // so an in-flight continuation can never race onto the newly selected account.
+        self.auto_resume.on_account_switched(session_id, tab_id);
         self.mobile.invalidate_tab(session_id, tab_id);
         index::update_tab(session_id, tab_id, |t| {
             crate::session_ops::set_tab_account(t, Some(&account));
@@ -10793,6 +11749,7 @@ impl SessionManager {
             rt.child_pid = None;
             self.note_child(&rt);
             rt.engine = Engine::None;
+            rt.structured_callback_token = None;
             self.retire_provider(&rt);
         }
         drop(rt);
@@ -10901,12 +11858,14 @@ impl SessionManager {
     pub(crate) fn begin_shutdown(&self) {
         self.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
         self.closing();
-        self.structured_chat.shutdown_all();
-        self.secret_handles.revoke_all();
+        // Mark every runtime stopping and detach CLI transcript tails BEFORE
+        // revoking shared secret handles so concurrent transcript readers never
+        // persist unredacted borrowed OAuth tokens during shutdown.
         let runtimes: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
         for runtime in runtimes {
             let mut runtime = runtime.lock().unwrap();
             runtime.stopping = true;
+            runtime.structured_callback_token = None;
             runtime.restart_claim = None;
             if matches!(runtime.engine, Engine::CodexStdio(_)) { self.withdraw_codex_followups(&mut runtime); }
             runtime.queued.clear();
@@ -10918,8 +11877,11 @@ impl SessionManager {
                     }
                 }
             }
+            let _ = self.let_go_of_cli(&mut runtime);
             self.cancel_asks(&mut runtime);
         }
+        self.structured_chat.shutdown_all();
+        self.secret_handles.revoke_all();
     }
 
     // ---- Claude, PTY-first
@@ -11173,6 +12135,7 @@ impl SessionManager {
             self.publish(rt, Payload::Status { text, handoff: None }, None);
         }
         let grant = crate::agent_keys::launch_grant_on(&tab.harness, Path::new(tab_cwd), crate::agent_keys::Choice { account: asked.as_deref(), project: crate::session_ops::project_key(entry) })?;
+        rt.lent_grant_id = grant.lent_grant_id.clone();
         if let Some(text) = grant.route.as_ref().and_then(|route| route.notice.clone()) {
             self.publish(rt, Payload::Status { text, handoff: None }, None);
         }
@@ -11210,11 +12173,43 @@ impl SessionManager {
         // Set again after the login shell's profile, which could export its
         // own: an added account's directory (`cloud_grants::env_prefix`).
         let after_profile = grant.after_profile.clone();
+        let lent_gid_for_redact = grant.lent_grant_id.clone();
+        let has_lent_grant = lent_gid_for_redact.is_some();
         let mut unset = Vec::new();
         for (name, value) in grant.env {
             match value {
-                Some(value) => env.push((name, value)),
+                Some(value) => {
+                    if has_lent_grant
+                        && !value.trim().is_empty()
+                        && crate::structured_chat::provider::is_secret_like_env_key(&name)
+                    {
+                        self.secret_handles.register_redaction_secret_for_tab(
+                            &entry.id,
+                            &tab.id,
+                            &name,
+                            crate::enterprise_secrets::RedactedSecret::new(value.clone()),
+                            60 * 60 * 1000,
+                            crate::enterprise_secrets::current_unix_ms(),
+                        );
+                    }
+                    env.push((name, value));
+                }
                 None => unset.push(name),
+            }
+        }
+        // Also register file-backed lent grant tokens (e.g. Codex `auth.json`
+        // `access_token` + `id_token`) for PTY scrollback and transcript redaction.
+        if let Some(ref gid) = lent_gid_for_redact {
+            let now_ms = crate::enterprise_secrets::current_unix_ms();
+            for secret in crate::remote::auth_relay::lent_grant_redaction_secrets(&tab.harness, gid) {
+                self.secret_handles.register_redaction_secret_for_tab(
+                    &entry.id,
+                    &tab.id,
+                    "LENT_OAUTH_TOKEN",
+                    secret,
+                    60 * 60 * 1000,
+                    now_ms,
+                );
             }
         }
         // One appended prompt for everything the agent is told: the
@@ -11617,14 +12612,32 @@ impl SessionManager {
         // CODEX_HOME: built again here for whether its hooks are live.
         // Otherwise the default managed home, as before accounts.
         let tab_cwd = tab.effective_cwd(&entry.cwd);
-        let codex::home::Prepared { home, hooks_live } = match (&on.id, &on.home) {
-            (Some(id), Some(_)) => codex::home::prepare_account(tab_cwd, exe, &store::root()?, id).context("prepare the account's Codex home")?,
-            _ => {
-                let prepared = codex::home::prepare(tab_cwd, exe, grant.codex_auth.clone()).context("prepare the Codex home")?;
+        let codex::home::Prepared { home, hooks_live } =
+            if let (Some(isolated_root), Some(Some(auth_file))) =
+                (&grant.isolated_codex_home, &grant.codex_auth)
+            {
+                let pty_home = isolated_root.join("pty");
+                let prepared = codex::home::prepare_isolated(
+                    &pty_home,
+                    auth_file,
+                    tab_cwd,
+                    exe,
+                    &store::root()?,
+                )
+                .context("prepare the isolated lent PTY Codex home")?;
                 env.push(("CODEX_HOME".to_string(), prepared.home.to_string_lossy().into_owned()));
                 prepared
-            }
-        };
+            } else {
+                match (&on.id, &on.home) {
+                    (Some(id), Some(_)) => codex::home::prepare_account(tab_cwd, exe, &store::root()?, id).context("prepare the account's Codex home")?,
+                    _ => {
+                        let prepared = codex::home::prepare(tab_cwd, exe, grant.codex_auth.clone())
+                            .context("prepare the Codex home")?;
+                        env.push(("CODEX_HOME".to_string(), prepared.home.to_string_lossy().into_owned()));
+                        prepared
+                    }
+                }
+            };
         if !hooks_live {
             // The hooks are what say a turn began, needs a decision, or ended.
             // Without them the chat is only the rollout, which never says the
@@ -12804,6 +13817,7 @@ impl SessionManager {
         prompt: PromptText,
         images: Vec<ImageRef>,
         receipt: Option<DeliveryReceipt>,
+        auto_resume_dispatch_id: Option<&str>,
     ) -> Result<SendOutcome> {
         let tab = entry.tab(&rt.tab_id).ok_or_else(|| anyhow!("tab not found"))?;
         self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
@@ -12811,6 +13825,16 @@ impl SessionManager {
             Engine::Cli(p) => (p.pane_id.clone(), p.ready.clone(), p.input.stops),
             _ => bail!("the agent is not running"),
         };
+        let auto_resume_fence = auto_resume_dispatch_id.map(|did| {
+            let tab_rev = self.auto_resume.tab_revision(&entry.id, &tab.id);
+            (
+                entry.id.clone(),
+                tab.id.clone(),
+                did.to_string(),
+                rt.non_local_input_rev,
+                tab_rev,
+            )
+        });
         let paths: Vec<String> = images.iter().map(|i| i.url.clone()).collect();
         let agent = prompt.agent.clone();
         let tab_cwd = tab.effective_cwd(&entry.cwd);
@@ -12829,6 +13853,11 @@ impl SessionManager {
         if let Engine::Cli(cli) = &rt.engine {
             let pending: std::collections::HashSet<_> = cli.echoed.iter().map(|echo| echo.seq).collect();
             rt.collaboration_prompts.retain(|seq, _| pending.contains(seq));
+            rt.auto_resume_prompts.retain(|seq, _| pending.contains(seq));
+        }
+        if let Some((_, _, ref did, expected_rev, expected_tab_rev)) = auto_resume_fence {
+            rt.auto_resume_prompts
+                .insert(ev.seq, (did.clone(), expected_rev, expected_tab_rev));
         }
         if let Some(permit) = &prompt.collaboration { rt.collaboration_prompts.insert(ev.seq, permit.clone()); }
         self.type_prompt(rt_arc, &pane, agent, paths, PromptDelivery {
@@ -12841,6 +13870,7 @@ impl SessionManager {
             mobile: prompt.mobile.map(|permit| (permit, entry.id.clone(), tab.id.clone(), ev.seq)),
             shared: prompt.shared_connection.map(|connection| (connection, entry.id.clone(), tab.id.clone(), ev.seq)),
             held_fallback,
+            auto_resume: auto_resume_fence,
         });
         Ok(SendOutcome { queued, events: vec![ev], in_input: false })
     }
@@ -12933,7 +13963,7 @@ impl SessionManager {
     /// the CLI has not acknowledged it (`nudge_by`); the watcher tells the
     /// reader when it never does (`accept_by`).
     fn type_prompt(&self, rt_arc: &Arc<Mutex<TabRuntime>>, pane: &str, text: String, attachments: Vec<String>, delivery: PromptDelivery) {
-        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback } = delivery;
+        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback, auto_resume } = delivery;
         let sent_at = Instant::now();
         // A slash command opens a palette or runs in the CLI itself: it is
         // held to acknowledging nothing. A continuation is held to it like any
@@ -12965,10 +13995,27 @@ impl SessionManager {
                     }
                 }
             };
-            // The reader has stopped the turn since this message was sent. A
-            // command the app types for itself is not part of a turn, and is
-            // only held to a stop while it waits on the input box (#722).
-            let stopped = |rt: &TabRuntime| seq.is_some() && matches!(&rt.engine, Engine::Cli(p) if p.input.stops != stops);
+            // The reader has stopped the turn since this message was sent, OR an
+            // automatic continuation was superseded/cancelled by concurrent mobile
+            // or non-local input before Enter submission. A command the app types
+            // for itself is not part of a turn, and is only held to a stop while
+            // it waits on the input box (#722).
+            let stopped = |rt: &TabRuntime| {
+                let user_stopped =
+                    seq.is_some() && matches!(&rt.engine, Engine::Cli(p) if p.input.stops != stops);
+                let auto_resume_superseded = auto_resume.as_ref().is_some_and(
+                    |(sid, tid, dispatch_id, expected_non_local_rev, expected_tab_rev)| {
+                        rt.non_local_input_rev != *expected_non_local_rev
+                            || !manager.auto_resume.confirm_dispatch_not_cancelled(
+                                sid,
+                                tid,
+                                dispatch_id,
+                                *expected_tab_rev,
+                            )
+                    },
+                );
+                user_stopped || auto_resume_superseded
+            };
             // Let go of only while waiting on the input box, so an earlier
             // prompt's Enter can still be written again (`enter_again`).
             let mut held = Some(ticket.take());
@@ -15046,6 +16093,7 @@ impl SessionManager {
         {
             let mut rt = rt_arc.lock().unwrap();
             rt.engine = Engine::None;
+            rt.structured_callback_token = None;
             self.retire_provider(&rt);
             rt.turn_open = false;
             rt.queued.clear();
@@ -15151,6 +16199,7 @@ impl SessionManager {
             }
             self.account_switch_observe(rt, &payload);
             self.agent_failover_observe(rt, &payload);
+            self.auto_resume_observe(rt, &payload);
         }
         match &payload {
             Payload::TurnStarted { provider_session_id: Some(pid), .. } => {
@@ -16364,14 +17413,37 @@ impl SessionManager {
     /// this launch unknown for Everyone until a managed replacement; a delayed
     /// provider report from before the raw write cannot make it safe again.
     pub(crate) fn with_raw_terminal_input<T>(&self, pane: &str, write: impl FnOnce() -> Result<T>) -> Result<T> {
-        let runtimes: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
-        for runtime in runtimes {
+        let entries: Vec<(String, Arc<Mutex<TabRuntime>>)> = self
+            .tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, runtime) in entries {
             let mut rt = runtime.lock().unwrap();
             if let Engine::Cli(cli) = &rt.engine {
                 if cli.pane_id == pane {
                     rt.collaboration_raw = Some(cli.tail.clone());
+                    rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+                    rt.turn_local_owner_generation = None;
                     drop(rt);
-                    return write();
+                    if let Some((sid, tid)) = key.rsplit_once('/') {
+                        let _ = self.auto_resume.cancel(sid, tid, "superseded");
+                    }
+                    let result = write();
+                    // Re-invalidate AFTER the raw write completes so a desktop sender
+                    // that snapshotted `non_local_input_rev` before `write()` finished
+                    // cannot establish local-only recovery ownership over this turn.
+                    {
+                        let mut rt = runtime.lock().unwrap();
+                        rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+                        rt.turn_local_owner_generation = None;
+                    }
+                    if let Some((sid, tid)) = key.rsplit_once('/') {
+                        let _ = self.auto_resume.cancel(sid, tid, "superseded");
+                    }
+                    return result;
                 }
             }
         }

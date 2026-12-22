@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Network } from "@/icons";
 import { ModelSelectionDialog } from "@/components/models/ModelSelectionDialog";
 import { Button } from "@/components/ui/button";
@@ -16,12 +16,17 @@ import {
   saveOrchestratorSwarmPatch,
   setSwarmStickyConfig,
   useCachedOrchestratorSettings,
-  useSwarmStickyConfig,
+  useSyncedSwarmStickyConfig,
   type SwarmConfigSource,
 } from "@/lib/swarmConfig";
 import { parseMachineTargetToken } from "@/lib/swarmCommand";
 import { openSettingRow } from "@/lib/settingsLinks";
-import type { SwarmTransportTarget, SwarmWorkspaceMode } from "@/lib/swarmClient";
+import {
+  resolveRemoteSwarmClient,
+  type SwarmRpcClient,
+  type SwarmTransportTarget,
+  type SwarmWorkspaceMode,
+} from "@/lib/swarmClient";
 
 const WORKSPACE_OPTIONS: readonly { value: SwarmWorkspaceMode; label: string }[] = [
   { value: "inherit", label: "Coordinator" },
@@ -68,6 +73,17 @@ export interface SwarmConfigControlProps {
   testId?: string;
 }
 
+function directRemoteSwarmCapability(remoteTarget: SwarmTransportTarget): boolean | null {
+  if (!remoteTarget || typeof remoteTarget !== "object") return null;
+  if ("hasCapability" in remoteTarget && typeof (remoteTarget as SwarmRpcClient).hasCapability === "function") {
+    return (remoteTarget as SwarmRpcClient).hasCapability("swarm/1");
+  }
+  if ("client" in remoteTarget && remoteTarget.client && typeof remoteTarget.client.hasCapability === "function") {
+    return remoteTarget.client.hasCapability("swarm/1");
+  }
+  return null;
+}
+
 /**
  * Shared Swarm configuration trigger and popover for both Composer and NewSessionView.
  * Persists sticky session preferences separately from per-task goals and `--dir` overrides.
@@ -85,8 +101,30 @@ export function SwarmConfigControl({
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const explicitRemoteCapable = directRemoteSwarmCapability(remoteTarget);
+  const [probedRemoteCapable, setProbedRemoteCapable] = useState(false);
+
+  useEffect(() => {
+    if (!remote || explicitRemoteCapable !== null || !remoteTarget) {
+      setProbedRemoteCapable(false);
+      return undefined;
+    }
+    let active = true;
+    void resolveRemoteSwarmClient(remoteTarget)
+      .then((ctx) => {
+        if (active) setProbedRemoteCapable(Boolean(ctx?.client.hasCapability("swarm/1")));
+      })
+      .catch(() => {
+        if (active) setProbedRemoteCapable(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [remote, explicitRemoteCapable, remoteTarget]);
+
+  const remoteSwarmSupported = explicitRemoteCapable ?? probedRemoteCapable;
   const global = useCachedOrchestratorSettings(open && !remote);
-  const sticky = useSwarmStickyConfig(scopeKey);
+  const sticky = useSyncedSwarmStickyConfig(scopeKey, remoteTarget);
   const machineConnections = useMachineConnections();
   const cloudCatalog = useCloudCatalog();
   const resolved = resolveEffectiveSwarmConfig({
@@ -267,9 +305,12 @@ export function SwarmConfigControl({
           />
         </div>
 
-        {remote && (
-          <div className="rounded-md border border-hairline bg-well px-2.5 py-1.5 text-2xs text-muted-foreground">
-            Remote workspaces preserve your Swarm preferences locally; host Swarm execution runs on Local PC sessions.
+        {remote && !remoteSwarmSupported && (
+          <div
+            data-testid="swarm-config-remote-fallback-notice"
+            className="rounded-md border border-hairline bg-well px-2.5 py-1.5 text-2xs text-muted-foreground"
+          >
+            This remote runtime does not advertise live Swarm support yet; preferences are preserved locally until the runtime is updated.
           </div>
         )}
 

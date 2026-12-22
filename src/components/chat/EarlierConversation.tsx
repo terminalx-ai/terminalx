@@ -4,6 +4,7 @@ import { agentName } from "@/components/AgentMark";
 import { loadTab, useTabLogEvents, type StreamBlock } from "@/lib/agentEvents";
 import { buildTranscript } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
+import { sanitizeRemoteTurn } from "./remoteTurn";
 import { ProviderSwitchMarker, TurnBlock } from "./TurnBlock";
 
 const NO_STREAM: StreamBlock[] = [];
@@ -31,6 +32,14 @@ interface Props {
   firstPrompt: string | undefined;
   cwd?: string;
   webLinksOnly?: boolean;
+  /** The session runs elsewhere: its files and pictures are not this computer's. */
+  remote?: boolean;
+  /** Where a remote session's files are opened from, as its chat has them. */
+  fileSourceKey?: string;
+  fileRoot?: string;
+  gitSourceKey?: string;
+  /** Reads a tab's conversation where the session runs, and returns the cleanup. Absent, it is this computer's. */
+  read?: (tabId: string) => (() => void) | void;
   /**
    * A switch that waits for the reader's next message: nothing is in this tab yet, so the line saying the
    * agent changed is drawn here, after what was said before.
@@ -44,14 +53,14 @@ interface Props {
  * line, as it did, so the session reads as one conversation across agents. Only the chain of handoffs that
  * led here is followed, never another conversation that happens to share the session.
  */
-export function EarlierConversation({ sessionId, logSessionId, tabs, currentTabId, firstPrompt, cwd, webLinksOnly, waitingFor }: Props) {
+export function EarlierConversation({ sessionId, logSessionId, tabs, currentTabId, firstPrompt, waitingFor, ...rest }: Props) {
   const source = handoffSource(firstPrompt, sessionId, tabs, new Set([currentTabId]));
   const handoff = waitingFor && firstPrompt ? parseContinuationPrompt(firstPrompt) : null;
   // A new session forked from another chat has nothing of it here to draw, only the line naming it.
   if (!source && !handoff) return null;
   return (
     <section data-testid="earlier-conversation" aria-label="Earlier in this conversation" className="flex flex-col">
-      {source && <EarlierTab tab={source} shown={[currentTabId, source.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} cwd={cwd} webLinksOnly={webLinksOnly} />}
+      {source && <EarlierTab tab={source} shown={[currentTabId, source.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} {...rest} />}
       {waitingFor && handoff && (
         <div data-testid="switch-waiting" className="my-3">
           <ProviderSwitchMarker
@@ -67,19 +76,22 @@ export function EarlierConversation({ sessionId, logSessionId, tabs, currentTabI
   );
 }
 
-function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, cwd, webLinksOnly }: { tab: TabEntry; shown: string[] } & Omit<Props, "currentTabId" | "firstPrompt">) {
+function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { tab: TabEntry; shown: string[] } & Omit<Props, "currentTabId" | "firstPrompt" | "waitingFor">) {
+  const { cwd, webLinksOnly, remote = false, fileSourceKey, fileRoot, gitSourceKey, read } = rest;
   const log = useTabLogEvents(logSessionId, tab.id);
   useEffect(() => {
     // A tab never opened has not been read yet; one that cannot be read is simply not drawn.
+    if (read) return read(tab.id) ?? undefined;
     void loadTab(logSessionId, tab.id).catch(() => {});
-  }, [logSessionId, tab.id]);
+  }, [logSessionId, read, tab.id]);
   const transcript = useMemo(() => buildTranscript(log.events, false), [log.events]);
+  const turns = useMemo(() => (remote ? transcript.turns.map(sanitizeRemoteTurn) : transcript.turns), [remote, transcript.turns]);
   const agent = useMemo(() => ({ id: tab.harness, name: agentName(tab.harness) }), [tab.harness]);
   const before = shown.length <= MAX_SWITCHES ? handoffSource(transcript.turns[0]?.prompt?.text, sessionId, tabs, new Set(shown)) : null;
   return (
     <>
-      {before && <EarlierTab tab={before} shown={[...shown, before.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} cwd={cwd} webLinksOnly={webLinksOnly} />}
-      {transcript.turns.map((turn) => (
+      {before && <EarlierTab tab={before} shown={[...shown, before.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} {...rest} />}
+      {turns.map((turn) => (
         <TurnBlock
           key={`${tab.id}:${turn.key}`}
           turn={turn}
@@ -87,6 +99,9 @@ function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, cwd, webLinksOn
           linkSessionId={sessionId}
           tabId={tab.id}
           cwd={cwd}
+          fileSourceKey={fileSourceKey}
+          fileRoot={fileRoot}
+          gitSourceKey={gitSourceKey}
           stream={NO_STREAM}
           working={false}
           agent={agent}

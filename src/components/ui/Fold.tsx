@@ -1,12 +1,40 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight } from "@/icons";
 import { cn } from "@/lib/cn";
+import { useReducedMotion } from "@/lib/reducedMotion";
 
 /**
- * A titled fold that eases open and shut: its contents grow from nothing to
- * their height and fade in as the chevron turns, and the reverse to close
- * (a native <details> can only snap). Closed, the contents stay in the page
- * but out of reach (`inert`), so nothing in them takes focus.
+ * The body of anything that folds: a grid row that grows from nothing to its
+ * content's height and fades in with the panel's soft motion (a height alone
+ * cannot animate, and a native <details> can only snap). Closed, the content
+ * stays in the page but out of reach (`inert`, `aria-hidden`), so nothing in it
+ * takes focus or is read out. Reduced motion snaps it open and shut.
+ *
+ * `lazy` mounts the content on its first open only, for bodies that cost
+ * something to draw; once drawn it stays, so it can fold away again.
+ * `className` styles the clipped content box: put padding there, so a child's
+ * focus ring has room inside the clip.
+ */
+export function FoldBody({ open, children, className, testId, lazy = false }: { open: boolean; children: ReactNode; className?: string; testId?: string; lazy?: boolean }) {
+  const reduced = useReducedMotion();
+  const [drawn, setDrawn] = useState(open);
+  if (open && !drawn) setDrawn(true);
+  return (
+    <div
+      className={cn("grid", !reduced && "transition-[grid-template-rows,opacity] duration-(--duration-panel) ease-(--ease-out-soft)", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
+      aria-hidden={!open}
+      inert={!open}
+      data-state={open ? "open" : "closed"}
+      data-testid={testId}
+    >
+      <div className={cn("min-h-0 overflow-hidden", className)}>{lazy && !drawn ? null : children}</div>
+    </div>
+  );
+}
+
+/**
+ * A titled fold: a chevron button that turns as its `FoldBody` eases open and
+ * shut below it.
  */
 export function Fold({ label, children, defaultOpen = false, className, testId }: { label: ReactNode; children: ReactNode; defaultOpen?: boolean; className?: string; testId?: string }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -20,13 +48,7 @@ export function Fold({ label, children, defaultOpen = false, className, testId }
       >
         <ChevronRight className={cn("size-3 transition-transform duration-200", open && "rotate-90")} aria-hidden /> {label}
       </button>
-      <div
-        className={cn("grid transition-[grid-template-rows,opacity] duration-250 ease-out", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
-        inert={!open}
-        aria-hidden={!open}
-      >
-        <div className="min-h-0 overflow-hidden">{children}</div>
-      </div>
+      <FoldBody open={open}>{children}</FoldBody>
     </div>
   );
 }

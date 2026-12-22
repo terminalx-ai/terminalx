@@ -176,7 +176,7 @@ export interface OnyxSelectGroup {
 }
 
 /**
- * Onyx-styled single-value selector built on Radix Popover with WAI-ARIA
+ * Single-value selector built on Radix Popover with WAI-ARIA
  * combobox/listbox semantics. Renders zero native `<select>` elements (even
  * inside `<form>`), handles empty-string ("") options natively, and provides
  * full keyboard navigation + portal collision handling across Dark & Light.
@@ -460,7 +460,7 @@ const HALF_HOUR_SLOTS: string[] = Array.from({ length: 48 }, (_, index) => {
 });
 
 /**
- * Friendly Onyx time-of-day picker ("9:00 AM ⌄") with 30-minute presets and
+ * Friendly time-of-day picker ("9:00 AM ⌄") with 30-minute presets and
  * an inline custom HH:MM entry inside the popover — zero native `<input type="time">`.
  */
 export function OnyxTimePicker({
@@ -692,7 +692,7 @@ export function formatGmtOffset(timezone: string): string {
 }
 
 /**
- * Searchable Onyx IANA timezone picker.
+ * Searchable IANA timezone picker.
  * Renders either a calm inline offset chip ("GMT+5:30") or a standard field trigger.
  */
 export function OnyxTimezonePicker({

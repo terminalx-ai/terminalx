@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { invoke, open } = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn() }));
 vi.mock("@/lib/api", () => ({ invoke, errorMessage: (e: unknown) => String(e) }));
@@ -6,6 +6,9 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ projects: [{ name: "terminalx", path: "/code/terminalx", kind: "git" }] }) }));
 import { RepositoryEnvironmentSettings } from "./RepositoryEnvironmentSettings";
 import { dismissError, getErrorToasts } from "@/lib/errorToasts";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const rows = [
   { name: "ANTHROPIC_API_KEY", scope: "user", overridden: false },

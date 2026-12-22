@@ -67,7 +67,7 @@ beforeEach(async () => {
 afterEach(cleanup);
 
 const mount = (visibility?: Partial<import("./ProjectRail").SidebarVisibilityConfig>) => render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={store.openHome} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={store.openAgents} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} visibility={visibility} /></TooltipProvider>);
-const rowsIn = (element: HTMLElement) => within(element).getAllByRole("listitem").map((row) => row.querySelector("[title]")?.getAttribute("title"));
+const rowsIn = (element: HTMLElement) => within(element).getAllByRole("listitem").map((row) => row.querySelector("[data-row-place]")?.getAttribute("data-row-place"));
 
 async function boot(list: SessionEntry[]) {
   sessions = list;
@@ -1091,7 +1091,7 @@ describe("the archive (#718)", () => {
     // Active sessions are hidden while inside the dedicated Archived sub-view.
     expect(screen.queryByRole("button", { name: "main, Talk here" })).toBeNull();
     const web = within(archivedView).getByRole("group", { name: "web" });
-    expect(within(web).getByRole("button", { name: /^Talk old-web/ }).closest("[title]")?.getAttribute("title")).toContain("dev");
+    expect(within(web).getByRole("button", { name: /^Talk old-web/ }).closest("[data-row-place]")?.getAttribute("data-row-place")).toContain("dev");
     expect(within(web).getByRole("button", { name: "Delete Talk old-web" })).toBeTruthy();
     const chats = within(archivedView).getByRole("region", { name: "Chats" });
     expect(within(chats).getByRole("button", { name: /^Talk old-chat/ })).toBeTruthy();
@@ -1293,10 +1293,11 @@ describe("the archive (#718)", () => {
     expect(spacer.compareDocumentPosition(within(footer).getByTestId("sidebar-account-compact")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByTestId("sidebar-footer-issues").compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // Titlebar Home and Search buttons share consistent optical icon sizing and inset focus rings.
+    // Titlebar buttons share the one title strip button: size, radius, optical icon sizing and inset focus rings.
     const titlebar = screen.getByTestId("sidebar-titlebar");
     for (const btn of within(titlebar).getAllByRole("button")) {
-      expect(btn.className).toContain("rounded-lg");
+      expect(btn.className).toContain("size-7");
+      expect(btn.className).toContain("rounded-md");
       expect(btn.className).toContain("focus-visible:ring-inset");
       expect(btn.className).toContain("[&_svg]:size-4");
     }
@@ -2477,4 +2478,17 @@ it("names quick-chat scratch files in the real bulk flow and cancels stale archi
   await waitFor(() => expect(selection.getPickedSessions()).toEqual(["old"]));
   await act(async () => answer(true));
   expect(mocks.invoke.mock.calls.some(([command]) => command === "delete_session")).toBe(false);
+});
+
+it("folds a project's archived conversations away out of reach instead of unmounting them", async () => {
+  const { ArchivedSessions } = await import("./SessionSidebar");
+  render(<ul><ArchivedSessions id="fold-check" count={1} opened={false}><li><button type="button">Talk kept</button></li></ArchivedSessions></ul>);
+  const toggle = screen.getByRole("button", { name: /^Archived \(1\)/ });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("button", { name: "Talk kept" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Talk kept", hidden: true }).closest("[inert][aria-hidden='true']")).not.toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: "Talk kept" })).toBeTruthy();
 });

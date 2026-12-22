@@ -351,7 +351,7 @@ try {
       // 21.08: the Mac mini session, its changes and a terminal on the machine.
       await page.locator(`[data-testid="machine-session-row"][title="read-markers · ${TITLE}"]`).click();
       await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
-      if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+      if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
       await openRightPanelTab(page, "changes");
       await showLegacyBottomDock(page);
       // The header's "+" went with the centre strip (3a43c2eda): the dock opens a terminal on the machine.

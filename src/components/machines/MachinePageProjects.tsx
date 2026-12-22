@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeftRight, Ellipsis, Folder, Plus, Trash2 } from "@/icons";
+import { ArrowLeftRight, EllipsisVertical, Folder, Plus, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
@@ -150,7 +150,7 @@ function ProjectRow({ node, machine, canManage, removing, onTransfer, onRemove }
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" className="shrink-0 text-faint" aria-label={`More for ${project.name} on ${machine.name}`}>
-                <Ellipsis />
+                <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">

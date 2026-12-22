@@ -34,8 +34,13 @@ import {
   transcriptItemFromTailEvent,
   verifyTailPageLink,
   workspaceRpcTargetKey,
+  type AutomationsNamespace,
+  type AutomationsPendingReviewsNamespace,
   type EventsNamespace,
   type ResumableStreamHandle,
+  type SemanticReviewAnalyzeRpcParams,
+  type SemanticReviewNamespace,
+  type SemanticReviewPostCommentRpcParams,
   type SnapshotResyncResult,
   type StructuredChatGetTranscriptParams,
   type StructuredChatTranscript,
@@ -44,6 +49,9 @@ import {
   type TailFirstTranscriptSyncState,
   type TailPageLinkVerification,
   type TranscriptHydrationMode,
+  type VerifyPrListRpcParams,
+  type VerifyPrNamespace,
+  type VerifyPrSuggestRpcParams,
   type WorkspaceRpcClientOptions,
   type WorkspaceRpcConnectionState,
   type WorkspaceRpcCursorGapFrame,
@@ -58,6 +66,8 @@ import {
   type WorkspaceTailResponse,
 } from "../../packages/portable/src/workspaceRpcClient";
 import type { ReplicaCache, WorkspaceReplicaSnapshot } from "@/lib/replicaCache";
+import { workspaceConnection, type WorkspaceTarget } from "@/lib/api";
+import { isLocalKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 
 export {
   DEFAULT_TRANSCRIPT_TAIL_LIMIT,
@@ -80,8 +90,13 @@ export {
   workspaceRpcTargetKey,
 };
 export type {
+  AutomationsNamespace,
+  AutomationsPendingReviewsNamespace,
   EventsNamespace,
   ResumableStreamHandle,
+  SemanticReviewAnalyzeRpcParams,
+  SemanticReviewNamespace,
+  SemanticReviewPostCommentRpcParams,
   StructuredChatGetTranscriptParams,
   StructuredChatTranscript,
   StructuredChatTranscriptItem,
@@ -89,6 +104,9 @@ export type {
   TailFirstTranscriptSyncState,
   TailPageLinkVerification,
   TranscriptHydrationMode,
+  VerifyPrListRpcParams,
+  VerifyPrNamespace,
+  VerifyPrSuggestRpcParams,
   WorkspaceRpcClientOptions,
   WorkspaceRpcConnectionState,
   WorkspaceRpcCursorGapFrame,
@@ -263,6 +281,10 @@ export function createLocalWorkspaceTransport(
       };
     },
 
+    hasCapability() {
+      return !closed;
+    },
+
     onStateChange(listener) {
       stateListeners.add(listener);
       listener(currentState);
@@ -285,12 +307,12 @@ export function createLocalWorkspaceTransport(
 // ---------------------------------------------------------------------------
 
 /** Minimal structural slice of legacy `@terminalx/portable/workspace` `WorkspaceRpcClient`. */
-export type LegacyCloudClientLike = Pick<
-  LegacyWorkspaceRpcClient,
-  "call" | "onState" | "onNotification"
-> & {
+export interface LegacyCloudClientLike
+  extends Pick<LegacyWorkspaceRpcClient, "call" | "onState" | "onNotification"> {
+  hasCapability?(capability: string): boolean;
+  connection?: LegacyWorkspaceConnectionState;
   close?: () => void;
-};
+}
 
 export interface LegacyCloudConnectionLike {
   client: LegacyCloudClientLike;
@@ -301,6 +323,7 @@ export interface DirectRemoteTransportOptions {
   target: Extract<WorkspaceRpcTarget, { kind: "ssh" | "cloud" }>;
   request: WorkspaceRpcTransport["request"];
   subscribe: WorkspaceRpcTransport["subscribe"];
+  hasCapability?: WorkspaceRpcTransport["hasCapability"];
   onStateChange?: WorkspaceRpcTransport["onStateChange"];
   close?: WorkspaceRpcTransport["close"];
 }
@@ -446,6 +469,7 @@ export function createRemoteWorkspaceTransport(
       target: options.target,
       request: options.request,
       subscribe: options.subscribe,
+      hasCapability: options.hasCapability,
       onStateChange: options.onStateChange,
       close: options.close,
     };
@@ -532,6 +556,17 @@ export function createRemoteWorkspaceTransport(
       };
     },
 
+    hasCapability(capability) {
+      if (typeof legacyClient.hasCapability === "function") {
+        return legacyClient.hasCapability(capability);
+      }
+      const conn = legacyClient.connection;
+      if (conn && conn.state === "connected" && Array.isArray(conn.capabilities)) {
+        return conn.capabilities.includes(capability);
+      }
+      return false;
+    },
+
     onStateChange(listener) {
       return legacyClient.onState((legacyState) => {
         listener(mapLegacyConnectionState(legacyState));
@@ -546,6 +581,8 @@ export function createRemoteWorkspaceTransport(
   };
 }
 
+const cloudViewBridgeCache = new WeakMap<object, Map<string, WorkspaceRpcClient>>();
+
 /**
  * Migration helper for `src/components/cloud/*` views: wraps an existing
  * `CloudWorkspaceConnection` (or legacy `WorkspaceRpcClient`) in a unified
@@ -557,6 +594,26 @@ export function createCloudViewBridge(
   clientOptions?: WorkspaceRpcClientOptions,
 ): WorkspaceRpcClient {
   const legacyClient = "client" in connection ? connection.client : connection;
+  if (!clientOptions) {
+    const key = workspaceRpcTargetKey(target);
+    let byTarget = cloudViewBridgeCache.get(legacyClient);
+    if (!byTarget) {
+      byTarget = new Map();
+      cloudViewBridgeCache.set(legacyClient, byTarget);
+    }
+    const existing = byTarget.get(key);
+    if (existing) {
+      return existing;
+    }
+    const transport = createRemoteWorkspaceTransport({
+      target,
+      legacyClient,
+      closeLegacyOnClose: false,
+    });
+    const bridged = new WorkspaceRpcClient(transport);
+    byTarget.set(key, bridged);
+    return bridged;
+  }
   const transport = createRemoteWorkspaceTransport({
     target,
     legacyClient,
@@ -1219,4 +1276,284 @@ export function useUnifiedSessionStream<TPayload = unknown>(
     loadOlder,
     resyncTail,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Unified Target / Capability Routing Helpers (Local, Paired SSH, Cloud VM)
+// ---------------------------------------------------------------------------
+
+export interface UnifiedRemoteClientOptionObject {
+  target?: WorkspaceTarget | null;
+  client?: WorkspaceRpcClient | LegacyCloudClientLike | null;
+  targetKey?: string | null;
+  projectId?: string | null;
+  repo?: string | null;
+}
+
+export type UnifiedWorkspaceRoutingInput =
+  | WorkspaceTarget
+  | WorkspaceRpcClient
+  | LegacyCloudClientLike
+  | UnifiedRemoteClientOptionObject
+  | string
+  | null
+  | undefined;
+
+export interface ResolvedUnifiedRpcContext {
+  isRemote: boolean;
+  client: WorkspaceRpcClient | null;
+  legacyClient: LegacyCloudClientLike | null;
+  target: WorkspaceTarget | null;
+  projectId?: string;
+  repo?: string;
+  hasCapability: (capability: string) => boolean;
+}
+
+function isUnifiedRpcClientInstance(value: unknown): value is WorkspaceRpcClient {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      typeof (value as WorkspaceRpcClient).request === "function" &&
+      typeof (value as WorkspaceRpcClient).mutate === "function" &&
+      "swarm" in (value as object),
+  );
+}
+
+function isLegacyRpcClientLike(value: unknown): value is LegacyCloudClientLike {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      typeof (value as LegacyCloudClientLike).call === "function",
+  );
+}
+
+function isDesktopWorkspaceTarget(value: unknown): value is WorkspaceTarget {
+  if (!value || typeof value !== "object") return false;
+  const kind = (value as { kind?: unknown }).kind;
+  return kind === "local" || kind === "cloud" || kind === "machine";
+}
+
+/**
+ * Parse a session, project, or GitSource key (`cloud:<org>:<ws>[:<sess>]`,
+ * `machine:<machineId>[:<projectId>[:<sess>]]`, or `local:<cwd>`) into a
+ * typed `WorkspaceTarget`. Returns `null` when `key` is empty.
+ */
+export function resolveWorkspaceTargetFromKey(
+  key: string | null | undefined,
+): WorkspaceTarget | null {
+  const raw = key?.trim();
+  if (!raw) return null;
+  const baseKey = raw.includes("|") ? raw.split("|")[0]!.trim() : raw;
+  const parsedCloud = parseCloudWorkspaceKey(baseKey);
+  if (parsedCloud) {
+    return {
+      kind: "cloud",
+      organizationId: parsedCloud.orgId,
+      workspaceId: parsedCloud.workspaceId,
+    };
+  }
+  const parsedMachine = parseMachineKey(baseKey);
+  if (parsedMachine) {
+    return {
+      kind: "machine",
+      machineId: parsedMachine.machineId,
+      ...(parsedMachine.projectId ? { projectId: parsedMachine.projectId } : {}),
+    };
+  }
+  if (isLocalKey(baseKey)) {
+    return { kind: "local" };
+  }
+  return null;
+}
+
+function toRpcTarget(target: WorkspaceTarget | null): Extract<WorkspaceRpcTarget, { kind: "ssh" | "cloud" }> {
+  if (target?.kind === "cloud") {
+    return {
+      kind: "cloud",
+      organizationId: target.organizationId,
+      workspaceId: target.workspaceId,
+    };
+  }
+  if (target?.kind === "machine") {
+    return {
+      kind: "ssh",
+      host: target.machineId,
+      workspaceId: target.projectId ?? target.machineId,
+    };
+  }
+  return {
+    kind: "cloud",
+    organizationId: "remote",
+    workspaceId: "remote",
+  };
+}
+
+/** Check whether a unified or legacy `WorkspaceRpcClient` advertises `capability`. */
+export function hasUnifiedCapability(
+  client: WorkspaceRpcClient | LegacyCloudClientLike | null | undefined,
+  capability: string,
+): boolean {
+  if (!client) return false;
+  if (isUnifiedRpcClientInstance(client)) {
+    return client.hasCapability(capability);
+  }
+  if (typeof client.hasCapability === "function") {
+    return client.hasCapability(capability);
+  }
+  const conn = client.connection;
+  if (conn && conn.state === "connected" && Array.isArray(conn.capabilities)) {
+    return conn.capabilities.includes(capability);
+  }
+  return false;
+}
+
+/**
+ * Resolve a `UnifiedWorkspaceRoutingInput` (`WorkspaceTarget`, target key,
+ * unified `WorkspaceRpcClient`, or legacy portable `WorkspaceRpcClient`) into
+ * a ready unified `WorkspaceRpcClient` + capability check.
+ */
+export async function resolveUnifiedRpcClient(
+  input: UnifiedWorkspaceRoutingInput,
+  options?: { activation?: "connect" | "wake" },
+): Promise<ResolvedUnifiedRpcContext> {
+  if (!input) {
+    return {
+      isRemote: false,
+      client: null,
+      legacyClient: null,
+      target: null,
+      hasCapability: () => true,
+    };
+  }
+
+  let target: WorkspaceTarget | null = null;
+  let unifiedClient: WorkspaceRpcClient | null = null;
+  let legacyClient: LegacyCloudClientLike | null = null;
+  let projectId: string | undefined;
+  let repo: string | undefined;
+
+  if (typeof input === "string") {
+    target = resolveWorkspaceTargetFromKey(input);
+    if (input.includes("|")) {
+      const repoPart = input.split("|")[1]?.trim();
+      if (repoPart) repo = repoPart;
+    }
+  } else if (isUnifiedRpcClientInstance(input)) {
+    unifiedClient = input;
+  } else if (isLegacyRpcClientLike(input)) {
+    legacyClient = input;
+  } else if (isDesktopWorkspaceTarget(input)) {
+    target = input;
+  } else {
+    target = input.target ?? resolveWorkspaceTargetFromKey(input.targetKey);
+    if (input.projectId) projectId = input.projectId;
+    if (input.repo) repo = input.repo;
+    if (input.client) {
+      if (isUnifiedRpcClientInstance(input.client)) {
+        unifiedClient = input.client;
+      } else if (isLegacyRpcClientLike(input.client)) {
+        legacyClient = input.client;
+      }
+    }
+    if (!repo && input.targetKey && input.targetKey.includes("|")) {
+      const repoPart = input.targetKey.split("|")[1]?.trim();
+      if (repoPart) repo = repoPart;
+    }
+  }
+
+  if (target?.kind === "machine" && target.projectId && !projectId) {
+    projectId = target.projectId;
+  }
+
+  const isRemote = Boolean(
+    unifiedClient
+      ? unifiedClient.target.kind !== "local"
+      : legacyClient || (target && target.kind !== "local"),
+  );
+
+  if (!isRemote) {
+    return {
+      isRemote: false,
+      client: unifiedClient,
+      legacyClient: null,
+      target,
+      projectId,
+      repo,
+      hasCapability: () => true,
+    };
+  }
+
+  if (!unifiedClient && !legacyClient && target && target.kind !== "local") {
+    try {
+      const conn = await workspaceConnection(target, options?.activation ?? "connect");
+      legacyClient = (conn?.client as LegacyCloudClientLike | undefined) ?? null;
+    } catch {
+      legacyClient = null;
+    }
+  }
+
+  if (!unifiedClient && legacyClient) {
+    unifiedClient = createCloudViewBridge(toRpcTarget(target), legacyClient);
+  }
+
+  const activeClient = unifiedClient;
+  const activeLegacy = legacyClient;
+  return {
+    isRemote: true,
+    client: activeClient,
+    legacyClient: activeLegacy,
+    target,
+    projectId,
+    repo,
+    hasCapability: (capability: string) =>
+      hasUnifiedCapability(activeClient ?? activeLegacy, capability),
+  };
+}
+
+/**
+ * Read sticky Swarm configuration through the unified workspace RPC adapter on
+ * paired SSH machines and Cloud VMs (when `swarm/1` is advertised), or via the
+ * local Tauri command on local workspaces.
+ */
+export async function getSwarmStickyUnified<TConfig = Record<string, unknown>>(
+  scopeKey: string,
+  remote?: UnifiedWorkspaceRoutingInput,
+): Promise<TConfig | null> {
+  const key = scopeKey.trim();
+  if (!key) return null;
+  const ctx = await resolveUnifiedRpcClient(remote);
+  if (ctx.isRemote) {
+    if (!ctx.client || !ctx.hasCapability("swarm/1")) return null;
+    const cfg = await ctx.client.swarm.getSticky({ scopeKey: key });
+    return cfg as unknown as TConfig;
+  }
+  return tauriInvoke<TConfig>("swarm_get_sticky", { scopeKey: key });
+}
+
+/**
+ * Persist or reset sticky Swarm configuration through the unified workspace
+ * RPC adapter on paired SSH machines and Cloud VMs (when `swarm/1` is
+ * advertised), or via the local Tauri command on local workspaces.
+ */
+export async function setSwarmStickyUnified<TConfig = Record<string, unknown>>(
+  scopeKey: string,
+  update: { patch?: Record<string, unknown>; reset?: boolean },
+  remote?: UnifiedWorkspaceRoutingInput,
+): Promise<TConfig | null> {
+  const key = scopeKey.trim();
+  if (!key) return null;
+  const ctx = await resolveUnifiedRpcClient(remote);
+  if (ctx.isRemote) {
+    if (!ctx.client || !ctx.hasCapability("swarm/1")) return null;
+    const cfg = update.reset
+      ? await ctx.client.swarm.setSticky({ scopeKey: key, reset: true })
+      : await ctx.client.swarm.setSticky({
+          scopeKey: key,
+          config: (update.patch ?? {}) as Record<string, unknown>,
+        });
+    return cfg as unknown as TConfig;
+  }
+  return update.reset
+    ? tauriInvoke<TConfig>("swarm_set_sticky", { scopeKey: key, reset: true })
+    : tauriInvoke<TConfig>("swarm_set_sticky", { scopeKey: key, patch: update.patch ?? {} });
 }

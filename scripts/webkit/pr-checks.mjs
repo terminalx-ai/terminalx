@@ -65,7 +65,7 @@ try {
       "no browser errors": errors.length === 0,
     }, { errors, layout });
     // The shortcut still works after closing the panel.
-    await page.getByRole("button", { name: "Toggle panel", exact: true }).click();
+    await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
     await page.keyboard.press("Meta+Shift+X");
     await page.waitForFunction(() => window.__checks.prompts.length === 2);
     failed += report(`${mode} shortcut`, { "works with the panel closed": await page.evaluate(() => window.__checks.prompts.length === 2) });

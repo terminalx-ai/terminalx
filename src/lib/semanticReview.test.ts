@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invokeMock = vi.fn(async (..._args: unknown[]) => ({}));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -9,6 +9,7 @@ import {
   MAX_AI_RAW_OUTPUT_CHARS,
   MAX_AUTOFIX_PROMPT_CHARS,
   MAX_INLINE_PR_COMMENT_BYTES,
+  SEMANTIC_REVIEW_CAPABILITY,
   analyzeSemanticDiff,
   assignFindingsToHunks,
   buildClientAutofixPrompt,
@@ -25,6 +26,7 @@ import {
   isInlinePrCommentBodyValid,
   isPrReviewContextReady,
   isPureRefactorGroup,
+  isRemoteSemanticReviewSupported,
   mergeReviewFindings,
   parseClientAiFindings,
   parsePrRepoFromUrl,
@@ -36,6 +38,10 @@ import {
   type SemanticHunkGroup,
   type SemanticReviewReport,
 } from "./semanticReview";
+import {
+  WorkspaceRpcClient,
+  createRemoteWorkspaceTransport,
+} from "./unifiedWorkspace";
 
 function makeFinding(overrides: Partial<ReviewFinding> = {}): ReviewFinding {
   return {
@@ -482,5 +488,115 @@ describe("semanticReview pure client helpers", () => {
       expect(f).toBeDefined();
       expect(payload.prompt).toContain(f!.filePath);
     }
+  });
+});
+
+describe("semanticReview unified local/remote parity", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+  });
+
+  function makeRemoteClient(capabilities: readonly string[], handler: (method: string, params: Record<string, unknown>) => unknown) {
+    const calls: { method: string; params: Record<string, unknown> }[] = [];
+    const client = new WorkspaceRpcClient(
+      createRemoteWorkspaceTransport({
+        target: { kind: "ssh", host: "studio-1", workspaceId: "proj-1" },
+        hasCapability: (cap) => capabilities.includes(cap),
+        request: async (method, params) => {
+          const payload = (params ?? {}) as Record<string, unknown>;
+          calls.push({ method, params: payload });
+          return handler(method, payload) as never;
+        },
+        subscribe: () => () => {},
+      }),
+    );
+    return { client, calls };
+  }
+
+  it("routes analyzeSemanticDiff and postSemanticReviewInlineComment through WorkspaceRpcClient when semantic-review/1 is advertised", async () => {
+    const fakeReport = { version: 1, files: [], groups: [], moveDetection: { blocks: [], hunkAnnotations: [], fileSummaries: [], pureMoveLineCount: 0, editedMoveLineCount: 0, copiedLineCount: 0, logicChangedLineCount: 0, refactorRatio: 0 }, staticFindings: [], summary: { totalFiles: 2, totalHunks: 3, totalGroups: 1, totalAdditions: 10, totalDeletions: 2, pureMoveLineCount: 0, editedMoveLineCount: 0, copiedLineCount: 0, logicChangedLineCount: 12, refactorRatio: 0, criticalFindingCount: 0, warningFindingCount: 0, infoFindingCount: 0, highImpactGroupCount: 0 } };
+    const { client, calls } = makeRemoteClient([SEMANTIC_REVIEW_CAPABILITY], (method) => {
+      if (method === "semanticReview.analyze") return fakeReport;
+      if (method === "semanticReview.postComment") {
+        return { commentId: 901, url: "https://github.com/acme/repo/pull/12#discussion_r901", path: "src/app.ts", line: 14, side: "RIGHT", redactedSecretsCount: 0 };
+      }
+      return {};
+    });
+
+    expect(await isRemoteSemanticReviewSupported({ client })).toBe(true);
+    expect(isPrReviewContextReady(12, "abcdef1", null, { remoteCapable: true })).toBe(true);
+    expect(isPrReviewContextReady(12, "abcdef1", null, { remoteCapable: false })).toBe(false);
+
+    const report = await analyzeSemanticDiff({
+      remote: { client, projectId: "proj-1", repo: "packages/web" },
+      baseRef: "main",
+      headRef: "HEAD",
+    });
+    expect(report.summary.totalFiles).toBe(2);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    const posted = await postSemanticReviewInlineComment({
+      remote: { client, projectId: "proj-1", repo: "packages/web" },
+      prNumber: 12,
+      commitSha: "abcdef1234567",
+      filePath: "src/app.ts",
+      line: 14,
+      side: "RIGHT",
+      body: "Check error handling",
+      repo: "acme/repo",
+    });
+    expect(posted.commentId).toBe(901);
+    expect(calls[0]).toEqual({
+      method: "semanticReview.analyze",
+      params: { baseRef: "main", headRef: "HEAD", rawDiff: null, repo: "packages/web", projectId: "proj-1" },
+    });
+    expect(calls[1]?.method).toBe("semanticReview.postComment");
+    expect(calls[1]?.params).toMatchObject({
+      prNumber: 12,
+      commitSha: "abcdef1234567",
+      filePath: "src/app.ts",
+      line: 14,
+      side: "RIGHT",
+      body: "Check error handling",
+      repo: "acme/repo",
+      checkout: "packages/web",
+      projectId: "proj-1",
+    });
+    expect(typeof calls[1]?.params.clientRequestId).toBe("string");
+    await client.close();
+  });
+
+  it("falls back gracefully on older remote runtimes lacking semantic-review/1", async () => {
+    const { client } = makeRemoteClient(["git/1"], () => ({}));
+    expect(await isRemoteSemanticReviewSupported({ client })).toBe(false);
+
+    // rawDiff analysis falls back cleanly to local pure-Rust parser.
+    invokeMock.mockResolvedValueOnce({ version: 1, files: [], groups: [], staticFindings: [] });
+    await analyzeSemanticDiff({
+      remote: { client },
+      rawDiff: "diff --git a/a.ts b/a.ts\n",
+      baseRef: "main",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_analyze_diff", {
+      cwd: null,
+      baseRef: "main",
+      headRef: null,
+      rawDiff: "diff --git a/a.ts b/a.ts\n",
+    });
+
+    // Remote repo diff without rawDiff and postComment fail closed with capability_not_granted.
+    await expect(analyzeSemanticDiff({ remote: { client }, baseRef: "main" })).rejects.toThrow(/semantic-review\/1/);
+    await expect(
+      postSemanticReviewInlineComment({
+        remote: { client },
+        prNumber: 12,
+        commitSha: "abcdef1234567",
+        filePath: "src/app.ts",
+        line: 14,
+        side: "RIGHT",
+        body: "Note",
+      }),
+    ).rejects.toThrow(/semantic-review\/1/);
+    await client.close();
   });
 });

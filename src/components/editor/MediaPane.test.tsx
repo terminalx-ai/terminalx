@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fs } from "@/lib/api";
 import { liveEditorsFor } from "@/lib/editorViews";
 import { getEditors, openFile, closeAllEditors, type FileEditorEntry } from "@/lib/editors";
 import { MediaPane } from "./MediaPane";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@/lib/api", () => ({ fs: { openMedia: vi.fn(), closeMedia: vi.fn(), mtime: vi.fn(), readText: vi.fn(), writeText: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn().mockResolvedValue(undefined), revealItemInDir: vi.fn().mockResolvedValue(undefined) }));

@@ -10,7 +10,7 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
+import { ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightFilled, Server, SessionContinue, SquareTerminal, Terminal, ArrowLeft } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -35,6 +35,7 @@ import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/l
 import { TabView } from "./TabView";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
 import { LazyTabBody, SplitPaneMenuButton, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
+import { ChatTabMenu } from "./ChatTabMenu";
 import { openWorkspaceSplitPane, useWorkspaceSplitTree } from "@/lib/workspaceSplitTree";
 import { findPaneLeaf } from "@/lib/paneTree";
 import { EmptySession } from "./EmptySession";
@@ -72,6 +73,7 @@ import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostic
 import { CloudMirrorChip, CloudMirrorDialog, CloudMirrorMenuItem } from "@/components/cloud/CloudMirrorDialog";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
 import { CloudTerminalDock } from "@/components/cloud/CloudTerminalDock";
+import { TerminalDrawer } from "@/components/terminal/TerminalDrawer";
 import { consumePendingCloudDesktop, OPEN_CLOUD_DESKTOP_EVENT, peekPendingCloudDesktop, useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -96,6 +98,7 @@ import { MachineBranchButton, MachineDiffSize, useMachineBranch } from "./Machin
 import { SessionCost } from "./SessionCost";
 import { RunMenu, RunRestartOffer, offersRunMenu } from "./RunMenu";
 import { WindowControls } from "@/components/layout/WindowControls";
+import { HEADER_ICON_BUTTON, HeaderPanelToggle } from "@/components/layout/HeaderChrome";
 import { AppMenu } from "@/components/layout/AppMenu";
 import { NavigationButtons } from "@/components/layout/NavigationButtons";
 import { ZenModeBar } from "@/components/layout/ZenModeHint";
@@ -330,18 +333,19 @@ function CloudPanelPlaceholder({
       </div>
       <div
         data-tauri-drag-region="deep"
-        className="flex h-(--titlebar-h) shrink-0 items-center justify-end gap-0.5 border-b border-hairline bg-background px-1.5"
+        className="flex h-(--titlebar-h) shrink-0 items-center justify-end gap-0.5 border-b border-hairline bg-background pl-1.5 pr-2"
       >
-        <WithTooltip label="Close panel">
+        {/* The panel's own toggle, last at the corner spot, where a session's panel header has Hide panel too. */}
+        <WithTooltip label="Hide panel" shortcut="app.togglePanel">
           <Button
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             data-testid="right-panel-close"
-            aria-label="Close panel"
-            className="text-muted-foreground hover:text-foreground"
+            aria-label="Hide panel"
+            className={HEADER_ICON_BUTTON}
             onClick={() => setPrefs({ panelOpen: false })}
           >
-            <PanelRightClose />
+            <PanelRightFilled />
           </Button>
         </WithTooltip>
         <WindowControls />
@@ -565,11 +569,13 @@ const HEADER_CHIP_ICON = "my-1 size-3 shrink-0";
 const HEADER_CHIP_LABEL = "min-w-[2ch] grow basis-0";
 const HEADER_PROJECT_YIELDS = "min-w-0 shrink-[40]";
 const HEADER_TIGHT = "@max-[430px]/session-header:hidden";
-/** Progressive `@container/session-header` collapse tiers so narrow local headers never crowd the title bar. */
-const HEADER_ZEN_YIELDS = "@max-[640px]/session-header:hidden";
-const HEADER_HANDOFF_YIELDS = "@max-[580px]/session-header:hidden";
-const HEADER_SPLIT_YIELDS = "@max-[540px]/session-header:hidden";
-const HEADER_OPEN_IN_YIELDS = "@max-[500px]/session-header:hidden";
+/**
+ * Progressive `@container/session-header` collapse tiers so narrow local headers never crowd the title bar. Zen mode,
+ * the chat's own maximize, is not among them: an open side panel has its own, and each column keeps the one that is its.
+ */
+const HEADER_HANDOFF_YIELDS = "@max-[640px]/session-header:hidden";
+const HEADER_SPLIT_YIELDS = "@max-[580px]/session-header:hidden";
+const HEADER_OPEN_IN_YIELDS = "@max-[540px]/session-header:hidden";
 const HEADER_TIGHT_BUTTONS = "@max-[1040px]/session-header:[&_button:has(>svg:only-child)]:w-8";
 
 /** GitHub's mark (the Octicons `mark-github` outline, MIT), since the icon set carries no brand marks. */
@@ -917,6 +923,9 @@ export const SessionView = memo(function SessionView({
   const pipelineRole = pipelineForSession(useIssuePipelines(), session.id);
   // Orchestration runs (PRO-274), behind Settings → Experimental: a session of a git project on this computer can lead one.
   const canLead = local && !cloud && !compact && !quick && !optimistic;
+  // One rule for the bottom terminal drawer, its header toggle and its Ctrl+`: a local session in a full window.
+  // A compact window (a floating one, a bot's chat) and a cloud or machine session have none.
+  const hasTerminalDrawer = local && !cloud && !compact;
   const runOffered = useExperimentalSettings(canLead)?.orchestratorRuns === true && canLead && isGit;
   const run = useRun(session.id, runOffered);
   const runShown = useRunViewShown(session.id) && runOffered;
@@ -1180,8 +1189,8 @@ export const SessionView = memo(function SessionView({
   }, [presenceKey, presenceTarget]);
 
   useShortcut("session.latestShell", () => {
-    if (local) {
-      showPanelDock();
+    if (hasTerminalDrawer) {
+      setPrefs({ terminalDrawerOpen: true });
     } else if (cloud && cloudTerminals.some((terminal) => !terminal.run)) {
       selectCloudTerminal(cloud.workspaceKey, cloudTerminals.filter((terminal) => !terminal.run).at(-1)!.id);
       showPanelDock();
@@ -1226,15 +1235,15 @@ export const SessionView = memo(function SessionView({
         <header
           data-tauri-drag-region="deep"
           className={cn(
-            "@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 pl-2",
-            calmHeader ? "bg-transparent pr-2" : "border-b border-hairline bg-card/80",
+            "@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 pl-2 pr-2",
+            calmHeader ? "bg-transparent" : "border-b border-hairline bg-card/80",
           )}
           style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && !compact && <AppMenu />}
           {!sidebarOpen && !compact && (
             <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
-              <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={onToggleSidebar}>
+              <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" className={HEADER_ICON_BUTTON} onClick={onToggleSidebar}>
                 <PanelLeft />
               </Button>
             </WithTooltip>
@@ -1275,6 +1284,7 @@ export const SessionView = memo(function SessionView({
                 >
                   {session.title || workspaceLabel || "Untitled"}
                 </span>
+                {local && !cloud && <ChatTabMenu key={session.id} session={session} selected={inUse} noNewTab={chrome?.noNewTab} />}
                 {session.worktreeRemoved && <span className="shrink-0 text-2xs text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
                 {costChip}
@@ -1446,6 +1456,7 @@ export const SessionView = memo(function SessionView({
           {/* At the right edge whatever the width. */}
           {/* Calm header keeps only subtle session actions, Session Overview, and right-panel toggle; legacy action pills remain opt-in. */}
           <div
+            data-testid="session-header-actions"
             className={cn(
               "ml-auto flex shrink-0 items-center",
               calmHeader
@@ -1457,6 +1468,108 @@ export const SessionView = memo(function SessionView({
                   ),
             )}
           >
+            {/* ⋮ opens the group, a divider after it (design: header icon order). */}
+            {calmLocalHeader && !session.worktreeRemoved && (
+              <SessionMenu
+                trigger="header"
+                session={session}
+                branch={here ? here.branch : (session.branch ?? null)}
+                activeTabId={activeTab?.id ?? null}
+                terminalView={menuTerminalView}
+                onContinue={continueTab}
+                overflowItems={
+                  <>
+                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
+                      <DropdownMenuItem
+                        data-testid="session-menu-split-pane"
+                        onSelect={() =>
+                          openWorkspaceSplitPane(paneLayout.row.workspace, {
+                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
+                            initialTitle:
+                              selected?.kind === "agent"
+                                ? (activeTab?.title?.trim() || undefined)
+                                : selected?.kind === "browser"
+                                  ? "Preview"
+                                  : undefined,
+                            initialPayload:
+                              selected?.kind === "terminal"
+                                ? { terminalId: selected.id }
+                                : selected?.kind === "agent"
+                                  ? { tabId: selected.id }
+                                  : selected?.kind === "browser"
+                                    ? { pageId: selected.id }
+                                    : undefined,
+                            direction: "horizontal",
+                            newKind: "terminal",
+                            newTitle: "Terminal",
+                          })
+                        }
+                      >
+                        <Columns2 /> Split pane right
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem
+                      data-testid="session-menu-zen-mode"
+                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
+                    >
+                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
+                    </DropdownMenuItem>
+                  </>
+                }
+              />
+            )}
+            {calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved && (
+              <SessionMenu
+                trigger="header"
+                session={session}
+                branch={machine ? (machineBranch.currentBranch ?? session.branch ?? null) : (session.branch ?? null)}
+                cloud
+                cloudModel={cloud}
+                activeTabId={activeTab?.id ?? null}
+                terminalView={menuTerminalView}
+                onContinue={continueTab}
+                overflowItems={
+                  <>
+                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
+                      <DropdownMenuItem
+                        data-testid="session-menu-split-pane"
+                        onSelect={() =>
+                          openWorkspaceSplitPane(paneLayout.row.workspace, {
+                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
+                            initialTitle:
+                              selected?.kind === "agent"
+                                ? (activeTab?.title?.trim() || undefined)
+                                : selected?.kind === "browser"
+                                  ? "Preview"
+                                  : undefined,
+                            initialPayload:
+                              selected?.kind === "terminal"
+                                ? { terminalId: selected.id }
+                                : selected?.kind === "agent"
+                                  ? { tabId: selected.id }
+                                  : selected?.kind === "browser"
+                                    ? { pageId: selected.id }
+                                    : undefined,
+                            direction: "horizontal",
+                            newKind: "terminal",
+                            newTitle: "Terminal",
+                          })
+                        }
+                      >
+                        <Columns2 /> Split pane right
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem
+                      data-testid="session-menu-zen-mode"
+                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
+                    >
+                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
+                    </DropdownMenuItem>
+                  </>
+                }
+              />
+            )}
+            {((calmLocalHeader && !session.worktreeRemoved) || (calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved)) && <span aria-hidden data-testid="session-header-actions-divider" className="mx-1 h-4 w-px shrink-0 bg-hairline" />}
             {/* PRO-355: ports forwarded to this Mac (subtle icon chip that also drives live auto-forward detection and toasts). */}
             {cloud && cloud.ports.offered && !cloud.locked && !compact && (
               <PortForwardChip
@@ -1532,17 +1645,17 @@ export const SessionView = memo(function SessionView({
             {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal (tucked behind showLegacyHeaderActions). */}
             {/* The calm header keeps Open In as one quiet icon, so ⇧⌘O still has its menu to open. */}
             {local && !cloud && !compact && !session.worktreeRemoved && (
-              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmHeader ? "icon" : "header"} enableMenuShortcut={!runOffered} className={calmHeader ? HEADER_OPEN_IN_YIELDS : "@max-[600px]/session-header:hidden"} />
+              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmHeader ? "icon" : "header"} enableMenuShortcut={!runOffered} className={calmHeader ? cn(HEADER_ICON_BUTTON, HEADER_OPEN_IN_YIELDS) : "@max-[600px]/session-header:hidden"} />
             )}
             {/* Context handoff: carry the open tab's context into a new session, agent, or workspace. */}
             {continueTab && !start && (
               <WithTooltip label={continueLabel}>
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label={continueLabel}
                   data-testid="header-context-handoff"
-                  className={cn(!compact && HEADER_HANDOFF_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, !compact && HEADER_HANDOFF_YIELDS)}
                   onClick={continueTab}
                 >
                   <SessionContinue />
@@ -1559,11 +1672,11 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label="Project shared memory">
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label="Project shared memory"
                   data-testid="session-shared-memory-button"
                   onClick={() => setSharedMemoryOpen(true)}
-                  className={cn(calmHeader ? "text-muted-foreground hover:text-foreground" : undefined)}
+                  className={calmHeader ? HEADER_ICON_BUTTON : undefined}
                 >
                   <BookOpen />
                 </Button>
@@ -1579,12 +1692,12 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label={activeInTerminal ? viewSwitch.toChat : viewSwitch.toTerminal} shortcut="session.toggleTerminalView">
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label={activeInTerminal ? viewSwitch.toChat : viewSwitch.toTerminal}
                   aria-pressed={activeInTerminal}
                   disabled={switching}
                   onClick={() => void toggleTabView(session, activeTab, viewPlace)}
-                  className={cn(activeInTerminal && "bg-veil-strong text-foreground")}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, activeInTerminal && "bg-veil-strong text-foreground")}
                 >
                   {activeInTerminal ? <MessageSquare /> : <SquareTerminal />}
                 </Button>
@@ -1595,12 +1708,11 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label={terminalOffer.reason ?? undefined}>
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label="Terminal view is not available"
                   aria-disabled
-                  title={terminalOffer.reason ?? undefined}
                   data-testid="terminal-view-unavailable"
-                  className={cn("cursor-not-allowed opacity-40 hover:bg-transparent", cloud && HEADER_TIGHT)}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, "cursor-not-allowed opacity-40 hover:bg-transparent", cloud && HEADER_TIGHT)}
                   onClick={(event) => event.preventDefault()}
                 >
                   <SquareTerminal />
@@ -1628,105 +1740,7 @@ export const SessionView = memo(function SessionView({
                         ? { pageId: selected.id }
                         : undefined
                 }
-                className={cn(calmHeader ? "size-6 px-0 text-muted-foreground hover:text-foreground" : "size-7 px-0", (cloud || calmHeader) && HEADER_SPLIT_YIELDS)}
-              />
-            )}
-            {calmLocalHeader && !session.worktreeRemoved && (
-              <SessionMenu
-                session={session}
-                branch={here ? here.branch : (session.branch ?? null)}
-                activeTabId={activeTab?.id ?? null}
-                terminalView={menuTerminalView}
-                onContinue={continueTab}
-                overflowItems={
-                  <>
-                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
-                      <DropdownMenuItem
-                        data-testid="session-menu-split-pane"
-                        onSelect={() =>
-                          openWorkspaceSplitPane(paneLayout.row.workspace, {
-                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
-                            initialTitle:
-                              selected?.kind === "agent"
-                                ? (activeTab?.title?.trim() || undefined)
-                                : selected?.kind === "browser"
-                                  ? "Preview"
-                                  : undefined,
-                            initialPayload:
-                              selected?.kind === "terminal"
-                                ? { terminalId: selected.id }
-                                : selected?.kind === "agent"
-                                  ? { tabId: selected.id }
-                                  : selected?.kind === "browser"
-                                    ? { pageId: selected.id }
-                                    : undefined,
-                            direction: "horizontal",
-                            newKind: "terminal",
-                            newTitle: "Terminal",
-                          })
-                        }
-                      >
-                        <Columns2 /> Split pane right
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem
-                      data-testid="session-menu-zen-mode"
-                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
-                    >
-                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
-                    </DropdownMenuItem>
-                  </>
-                }
-              />
-            )}
-            {calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved && (
-              <SessionMenu
-                session={session}
-                branch={machine ? (machineBranch.currentBranch ?? session.branch ?? null) : (session.branch ?? null)}
-                cloud
-                cloudModel={cloud}
-                activeTabId={activeTab?.id ?? null}
-                terminalView={menuTerminalView}
-                onContinue={continueTab}
-                overflowItems={
-                  <>
-                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
-                      <DropdownMenuItem
-                        data-testid="session-menu-split-pane"
-                        onSelect={() =>
-                          openWorkspaceSplitPane(paneLayout.row.workspace, {
-                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
-                            initialTitle:
-                              selected?.kind === "agent"
-                                ? (activeTab?.title?.trim() || undefined)
-                                : selected?.kind === "browser"
-                                  ? "Preview"
-                                  : undefined,
-                            initialPayload:
-                              selected?.kind === "terminal"
-                                ? { terminalId: selected.id }
-                                : selected?.kind === "agent"
-                                  ? { tabId: selected.id }
-                                  : selected?.kind === "browser"
-                                    ? { pageId: selected.id }
-                                    : undefined,
-                            direction: "horizontal",
-                            newKind: "terminal",
-                            newTitle: "Terminal",
-                          })
-                        }
-                      >
-                        <Columns2 /> Split pane right
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem
-                      data-testid="session-menu-zen-mode"
-                      onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
-                    >
-                      <ArrowsExpand /> {prefs.zenMode ? "Exit zen mode" : "Zen mode"}
-                    </DropdownMenuItem>
-                  </>
-                }
+                className={cn(calmHeader ? cn(HEADER_ICON_BUTTON, "px-0") : "size-7 px-0", (cloud || calmHeader) && HEADER_SPLIT_YIELDS)}
               />
             )}
             {!compact && (
@@ -1744,19 +1758,24 @@ export const SessionView = memo(function SessionView({
                 hasComputer={(local && !cloud) || !!desktopScope}
                 hasPorts={!!cloud?.ports.offered}
                 cloudTerminals={cloudTerminals}
-                className={cn(!calmHeader && cloud && HEADER_TIGHT)}
+                onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
+                // In a tight cloud header it gives way to the title: the open side panel has the same overview.
+                className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT)}
               />
             )}
-            {!compact && (
-              <WithTooltip label={prefs.panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">
+            {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
+            {hasTerminalDrawer && (
+              <WithTooltip label="Terminal" shortcut="session.toggleTerminalDrawer">
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
-                  aria-label="Toggle panel"
-                  className={cn(calmHeader && "text-muted-foreground hover:text-foreground")}
-                  onClick={() => setPrefs({ panelOpen: !prefs.panelOpen })}
+                  size="icon-sm"
+                  aria-label="Toggle terminal"
+                  aria-pressed={prefs.terminalDrawerOpen}
+                  data-testid="header-terminal-drawer-toggle"
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, prefs.terminalDrawerOpen && "bg-surface-hover text-foreground")}
+                  onClick={() => setPrefs({ terminalDrawerOpen: !prefs.terminalDrawerOpen })}
                 >
-                  <PanelRight />
+                  <Terminal />
                 </Button>
               </WithTooltip>
             )}
@@ -1764,11 +1783,10 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label="Zen mode" shortcut="app.zenMode">
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label="Zen mode"
                   aria-pressed={prefs.zenMode}
-                  // A narrow header keeps its room for the title; Zen mode stays on Ctrl+. and the View menu.
-                  className={cn(HEADER_ZEN_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON)}
                   onClick={() => setPrefs({ zenMode: !prefs.zenMode })}
                 >
                   <ArrowsExpand />
@@ -1776,6 +1794,8 @@ export const SessionView = memo(function SessionView({
               </WithTooltip>
             )}
             {chrome?.trailing}
+            {/* Last, and only while the panel is closed: an open panel's own header ends with Hide panel. */}
+            {!compact && <HeaderPanelToggle panelOpen={prefs.panelOpen} legacy={!calmHeader} onToggle={() => setPrefs({ panelOpen: !prefs.panelOpen })} />}
           </div>
           {!(!compact && !zenMode && prefs.panelOpen) && <WindowControls />}
         </header>
@@ -1959,6 +1979,8 @@ export const SessionView = memo(function SessionView({
             </div>
             {!start && hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active everything selectedTab={selected} /></Suspense>}
           </div>
+          {/* The session's terminals, in a drawer under the chat and its composer (Ctrl+`). */}
+          {hasTerminalDrawer && <TerminalDrawer sessionId={session.id} cwd={session.cwd} />}
         </section>
       </div>
       {/* The Run view's open piece, full height beside the title bar (18.01–18.04); empty, it takes no room. */}

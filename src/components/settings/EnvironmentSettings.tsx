@@ -13,6 +13,7 @@ import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { TERMINALX_VARIABLES, appliesTo, environment, environmentNameError, isPrivateRow, isSecretRow, looksSecret, parseLocalEnv, withStorage, type EnvironmentInput, type EnvironmentRow } from "@/lib/localEnvironment";
 import { isLocalKey } from "@/types/target";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 const inputClass = "w-full rounded-md border border-hairline bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring/40";
 /** Faint uppercase column and field labels (design 10.06). */
@@ -279,9 +280,17 @@ function VariableRow({ row, label, project, editable, disabled, reset, run, edit
     <td className={`truncate px-3 py-1.5 align-middle ${own ? "font-mono" : "text-muted-foreground"}`} title={own && !secret ? row.value : undefined}>{shown}</td>
     <td className="hidden px-3 py-1.5 align-middle text-muted-foreground @xl:table-cell"><AppliesTo row={row} label={label} /></td>
     <td className="px-2 py-1.5 align-middle"><div className="flex items-center justify-end gap-0.5">
-      {own && secret && <Button size="icon-xs" variant="ghost" className={icon} disabled={disabled} title={revealed === null ? "Reveal for 30 seconds" : "Hide"} aria-label={`${revealed === null ? "Reveal" : "Hide"} ${row.name}`} onClick={() => { if (revealed !== null) setRevealed(null); else void run(async () => setRevealed(await environment.reveal(scope, row.name)), `Couldn't reveal ${row.name}`); }}>{revealed === null ? <Eye /> : <EyeOff />}</Button>}
-      {own && <Button size="icon-xs" variant="ghost" className={icon} disabled={disabled || !isMac} title={isMac ? "Copy for 30 seconds" : "Copying a value is available on macOS only"} aria-label={`Copy ${row.name}`} onClick={() => void run(async () => environment.copy(scope, row.name), `Couldn't copy ${row.name}`)}><Copy /></Button>}
-      {editable && <><Button size="icon-xs" variant="ghost" className={icon} disabled={disabled} title="Edit" aria-label={`Edit ${row.name}`} onClick={() => void run(async () => edit(secret ? await environment.reveal(scope, row.name) : row.value ?? ""), `Couldn't open ${row.name}`)}><Pencil /></Button><Button size="icon-xs" variant="ghost" className={icon} disabled={disabled} title="Delete" aria-label={`Delete ${row.name}`} onClick={() => void run(remove, `Couldn't delete ${row.name}`)}><Trash2 /></Button></>}
+      {own && secret && <WithTooltip label={revealed === null ? "Reveal for 30 seconds" : "Hide"}>
+        <Button size="icon-xs" variant="ghost" className={icon} disabled={disabled} aria-label={`${revealed === null ? "Reveal" : "Hide"} ${row.name}`} onClick={() => { if (revealed !== null) setRevealed(null); else void run(async () => setRevealed(await environment.reveal(scope, row.name)), `Couldn't reveal ${row.name}`); }}>{revealed === null ? <Eye /> : <EyeOff />}</Button>
+      </WithTooltip>}
+      {own && <WithTooltip label={isMac ? "Copy for 30 seconds" : "Copying a value is available on macOS only"}>
+        <Button size="icon-xs" variant="ghost" className={icon} disabled={disabled || !isMac} aria-label={`Copy ${row.name}`} onClick={() => void run(async () => environment.copy(scope, row.name), `Couldn't copy ${row.name}`)}><Copy /></Button>
+      </WithTooltip>}
+      {editable && <><WithTooltip label="Edit">
+        <Button size="icon-xs" variant="ghost" className={icon} disabled={disabled} aria-label={`Edit ${row.name}`} onClick={() => void run(async () => edit(secret ? await environment.reveal(scope, row.name) : row.value ?? ""), `Couldn't open ${row.name}`)}><Pencil /></Button>
+      </WithTooltip><WithTooltip label="Delete">
+        <Button size="icon-xs" variant="ghost" className={icon} disabled={disabled} aria-label={`Delete ${row.name}`} onClick={() => void run(remove, `Couldn't delete ${row.name}`)}><Trash2 /></Button>
+      </WithTooltip></>}
     </div></td>
   </tr>;
 }

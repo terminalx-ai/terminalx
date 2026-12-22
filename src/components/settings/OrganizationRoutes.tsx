@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Building, Ellipsis, Waypoints } from "@/icons";
+import { Building, EllipsisVertical, Waypoints } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -135,7 +135,7 @@ function RouteRow({ route, organizationName, canManage, busy, onRemove }: {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button className="ml-auto shrink-0" size="icon-xs" variant="ghost" aria-label={`Route actions for ${agent} on ${route.repository}`} disabled={busy}>
-                <Ellipsis />
+                <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">

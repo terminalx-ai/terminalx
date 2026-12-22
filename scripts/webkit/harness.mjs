@@ -274,6 +274,8 @@ export async function openRightPanelTab(page, id) {
     await hub.click();
     return hub;
   }
+  // With no tab open the panel is the launcher itself, and has no + beside its tabs.
+  await page.locator('[data-testid="right-panel-new-tab-hub"], [data-testid="right-panel-new-tab"]').first().waitFor();
   if (!(await page.getByTestId("right-panel-new-tab-hub").isVisible().catch(() => false))) {
     await page.getByTestId("right-panel-new-tab").click();
   }
@@ -289,8 +291,18 @@ export async function openRightPanelTab(page, id) {
   return opened;
 }
 
-/** Ensure the bottom terminal dock is visible (and unfolded when collapsed without a connected-device badge). */
+/**
+ * Ensure the terminal dock is visible (and unfolded when collapsed without a connected-device badge): in the drawer
+ * under the chat for a local session, at the foot of the right panel for a cloud or machine one.
+ */
 export async function showLegacyBottomDock(page) {
+  const drawer = page.getByTestId("terminal-drawer");
+  if (await drawer.count()) {
+    if (await drawer.getAttribute("data-state") !== "open") await page.getByTestId("header-terminal-drawer-toggle").click();
+    // It opens on a terminal, starting one when there is none.
+    await page.locator('[data-testid="terminal-drawer"][data-state="open"]').waitFor();
+    return;
+  }
   const dock = page.getByTestId("panel-terminal");
   if (await dock.isVisible().catch(() => false)) {
     const showBtn = dock.getByRole("button", { name: "Show terminal", exact: true });

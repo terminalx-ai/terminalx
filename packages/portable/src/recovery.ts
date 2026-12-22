@@ -68,7 +68,10 @@ export const INVALID_REQUEST_MESSAGE =
   "The provider rejected this request payload (HTTP 400). This is commonly caused by long conversation history or oversized parallel tool calls — retrying in the same thread may repeat the error. Compact the conversation or continue in a new chat.";
 
 const SIGNED_OUT_PATTERN =
-  /run \/login|authentication_failed|oauth token has expired|run codex login|agent is signed out/i;
+  /run \/login|authentication_failed|token_expired|oauth token has expired|run codex login|agent is signed out|\bsigned_out\b/i;
+
+const MID_TURN_AUTH_401_PATTERN =
+  /\(401\)|\b(?:status|http|code|error|returned|response)(?:\s+code)?[\s:=]*401\b|\b401\s+unauthorized\b|^401\b/i;
 
 const AUTH_DETAIL_PATTERN =
   /api key not valid|invalid api key|please pass a valid api key|unauthenticated/i;
@@ -90,6 +93,119 @@ function matchesInvalidRequestText(text: string): boolean {
 /** True when a failure message or agent detail reports hitting the model's context window limit. */
 export function isContextLimitError(message: string, detail?: string): boolean {
   return CONTEXT_LIMIT_PATTERN.test(message) || (!!detail && CONTEXT_LIMIT_PATTERN.test(detail));
+}
+
+/** Normalized reason tag for a mid-turn authentication failure. */
+export type MidTurnAuthReason = "401" | "authentication_failed" | "token_expired" | "signed_out";
+
+/**
+ * True when a turn failed mid-flight due to expired or rejected authentication
+ * (`401`, `authentication_failed`, `token_expired`, or `signed_out`), eligible
+ * for 1-click inline "Sign in & retry" recovery without losing chat context.
+ */
+export function isMidTurnAuthFailure(message: string, detail?: string): boolean {
+  return midTurnAuthReason(message, detail) !== null;
+}
+
+/** Extract the normalized auth failure reason, or `null` if not an auth failure. */
+export function midTurnAuthReason(message: string, detail?: string): MidTurnAuthReason | null {
+  const combined = detail ? `${message}\n${detail}` : message;
+  if (CONTEXT_LIMIT_PATTERN.test(combined)) return null;
+  if (/authentication_failed/i.test(combined)) return "authentication_failed";
+  if (/token_expired|oauth token has expired/i.test(combined)) return "token_expired";
+  if (SIGNED_OUT_PATTERN.test(combined)) return "signed_out";
+  if (MID_TURN_AUTH_401_PATTERN.test(combined)) return "401";
+  return null;
+}
+
+/**
+ * Payload sent to a pluggable remote auth-relay handler (e.g. `auth-relay/1`)
+ * when a turn fails mid-flight on a remote machine or cloud workspace.
+ */
+export interface RemoteAuthRelayRequest {
+  sessionId: string;
+  tabId?: string;
+  harness: string;
+  machineId?: string;
+  reason: MidTurnAuthReason;
+  errorText: string;
+  signal?: AbortSignal;
+  /** Optional live progress callback for device codes and browser verification links. */
+  onProgress?: (update: {
+    attemptId?: string;
+    verificationUrl?: string;
+    userCode?: string;
+    message?: string;
+  }) => void;
+}
+
+/** Outcome returned by a pluggable remote auth-relay handler. */
+export interface RemoteAuthRelayResult {
+  status: "authenticated" | "pending" | "cancelled" | "failed";
+  attemptId?: string;
+  verificationUrl?: string;
+  userCode?: string;
+  message?: string;
+}
+
+/** Pluggable handler invoked for remote machine inline re-auth recovery. */
+export type RemoteAuthRelayHandler = (
+  request: RemoteAuthRelayRequest,
+) => Promise<RemoteAuthRelayResult>;
+
+/** DOM/global CustomEvent name allowing external remote auth-relay modules to hook in cleanly. */
+export const REMOTE_AUTH_RELAY_EVENT = "terminalx:remote-auth-relay";
+
+let registeredRemoteAuthRelay: RemoteAuthRelayHandler | null = null;
+
+/**
+ * Register a pluggable remote auth-relay handler (such as `auth-relay/1`).
+ * Returns an unsubscribe function that restores the previous state.
+ */
+export function registerRemoteAuthRelay(handler: RemoteAuthRelayHandler | null): () => void {
+  registeredRemoteAuthRelay = handler;
+  return () => {
+    if (registeredRemoteAuthRelay === handler) {
+      registeredRemoteAuthRelay = null;
+    }
+  };
+}
+
+/** Return the currently registered remote auth-relay handler, if any. */
+export function getRemoteAuthRelay(): RemoteAuthRelayHandler | null {
+  return registeredRemoteAuthRelay;
+}
+
+/**
+ * Invoke remote inline re-auth via the registered handler or a `REMOTE_AUTH_RELAY_EVENT`
+ * listener, failing cleanly if no remote auth-relay integration is active yet.
+ */
+export async function invokeRemoteAuthRelay(
+  request: RemoteAuthRelayRequest,
+): Promise<RemoteAuthRelayResult> {
+  if (registeredRemoteAuthRelay) {
+    return registeredRemoteAuthRelay(request);
+  }
+  if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
+    let delegated: Promise<RemoteAuthRelayResult> | null = null;
+    const event = new CustomEvent(REMOTE_AUTH_RELAY_EVENT, {
+      detail: {
+        request,
+        respond: (result: Promise<RemoteAuthRelayResult> | RemoteAuthRelayResult) => {
+          delegated = Promise.resolve(result);
+        },
+      },
+      cancelable: true,
+    });
+    window.dispatchEvent(event);
+    if (delegated) {
+      return delegated;
+    }
+  }
+  return {
+    status: "failed",
+    message: "Remote sign-in relay is not available for this machine.",
+  };
 }
 
 /**

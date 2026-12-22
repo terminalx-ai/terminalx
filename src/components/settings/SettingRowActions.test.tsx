@@ -19,6 +19,12 @@ describe("setting row actions", () => {
     expect(item.getAttribute("aria-describedby") && document.getElementById(item.getAttribute("aria-describedby")!)?.textContent).toBe("general.sounds");
   });
 
+  it("opens from the vertical ⋮, as every overflow menu does", () => {
+    render(<SettingRowActions id="general.promptMap" title="Prompt map" />);
+    const trigger = screen.getByRole("button", { name: "Actions for Prompt map" });
+    expect(trigger.querySelector("svg")?.getAttribute("data-icon")).toBe("ellipsis-vertical");
+  });
+
   it("sits beside the row's title, outside the name a control takes from it", () => {
     render(<RegisteredSetting setting="general.sounds" id="sounds-label" control={<button aria-labelledby="sounds-label">x</button>} />);
     const actions = screen.getByRole("button", { name: "Actions for Sounds" });

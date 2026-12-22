@@ -27,7 +27,7 @@ import { copyText } from "@/lib/clipboard";
 import { openProjectSearch } from "@/lib/projectSearch";
 import { isMac, keycaps, useKeymap, bindingText } from "@/lib/shortcuts";
 import { Button } from "@/components/ui/button";
-import { KbdGroup } from "@/components/ui/tooltip";
+import { KbdGroup, WithTooltip } from "@/components/ui/tooltip";
 
 interface Row {
   path: string;
@@ -683,39 +683,45 @@ function RootedFileTreeView({
         )}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {canFilter && (
-            <button
-              type="button"
-              aria-label="Filter"
-              aria-pressed={filterOpen}
-              title="Filter files by name"
-              onClick={toggleFilter}
-              className={cn(headerButton, filterOpen && "bg-veil-strong text-primary hover:text-primary")}
-              data-testid="file-tree-filter-toggle"
-            >
-              <ListFilter className="size-3.5" />
-            </button>
+            <WithTooltip label="Filter files by name">
+              <button
+                type="button"
+                aria-label="Filter"
+                aria-pressed={filterOpen}
+                onClick={toggleFilter}
+                className={cn(headerButton, filterOpen && "bg-veil-strong text-primary hover:text-primary")}
+                data-testid="file-tree-filter-toggle"
+              >
+                <ListFilter className="size-3.5" />
+              </button>
+            </WithTooltip>
           )}
           {canCreate && (
-            <button type="button" aria-label="New file" title="New file" onClick={() => startCreate("file")} className={headerButton}>
-              <FilePlus className="size-3.5" />
-            </button>
+            <WithTooltip label="New file">
+              <button type="button" aria-label="New file" onClick={() => startCreate("file")} className={headerButton}>
+                <FilePlus className="size-3.5" />
+              </button>
+            </WithTooltip>
           )}
           {canCreate && reader.mkdir && (
-            <button type="button" aria-label="New folder" title="New folder" onClick={() => startCreate("folder")} className={headerButton}>
-              <FolderPlus className="size-3.5" />
-            </button>
+            <WithTooltip label="New folder">
+              <button type="button" aria-label="New folder" onClick={() => startCreate("folder")} className={headerButton}>
+                <FolderPlus className="size-3.5" />
+              </button>
+            </WithTooltip>
           )}
           {Boolean(reader.findFiles) && (
-            <button
-              type="button"
-              aria-label="Open file by name"
-              title={quickOpenKeys ? `Open file by name (${bindingText(quickOpenKeys)})` : "Open file by name"}
-              onClick={() => runShortcut("files.quickOpen")}
-              className={cn(headerButton, "font-sans text-xs")}
-              data-testid="file-tree-quick-open"
-            >
-              {quickOpenKeys ? <span aria-hidden>{bindingText(quickOpenKeys)}</span> : <FileSearch className="size-3.5" />}
-            </button>
+            <WithTooltip label="Open file by name" keys={quickOpenKeys ? keycaps(quickOpenKeys) : undefined}>
+              <button
+                type="button"
+                aria-label="Open file by name"
+                onClick={() => runShortcut("files.quickOpen")}
+                className={cn(headerButton, "font-sans text-xs")}
+                data-testid="file-tree-quick-open"
+              >
+                {quickOpenKeys ? <span aria-hidden>{bindingText(quickOpenKeys)}</span> : <FileSearch className="size-3.5" />}
+              </button>
+            </WithTooltip>
           )}
         </div>
       </div>
@@ -952,45 +958,47 @@ function RootedFileTreeView({
                         )}
                       >
                         {mentionTabId && (
+                          <WithTooltip label={`Attach @${row.path} in chat`}>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              aria-label={`Attach ${row.name} in chat`}
+                              data-testid="file-tree-quick-attach"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                mention(row.path);
+                                flashAction(`attach:${row.path}`);
+                              }}
+                              className="pointer-events-auto grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
+                            >
+                              {flashedAction === `attach:${row.path}` ? (
+                                <Check aria-hidden className="size-3 text-add" />
+                              ) : (
+                                <AtSign aria-hidden className="size-3" />
+                              )}
+                            </button>
+                          </WithTooltip>
+                        )}
+                        <WithTooltip label={source ? `Copy relative path (${row.path})` : `Copy path (${abs(row.path)})`}>
                           <button
                             type="button"
                             tabIndex={-1}
-                            aria-label={`Attach ${row.name} in chat`}
-                            title={`Attach @${row.path} in chat`}
-                            data-testid="file-tree-quick-attach"
+                            aria-label={`Copy path of ${row.name}`}
+                            data-testid="file-tree-quick-copy"
                             onClick={(e) => {
                               e.stopPropagation();
-                              mention(row.path);
-                              flashAction(`attach:${row.path}`);
+                              copy(source ? row.path : abs(row.path));
+                              flashAction(`copy:${row.path}`);
                             }}
                             className="pointer-events-auto grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
                           >
-                            {flashedAction === `attach:${row.path}` ? (
+                            {flashedAction === `copy:${row.path}` ? (
                               <Check aria-hidden className="size-3 text-add" />
                             ) : (
-                              <AtSign aria-hidden className="size-3" />
+                              <Copy aria-hidden className="size-3" />
                             )}
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          aria-label={`Copy path of ${row.name}`}
-                          title={source ? `Copy relative path (${row.path})` : `Copy path (${abs(row.path)})`}
-                          data-testid="file-tree-quick-copy"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            copy(source ? row.path : abs(row.path));
-                            flashAction(`copy:${row.path}`);
-                          }}
-                          className="pointer-events-auto grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
-                        >
-                          {flashedAction === `copy:${row.path}` ? (
-                            <Check aria-hidden className="size-3 text-add" />
-                          ) : (
-                            <Copy aria-hidden className="size-3" />
-                          )}
-                        </button>
+                        </WithTooltip>
                       </span>
                     </div>
                   );

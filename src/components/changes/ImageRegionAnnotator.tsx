@@ -20,6 +20,7 @@ import {
   type NormalizedRect,
 } from "@/lib/imageAnnotations";
 import { useReducedMotion } from "@/lib/reducedMotion";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 export interface ImageRegionAnnotatorProps {
   /** Image source URL (data URL, blob URL, or asset path). */
@@ -483,45 +484,48 @@ export function ImageRegionAnnotator({
                       {formatRegionCoordinates(ann.rect, naturalSize)}
                     </span>
                     <div className="flex shrink-0 items-center gap-0.5">
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={`Move region #${ann.index} up`}
-                        title="Move up"
-                        disabled={idx === 0}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          commit(moveRegionAnnotation(annotations, ann.id, "up"));
-                        }}
-                      >
-                        <ArrowUp />
-                      </Button>
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={`Move region #${ann.index} down`}
-                        title="Move down"
-                        disabled={idx === annotations.length - 1}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          commit(moveRegionAnnotation(annotations, ann.id, "down"));
-                        }}
-                      >
-                        <ArrowDown />
-                      </Button>
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={`Delete region #${ann.index}`}
-                        title="Delete region"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          commit(deleteRegionAnnotation(annotations, ann.id));
-                          if (selectedId === ann.id) setSelectedId(null);
-                        }}
-                      >
-                        <Trash2 />
-                      </Button>
+                      <WithTooltip label="Move up">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={`Move region #${ann.index} up`}
+                          disabled={idx === 0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            commit(moveRegionAnnotation(annotations, ann.id, "up"));
+                          }}
+                        >
+                          <ArrowUp />
+                        </Button>
+                      </WithTooltip>
+                      <WithTooltip label="Move down">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={`Move region #${ann.index} down`}
+                          disabled={idx === annotations.length - 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            commit(moveRegionAnnotation(annotations, ann.id, "down"));
+                          }}
+                        >
+                          <ArrowDown />
+                        </Button>
+                      </WithTooltip>
+                      <WithTooltip label="Delete region">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={`Delete region #${ann.index}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            commit(deleteRegionAnnotation(annotations, ann.id));
+                            if (selectedId === ann.id) setSelectedId(null);
+                          }}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </WithTooltip>
                     </div>
                   </div>
                   <textarea

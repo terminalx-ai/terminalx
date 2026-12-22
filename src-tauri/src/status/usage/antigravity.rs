@@ -685,6 +685,9 @@ fn run_command_with_timeout(
 }
 
 fn stage_isolated_usage_home(profile: &Path) -> PathBuf {
+    let _cred_guard = crate::agent_accounts::antigravity_login::profile_credential_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let usage_home = profile.join("usage-home");
     let cli_dir = usage_home.join(".gemini").join("antigravity-cli");
     let _ = std::fs::create_dir_all(&cli_dir);
@@ -697,8 +700,8 @@ fn stage_isolated_usage_home(profile: &Path) -> PathBuf {
     let src_token = profile
         .join("antigravity-acp")
         .join("antigravity-oauth-token");
+    let dst_token = cli_dir.join("antigravity-oauth-token");
     if src_token.is_file() {
-        let dst_token = cli_dir.join("antigravity-oauth-token");
         if std::fs::copy(&src_token, &dst_token).is_ok() {
             #[cfg(unix)]
             {
@@ -707,6 +710,8 @@ fn stage_isolated_usage_home(profile: &Path) -> PathBuf {
                     std::fs::set_permissions(&dst_token, std::fs::Permissions::from_mode(0o600));
             }
         }
+    } else {
+        let _ = std::fs::remove_file(&dst_token);
     }
     usage_home
 }

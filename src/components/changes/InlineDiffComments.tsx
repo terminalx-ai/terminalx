@@ -11,6 +11,7 @@ import {
   type InlineLineRange,
 } from "@/lib/diffReview";
 import { useReducedMotion } from "@/lib/reducedMotion";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 // ---------------------------------------------------------------------------
 // Interactive Line-Range Selection Hook
@@ -369,33 +370,36 @@ export function InlineCommentThreadCard({
           </span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-focus-within/comment:opacity-100 group-hover/comment:opacity-100">
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={comment.resolved ? "Reopen comment" : "Resolve comment"}
-            title={comment.resolved ? "Reopen comment" : "Resolve comment"}
-            onClick={() => onToggleResolve(comment.id)}
-          >
-            {comment.resolved ? <RotateCcw /> : <Check />}
-          </Button>
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Edit comment"
-            title="Edit comment"
-            onClick={() => setEditing(true)}
-          >
-            <Pencil />
-          </Button>
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Delete comment"
-            title="Delete comment"
-            onClick={() => onDelete(comment.id)}
-          >
-            <Trash2 />
-          </Button>
+          <WithTooltip label={comment.resolved ? "Reopen comment" : "Resolve comment"}>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={comment.resolved ? "Reopen comment" : "Resolve comment"}
+              onClick={() => onToggleResolve(comment.id)}
+            >
+              {comment.resolved ? <RotateCcw /> : <Check />}
+            </Button>
+          </WithTooltip>
+          <WithTooltip label="Edit comment">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Edit comment"
+              onClick={() => setEditing(true)}
+            >
+              <Pencil />
+            </Button>
+          </WithTooltip>
+          <WithTooltip label="Delete comment">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Delete comment"
+              onClick={() => onDelete(comment.id)}
+            >
+              <Trash2 />
+            </Button>
+          </WithTooltip>
         </div>
       </div>
 
