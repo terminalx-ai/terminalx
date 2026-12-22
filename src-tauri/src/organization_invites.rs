@@ -180,7 +180,7 @@ impl OrganizationInvitesService {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::thread;
 
     use serde_json::json;
@@ -200,6 +200,22 @@ mod tests {
         }
     }
 
+    /// The whole request, `{}` of a mutation included. A server that closes
+    /// with some of it unread resets the connection under its own answer.
+    fn read_request(stream: &mut TcpStream) -> String {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            request.extend_from_slice(&buffer[..read]);
+            let text = String::from_utf8_lossy(&request);
+            if read == 0 || (text.contains("\r\n\r\n") && (text.starts_with("GET") || text.ends_with("{}"))) {
+                return text.into_owned();
+            }
+        }
+    }
+
     fn serve_once(status: &str, body: &str) -> (String, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -209,19 +225,9 @@ mod tests {
         );
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 4096];
-            loop {
-                let read = stream.read(&mut buffer).unwrap_or(0);
-                request.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&request);
-                if read == 0 || (text.contains("\r\n\r\n") && (text.starts_with("GET") || text.ends_with("{}"))) {
-                    break;
-                }
-            }
+            let request = read_request(&mut stream);
             stream.write_all(response.as_bytes()).unwrap();
-            String::from_utf8_lossy(&request).into_owned()
+            request
         });
         (base, handle)
     }
@@ -309,8 +315,7 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0_u8; 4096];
-            let _ = stream.read(&mut buffer);
+            read_request(&mut stream);
             // Closed with no answer: the server may have applied it.
         });
         let error = service(&base).run(InviteRequest::Accept("invite-1")).unwrap_err();
@@ -326,8 +331,7 @@ mod tests {
         let account = invites.account.clone();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0_u8; 4096];
-            let _ = stream.read(&mut buffer);
+            read_request(&mut stream);
             // Another account signs in while the accept is in flight.
             account.set_context_for_test(Some(AccountContext { access_token: "other".into(), generation: 4, ..context() }));
             let body = r#"{"organizationId":"org-2","organizationName":"Orbit Labs","role":"member"}"#;
@@ -344,8 +348,7 @@ mod tests {
         let account = invites.account.clone();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0_u8; 4096];
-            let _ = stream.read(&mut buffer);
+            read_request(&mut stream);
             account.set_context_for_test(None);
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 14\r\nconnection: close\r\n\r\n{\"invites\":[]}");
         });
