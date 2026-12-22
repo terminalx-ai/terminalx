@@ -142,6 +142,7 @@ pub struct DisconnectRecoveryReport {
     pub orphaned_wakes: Vec<SwarmWakeRecord>,
 }
 
+#[derive(Default)]
 struct CoordinatorInner {
     pending_rpcs: HashMap<String, PendingRpcEntry>,
     swarm_wakes: HashMap<(String, String, u64), SwarmWakeRecord>,
@@ -155,16 +156,6 @@ struct CoordinatorInner {
 #[derive(Clone, Default)]
 pub struct WakeReconnectCoordinator {
     inner: std::sync::Arc<Mutex<CoordinatorInner>>,
-}
-
-impl Default for CoordinatorInner {
-    fn default() -> Self {
-        Self {
-            pending_rpcs: HashMap::new(),
-            swarm_wakes: HashMap::new(),
-            disconnected_peers: std::collections::VecDeque::new(),
-        }
-    }
 }
 
 impl WakeReconnectCoordinator {
@@ -467,8 +458,7 @@ pub fn normalize_win32_path(raw: &str) -> Result<String, String> {
     if trimmed.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
         return Err("Windows path contains forbidden control characters".to_string());
     }
-    if trimmed.starts_with(r"\\?\") {
-        let rest = &trimmed[4..];
+    if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
         return Ok(format!(r"\\?\{}", rest.replace('/', r"\")));
     }
     if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {

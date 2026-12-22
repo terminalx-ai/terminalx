@@ -3650,9 +3650,6 @@ impl SessionManager {
         Ok(((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token))
     }
 
-    /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
-    /// activity clock, in-flight tool tracking, and timeout-recovery clearing
-    /// in sync with the other engines.
     /// Whether a `StructuredEvent::TurnStarted` represents a real turn rather
     /// than a pre-warm or cold-start session handshake (`turn_id: None` before
     /// any turn is open).
@@ -3660,6 +3657,9 @@ impl SessionManager {
         rt.turn_open || (turn_id.is_some() && rt.status == TabStatus::InProgress)
     }
 
+    /// [`Self::handle_structured_stdio_event_with_token`], for an event that
+    /// no callback token ties to one launch.
+    #[cfg(test)]
     fn handle_structured_stdio_event(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -3678,6 +3678,9 @@ impl SessionManager {
         );
     }
 
+    /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
+    /// activity clock, in-flight tool tracking, and timeout-recovery clearing
+    /// in sync with the other engines.
     fn handle_structured_stdio_event_with_token(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -4989,7 +4992,7 @@ impl SessionManager {
                                     }
                                     if let Some(pane_id) = pane_opt {
                                         if let Some(terms) = weak_terms.upgrade() {
-                                            let _ = terms.kill(&pane_id);
+                                            terms.kill(&pane_id);
                                         }
                                     }
                                     if had_child {
@@ -8215,7 +8218,7 @@ impl SessionManager {
                 drop(rt);
                 self.structured_chat.retire_lent_grant(&tab.harness, &expired_gid);
                 if let Some(pid) = pane_id {
-                    let _ = self.terminals.kill(&pid);
+                    self.terminals.kill(&pid);
                 }
                 if had_child {
                     self.host.kill(&key_of(session_id, tab_id));
@@ -13809,6 +13812,7 @@ impl SessionManager {
     /// Send a prompt to the CLI as keystrokes. A tab mid-turn writes anyway:
     /// the TUI queues typed input itself, so the message is only *shown* as
     /// queued until the CLI takes it and the transcript says so.
+    #[allow(clippy::too_many_arguments)]
     fn send_to_cli(
         &self,
         mut rt: MutexGuard<'_, TabRuntime>,

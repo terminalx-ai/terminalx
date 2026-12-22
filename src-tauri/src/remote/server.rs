@@ -607,6 +607,10 @@ struct WorkspaceSshState {
     runtime: Option<Arc<crate::workspace_ssh_listener::Runtime>>,
 }
 
+/// Stands in for `gh` in the tests of `semanticReview.postComment`.
+#[cfg(test)]
+type PostInlineComment = Arc<dyn Fn(&crate::semantic_review::InlineReviewCommentRequest) -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult> + Send + Sync>;
+
 pub struct WorkspaceRpc {
     scope: Scope,
     /// The generation the relay host registered with; offsets and cursors
@@ -655,18 +659,7 @@ pub struct WorkspaceRpc {
     verify_pr_coordinator: OnceLock<Arc<crate::verify_pr::VerifyPrCoordinator>>,
     /// Test hook for `semanticReview.postComment` to avoid shelling out to `gh`.
     #[cfg(test)]
-    post_inline_comment_for_tests: Mutex<
-        Option<
-            Arc<
-                dyn Fn(
-                        &crate::semantic_review::InlineReviewCommentRequest,
-                    )
-                        -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult>
-                    + Send
-                    + Sync,
-            >,
-        >,
-    >,
+    post_inline_comment_for_tests: Mutex<Option<PostInlineComment>>,
     /// Monotonic sequence number for `swarm.event` notifications.
     swarm_event_seq: AtomicU64,
     /// Post-sleep reconnect, pending RPC failure, and idempotent Swarm wake coordinator.

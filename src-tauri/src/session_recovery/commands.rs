@@ -22,6 +22,7 @@ fn emit_to_windows(app: &AppHandle, action: &str, entry: &AutoResumeEntry) {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn session_auto_resume_arm(
     app: AppHandle,
     app_state: tauri::State<'_, crate::AppState>,
