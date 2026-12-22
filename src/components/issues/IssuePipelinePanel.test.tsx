@@ -575,19 +575,18 @@ describe("fixing failed checks", () => {
     for (const name of ["Review the change", "Approve and push 9c04be1"]) expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
   });
 
-  it("keeps the manual way while fixing is off, and turns fixing on for this run", async () => {
-    const off = waiting(failing, ["build", "e2e"], { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] } });
-    invoke.mockImplementation(async () => ({ ...off, fixChecks: true }));
-    // An engine that cannot fix checks sends no such setting: "absent" is not "off", and nothing is offered.
-    const { unmount } = render(<IssuePipelinePanel pipeline={off} />);
-    expect(screen.queryByRole("switch", { name: "Fix failed checks" })).toBeNull();
-    expect(buttons()).toEqual(["Send the failure to the author", "Re-run check"]);
-    unmount();
-    sessionStore.projects = [{ path: "/repo", name: "Widgets", issuePipeline: settings({ fixChecks: { enabled: false, maxRounds: 3, rerunFirst: true } }) }];
-    render(<IssuePipelinePanel pipeline={off} />);
+  it("keeps the manual way while fixing is off", () => {
+    render(<IssuePipelinePanel pipeline={waiting(failing, ["build", "e2e"], { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] } })} />);
     expect(buttons()).toEqual(["Send the failure to the author", "Re-run check"]);
     expect(screen.queryByTestId("pipeline-ci-fixes")).toBeNull();
-    fireEvent.click(screen.getByRole("switch", { name: "Fix failed checks" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_fix_checks", { id: "p1", value: true }));
+    expect(screen.queryByRole("switch", { name: "Fix failed checks" })).toBeNull();
+  });
+
+  it("offers none of its actions for a run that carries no record of a fix, whatever state it is in", () => {
+    for (const state of ["working", "waiting", "readyToMerge", "needsYou", "stopped", "merged"] as const) {
+      const { unmount } = render(<IssuePipelinePanel pipeline={waiting(failing, ["build", "e2e"], { state, reason: { kind: "checksFailed", names: ["e2e"] } })} />);
+      expect(buttons().filter((text) => /one more fix|Approve and push|Push and review|Stop fixing/.test(text ?? ""))).toEqual([]);
+      unmount();
+    }
   });
 });
