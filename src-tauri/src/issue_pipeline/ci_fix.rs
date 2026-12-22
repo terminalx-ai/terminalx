@@ -17,6 +17,8 @@ use super::gate::{self, check_bucket, CheckBucket};
 pub const WAIT_MINUTES: i64 = 60;
 /// How often the logs of one failure are asked for before a person is.
 pub const LOG_TRIES: u32 = 3;
+/// How long an author may be idle with no report before the fix is given up.
+pub const IDLE_MINUTES: i64 = 2;
 /// The newest rounds kept.
 const HISTORY: usize = 10;
 /// The longest summary of a round, in characters.

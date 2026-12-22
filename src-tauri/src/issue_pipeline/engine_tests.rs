@@ -141,6 +141,8 @@ struct World {
     during_diff: Option<Hook>,
     /// A commit something else makes in the checkout while the pipeline is reading the diff.
     commit_during_diff: Option<String>,
+    /// A commit made at the moment of the push, after everything was read.
+    commit_at_push: Option<String>,
     /// Reads of the pull request that still show the head from before the last push.
     stale_reads: u32,
     previous_head: Option<String>,
@@ -244,6 +246,7 @@ impl FakeHost {
             merge_error: None,
             during_diff: None,
             commit_during_diff: None,
+            commit_at_push: None,
             stale_reads: 0,
             previous_head: None,
             pauses: 0,
@@ -359,6 +362,7 @@ impl Host for FakeHost {
 
     fn run_attempts(&self, _pr_url: &str, runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> {
         let world = self.world();
+        if let Some(error) = &world.ci.attempt_error { bail!("{error}"); }
         Ok(runs.iter().map(|run_id| crate::github::checks::RunAttempt { run_id: *run_id, attempt: world.ci.attempt.0, finished: world.ci.attempt.1 }).collect())
     }
 
@@ -382,8 +386,8 @@ impl Host for FakeHost {
         Ok("/store/check-failures.log".into())
     }
 
-    fn deleted(&self, _cwd: &Path, _from: &str, _to: &str) -> Result<Vec<String>> {
-        Ok(self.world().ci.deleted.clone())
+    fn gone(&self, _cwd: &Path, _from: &str, _to: &str) -> Result<Vec<(String, Option<String>)>> {
+        Ok(self.world().ci.gone.clone())
     }
 
     fn unpushed(&self, _cwd: &Path, commit: &str) -> bool {
@@ -568,12 +572,22 @@ impl Host for FakeHost {
         Ok(world.diff_against.get(base).cloned().unwrap_or_else(|| world.diff.clone()))
     }
 
-    fn push(&self, _cwd: &Path) -> Result<()> {
+    fn push(&self, cwd: &Path) -> Result<()> {
+        let head = {
+            let mut world = self.world();
+            if let Some(late) = world.commit_at_push.take() { world.workspace.head = late; }
+            world.workspace.head.clone()
+        };
+        self.push_commit(cwd, "", "", &head)
+    }
+
+    fn push_commit(&self, _cwd: &Path, _branch: &str, _to: &str, commit: &str) -> Result<()> {
         let mut world = self.world();
+        if let Some(late) = world.commit_at_push.take() { world.workspace.head = late; }
         if let Some(error) = world.push_error.take() {
             bail!("{error}");
         }
-        let head = world.workspace.head.clone();
+        let head = commit.to_string();
         world.pushes.push(head.clone());
         let checks = world.checks.clone();
         let mut previous = None;

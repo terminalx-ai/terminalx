@@ -21,12 +21,13 @@ pub(super) struct CiWorld {
     pub missing: Vec<(String, String)>,
     pub during_log: Option<Hook>,
     pub saved: Vec<String>,
-    pub deleted: Vec<String>,
+    pub gone: Vec<(String, Option<String>)>,
+    pub attempt_error: Option<String>,
 }
 
 impl Default for CiWorld {
     fn default() -> Self {
-        Self { turn_for: None, defers: false, deferred: 0, attempt: (1, true), reruns: Vec::new(), rerun_error: None, log: "FAIL format.test.ts\nexpected '7' to be '07'".into(), log_error: None, missing: Vec::new(), during_log: None, saved: Vec::new(), deleted: Vec::new() }
+        Self { turn_for: None, defers: false, deferred: 0, attempt: (1, true), reruns: Vec::new(), rerun_error: None, log: "FAIL format.test.ts\nexpected '7' to be '07'".into(), log_error: None, missing: Vec::new(), during_log: None, saved: Vec::new(), gone: Vec::new(), attempt_error: None }
     }
 }
 
@@ -630,6 +631,72 @@ fn one_more_fix_allowed_while_the_author_is_busy_waits_and_is_then_sent_once() {
     assert_eq!((run.fix().phase.as_deref(), run.fix().allowed, run.fix().stop, run.fix().round, run.sent_to_author()), (Some("fixing"), false, None, 1, 1));
 }
 
+/// The engine looks at GitHub for seconds, and a turn that ends meanwhile is
+/// told only after that look.
+#[test]
+fn a_report_that_comes_during_a_look_is_still_taken() {
+    let run = fixing();
+    run.poll();
+    assert!(run.fix().is("fixing") && run.pipeline().state == State::Working, "idle once says nothing");
+    // At work again, idle again: counted from there. So is the turn it is reminded in.
+    run.host.agent(&author_tab(), true);
+    run.poll();
+    run.host.agent(&author_tab(), false);
+    run.poll();
+    assert!(run.fix().is("fixing"));
+    run.author("I changed the padding.");
+    assert!(run.pipeline().reminded);
+    run.poll();
+    assert!(run.fix().is("fixing"));
+    assert_eq!(run.author_fixes(C2, &done("Pads it.")).stage, Stage::Review);
+    assert_eq!(run.pushes(), 2);
+    drop(run);
+    // None comes: given up at the second look, with nothing pushed.
+    let run = fixing();
+    run.host.commit(C2);
+    run.poll();
+    run.poll();
+    let stop = run.stopped_for("stopped");
+    assert!(stop.text.contains("report on this fix never came") && stop.commit.as_deref() == Some(C2));
+    assert_eq!(run.pushes(), 1);
+}
+
+/// While a report may still be on its way, whatever settles the run settles
+/// it at once, and nobody is made to wait for the author.
+#[test]
+fn what_a_person_does_while_a_report_is_awaited_wins_at_once() {
+    let awaited = || { let run = fixing(); run.poll(); assert!(run.fix().is("fixing")); run };
+    // A push of somebody else's, and a pull request that ended.
+    let run = awaited();
+    run.host.world().pr.as_mut().unwrap().head_sha = C3.into();
+    let moved = run.poll();
+    assert!(moved.state == State::NeedsYou && matches!(moved.reason, Some(StopReason::HeadMoved { .. })), "{:?}", moved.reason);
+    assert!(run.fix().phase.is_none());
+    run.author_fixes(C2, &done("Fixed."));
+    assert_eq!(run.pushes(), 1);
+    drop(run);
+    let run = awaited();
+    run.host.world().pr.as_mut().unwrap().state = "CLOSED".into();
+    assert!(matches!(run.poll().reason, Some(StopReason::PullRequestClosed)) && run.fix().phase.is_none());
+    drop(run);
+    // Their message to the author: the turn is theirs, so what comes of it is not pushed by itself.
+    let run = awaited();
+    run.host.agent(&author_tab(), true);
+    run.host.world().ci.turn_for = None;
+    answered(&run.host, "author", "t1");
+    run.poll();
+    run.host.agent(&author_tab(), false);
+    run.author_fixes(C2, &done("Did what you said."));
+    assert_eq!((run.stopped_for("stopped").commit.as_deref(), run.pushes()), (Some(C2), 1));
+    drop(run);
+    // And their word to stop.
+    let run = awaited();
+    act(&run.host, &run.id, Action::StopCiFix).unwrap();
+    assert!(!run.pipeline().fix_checks);
+    run.author_fixes(C2, &done("Fixed."));
+    assert_eq!((run.stopped_for("stopped").commit.as_deref(), run.pushes()), (Some(C2), 1));
+}
+
 #[test]
 fn a_persons_own_push_wins_and_an_ended_pull_request_is_not_pushed_to() {
     let run = fixing();
@@ -680,7 +747,7 @@ fn a_fix_that_cannot_be_pushed_or_sent_says_so_and_loses_no_count() {
 #[test]
 fn a_test_a_fix_deleted_is_for_a_person_to_merge() {
     let run = fixing();
-    run.host.world().ci.deleted = vec!["src/lib/format.test.ts".into(), "src/old.ts".into()];
+    run.host.world().ci.gone = vec![("src/lib/format.test.ts".into(), None), ("src/old.ts".into(), None), ("tests/a.rs".into(), Some("tests/b.rs".into()))];
     run.host.world().checks = vec![job("test", "success")];
     run.author_fixes(C2, &done("Removed the failing test."));
     let ready = run.reviewer(&reviewed(C2, "merge", "[]"));
@@ -688,6 +755,85 @@ fn a_test_a_fix_deleted_is_for_a_person_to_merge() {
     assert_eq!(ready.note.as_deref(), Some("Reviewed, checks passed. A person merges this one: a CI fix deleted a test file (src/lib/format.test.ts)."));
     assert!(run.merges().is_empty());
     assert_eq!(act(&run.host, &run.id, Action::Merge).unwrap().state, State::Merged);
+}
+
+/// A test that lies where no runner looks is as gone as a deleted one; one
+/// that is still a test elsewhere is not.
+#[test]
+fn a_test_moved_to_where_none_is_looked_for_counts_as_deleted() {
+    for (now, merged) in [("src/old/login.txt", false), ("src/login/login.test.ts", true)] {
+        let run = fixing();
+        run.host.world().ci.gone = vec![("tests/login.test.ts".into(), Some(now.into()))];
+        run.host.world().checks = vec![job("test", "success")];
+        run.author_fixes(C2, &done("Tidied up."));
+        let after = run.reviewer(&reviewed(C2, "merge", "[]"));
+        assert_eq!(after.state == State::Merged, merged, "{now}: {:?}", after.note);
+        assert_eq!(run.fix().tests_removed.is_empty(), merged, "{now}");
+    }
+}
+
+/// The guard for protected files read one commit, so that one goes out.
+#[test]
+fn a_commit_made_at_the_moment_of_the_push_is_not_pushed_with_it() {
+    let run = fixing();
+    run.host.world().commit_at_push = Some(C3.into());
+    run.author_fixes(C2, &done("Fixed."));
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+    assert_eq!(run.fix().history[0].pushed.as_deref(), Some(C2));
+    drop(run);
+    // Nor with a fix a person asked for.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().commit_at_push = Some(C3.into());
+    run.answered_turn(&done("Fixed the test."));
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+}
+
+#[test]
+fn a_person_cannot_push_what_an_author_is_still_at_work_on() {
+    let run = fixing();
+    run.host.world().ci.turn_for = None;
+    run.author_fixes(C2, &done("Fixed."));
+    run.stopped_for("stopped");
+    run.host.agent(&author_tab(), true);
+    let refused = act_on(&run.host, &run.id, Action::PushCiFix, Some(C2)).unwrap_err();
+    assert!(refused.to_string().starts_with("An agent is at work"), "{refused}");
+    assert_eq!((run.pushes(), run.stopped_for("stopped").commit.as_deref()), (1, Some(C2)));
+    run.host.agent(&author_tab(), false);
+    act_on(&run.host, &run.id, Action::PushCiFix, Some(C2)).unwrap();
+    assert_eq!(run.pushes(), 2);
+}
+
+#[test]
+fn a_second_try_github_says_nothing_about_ends_after_its_hour_too() {
+    let host = failing();
+    host.world().settings.fix_checks = Some(FixChecks { enabled: true, ..Default::default() });
+    let run = Run::start_with(host, None, None);
+    run.to_gate();
+    assert!(run.fix().is("rerun"));
+    run.host.world().ci.attempt_error = Some("HTTP 502".into());
+    for _ in 0..9 { assert_eq!(run.poll().state, State::Waiting); }
+    run.poll();
+    run.poll();
+    run.stopped_for("timedOut");
+    assert_eq!((run.reruns(), run.sent_to_author()), (1, 0));
+}
+
+#[test]
+fn an_automation_is_held_back_only_while_autopilot_would_fix() {
+    let held = || pull_requests_being_fixed().len() == 1;
+    let run = fixing();
+    assert!(held());
+    // Somebody pushed: the run waits for a person, and fixes nothing meanwhile.
+    run.host.world().pr.as_mut().unwrap().head_sha = C3.into();
+    assert_eq!(run.author_fixes(C2, &done("Fixed.")).state, State::NeedsYou);
+    assert!(run.pipeline().fix_checks && !held());
+    drop(run);
+    // Its message waits in the author's terminal: that fix is still to come.
+    let run = fixing();
+    run.host.world().holding.insert(key(&author_tab()));
+    engine::message_held(&run.host, "author", "t1", "Its terminal asks \"Trust this repository?\"");
+    assert!(run.pipeline().state == State::NeedsYou && held());
 }
 
 #[test]
@@ -698,7 +844,7 @@ fn in_trial_checks_are_fixed_and_nothing_is_merged() {
     let run = Run::start_with(host, None, None);
     run.to_gate();
     round_that_fails(&run, C2, "error: second");
-    run.host.world().ci.deleted = vec!["tests/format.rs".into()];
+    run.host.world().ci.gone = vec![("tests/format.rs".into(), None)];
     run.host.world().checks = vec![job("test", "success")];
     run.author_fixes(C3, &done("Fixed."));
     let ready = run.reviewer(&reviewed(C3, "merge", "[]"));

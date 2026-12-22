@@ -201,8 +201,9 @@ pub trait Host: Send + Sync {
     fn save_check_log(&self, _session_id: &str, _log: &str) -> Result<PathBuf> { bail!("Check logs cannot be kept on this host") }
     /// The project's own instructions for fixing checks.
     fn fix_instructions(&self, _project_path: &str) -> Option<String> { None }
-    /// The files deleted between two commits. A file that was moved is not one.
-    fn deleted(&self, _cwd: &Path, _from: &str, _to: &str) -> Result<Vec<String>> { bail!("Deleted files cannot be read on this host") }
+    /// The files that are not where they were between two commits, each with
+    /// where git says it went, or nothing when it was deleted.
+    fn gone(&self, _cwd: &Path, _from: &str, _to: &str) -> Result<Vec<(String, Option<String>)>> { bail!("Deleted files cannot be read on this host") }
     /// Independent host evidence, even when the tab/PR metadata is unchanged.
     fn startup_blocker(&self, _pipeline: &Pipeline, _new_validation: bool) -> Result<Option<String>> { Ok(None) }
     fn validation_pending(&self, _pipeline: &Pipeline) -> Result<bool> { Ok(false) }
@@ -213,6 +214,9 @@ pub trait Host: Send + Sync {
     /// What `head` changes relative to where it left `base`.
     fn diff(&self, cwd: &Path, base: &str, head: &str) -> Result<Diff>;
     fn push(&self, cwd: &Path) -> Result<()>;
+    /// Push exactly `commit` of the checkout's `branch` to `to`, whatever the
+    /// checkout is at by then. Never forced.
+    fn push_commit(&self, cwd: &Path, branch: &str, to: &str, commit: &str) -> Result<()>;
     fn push_resolution(&self, cwd: &Path, _resolution: &super::Resolution, _branch: &str, _head: &str) -> Result<()> { self.push(cwd) }
     /// The open pull request whose head is `branch`, if there is one.
     fn open_pull_request(&self, cwd: &Path, branch: &str) -> Result<Option<PrSnapshot>>;
@@ -2133,6 +2137,11 @@ impl Step<'_> {
     }
 
     fn push_and_review(&mut self) -> Result<()> {
+        self.push_and_review_only(None)
+    }
+
+    /// `only`: the pull request's branch, and the one commit that may go to it.
+    fn push_and_review_only(&mut self, only: Option<(&str, &str)>) -> Result<()> {
         let Some(workspace) = self.clean_workspace()? else {
             return Ok(());
         };
@@ -2144,7 +2153,11 @@ impl Step<'_> {
             return Ok(());
         }
         self.doing = PUSHING_BRANCH;
-        self.host.push(&self.cwd)?;
+        match only {
+            Some((_, commit)) if !same_commit(commit, &workspace.head) => bail!("the checkout moved from {} to {} before the push. Review and push it yourself.", short(commit), short(&workspace.head)),
+            Some((to, commit)) => self.host.push_commit(&self.cwd, &self.p.branch, to, commit)?,
+            None => self.host.push(&self.cwd)?,
+        }
         let pushed = format!("Pushed {}.", short(&workspace.head));
         self.record("pushed", pushed).commit = Some(workspace.head);
         self.request_review(false)
@@ -2193,7 +2206,7 @@ impl Step<'_> {
         let author = self.p.author.session_id.clone();
         self.record("workDone", "The author session reports the failed checks fixed.").session_id = Some(author);
         self.enter(Stage::Address, "Pushing the fix for the failed checks.");
-        let result = self.push_and_review();
+        let result = self.push_and_review_only(Some((&pr.head, &head)));
         if self.p.stage == Stage::Address {
             self.p.stage = Stage::Merge;
         }
@@ -3605,6 +3618,7 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<
             // Before the merge stage, or while the author works on a person's
             // answer, only an end is looked for: merged or closed by someone.
             let answering = step.p.answered.is_some() && step.host.agent_busy(&step.p.author);
+            if answering { step.author_works(); }
             if step.p.stage == Stage::Merge && !answering { step.evaluate(Merger::Pipeline) } else { step.notice_outcome() }
         }),
     }
@@ -3754,6 +3768,7 @@ pub fn poll(host: &dyn Host) {
             // be put back halfway through that turn. One whose turn's end was
             // never heard is looked at as before once it sits idle.
             if step.p.answered.is_some() && step.host.agent_busy(&step.p.author) {
+                step.author_works();
                 return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) };
             }
             if step.watch_conflicts()? {

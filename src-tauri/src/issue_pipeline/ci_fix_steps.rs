@@ -10,6 +10,7 @@ use super::*;
 const PERSON_ALLOWS: &str = "Only a person can allow another CI fix: on the issue page in TerminalX.";
 const PERSON_PUSHES: &str = "Only a person can push this commit: on the issue page in TerminalX.";
 const PERSON_TURNS_FIXING_ON: &str = "Only a person can turn on fixing failed checks: in the project's Autopilot settings, or on the issue page in TerminalX.";
+const AUTHOR_AT_WORK: &str = "An agent is at work in the author's checkout. Wait until its turn ends, then look at the change again before you push it.";
 const NOT_IN_CLOUD: &str = "A cloud workspace does not fix failed checks yet.";
 
 /// What only a person may do with a run's CI fixing, for one who is none.
@@ -70,7 +71,9 @@ pub(super) fn earlier(url: &str, own: &str, max_rounds: u32) -> Option<CiFix> {
 /// The pull requests whose failed checks their run sees to itself, so that
 /// nothing else should start on them.
 pub fn pull_requests_being_fixed() -> std::collections::BTreeSet<String> {
-    let going = |run: &Pipeline| run.fix_checks && !run.stopped && !run.cloud && ending_of(run).is_none() && run.ci_fix.as_ref().is_none_or(|fix| fix.stop.is_none() || fix.allowed);
+    // One that waits for a person over something else fixes nothing meanwhile.
+    let waits = |run: &Pipeline| run.state == State::NeedsYou && !matches!(run.reason, Some(StopReason::ChecksFailed { .. }));
+    let going = |run: &Pipeline| run.fix_checks && !run.stopped && !run.cloud && !waits(run) && ending_of(run).is_none() && run.ci_fix.as_ref().is_none_or(|fix| fix.stop.is_none() || fix.allowed);
     store::list().unwrap_or_default().iter().filter(|run| going(run)).filter_map(|run| run.pr.as_ref().map(|link| pull_request_key(&link.url))).collect()
 }
 
@@ -146,6 +149,8 @@ pub(super) fn decide(host: &dyn Host, id: &str, action: Action, commit: Option<&
     }
     run(host, id, false, OnError::Report, |step| {
         refuse(&step.p, action, commit)?;
+        // Between two of its commits a checkout is as clean as after the last.
+        if step.host.agent_busy(&step.p.author) || !step.host.workspace_idle(&step.p, &step.cwd)? { bail!(AUTHOR_AT_WORK); }
         let head = step.host.workspace(&step.cwd)?.head;
         if !commit.is_some_and(|commit| same_commit(commit, &head)) {
             bail!("The author's checkout is at {} now. Look at the change again before you push it.", short(&head));
@@ -154,6 +159,10 @@ pub(super) fn decide(host: &dyn Host, id: &str, action: Action, commit: Option<&
         step.push_fix(None, true, action == Action::ApproveCiFix)
     })
 }
+
+/// Runs whose author was seen idle while a fix is asked of it: in which turn,
+/// and since when. Only between looks; a restart settles such a run itself.
+static IDLE: Mutex<BTreeMap<String, (String, DateTime<Utc>)>> = Mutex::new(BTreeMap::new());
 
 impl Step<'_> {
     fn fix(&mut self) -> &mut CiFix {
@@ -258,7 +267,10 @@ impl Step<'_> {
         if fix.max_rounds == 0 { fix.max_rounds = max_rounds; }
 
         // Somebody looks while the author is still at it: its turn's end decides.
-        if fix.is(ci_fix::FIXING) && self.host.agent_busy(&self.p.author) { return Ok(true); }
+        if fix.is(ci_fix::FIXING) && self.host.agent_busy(&self.p.author) {
+            self.author_works();
+            return Ok(true);
+        }
         let fix = self.fix();
         // A fix was asked for at this very commit and has not come back.
         let asked = fix.open().is_some_and(|round| round.pushed.is_none() && same_commit(&round.commit, &pr.head_sha));
@@ -270,6 +282,7 @@ impl Step<'_> {
                 }
                 return Ok(true);
             }
+            if self.p.state == State::Working && !self.idle_for_long() { return Ok(true); }
             let why = match &self.p.reason {
                 Some(StopReason::SessionStopped { detail, .. }) => sentence(detail),
                 _ => "The author session's report on this fix never came.".into(),
@@ -319,6 +332,25 @@ impl Step<'_> {
         Ok(true)
     }
 
+    /// The author was seen at work: idle counts from after it.
+    pub(super) fn author_works(&self) {
+        IDLE.lock().unwrap_or_else(|error| error.into_inner()).remove(&self.p.id);
+    }
+
+    /// Whether the author was idle at an earlier look too, in the turn this fix
+    /// began. The end of a turn is told beside the looks and waits for the one
+    /// under way: an author just seen idle may have its report on the way.
+    fn idle_for_long(&mut self) -> bool {
+        let now = self.host.now();
+        let turn = format!("{} {}", self.fix().phase_since.clone().unwrap_or_default(), self.p.reminded);
+        let mut idle = IDLE.lock().unwrap_or_else(|error| error.into_inner());
+        let seen = idle.entry(self.p.id.clone()).or_insert_with(|| (turn.clone(), now));
+        if seen.0 != turn { *seen = (turn, now); }
+        let over = (now - seen.1).num_minutes() >= ci_fix::IDLE_MINUTES;
+        if over { idle.remove(&self.p.id); }
+        over
+    }
+
     /// The failure in hand. One at another commit is a new one.
     fn failed_at(&mut self, pr: &PrSnapshot, names: &[String]) {
         let fix = self.fix();
@@ -341,7 +373,11 @@ impl Step<'_> {
         if !asked.is_empty() {
             if !self.fix().is(ci_fix::RERUN) { return Ok(false); }
             let ids: Vec<u64> = asked.iter().map(|rerun| rerun.run_id).collect();
-            let now = self.host.run_attempts(&pr.url, &ids)?;
+            // Not told is not over: the hour runs on, also while GitHub fails.
+            let now = self.host.run_attempts(&pr.url, &ids).unwrap_or_else(|error| {
+                log::warn!("issue pipeline {}: read the second try: {error:#}", self.p.id);
+                Vec::new()
+            });
             let done = asked.iter().all(|rerun| now.iter().any(|run| run.run_id == rerun.run_id && run.attempt > rerun.attempt && run.finished));
             if done {
                 // `pr` was read before that was known, and may still show the old try.
@@ -570,8 +606,10 @@ impl Step<'_> {
         if !approved && !protected.is_empty() {
             return self.stop_fixing("protected", format!("CI fix {round} changes {}, which this project leaves to a person. Commit {} was not pushed.", gate::some(&protected), short(&head)), Some(head));
         }
-        // Git says which tests are gone, not the agent.
-        let removed: Vec<String> = self.host.deleted(&self.cwd, &failed, &head)?.into_iter().filter(|path| ci_fix::is_test(path)).collect();
+        // Git says which tests are gone, not the agent. One moved to where no
+        // test is looked for no longer runs, so it is gone too.
+        let gone = self.host.gone(&self.cwd, &failed, &head)?;
+        let removed: Vec<String> = gone.into_iter().filter(|(was, now)| ci_fix::is_test(was) && !now.as_deref().is_some_and(ci_fix::is_test)).map(|(was, _)| was).collect();
         // The push sends whatever the checkout is at: only what was just read.
         let Some(workspace) = self.clean_workspace()? else { return Ok(()) };
         self.doing = PUSHING_CI_FIX;
@@ -580,7 +618,7 @@ impl Step<'_> {
         }
         if self.halted() { return Ok(()); }
         if !by_person && !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), Some(head)); }
-        if let Err(error) = self.host.push(&self.cwd) {
+        if let Err(error) = self.host.push_commit(&self.cwd, &self.p.branch, &pr.head, &head) {
             return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: {}", sentence(&format!("{error:#}"))), Some(head));
         }
         let at = self.stamp();
