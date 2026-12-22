@@ -115,18 +115,27 @@ fn a_phone_and_a_share_are_known_by_their_own_way_in() {
     }
 }
 
-/// After a rate limit the app sends "continue" by itself, whoever had asked for the turn.
+/// After a rate limit the app sends "continue" by itself (#2035), even where a
+/// person had asked for the turn it resumes.
 #[test]
 fn the_apps_own_continuation_after_a_limit_is_no_answer() {
     let asked = Asked::new();
+    asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    assert!(asked.by_person());
+    asked.ends(TEXT);
+    let answers = asked.answers();
+
     let now = 1_900_000_000_000;
     let resumes = asked.rig.manager.auto_resume();
     resumes.arm_at(crate::session_recovery::ArmAutoResumeRequest {
         session_id: SESSION.into(), tab_id: TAB.into(), resets_at_ms: now, window: None, is_swarm_worker: false, swarm_id: None, worker_name: None,
     }, now).unwrap();
-    assert_eq!(resumes.process_due(now + 3_600_000), 1);
-    asked.rig.wait("the continuation", || asked.rig.said().iter().any(|line| line.starts_with("user: ")));
-    assert_eq!((asked.answers(), asked.by_person()), (0, false));
+    let sent = resumes.process_due(now + 3_600_000);
+    assert_eq!(sent, 1, "{:?}", resumes.get(SESSION, TAB));
+    asked.rig.wait("the continuation", || asked.rig.said().iter().filter(|line| line.starts_with("user: ")).count() == 2);
+    assert_eq!((asked.answers(), asked.by_person()), (answers, false));
 }
 
 /// A person's send that goes nowhere leaves nothing for the next one to be taken for.
