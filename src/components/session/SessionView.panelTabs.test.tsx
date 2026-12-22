@@ -5,7 +5,7 @@ import type { SessionChrome } from "./SessionView";
 // Everything a session opens beside its chat is a tab of the right panel. 3a43c2eda took the center's tabs away and left
 // diffs, logs and shells selected but drawn nowhere; tests that drew the old strip could not see it. So these mount the
 // real SessionView, with the real WorkspacePanes and RightPanel.
-const confirm = vi.hoisted(() => ({ answer: true, asked: [] as string[] }));
+const confirm = vi.hoisted(() => ({ answer: true, asked: [] as string[], bodies: [] as (string | undefined)[], busyFails: false }));
 vi.mock("@tauri-apps/api/core", async () => {
   const { backend } = await import("@/test/tabsBackend");
   return {
@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/core", async () => {
         const { id, docked } = args as { id: string; docked: boolean };
         return { id, sessionId: id.split(":")[0], title: "Dev server", cwd: "/repo", exited: false, docked };
       }
+      if (command === "pty_busy" && confirm.busyFails) throw new Error("the backend did not answer");
       return backend.invoke(command, args);
     },
   };
@@ -28,7 +29,7 @@ vi.mock("@tauri-apps/api/event", async () => {
 });
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn(), open: vi.fn() }));
 vi.mock("@/lib/confirm", () => ({
-  confirmInApp: vi.fn(async ({ title }: { title: string }) => { confirm.asked.push(title); return confirm.answer; }),
+  confirmInApp: vi.fn(async ({ title, body }: { title: string; body?: string }) => { confirm.asked.push(title); confirm.bodies.push(body); return confirm.answer; }),
   chooseInApp: vi.fn(async () => "action"),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn(async () => undefined), openUrl: vi.fn() }));
@@ -100,6 +101,8 @@ beforeEach(() => {
   resetRightPanelDockInit();
   confirm.answer = true;
   confirm.asked = [];
+  confirm.bodies = [];
+  confirm.busyFails = false;
   setPrefs({ panelOpen: false, zenMode: false, panelTerminalOpen: false, shortcuts: {}, defaultNewTab: undefined });
 });
 
@@ -222,6 +225,56 @@ describe("a session's shells", () => {
     fireEvent.contextMenu(await screen.findByTestId(`panel-terminal-tab-${id}`));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Close all tabs" }));
     await waitFor(() => expect(confirm.asked).toEqual(["Close “Server” while its command runs?"]));
+    expect(backend.callsOf("pty_kill")).toEqual([]);
+  });
+});
+
+describe("closing one shell's tab", () => {
+  const ways: [string, (id: string) => void | Promise<void>][] = [
+    ["its ×", (id) => { fireEvent.click(screen.getByTestId(`panel-terminal-tab-close-${id}`)); }],
+    ["the middle click", (id) => { fireEvent(screen.getByTestId(`panel-terminal-tab-${id}`), new MouseEvent("auxclick", { bubbles: true, button: 1 })); }],
+    ["Close tab in its menu", async (id) => {
+      fireEvent.contextMenu(screen.getByTestId(`panel-terminal-tab-${id}`));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Close tab" }));
+    }],
+    ["the Close tab key", () => { fireEvent.keyDown(document.body, { key: "w", code: "KeyW", ctrlKey: true }); }],
+  ];
+  const server = async () => {
+    await show();
+    await act(async () => { await terminal.openTerminal(S, MAIN, 100, 24, { title: "Server" }); });
+    const id = terminal.getTerminalState().panes[0].id;
+    fireEvent.pointerDown(await screen.findByTestId(`xterm-${id}`));
+    return id;
+  };
+
+  it.each(ways)("with %s asks before it ends a running command", async (_way, close) => {
+    const id = await server();
+    backend.busy.add(id);
+    confirm.answer = false;
+    await close(id);
+    await waitFor(() => expect(confirm.asked).toEqual(["Close “Server” while its command runs?"]));
+    await flush();
+    expect(backend.callsOf("pty_kill")).toEqual([]);
+    confirm.answer = true;
+    await close(id);
+    await waitFor(() => expect(backend.callsOf("pty_kill")).toEqual([{ id }]));
+    await waitFor(() => expect(screen.queryByTestId(`panel-terminal-tab-${id}`)).toBeNull());
+  });
+
+  it("closes an idle shell without a question", async () => {
+    const id = await server();
+    fireEvent.click(screen.getByTestId(`panel-terminal-tab-close-${id}`));
+    await waitFor(() => expect(backend.callsOf("pty_kill")).toEqual([{ id }]));
+    expect(confirm.asked).toEqual([]);
+  });
+
+  it("asks when it cannot be told whether a command runs, and does not claim that one does", async () => {
+    const id = await server();
+    confirm.busyFails = true;
+    confirm.answer = false;
+    fireEvent.click(screen.getByTestId(`panel-terminal-tab-close-${id}`));
+    await waitFor(() => expect(confirm.asked).toEqual(["Close “Server”?"]));
+    expect(confirm.bodies).toEqual(["It may still be running a command. Closing it stops that command."]);
     expect(backend.callsOf("pty_kill")).toEqual([]);
   });
 });

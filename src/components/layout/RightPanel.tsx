@@ -870,7 +870,7 @@ export const RightPanel = memo(function RightPanel({
       });
   }, [terminals, sessionId, cwd]);
 
-  const closePanelTerminalTab = useCallback(
+  const endPanelTerminal = useCallback(
     (paneId: string) => {
       const closedIdx = visibleOpenTerminals.findIndex((pane) => pane.id === paneId);
       const remainingTerminals = visibleOpenTerminals.filter((pane) => pane.id !== paneId);
@@ -907,6 +907,18 @@ export const RightPanel = memo(function RightPanel({
       showOpenCoreTab,
     ],
   );
+
+  // Every way to close one shell's tab comes through here: its ×, the middle click, its menu and the key.
+  const latestTerminals = useRef({ panes: visibleOpenTerminals, end: endPanelTerminal });
+  latestTerminals.current = { panes: visibleOpenTerminals, end: endPanelTerminal };
+  const closePanelTerminalTab = useCallback((paneId: string) => {
+    const pane = latestTerminals.current.panes.find((candidate) => candidate.id === paneId);
+    if (!pane) return;
+    void confirmEndShells([pane]).then((may) => {
+      // While it was asked, the shell may have ended or moved to the dock.
+      if (may && latestTerminals.current.panes.some((candidate) => candidate.id === paneId)) latestTerminals.current.end(paneId);
+    });
+  }, []);
 
   const closeCoreTab = useCallback(
     (closing: PanelTab) => {
@@ -1584,7 +1596,7 @@ export const RightPanel = memo(function RightPanel({
       void closePanelFileTab(aux.slice("file:".length));
     } else if (aux.startsWith("terminal:")) {
       const pane = visibleOpenTerminals.find((candidate) => candidate.id === aux.slice("terminal:".length));
-      if (pane) void confirmEndShells([pane]).then((may) => { if (may) closePanelTerminalTab(pane.id); });
+      if (pane) closePanelTerminalTab(pane.id);
     } else if (aux.startsWith("subagent:")) closeSubagentTab(aux.slice("subagent:".length));
     else if (aux.startsWith("task:")) closeBackgroundTaskTab(aux.slice("task:".length));
     else if (aux === "side-question" || aux === "plugins") closeHubTab(aux);

@@ -321,26 +321,46 @@ export function busyTabs(tabs: readonly PeerTab[], running: ReadonlySet<string> 
   });
 }
 
-/** The panes among `ids` whose shell is running a command, as the backend says; none when it cannot say. */
-async function runningIn(ids: string[]): Promise<ReadonlySet<string>> {
+/** How long the backend may take to say which shells are running a command before it counts as not saying. */
+const RUNNING_WAIT_MS = 2000;
+
+/** The panes among `ids` whose shell is running a command, or null when the backend does not say. */
+async function runningIn(ids: string[]): Promise<ReadonlySet<string> | null> {
   if (!ids.length) return new Set();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return new Set(await pty.busy(ids));
+    const silent = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), RUNNING_WAIT_MS); });
+    const running = await Promise.race([pty.busy(ids), silent]);
+    return Array.isArray(running) ? new Set(running) : null;
   } catch {
-    return new Set();
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/** Asks before closing shells that are running a command: closing one ends it. True when they may be closed. */
+/**
+ * Asks before closing shells that are running a command, or that may be when the backend cannot say: closing one ends
+ * it. True when they may be closed.
+ */
 export async function confirmEndShells(panes: readonly Pick<TerminalPane, "id" | "title" | "exited">[]): Promise<boolean> {
   const live = panes.filter((pane) => !pane.exited);
   const running = await runningIn(live.map((pane) => pane.id));
-  const busy = live.filter((pane) => running.has(pane.id));
+  const busy = running ? live.filter((pane) => running.has(pane.id)) : live;
   if (!busy.length) return true;
+  const one = busy.length === 1;
   return confirmInApp({
-    title: busy.length === 1 ? `Close “${busy[0].title}” while its command runs?` : `Close ${busy.length} terminals while their commands run?`,
-    body: busy.length === 1 ? "The command is stopped. This can't be undone." : "The commands are stopped. This can't be undone.",
-    action: "Stop and close",
+    ...(running
+      ? {
+          title: one ? `Close “${busy[0].title}” while its command runs?` : `Close ${busy.length} terminals while their commands run?`,
+          body: one ? "The command is stopped. This can't be undone." : "The commands are stopped. This can't be undone.",
+          action: "Stop and close",
+        }
+      : {
+          title: one ? `Close “${busy[0].title}”?` : `Close ${busy.length} terminals?`,
+          body: one ? "It may still be running a command. Closing it stops that command." : "They may still be running commands. Closing them stops those commands.",
+          action: "Close",
+        }),
     cancel: "Keep open",
     destructive: true,
   });
