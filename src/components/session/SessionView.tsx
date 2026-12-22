@@ -1284,7 +1284,7 @@ export const SessionView = memo(function SessionView({
                 >
                   {session.title || workspaceLabel || "Untitled"}
                 </span>
-                {local && !cloud && <ChatTabMenu session={session} selected={selected} noNewTab={chrome?.noNewTab} />}
+                {local && !cloud && <ChatTabMenu key={session.id} session={session} selected={inUse} noNewTab={chrome?.noNewTab} />}
                 {session.worktreeRemoved && <span className="shrink-0 text-2xs text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
                 {costChip}

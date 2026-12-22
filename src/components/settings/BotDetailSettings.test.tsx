@@ -222,6 +222,105 @@ describe("BotDetailSettings — Organizations & Connectors health/activity", () 
     });
     expect(mockUpdateBot).toHaveBeenCalledWith("bot-atlas", {
       whoCanAsk: [{ kind: "person", id: "sam", name: "sam", may: "ask", github: "sam" }],
+      ifModified: "2026-12-22T08:00:00Z",
     });
+  });
+
+  it("routes non-email Linear blocked mentions to Who can ask instead of one-click Allow and surfaces mutation errors in Connectors", async () => {
+    const bot = makeBot();
+    mockGetBotStore.mockReturnValue({ bots: [bot] });
+    mockUpdateBot.mockRejectedValueOnce(new Error("Save failed: conflict"));
+
+    const channels: BotChannelsView = {
+      handle: "@atlas",
+      mentions: [
+        {
+          id: "m-gh",
+          at: "2026-12-22T09:40:00Z",
+          by: "@sam",
+          from: "sam",
+          state: "notAccepted",
+          why: "Not in Who can ask",
+          thread: { kind: "github", repo: "terminalx-ai/terminalx", number: 2041, title: "Fix CI", url: "https://github.com/terminalx-ai/terminalx/pull/2041" },
+        },
+        {
+          id: "m-lin",
+          at: "2026-12-22T09:35:00Z",
+          by: "Maya Patel",
+          from: "Maya Patel",
+          state: "notAccepted",
+          why: "Not in Who can ask",
+          thread: { kind: "linear", issue: "ENG-42", title: "Audit bot watch", url: "https://linear.app/acme/issue/ENG-42" },
+        },
+      ],
+      posts: [],
+    };
+    mockUseBotChannels.mockReturnValue(channels);
+
+    render(<BotDetailSettings bot={bot} onBack={vi.fn()} onOpenChat={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("bot-detail-connectors"));
+
+    // Only GitHub mention gets one-click Allow; Linear display-name mention gets Who can ask.
+    expect(screen.getAllByTestId("bot-connector-allow")).toHaveLength(1);
+    const whoCanAskBtn = screen.getByTestId("bot-connector-who-can-ask");
+    expect(whoCanAskBtn.textContent).toContain("Who can ask");
+
+    // Failed Allow mutation renders the error banner right inside Connectors.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("bot-connector-allow"));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Save failed: conflict/)).toBeTruthy();
+    });
+
+    // Clicking Who can ask navigates to the Who can ask sub-page.
+    fireEvent.click(whoCanAskBtn);
+    expect(screen.getByTestId("bot-subpage-whoCanAsk")).toBeTruthy();
+  });
+
+  it("does not double-count Slack when present in both catalog prefs and live chat apps, and hides Remove on live chat apps", () => {
+    const bot = makeBot();
+    mockGetBotStore.mockReturnValue({ bots: [bot] });
+    window.localStorage.setItem(
+      `terminalx.botApps.v1.${bot.id}`,
+      JSON.stringify({ appIds: ["slack"], custom: [] }),
+    );
+    const chatApps: BotChatAppsView = {
+      services: [
+        {
+          service: "slack",
+          connected: true,
+          state: "connected",
+          why: "",
+          account: { name: "Acme" },
+          links: [],
+          code: null,
+        },
+      ],
+      alsoSendsTo: [],
+      activity: [],
+    };
+    mockUseChatApps.mockReturnValue(chatApps);
+
+    render(<BotDetailSettings bot={bot} onBack={vi.fn()} onOpenChat={vi.fn()} />);
+
+    const connectorsRow = screen.getByTestId("bot-detail-connectors");
+    expect(connectorsRow.textContent).toContain("1 connected");
+    fireEvent.click(connectorsRow);
+
+    expect(screen.getAllByTestId("bot-connector-row-slack")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Remove Slack" })).toBeNull();
+  });
+
+  it("keeps unknown organization switches locked while signed out", () => {
+    const bot = makeBot({ worksIn: ["personal", "org-unknown"] });
+    mockGetBotStore.mockReturnValue({ bots: [bot] });
+    mockUseAccount.mockReturnValue({ status: { state: "signed-out" } });
+
+    render(<BotDetailSettings bot={bot} onBack={vi.fn()} onOpenChat={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("bot-detail-organizations"));
+
+    const unknownSwitch = screen.getByTestId("bot-works-in-switch-org-unknown") as HTMLButtonElement;
+    expect(unknownSwitch.disabled).toBe(true);
   });
 });

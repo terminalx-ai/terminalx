@@ -711,6 +711,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, SourceError> {
 /// the file is opened without following one, and what was opened is checked.
 pub(crate) fn read_watched(path: &Path) -> Result<Option<Vec<u8>>> {
     use std::io::Read as _;
+    anyhow::ensure!(path.is_absolute(), "{} is not an absolute path", path.display());
     let file = match super::changes::open_no_follow(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

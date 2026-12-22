@@ -5,7 +5,7 @@ import {
   Check,
   ChevronDown,
   Columns2,
-  Ellipsis,
+  EllipsisVertical,
   GitFork,
   Pencil,
   Plus,
@@ -20,11 +20,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
-import { confirmInApp } from "@/lib/confirm";
+import { errorMessage } from "@/lib/api";
+import { showError } from "@/lib/errorToasts";
 import { showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { getPrefs } from "@/lib/prefs";
-import { bindingText } from "@/lib/shortcuts";
-import { forkTab, useSessionStore } from "@/lib/sessions";
+import { bindingText, useKeymap, type ShortcutId } from "@/lib/shortcuts";
+import { forkTab, getSessionStore, useSessionStore } from "@/lib/sessions";
 import {
   isShellPeer,
   openRowTab,
@@ -33,11 +34,12 @@ import {
   useSessionSwarmTabFilter,
   useTabRow,
   visibleSessionStripTabs,
+  workspaceRow,
   type PeerTab,
 } from "@/lib/sessionTabs";
 import {
-  canMoveTab,
-  moveTabBy,
+  confirmCloseTab,
+  moveTab,
   moveTabToNewPane,
   renamePeer,
 } from "@/lib/tabActions";
@@ -49,6 +51,17 @@ import { closeRowTabTelling, openTabTelling } from "./TabMenu";
 
 type AgentPeer = Extract<PeerTab, { kind: "agent" }>;
 
+const TAB_POSITION_SHORTCUTS = [
+  "session.tab1",
+  "session.tab2",
+  "session.tab3",
+  "session.tab4",
+  "session.tab5",
+  "session.tab6",
+  "session.tab7",
+  "session.tab8",
+] as const satisfies readonly ShortcutId[];
+
 function statusWord(status: ReturnType<typeof peerStatus>): string {
   switch (status) {
     case "in_progress":
@@ -58,6 +71,11 @@ function statusWord(status: ReturnType<typeof peerStatus>): string {
     default:
       return "Idle";
   }
+}
+
+function hasOpenNestedOverlay(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector("[role='menu'], [role='alertdialog'], [data-confirm-dialog]"));
 }
 
 /**
@@ -75,6 +93,7 @@ export function ChatTabMenu({
 }) {
   const row = useTabRow(session);
   const store = useSessionStore();
+  const keymap = useKeymap();
   const swarmFilter = useSessionSwarmTabFilter(session.id, session.tabs);
   const selectedKey = selected ? `${selected.kind}:${selected.id}` : null;
 
@@ -94,6 +113,12 @@ export function ChatTabMenu({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    setOpen(false);
+    setEditingKey(null);
+    setDraft("");
+  }, [session.id]);
+
+  useEffect(() => {
     if (chatTabs.length <= 1) {
       setOpen(false);
       setEditingKey(null);
@@ -109,26 +134,27 @@ export function ChatTabMenu({
       const target = event.target as HTMLElement | null;
       if (!target) return;
       if (rootRef.current?.contains(target)) return;
-      // Ignore clicks inside portaled Radix DropdownMenu content or confirm dialogs.
-      if (target.closest("[data-radix-popper-content-wrapper], [role='menu'], [role='dialog']")) return;
+      // Ignore clicks inside portaled Radix menus or confirmation dialogs.
+      if (target.closest("[data-radix-popper-content-wrapper], [role='menu'], [role='dialog'], [role='alertdialog'], [data-confirm-dialog]")) return;
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (editingKey) {
-          event.stopPropagation();
-          setEditingKey(null);
-        } else {
-          event.stopPropagation();
-          setOpen(false);
-        }
+      if (event.key !== "Escape") return;
+      // Let nested DropdownMenu or ConfirmDialog handle Escape first.
+      if (hasOpenNestedOverlay()) return;
+      if (editingKey) {
+        event.stopPropagation();
+        setEditingKey(null);
+      } else {
+        event.stopPropagation();
+        setOpen(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keydown", onKeyDown);
     };
   }, [open, editingKey]);
 
@@ -161,7 +187,30 @@ export function ChatTabMenu({
   const otherNeedsYou = otherTabs.some((tab) => peerStatus(tab) === "waiting");
   const otherWorking = !otherNeedsYou && otherTabs.some((tab) => peerStatus(tab) === "in_progress");
 
-  const canSplitMore = panesOf(row.layout, row.tabs.map((tab) => tab.key)).length < MAX_PANES;
+  // Compute split availability against chat-only panes (matches #2043 WorkspacePanes / TabMenu).
+  const chatKeys = chatTabs.map((tab) => tab.key);
+  const chatPanes = panesOf(row.layout, chatKeys);
+  const canSplitTab = (tab: AgentPeer) => {
+    if (chatPanes.length >= MAX_PANES) return false;
+    const ownPane = chatPanes.find((pane) => pane.tabs.includes(tab.key));
+    return (ownPane?.tabs.length ?? chatKeys.length) > 1;
+  };
+
+  // Move adjacent within visible chatTabs (skipping intervening non-chat/hidden worker tabs).
+  const moveChatBy = (index: number, delta: -1 | 1) => {
+    const tab = chatTabs[index];
+    const neighbor = chatTabs[index + delta];
+    if (!tab || !neighbor || tab.pinned !== neighbor.pinned) return;
+    const neighborRowIndex = row.tabs.findIndex((candidate) => candidate.key === neighbor.key);
+    if (neighborRowIndex < 0) return;
+    moveTab(row, tab, neighborRowIndex);
+  };
+
+  const canMoveChatBy = (index: number, delta: -1 | 1) => {
+    const tab = chatTabs[index];
+    const neighbor = chatTabs[index + delta];
+    return Boolean(tab && neighbor && tab.pinned === neighbor.pinned);
+  };
 
   const beginRename = (tab: AgentPeer) => {
     setEditingKey(tab.key);
@@ -176,6 +225,8 @@ export function ChatTabMenu({
     setBusyKey(tab.key);
     try {
       await renamePeer(row, tab, next);
+    } catch (error) {
+      showError("Couldn't rename the chat", errorMessage(error), { copy: false });
     } finally {
       setBusyKey(null);
     }
@@ -196,11 +247,11 @@ export function ChatTabMenu({
   };
 
   const handleFork = async (tab: AgentPeer) => {
-    if (!tab.tab.conversation) return;
+    if (noNewTab) return;
     setOpen(false);
     try {
       const created = await forkTab(tab.sessionId, tab.id);
-      if (created) showForkSuccess("tab");
+      if (created) showForkSuccess("tab", created.turn, created.note);
     } catch (error) {
       showForkError(error);
     }
@@ -208,23 +259,24 @@ export function ChatTabMenu({
 
   const handleClose = async (tab: AgentPeer) => {
     const label = labelOf(tab);
-    const status = peerStatus(tab);
-    if (status === "in_progress" || status === "waiting") {
-      const confirmed = await confirmInApp({
-        title: `Close “${label}”?`,
-        body:
-          status === "waiting"
-            ? `${harnessLabel(tab.tab.harness)} is waiting for your reply in this chat. Closing it stops the current turn.`
-            : `${harnessLabel(tab.tab.harness)} is still running in this chat. Closing it stops the current turn.`,
-        action: "Stop & close",
-        cancel: "Keep running",
-        destructive: true,
-      });
-      if (!confirmed) return;
-    }
+    if (!(await confirmCloseTab(tab, label))) return;
+    // Re-check that the tab still exists after awaiting confirmation.
+    const latestSession = getSessionStore().sessions.find((candidate) => candidate.id === row.session.id);
+    const latestRow = latestSession ? workspaceRow(latestSession) : row;
+    const latestTab = latestRow.tabs.find((candidate) => candidate.key === tab.key);
+    if (!latestTab) return;
     setOpen(false);
-    await closeRowTabTelling(row, tab, selected, label);
+    await closeRowTabTelling(latestRow, latestTab, selected, label);
   };
+
+  const shortcutFor = (id: ShortcutId): string => {
+    const first = keymap[id]?.[0];
+    return first ? bindingText(first) : "";
+  };
+  const newTabKey = shortcutFor("session.newTab");
+  const prevTabKey = shortcutFor("session.previousTab");
+  const nextTabKey = shortcutFor("session.nextTab");
+  const reopenTabKey = shortcutFor("session.reopenTab");
 
   return (
     <div ref={rootRef} className="relative ml-1 shrink-0" data-testid="session-chat-tab-menu-root">
@@ -268,7 +320,7 @@ export function ChatTabMenu({
           role="dialog"
           aria-label="Chats in this session"
           data-testid="session-chat-tab-menu"
-          className="absolute left-0 top-full z-50 mt-1.5 w-[328px] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-2xl"
+          className="absolute left-0 top-full z-(--z-menu) mt-1.5 w-[328px] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-2xl"
         >
           <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2">
             <span className="text-2xs font-medium uppercase tracking-[.05em] text-faint">
@@ -285,7 +337,7 @@ export function ChatTabMenu({
               >
                 <Plus className="size-3" />
                 <span>New chat</span>
-                <span className="font-mono text-2xs text-faint">{bindingText("mod+t")}</span>
+                {newTabKey && <span className="font-mono text-2xs text-faint">{newTabKey}</span>}
               </Button>
             )}
           </div>
@@ -296,9 +348,16 @@ export function ChatTabMenu({
               const isEditing = editingKey === tab.key;
               const label = labelOf(tab);
               const status = peerStatus(tab);
-              const shortcut = index < 8 ? bindingText(`mod+${index + 1}`) : index === chatTabs.length - 1 ? bindingText("mod+9") : null;
-              const canUp = canMoveTab(row, tab, "left");
-              const canDown = canMoveTab(row, tab, "right");
+              const shortcutId: ShortcutId | null =
+                index < TAB_POSITION_SHORTCUTS.length
+                  ? TAB_POSITION_SHORTCUTS[index]!
+                  : index === chatTabs.length - 1
+                    ? "session.lastTab"
+                    : null;
+              const shortcut = shortcutId ? shortcutFor(shortcutId) || null : null;
+              const canUp = canMoveChatBy(index, -1);
+              const canDown = canMoveChatBy(index, 1);
+              const canSplit = canSplitTab(tab);
 
               if (isEditing) {
                 return (
@@ -319,6 +378,7 @@ export function ChatTabMenu({
                           void commitRename(tab);
                         } else if (event.key === "Escape") {
                           event.preventDefault();
+                          event.stopPropagation();
                           setEditingKey(null);
                         }
                       }}
@@ -414,22 +474,23 @@ export function ChatTabMenu({
                           data-testid={`chat-tab-more-${tab.id}`}
                           className="grid size-6 place-items-center rounded-md text-muted-foreground hover:bg-veil-strong hover:text-foreground"
                         >
-                          <Ellipsis className="size-3.5" />
+                          <EllipsisVertical className="size-3.5" />
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="min-w-44">
                         <DropdownMenuItem onSelect={() => beginRename(tab)} data-testid={`chat-tab-action-rename-${tab.id}`}>
                           <Pencil className="size-3.5 text-muted-foreground" /> Rename
                         </DropdownMenuItem>
+                        {!noNewTab && (
+                          <DropdownMenuItem
+                            onSelect={() => void handleFork(tab)}
+                            data-testid={`chat-tab-action-fork-${tab.id}`}
+                          >
+                            <GitFork className="size-3.5 text-muted-foreground" /> Fork chat
+                          </DropdownMenuItem>
+                        )}
                         <DropdownMenuItem
-                          disabled={!tab.tab.conversation}
-                          onSelect={() => void handleFork(tab)}
-                          data-testid={`chat-tab-action-fork-${tab.id}`}
-                        >
-                          <GitFork className="size-3.5 text-muted-foreground" /> Fork chat
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          disabled={!canSplitMore}
+                          disabled={!canSplit}
                           onSelect={() => {
                             moveTabToNewPane(row, tab, selected);
                             setOpen(false);
@@ -440,22 +501,21 @@ export function ChatTabMenu({
                         </DropdownMenuItem>
                         {(canUp || canDown) && <DropdownMenuSeparator />}
                         {canUp && (
-                          <DropdownMenuItem onSelect={() => moveTabBy(row, tab, "left")} data-testid={`chat-tab-action-up-${tab.id}`}>
+                          <DropdownMenuItem onSelect={() => moveChatBy(index, -1)} data-testid={`chat-tab-action-up-${tab.id}`}>
                             <ArrowUp className="size-3.5 text-muted-foreground" /> Move up
                           </DropdownMenuItem>
                         )}
                         {canDown && (
-                          <DropdownMenuItem onSelect={() => moveTabBy(row, tab, "right")} data-testid={`chat-tab-action-down-${tab.id}`}>
+                          <DropdownMenuItem onSelect={() => moveChatBy(index, 1)} data-testid={`chat-tab-action-down-${tab.id}`}>
                             <ArrowDown className="size-3.5 text-muted-foreground" /> Move down
                           </DropdownMenuItem>
                         )}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
-                          destructive
                           onSelect={() => void handleClose(tab)}
                           data-testid={`chat-tab-action-close-${tab.id}`}
                         >
-                          <X className="size-3.5" /> Close chat
+                          <X className="size-3.5 text-muted-foreground" /> Close chat
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -465,10 +525,14 @@ export function ChatTabMenu({
             })}
           </ul>
 
-          <div className="flex items-center justify-between border-t border-hairline bg-well/40 px-3 py-1.5 text-2xs text-faint">
-            <span>Switch: {bindingText("mod+[")} / {bindingText("mod+]")}</span>
-            <span>Reopen: {bindingText("mod+shift+t")}</span>
-          </div>
+          {(prevTabKey || nextTabKey || reopenTabKey) && (
+            <div className="flex items-center justify-between border-t border-hairline bg-well/40 px-3 py-1.5 text-2xs text-faint">
+              <span>
+                {prevTabKey || nextTabKey ? `Switch: ${[prevTabKey, nextTabKey].filter(Boolean).join(" / ")}` : ""}
+              </span>
+              {reopenTabKey && <span>Reopen: {reopenTabKey}</span>}
+            </div>
+          )}
         </div>
       )}
     </div>

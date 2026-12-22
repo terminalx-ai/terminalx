@@ -104,6 +104,35 @@ function connectorThreadLabel(thread: BotMention["thread"]): string {
   return thread.title ? `${ref} · ${thread.title}` : ref;
 }
 
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isMentionAskerListed(mention: BotMention, askers: readonly BotAsker[]): boolean {
+  const raw = mention.by.trim();
+  const handle = raw.replace(/^@/, "").toLowerCase();
+  if (!handle) return false;
+  const id = handle.replace(/[^a-z0-9._@-]+/g, "-");
+  return askers.some(
+    (entry) =>
+      entry.kind === "person" &&
+      (entry.id.toLowerCase() === id ||
+        entry.github?.toLowerCase() === handle ||
+        entry.email?.toLowerCase() === raw.toLowerCase()),
+  );
+}
+
+function oneClickAllowPayload(mention: BotMention, askers: readonly BotAsker[]): BotAsker | null {
+  if (mention.state !== "notAccepted" || isMentionAskerListed(mention, askers)) return null;
+  const raw = mention.by.trim();
+  const handle = raw.replace(/^@/, "");
+  if (mention.thread.kind === "github") {
+    if (!GITHUB_LOGIN_RE.test(handle)) return null;
+    return { kind: "person", id: handle.toLowerCase(), name: handle, may: "ask", github: handle };
+  }
+  if (!EMAIL_RE.test(raw)) return null;
+  return { kind: "person", id: raw.toLowerCase().replace(/[^a-z0-9._@-]+/g, "-"), name: raw, may: "ask", email: raw };
+}
+
 const LOOK_AROUND_INTERVALS = [
   { value: "1h", label: "Every 1 hour" },
   { value: "2h", label: "Every 2 hours" },
@@ -293,6 +322,7 @@ export function BotDetailSettings({
 
   useEffect(() => {
     setSubPage(null);
+    setChatAppDialog(null);
     setPrefs(readBotPrefs(bot.id));
     setAppsState(readBotConnectedApps(bot.id));
     setExpanded(null);
@@ -301,6 +331,11 @@ export function BotDetailSettings({
     setBrowsingHarness(bot.harness);
     setError(null);
   }, [bot.id, bot.harness]);
+
+  // Clear open chat app dialog whenever leaving the Connectors sub-page.
+  useEffect(() => {
+    if (subPage !== "connectors") setChatAppDialog(null);
+  }, [subPage]);
 
   // Refresh models & focus search when opening the Agent & model picker popover.
   useEffect(() => {
@@ -438,7 +473,14 @@ export function BotDetailSettings({
         liveIds.has(`composio-${item.id.toLowerCase()}`),
     );
   }, [appsState.appIds, liveMcpServers]);
-  const totalConnectedApps = connectedChatServices.length + connectedCatalogItems.length + appsState.custom.length;
+  const standaloneChatServices = useMemo(
+    () =>
+      connectedChatServices.filter(
+        (svc) => !connectedCatalogItems.some((item) => item.id === svc.service),
+      ),
+    [connectedChatServices, connectedCatalogItems],
+  );
+  const totalConnectedApps = standaloneChatServices.length + connectedCatalogItems.length + appsState.custom.length;
 
   const knownOrgs = useMemo(
     () => (accountStatus.state === "signed-in" && accountStatus.organizations
@@ -461,12 +503,29 @@ export function BotDetailSettings({
     return `${names[0]}, +${names.length - 1} more`;
   }, [bot.worksIn, knownOrgs]);
 
+  const visibleActivityRows = useMemo<{ at: string; mention?: BotMention; post?: BotPost }[]>(() => {
+    if (!botChannels) return [];
+    return [
+      ...botChannels.mentions.map((mention) => ({ at: mention.at, mention })),
+      ...botChannels.posts.map((post) => ({ at: post.at, post })),
+    ]
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, 6);
+  }, [botChannels]);
+
   const failingChatServicesCount = connectedChatServices.filter((service) => service.state === "failing").length;
-  const recentChannelIssues = useMemo(
-    () => (botChannels?.mentions ?? []).filter((mention) => mention.state === "notAccepted" || mention.state === "failed").length,
-    [botChannels],
+  const failedMentionsCount = useMemo(
+    () => visibleActivityRows.filter((row) => row.mention?.state === "failed").length,
+    [visibleActivityRows],
   );
-  const connectorIssuesCount = failingChatServicesCount + recentChannelIssues;
+  const blockedMentionsCount = useMemo(
+    () =>
+      visibleActivityRows.filter(
+        (row) => row.mention?.state === "notAccepted" && !isMentionAskerListed(row.mention, bot.whoCanAsk ?? []),
+      ).length,
+    [visibleActivityRows, bot.whoCanAsk],
+  );
+  const connectorIssuesCount = failingChatServicesCount + failedMentionsCount + blockedMentionsCount;
 
   const saveWorksIn = (nextWorksIn: string[]) => {
     const seen = bot;
@@ -478,19 +537,19 @@ export function BotDetailSettings({
   };
 
   const allowMentionAsker = (mention: BotMention) => {
-    const handle = mention.by.trim().replace(/^@/, "");
-    if (!handle) return;
-    const askers = bot.whoCanAsk ?? [];
-    const id = handle.toLowerCase().replace(/[^a-z0-9._@-]+/g, "-");
-    if (askers.some((entry) => entry.id === id || entry.github?.toLowerCase() === handle.toLowerCase())) return;
-    const nextAsker: BotAsker = {
-      kind: "person",
-      id,
-      name: handle,
-      may: "ask",
-      ...(mention.thread.kind === "github" ? { github: handle } : { email: handle }),
-    };
-    void runMutation(`allow:${mention.id}`, () => updateBot(bot.id, { whoCanAsk: [...askers, nextAsker] }));
+    if (busy?.startsWith("allow:")) return;
+    const seen = bot;
+    const askers = seen.whoCanAsk ?? [];
+    const nextAsker = oneClickAllowPayload(mention, askers);
+    if (!nextAsker) return;
+    void runMutation(`allow:${mention.id}`, () => {
+      const now = getBotStore().bots.find((value) => value.id === seen.id);
+      const unchanged = now !== undefined && JSON.stringify(now.whoCanAsk ?? null) === JSON.stringify(seen.whoCanAsk ?? null);
+      return updateBot(seen.id, {
+        whoCanAsk: [...askers, nextAsker],
+        ifModified: unchanged ? now.modified : seen.modified,
+      });
+    });
   };
   const whoCanAskLabel = !bot.whoCanAsk?.length
     ? totalConnectedApps > 0
@@ -1691,14 +1750,8 @@ export function BotDetailSettings({
   if (subPage === "connectors") {
     const title = "Connectors";
     const featuredApps = FEATURED_CONNECTOR_IDS.map((id) => BOT_APPS_CATALOG.find((item) => item.id === id)!).filter(Boolean);
-    const activityRows: { at: string; mention?: BotMention; post?: BotPost }[] = botChannels
-      ? [
-          ...botChannels.mentions.map((mention) => ({ at: mention.at, mention })),
-          ...botChannels.posts.map((post) => ({ at: post.at, post })),
-        ]
-          .sort((a, b) => b.at.localeCompare(a.at))
-          .slice(0, 6)
-      : [];
+    const activityRows = visibleActivityRows;
+    const allowingAny = busy?.startsWith("allow:") ?? false;
 
     const healthBadgeFor = (appId: string): { label: string; tone: "ok" | "error" | "muted"; detail?: string; chatService?: ChatAppService } | null => {
       if (appId === "github") {
@@ -1715,22 +1768,29 @@ export function BotDetailSettings({
       }
       if (appId === "slack" || appId === "telegram") {
         const svc = chatApps?.services.find((entry) => entry.service === appId);
-        if (!svc || !svc.connected) return null;
+        if (!svc) return null;
         const row = chatAppRow(bot, appId, svc);
+        if (!svc.connected) return { label: row.state, tone: "muted", detail: row.detail, chatService: appId };
         if (svc.state === "failing") return { label: row.state, tone: "error", detail: row.detail, chatService: appId };
         return { label: row.state, tone: row.on ? "ok" : "muted", detail: row.detail, chatService: appId };
       }
       return null;
     };
 
-    const standaloneChatServices = connectedChatServices.filter(
-      (svc) => (svc.service === "slack" || svc.service === "telegram") && !connectedCatalogItems.some((item) => item.id === svc.service),
-    );
     const hasAnyConnectors = connectedCatalogItems.length > 0 || appsState.custom.length > 0 || standaloneChatServices.length > 0;
 
     return (
       <div className="flex flex-col gap-6 pb-10" data-testid="bot-subpage-connectors">
         {renderSubPageHeader(title)}
+
+        {error && (
+          <MachineHostError
+            error={error}
+            onRestarted={() => setError(null)}
+            onFailed={setError}
+            className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs"
+          />
+        )}
 
         {!hasAnyConnectors ? (
           <div className="flex flex-col items-center justify-center gap-4 py-12 text-center">
@@ -1796,46 +1856,53 @@ export function BotDetailSettings({
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {failing && health?.chatService ? (
-                        <Button variant="destructive" size="xs" onClick={() => setChatAppDialog(health.chatService!)}>
+                        <Button variant="destructive" size="xs" aria-label={`Reconnect ${item.name}`} onClick={() => setChatAppDialog(health.chatService!)}>
                           Reconnect
                         </Button>
                       ) : (
                         <Button
                           variant="outline"
                           size="xs"
+                          aria-label={`Manage ${item.name}`}
                           onClick={() => (health?.chatService ? setChatAppDialog(health.chatService) : openAppsModal({ appId: item.id }))}
                         >
                           Manage
                         </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="text-muted-foreground hover:text-destructive"
-                        onClick={() => updateApps({ ...appsState, appIds: appsState.appIds.filter((id) => id !== item.id) })}
-                      >
-                        Remove
-                      </Button>
+                      {!health?.chatService && (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          aria-label={`Remove ${item.name}`}
+                          className="text-muted-foreground hover:text-destructive"
+                          onClick={() => updateApps({ ...appsState, appIds: appsState.appIds.filter((id) => id !== item.id) })}
+                        >
+                          Remove
+                        </Button>
+                      )}
                     </div>
                   </div>
                 );
               })}
 
               {standaloneChatServices.map((svc) => {
-                const service = svc.service as ChatAppService;
-                const row = chatAppRow(bot, service, svc);
+                const knownService = svc.service === "slack" || svc.service === "telegram" ? (svc.service as ChatAppService) : null;
+                const row = knownService
+                  ? chatAppRow(bot, knownService, svc)
+                  : { state: svc.state === "failing" ? "Can't reach it" : "Connected", on: svc.state !== "failing", detail: svc.why || svc.account?.name || "" };
                 const failing = svc.state === "failing";
-                const catalog = BOT_APPS_CATALOG.find((item) => item.id === service);
+                const catalog = BOT_APPS_CATALOG.find((item) => item.id === svc.service);
+                const serviceLabel = catalog?.name ?? svc.service;
                 return (
-                  <div key={`chatapp:${service}`} className={cn("flex items-center justify-between gap-3 px-4 py-3", failing && "bg-destructive/5")} data-testid={`bot-connector-row-${service}`}>
+                  <div key={`chatapp:${svc.service}`} className={cn("flex items-center justify-between gap-3 px-4 py-3", failing && "bg-destructive/5")} data-testid={`bot-connector-row-${svc.service}`}>
                     <div className="flex min-w-0 items-center gap-3">
-                      {catalog ? <AppGlyphTile item={catalog} size="sm" added /> : <BotAppLogo id={service} name={service} size="sm" added />}
+                      {catalog ? <AppGlyphTile item={catalog} size="sm" added /> : <BotAppLogo id={svc.service} name={serviceLabel} size="sm" added />}
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <p className="truncate text-sm font-medium text-foreground">{catalog?.name ?? service}</p>
+                          <p className="truncate text-sm font-medium text-foreground">{serviceLabel}</p>
                           <span
                             className={cn("inline-flex shrink-0 items-center gap-1 text-2xs", failing ? "text-destructive" : row.on ? "text-add" : "text-faint")}
-                            data-testid={`bot-connector-health-${service}`}
+                            data-testid={`bot-connector-health-${svc.service}`}
                           >
                             <span aria-hidden className={cn("size-1.5 rounded-full", failing ? "bg-destructive" : row.on ? "bg-add" : "bg-muted-foreground/40")} />
                             {row.state}
@@ -1844,11 +1911,13 @@ export function BotDetailSettings({
                         <p className="truncate text-xs text-muted-foreground">{row.detail}</p>
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Button variant={failing ? "destructive" : "outline"} size="xs" onClick={() => setChatAppDialog(service)}>
-                        {failing ? "Reconnect" : "Manage"}
-                      </Button>
-                    </div>
+                    {knownService && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button variant={failing ? "destructive" : "outline"} size="xs" aria-label={`${failing ? "Reconnect" : "Manage"} ${serviceLabel}`} onClick={() => setChatAppDialog(knownService)}>
+                          {failing ? "Reconnect" : "Manage"}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1903,6 +1972,7 @@ export function BotDetailSettings({
                 const thread = (mention ?? post)!.thread;
                 const label = connectorThreadLabel(thread);
                 if (post) {
+                  const postUrl = post.url || thread.url;
                   return (
                     <div key={`post:${post.at}:${post.url}`} className="flex items-center justify-between gap-3 px-4 py-2.5" data-testid="bot-connector-post">
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -1914,8 +1984,8 @@ export function BotDetailSettings({
                           <p className="truncate text-2xs text-faint">On your behalf · {relativeTime(post.at)}</p>
                         </div>
                       </div>
-                      {thread.url && (
-                        <Button variant="ghost" size="xs" onClick={() => void openExternalWebUrl(thread.url)}>
+                      {postUrl && (
+                        <Button variant="ghost" size="xs" aria-label={`Open ${label}`} onClick={() => void openExternalWebUrl(postUrl)}>
                           Open
                         </Button>
                       )}
@@ -1925,6 +1995,8 @@ export function BotDetailSettings({
                 const m = mention!;
                 const blocked = m.state === "notAccepted";
                 const failed = m.state === "failed";
+                const canAllowDirectly = oneClickAllowPayload(m, bot.whoCanAsk ?? []) !== null;
+                const alreadyAllowed = isMentionAskerListed(m, bot.whoCanAsk ?? []);
                 const dotTone = blocked ? "bg-warning" : failed ? "bg-destructive" : m.state === "delivered" ? "bg-add" : "bg-muted-foreground/40";
                 return (
                   <div key={`mention:${m.id}`} className={cn("flex items-center justify-between gap-3 px-4 py-2.5", blocked && "bg-warning/5")} data-testid="bot-connector-mention">
@@ -1940,19 +2012,31 @@ export function BotDetailSettings({
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {blocked && (
+                      {blocked && canAllowDirectly && (
                         <Button
                           variant="outline"
                           size="xs"
-                          disabled={busy === `allow:${m.id}`}
+                          disabled={allowingAny}
+                          aria-label={`Allow ${m.by}`}
                           onClick={() => allowMentionAsker(m)}
                           data-testid="bot-connector-allow"
                         >
                           Allow
                         </Button>
                       )}
+                      {blocked && !canAllowDirectly && !alreadyAllowed && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          aria-label={`Open Who can ask for ${m.by}`}
+                          onClick={() => setSubPage("whoCanAsk")}
+                          data-testid="bot-connector-who-can-ask"
+                        >
+                          Who can ask
+                        </Button>
+                      )}
                       {thread.url && (
-                        <Button variant="ghost" size="xs" onClick={() => void openExternalWebUrl(thread.url)}>
+                        <Button variant="ghost" size="xs" aria-label={`Open ${label}`} onClick={() => void openExternalWebUrl(thread.url)}>
                           Open
                         </Button>
                       )}
@@ -2461,7 +2545,7 @@ export function BotDetailSettings({
           value={
             connectorIssuesCount > 0 ? (
               <span className="inline-flex items-center gap-1.5">
-                <span aria-hidden className={cn("size-1.5 rounded-full", failingChatServicesCount > 0 ? "bg-destructive" : "bg-warning")} />
+                <span aria-hidden className={cn("size-1.5 rounded-full", failingChatServicesCount > 0 || failedMentionsCount > 0 ? "bg-destructive" : "bg-warning")} />
                 <span>
                   {totalConnectedApps > 0 ? `${totalConnectedApps} connected · ` : ""}
                   {connectorIssuesCount} {connectorIssuesCount === 1 ? "issue" : "issues"}
@@ -2605,7 +2689,7 @@ function ActionRow({
     >
       <span className="shrink-0 text-muted-foreground">{icon}</span>
       <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{label}</span>
-      {value !== undefined && <span className="shrink-0 text-xs text-muted-foreground">{value}</span>}
+      {value !== undefined && <span className="max-w-[55%] shrink-0 truncate text-xs text-muted-foreground">{value}</span>}
       <ChevronRight className="size-4 shrink-0 text-faint" />
     </button>
   );

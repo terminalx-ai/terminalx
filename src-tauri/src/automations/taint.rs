@@ -396,48 +396,81 @@ pub fn assess_wake(automation: &Automation, wake: &Wake, policy: &TaintPolicy) -
         }
         WakeSubject::Bot(event) => {
             // A local file explicitly chosen by the owner on this machine starts
-            // automatically (symlinks are already refused by `wakes::read_watched`,
-            // and imported duties remain disabled/quarantined) unless the owner
-            // opted in to holding it for approval (`require_approval: true`).
+            // automatically (symlinks and relative paths are refused by
+            // `wakes::read_watched`, and imported duties force `require_approval: true`)
+            // unless the owner opted in to holding it for approval (`require_approval: true`).
             // Messages from other bots, watched URLs, watched commands, and
             // external mentions stay `Untrusted` / `ReviewBeforeSend`.
-            let local_file_watch = automation.event_trigger.as_ref().and_then(|trigger| {
+            let bot_watch_file = automation.event_trigger.as_ref().and_then(|trigger| {
                 match &trigger.source {
                     AutomationEventSource::Bot(source)
                         if event.kind == "watch"
                             && source.kind == "watch"
-                            && matches!(source.fields.target, Some(crate::bots::wakes::WatchTarget::File))
-                            && !crate::bots::duties::is_shell_quarantined(automation)
-                            && source.fields.require_approval != Some(true) =>
+                            && matches!(source.fields.target, Some(crate::bots::wakes::WatchTarget::File)) =>
                     {
-                        Some(source.fields.value.as_deref().unwrap_or(event.key.as_str()))
+                        Some(source)
                     }
                     _ => None,
                 }
             });
-            if let Some(path) = local_file_watch {
-                classify_trigger_origin(
-                    &TriggerOrigin {
-                        source_kind: "local_file_watch",
-                        actor: None,
-                        origin: Some(path),
-                        from_fork: false,
-                        external_webhook: false,
-                    },
-                    policy,
-                )
-            } else {
-                classify_trigger_origin(
-                    &TriggerOrigin {
-                        source_kind: "webhook",
-                        actor: (!event.by.trim().is_empty()).then_some(event.by.as_str()),
-                        origin: Some(event.key.as_str()),
-                        from_fork: false,
-                        external_webhook: true,
-                    },
-                    policy,
-                )
+            if let Some(source) = bot_watch_file {
+                let valid_abs_path = source
+                    .fields
+                    .value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty() && std::path::Path::new(p).is_absolute());
+                if source.fields.require_approval == Some(true) {
+                    let mut assessed = classify_trigger_origin(
+                        &TriggerOrigin {
+                            source_kind: "local_file_watch",
+                            actor: None,
+                            origin: valid_abs_path,
+                            from_fork: false,
+                            external_webhook: false,
+                        },
+                        policy,
+                    );
+                    assessed.trust = TriggerTrust::Untrusted;
+                    assessed.gate = if policy.untrusted_gate == ExecutionGate::Deny {
+                        ExecutionGate::Deny
+                    } else {
+                        ExecutionGate::ReviewBeforeSend
+                    };
+                    assessed.requires_review = assessed.gate == ExecutionGate::ReviewBeforeSend;
+                    assessed.provenance.trust = TriggerTrust::Untrusted;
+                    assessed.provenance.tags = vec![
+                        "taint:untrusted".into(),
+                        "origin:local_file_watch".into(),
+                        "approval:required".into(),
+                    ];
+                    assessed.provenance.reason =
+                        "Watched local file is configured to require owner approval before running.".into();
+                    return assessed;
+                }
+                if let Some(path) = valid_abs_path.filter(|_| !crate::bots::duties::is_shell_quarantined(automation)) {
+                    return classify_trigger_origin(
+                        &TriggerOrigin {
+                            source_kind: "local_file_watch",
+                            actor: None,
+                            origin: Some(path),
+                            from_fork: false,
+                            external_webhook: false,
+                        },
+                        policy,
+                    );
+                }
             }
+            classify_trigger_origin(
+                &TriggerOrigin {
+                    source_kind: "webhook",
+                    actor: (!event.by.trim().is_empty()).then_some(event.by.as_str()),
+                    origin: Some(event.key.as_str()),
+                    from_fork: false,
+                    external_webhook: true,
+                },
+                policy,
+            )
         }
     }
 }
@@ -768,5 +801,38 @@ mod tests {
         let bot_msg_res = assess_wake(&bot_msg_duty, &make_wake("botMessage"), &policy);
         assert_eq!(bot_msg_res.trust, TriggerTrust::Untrusted);
         assert_eq!(bot_msg_res.gate, ExecutionGate::ReviewBeforeSend);
+
+        // 5. Relative or empty watched file path -> fails closed to Untrusted / ReviewBeforeSend.
+        for bad_path in ["notes.md", "../secret.txt", "", "   "] {
+            let bad_duty = make_duty(json!({ "kind": "watch", "target": "file", "value": bad_path }));
+            let bad_res = assess_wake(&bad_duty, &make_wake("watch"), &policy);
+            assert_eq!(bad_res.trust, TriggerTrust::Untrusted, "bad path {bad_path:?} must fail closed");
+            assert_eq!(bad_res.gate, ExecutionGate::ReviewBeforeSend);
+        }
+
+        // 6. WatchTarget::Command -> stays Untrusted / ReviewBeforeSend.
+        let cmd_duty = make_duty(json!({ "kind": "watch", "target": "command", "value": "echo hi" }));
+        let cmd_res = assess_wake(&cmd_duty, &make_wake("watch"), &policy);
+        assert_eq!(cmd_res.trust, TriggerTrust::Untrusted);
+        assert_eq!(cmd_res.gate, ExecutionGate::ReviewBeforeSend);
+
+        // 7. Explicit requireApproval = true still holds even when untrusted_gate = AutoExecute.
+        let auto_policy = TaintPolicy {
+            untrusted_gate: ExecutionGate::AutoExecute,
+            ..TaintPolicy::default()
+        };
+        let opt_in_override = assess_wake(&opt_in_duty, &make_wake("watch"), &auto_policy);
+        assert_eq!(opt_in_override.gate, ExecutionGate::ReviewBeforeSend);
+        assert!(opt_in_override.requires_review);
+
+        // 8. Custom owner_gate = ReviewBeforeSend applies to local file watches too.
+        let owner_review_policy = TaintPolicy {
+            owner_gate: ExecutionGate::ReviewBeforeSend,
+            ..TaintPolicy::default()
+        };
+        let owner_held = assess_wake(&file_duty, &make_wake("watch"), &owner_review_policy);
+        assert_eq!(owner_held.trust, TriggerTrust::Owner);
+        assert_eq!(owner_held.gate, ExecutionGate::ReviewBeforeSend);
+        assert!(owner_held.requires_review);
     }
 }
