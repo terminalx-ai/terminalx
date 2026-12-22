@@ -7,7 +7,7 @@
 use chrono::{DateTime, Timelike};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::gate::{same_commit, StopReason};
+use super::gate::{category_phrase, same_commit, StopReason};
 use super::Pipeline;
 
 /// Why automatic merge cannot be turned on, and why an agent's merge is refused.
@@ -67,7 +67,12 @@ pub struct Reason {
 impl Reason {
     pub fn of(reason: &StopReason) -> Self {
         let kind = serde_json::to_value(reason).ok().and_then(|value| value["kind"].as_str().map(str::to_owned)).unwrap_or_default();
-        Self { kind, text: reason.describe() }
+        let text = match reason {
+            // What it changes comes first: a card has room for little more.
+            StopReason::ProtectedCategory { hits } => format!("It changes {}.", hits.iter().map(category_phrase).collect::<Vec<_>>().join("; ")),
+            other => other.describe(),
+        };
+        Self { kind, text }
     }
 }
 
