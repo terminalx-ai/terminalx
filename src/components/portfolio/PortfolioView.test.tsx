@@ -776,6 +776,25 @@ describe("PortfolioView 4-view control room", () => {
     resolveStale({ portfolioManagerSessionId: "pm-old", reports: {} });
     const afterStale = await staleReq;
     expect(afterStale.portfolioManagerSessionId).toBe("pm-new");
+
+    // When an authoritative refresh is superseded while the newer refresh is still in flight,
+    // the superseded caller awaits the newer refresh instead of returning stale cached data.
+    let resolveFirst!: (val: unknown) => void;
+    let resolveSecond!: (val: unknown) => void;
+    mocks.invoke.mockReset();
+    mocks.invoke
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+
+    const firstReq = refreshPortfolioReports({ throwOnError: true });
+    const secondReq = refreshPortfolioReports();
+
+    resolveFirst({ portfolioManagerSessionId: "pm-old", reports: {} });
+    resolveSecond({ portfolioManagerSessionId: "pm-latest", reports: {} });
+
+    const [firstResult, secondResult] = await Promise.all([firstReq, secondReq]);
+    expect(firstResult.portfolioManagerSessionId).toBe("pm-latest");
+    expect(secondResult.portfolioManagerSessionId).toBe("pm-latest");
   });
 
   it("shows a clean empty state when no workstreams exist yet", async () => {

@@ -477,9 +477,14 @@ pub(crate) fn manage(
         let (state, reverted_entry) = local_sections::revert_authorized::<TransactErr, _>(
             &edit_id,
             |entry, live_sections, live_sessions| {
+                // Revalidate feature & sidebar-control settings inside the index transaction lock.
+                require_portfolio_enabled()?;
                 let Some(c) = cap else {
                     return Ok(RevertScope::Global);
                 };
+                if crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
+                    return Err(forbidden("Agent sidebar control is turned off in Settings.").into());
+                }
                 ensure_live_scoped_tab_locked(c, live_sessions, "revert a sidebar edit")?;
                 // Evaluated INSIDE the index transaction lock (serialized with set_portfolio_manager).
                 let is_pm = portfolio_manager_session_id().as_deref() == Some(c.session_id.as_str());
@@ -543,7 +548,12 @@ pub(crate) fn manage(
         actor_session_id.clone(),
         actor_label.clone(),
         |live_sections, live_sessions, edit_ref| {
+            // Revalidate feature & sidebar-control settings inside the index transaction lock.
+            require_portfolio_enabled()?;
             if let Some(c) = cap {
+                if crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
+                    return Err(forbidden("Agent sidebar control is turned off in Settings.").into());
+                }
                 ensure_live_scoped_tab_locked(c, live_sessions, "modify sidebar sections")?;
                 // Evaluated INSIDE the index transaction lock (serialized with set_portfolio_manager).
                 let is_pm = portfolio_manager_session_id().as_deref() == Some(c.session_id.as_str());

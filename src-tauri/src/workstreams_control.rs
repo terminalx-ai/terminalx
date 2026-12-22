@@ -240,6 +240,7 @@ impl ControlService {
                         updated_by_label: human_label,
                     },
                     |live_reports| {
+                        crate::sections_control::require_portfolio_enabled()?;
                         if let Some(c) = cap.as_ref() {
                             let (sid, label) = ensure_scoped_tab_may_write_locked(
                                 c,
@@ -337,6 +338,7 @@ impl ControlService {
                         revert_edit_id,
                     },
                     |live_reports| {
+                        crate::sections_control::require_portfolio_enabled()?;
                         if let Some(c) = cap.as_ref() {
                             let (sid, label) = ensure_scoped_tab_may_write_locked(
                                 c,

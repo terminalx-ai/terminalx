@@ -171,6 +171,7 @@ let reportsStore: ReportsStoreState = {
   updatedAt: null,
 };
 let reportsRequestSeq = 0;
+let activeReportsPromise: Promise<WorkstreamReportsState> | null = null;
 const reportsListeners = new Set<() => void>();
 let reportsListening = false;
 
@@ -185,6 +186,7 @@ function setReportsStore(patch: Partial<ReportsStoreState>) {
 
 export function resetPortfolioStoresForTests() {
   reportsRequestSeq += 1;
+  activeReportsPromise = null;
   reportsStore = { data: EMPTY_REPORTS, loaded: false, loading: false, error: null, updatedAt: null };
   emitReports();
   if (quotaResetTimer !== null) {
@@ -202,28 +204,38 @@ export async function refreshPortfolioReports(options?: {
 }): Promise<WorkstreamReportsState> {
   const seq = ++reportsRequestSeq;
   setReportsStore({ loading: true, error: null });
-  try {
-    const raw = await invoke<WorkstreamReportsState | null>("workstreams_reports_get");
-    const data: WorkstreamReportsState = raw && typeof raw === "object"
-      ? {
-          portfolioManagerSessionId: raw.portfolioManagerSessionId ?? null,
-          reports: raw.reports ?? {},
-        }
-      : EMPTY_REPORTS;
-    if (seq !== reportsRequestSeq) {
-      return reportsStore.data;
-    }
-    setReportsStore({ data, loaded: true, loading: false, error: null, updatedAt: new Date().toISOString() });
-    return data;
-  } catch (cause) {
-    if (seq === reportsRequestSeq) {
+  const run = (async (): Promise<WorkstreamReportsState> => {
+    try {
+      const raw = await invoke<WorkstreamReportsState | null>("workstreams_reports_get");
+      const data: WorkstreamReportsState = raw && typeof raw === "object"
+        ? {
+            portfolioManagerSessionId: raw.portfolioManagerSessionId ?? null,
+            reports: raw.reports ?? {},
+          }
+        : EMPTY_REPORTS;
+      if (seq !== reportsRequestSeq) {
+        // A newer refresh superseded this one; wait for it so callers never receive stale cached data.
+        return activeReportsPromise ? await activeReportsPromise : reportsStore.data;
+      }
+      setReportsStore({ data, loaded: true, loading: false, error: null, updatedAt: new Date().toISOString() });
+      return data;
+    } catch (cause) {
+      if (seq !== reportsRequestSeq) {
+        return activeReportsPromise ? await activeReportsPromise : reportsStore.data;
+      }
       setReportsStore({ loaded: true, loading: false, error: errorMessage(cause) });
+      if (options?.throwOnError) {
+        throw cause;
+      }
+      return reportsStore.data;
+    } finally {
+      if (seq === reportsRequestSeq) {
+        activeReportsPromise = null;
+      }
     }
-    if (options?.throwOnError) {
-      throw cause;
-    }
-    return reportsStore.data;
-  }
+  })();
+  activeReportsPromise = run;
+  return run;
 }
 
 function ensureReportsListener() {

@@ -194,9 +194,29 @@ fn position(file: &IndexFile, id: &str) -> Result<usize> {
     file.local_sections.iter().position(|section| section.id == id).ok_or_else(|| anyhow::anyhow!("This section no longer exists."))
 }
 
+/// Whether `id` is a well-formed paired-machine (`machine:<machineId>:<projectId>:<sessionId>`)
+/// or cloud (`cloud:<orgId>:<workspaceId>:<sessionId>`) remote session key that may belong
+/// to a unified Portfolio workstream even though it is not stored in local `sessions/index.json`.
+pub(crate) fn is_remote_session_key(id: &str) -> bool {
+    if id.len() > 512 || id.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((prefix, rest)) = id.split_once(':') else {
+        return false;
+    };
+    if !matches!(prefix, "machine" | "cloud") {
+        return false;
+    }
+    let mut parts = rest.split(':');
+    let (Some(a), Some(b), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !a.is_empty() && !b.is_empty() && !c.is_empty()
+}
+
 fn move_sessions(file: &mut IndexFile, ids: &[String], target: Option<&str>) -> Result<()> {
     if let Some(id) = target { position(file, id)?; }
-    if ids.iter().any(|id| !file.sessions.iter().any(|session| &session.id == id)) {
+    if ids.iter().any(|id| !is_remote_session_key(id) && !file.sessions.iter().any(|session| &session.id == id)) {
         bail!("One of these sessions no longer exists.");
     }
     for section in &mut file.local_sections {
@@ -536,14 +556,14 @@ pub fn insert_session(entry: &SessionEntry, section_id: Option<&str>) -> Result<
     })
 }
 
-/// Session deletion prunes memberships; archival deliberately keeps them.
+/// Session deletion prunes local memberships; archival and remote workstream keys deliberately keep them.
 pub(super) fn prune(file: &mut IndexFile) {
     let live: HashSet<_> = file.sessions.iter().map(|session| session.id.as_str()).collect();
     let mut placed = HashSet::new();
     let mut changed = false;
     for section in &mut file.local_sections {
         let before = section.sessions.len();
-        section.sessions.retain(|id| live.contains(id.as_str()) && placed.insert(id.clone()));
+        section.sessions.retain(|id| (live.contains(id.as_str()) || is_remote_session_key(id)) && placed.insert(id.clone()));
         changed |= before != section.sessions.len();
         if let Some(meta) = &mut section.workstream {
             let mgr_before = meta.manager_session_ids.len();
@@ -626,6 +646,25 @@ mod tests {
         let after = load().unwrap();
         assert!(after.sections[0].sessions.is_empty());
         assert!(after.revision > before.revision);
+
+        // Well-formed remote machine/cloud session keys persist across moves and local prunes,
+        // while malformed remote keys are rejected.
+        let remote_machine = "machine:gpu-1:proj-1:sess-9";
+        let remote_cloud = "cloud:org-1:ws-1:sess-3";
+        assert!(super::edit(SectionEdit::Move {
+            session_ids: vec!["machine:incomplete".into()],
+            section_id: Some(after.sections[0].id.clone()),
+        })
+        .is_err());
+        let with_remote = super::edit(SectionEdit::Move {
+            session_ids: vec![remote_machine.into(), remote_cloud.into()],
+            section_id: Some(after.sections[0].id.clone()),
+        })
+        .unwrap();
+        assert_eq!(with_remote.sections[0].sessions, [remote_machine, remote_cloud]);
+        // Subsequent index write runs prune() and must keep remote workstream memberships.
+        super::super::update(|_| Ok(())).unwrap();
+        assert_eq!(load().unwrap().sections[0].sessions, [remote_machine, remote_cloud]);
     }
 
     #[test]
