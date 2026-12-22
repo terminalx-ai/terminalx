@@ -209,6 +209,22 @@ Usage:
   terminalx bots reply --text TEXT [--json]
   terminalx bots message BOT TEXT [--kind handoff|question|status] [--json]
   terminalx bots duty-off DUTY [--bot BOT] [--json]
+  terminalx automations list [--project PROJECT] [--include-duties] [--json]
+  terminalx automations show AUTOMATION [--json]
+  terminalx automations runs AUTOMATION [--limit N] [--json]
+  terminalx automations create [--from FILE|-] [--name TEXT] [--project PROJECT] [--agent AGENT]
+      [--prompt TEXT|--prompt-file FILE|-] [--model MODEL] [--effort EFFORT] [--mode MODE]
+      [--workspace newWorktree|session] [--session SESSION] [--reuse-session] [--base-ref REF]
+      [--archive-on-complete] [--keep-latest-run-visible] [--disabled]
+      [--preset hourly|daily|weekdays|weekly | --cron EXPR | --once RFC3339 | --schedule JSON]
+      [--hour H] [--minute M] [--weekday DAY]... [--timezone TZ]
+      [--event-trigger JSON | --issue-trigger JSON | --pr-repo OWNER/NAME [--pr-event EVENT]...]
+      [--pr-base BRANCH] [--pr-author USER] [--pr-label LABEL]... [--pr-draft true|false] [--pr-from-forks]
+      [--poll-interval MINUTES] [--max-runs-per-tick N] [--max-runs-per-day N]
+      [--precheck COMMAND [--precheck-timeout SECONDS]] [--run-timeout MINUTES] [--missed-run-grace MINUTES] [--json]
+  terminalx automations update AUTOMATION [--from FILE|-] [--name TEXT] [--prompt TEXT|--prompt-file FILE|-]
+      [--enabled|--disabled] [--schedule JSON] [--event-trigger JSON] [--issue-trigger JSON] [--json]
+  terminalx automations enable|disable|run|delete AUTOMATION [--json]
   terminalx vm inventory|status|start|stop [--json]
   terminalx vm tools [TOOL] [--target JSON] [--json]
   terminalx vm call TOOL [ARGUMENTS_JSON] [--target JSON] [--json]
@@ -779,6 +795,7 @@ fn parse_with_stdin(
         "pipelines" => parse_pipelines(&mut tokens),
         "runs" => parse_runs(&mut tokens, stdin),
         "bots" => parse_bots(&mut tokens),
+        "automations" => parse_automations(&mut tokens, stdin),
         "computer" => crate::computer::cli::parse(&mut tokens, stdin),
         "vm" => {
             let action = tokens.required_front("vm action (status, start, stop, tools, call, screenshot or recipe)")?;
@@ -2178,6 +2195,381 @@ fn parse_bot_memory(tokens: &mut Tokens) -> Result<Action, ControlError> {
             rpc("bots.memory.tidy", params, tokens)
         }
         other => Err(invalid(format!("Unknown bots memory command {other}. Use add, forget, list or tidy."))),
+    }
+}
+
+/// Automations (`terminalx automations …`): create, list, inspect, update,
+/// toggle, run now, or delete automations through the live TerminalX app.
+fn parse_automations(
+    tokens: &mut Tokens,
+    stdin: &mut dyn FnMut() -> Result<String, ControlError>,
+) -> Result<Action, ControlError> {
+    let command = tokens.required_front(
+        "automations command (list, show, runs, create, update, enable, disable, run or delete)",
+    )?;
+    match command.as_str() {
+        "list" => {
+            let project = tokens.option("--project")?;
+            let include_duties = tokens.flag("--include-duties")?;
+            rpc(
+                "automations.list",
+                json!({ "project": project, "includeDuties": include_duties }),
+                tokens,
+            )
+        }
+        "show" => {
+            let automation = tokens.required_front("automation id or name")?;
+            rpc("automations.show", json!({ "automation": automation }), tokens)
+        }
+        "runs" => {
+            let limit = tokens
+                .option("--limit")?
+                .map(|raw| {
+                    raw.trim()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|&n| (1..=100).contains(&n))
+                        .ok_or_else(|| invalid("--limit must be an integer from 1 to 100."))
+                })
+                .transpose()?;
+            let automation = tokens.required_front("automation id or name")?;
+            rpc(
+                "automations.runs",
+                json!({ "automation": automation, "limit": limit }),
+                tokens,
+            )
+        }
+        "enable" | "disable" => {
+            let automation = tokens.required_front("automation id or name")?;
+            rpc(
+                "automations.setEnabled",
+                json!({ "automation": automation, "enabled": command == "enable" }),
+                tokens,
+            )
+        }
+        "run" => {
+            let automation = tokens.required_front("automation id or name")?;
+            tokens.finish()?;
+            Ok(Action::Rpc {
+                command: "automations.run".into(),
+                params: json!({ "automation": automation }),
+                timeout: Duration::from_secs(60),
+            })
+        }
+        "delete" => {
+            let automation = tokens.required_front("automation id or name")?;
+            rpc("automations.delete", json!({ "automation": automation }), tokens)
+        }
+        "create" | "update" => {
+            let is_update = command == "update";
+            let from = tokens.option("--from")?;
+            let name = tokens.option("--name")?;
+            let project = tokens.option("--project")?;
+            let project_path = tokens.option("--project-path")?;
+            let agent = tokens.option("--agent")?;
+            let harness = tokens.option("--harness")?;
+            let prompt_inline = tokens.option("--prompt")?;
+            let prompt_file = tokens.option("--prompt-file")?;
+            let model = tokens.option("--model")?;
+            let effort = tokens.option("--effort")?;
+            let mode = tokens.option("--mode")?;
+            let workspace = tokens.option("--workspace")?;
+            let session_id = tokens.option("--session")?;
+            let reuse_session = tokens.flag("--reuse-session")?;
+            let base_ref = tokens.option("--base-ref")?;
+            let archive_on_complete = tokens.flag("--archive-on-complete")?;
+            let keep_latest_run_visible = tokens.flag("--keep-latest-run-visible")?;
+            let enabled_flag = tokens.flag("--enabled")?;
+            let disabled_flag = tokens.flag("--disabled")?;
+            let schedule_json = tokens.option("--schedule")?;
+            let preset = tokens.option("--preset")?;
+            let cron = tokens.option("--cron")?;
+            let once = tokens.option("--once")?;
+            let hour = tokens.option("--hour")?;
+            let minute = tokens.option("--minute")?;
+            let weekdays_raw = tokens.options("--weekday")?;
+            let timezone = tokens.option("--timezone")?;
+            let event_trigger_json = tokens.option("--event-trigger")?;
+            let issue_trigger_json = tokens.option("--issue-trigger")?;
+            let pr_repo = tokens.option("--pr-repo")?;
+            let pr_events_raw = tokens.options("--pr-event")?;
+            let pr_base = tokens.option("--pr-base")?;
+            let pr_author = tokens.option("--pr-author")?;
+            let pr_labels_raw = tokens.options("--pr-label")?;
+            let pr_draft = tokens.option("--pr-draft")?;
+            let pr_from_forks = tokens.flag("--pr-from-forks")?;
+            let poll_interval = tokens.option("--poll-interval")?;
+            let max_runs_per_tick = tokens.option("--max-runs-per-tick")?;
+            let max_runs_per_day = tokens.option("--max-runs-per-day")?;
+            let precheck_cmd = tokens.option("--precheck")?;
+            let precheck_timeout = tokens.option("--precheck-timeout")?;
+            let run_timeout = tokens.option("--run-timeout")?;
+            let missed_run_grace = tokens.option("--missed-run-grace")?;
+            let automation_id = if is_update {
+                Some(tokens.required_front("automation id or name")?)
+            } else {
+                None
+            };
+            tokens.finish()?;
+
+            if enabled_flag && disabled_flag {
+                return Err(invalid("Pass --enabled or --disabled, not both."));
+            }
+            if agent.is_some() && harness.is_some() {
+                return Err(invalid("Pass --agent or --harness, not both."));
+            }
+            if project.is_some() && project_path.is_some() {
+                return Err(invalid("Pass --project or --project-path, not both."));
+            }
+            if prompt_inline.is_some() && prompt_file.is_some() {
+                return Err(invalid("Pass --prompt or --prompt-file, not both."));
+            }
+            if event_trigger_json.is_some() && pr_repo.is_some() {
+                return Err(invalid("Pass --event-trigger or --pr-repo, not both."));
+            }
+            let schedule_modes = [schedule_json.is_some(), preset.is_some(), cron.is_some(), once.is_some()]
+                .into_iter()
+                .filter(|&set| set)
+                .count();
+            if schedule_modes > 1 {
+                return Err(invalid("Choose only one of --schedule, --preset, --cron, or --once."));
+            }
+            if from.as_deref() == Some("-") && prompt_file.as_deref() == Some("-") {
+                return Err(invalid("Only one of --from or --prompt-file can read from stdin (`-`)."));
+            }
+
+            let mut params = if let Some(source) = from.as_deref() {
+                let text = if source == "-" {
+                    stdin()?
+                } else {
+                    std::fs::read_to_string(source)
+                        .map_err(|e| invalid(format!("Could not read --from {source}: {e}")))?
+                };
+                let parsed: Value = serde_json::from_str(&text)
+                    .map_err(|e| invalid(format!("--from {source} is not valid JSON: {e}")))?;
+                match parsed {
+                    Value::Object(map) => map,
+                    _ => return Err(invalid("--from must contain a JSON object.")),
+                }
+            } else {
+                serde_json::Map::new()
+            };
+
+            if let Some(id) = automation_id {
+                params.insert("automation".into(), json!(id));
+            }
+            if let Some(v) = name {
+                params.insert("name".into(), json!(v));
+            }
+            if let Some(v) = project {
+                params.insert("project".into(), json!(v));
+            }
+            if let Some(v) = project_path {
+                params.insert("projectPath".into(), json!(v));
+            }
+            if let Some(v) = harness.or(agent) {
+                params.insert("harness".into(), json!(v));
+            }
+            let prompt = match (prompt_inline, prompt_file.as_deref()) {
+                (Some(text), None) => Some(text),
+                (None, Some("-")) => Some(stdin()?),
+                (None, Some(path)) => Some(
+                    std::fs::read_to_string(path)
+                        .map_err(|e| invalid(format!("Could not read --prompt-file {path}: {e}")))?,
+                ),
+                _ => None,
+            };
+            if let Some(v) = prompt {
+                params.insert("prompt".into(), json!(v));
+            }
+            if let Some(v) = model {
+                params.insert("model".into(), json!(v));
+            }
+            if let Some(v) = effort {
+                params.insert("effort".into(), json!(v));
+            }
+            if let Some(v) = mode {
+                params.insert("mode".into(), json!(v));
+            }
+            if let Some(v) = workspace {
+                if !matches!(v.as_str(), "newWorktree" | "session") {
+                    return Err(invalid("--workspace must be `newWorktree` or `session`."));
+                }
+                params.insert("workspace".into(), json!(v));
+            }
+            if let Some(v) = session_id {
+                params.insert("sessionId".into(), json!(v));
+            }
+            if reuse_session {
+                params.insert("reuseSession".into(), json!(true));
+            }
+            if let Some(v) = base_ref {
+                params.insert("baseRef".into(), json!(v));
+            }
+            if archive_on_complete {
+                params.insert("archiveOnComplete".into(), json!(true));
+            }
+            if keep_latest_run_visible {
+                params.insert("keepLatestRunVisible".into(), json!(true));
+            }
+            if enabled_flag {
+                params.insert("enabled".into(), json!(true));
+            } else if disabled_flag {
+                params.insert("enabled".into(), json!(false));
+            }
+
+            let parse_u32_opt = |raw: Option<String>, flag: &str| -> Result<Option<u32>, ControlError> {
+                raw.map(|text| {
+                    text.trim()
+                        .parse::<u32>()
+                        .map_err(|_| invalid(format!("{flag} must be a non-negative integer.")))
+                })
+                .transpose()
+            };
+
+            if let Some(raw) = schedule_json {
+                let parsed: Value = serde_json::from_str(&raw)
+                    .map_err(|e| invalid(format!("--schedule is not valid JSON: {e}")))?;
+                params.insert("schedule".into(), parsed);
+            } else if let Some(preset_val) = preset {
+                if !matches!(preset_val.as_str(), "hourly" | "daily" | "weekdays" | "weekly") {
+                    return Err(invalid("--preset must be hourly, daily, weekdays, or weekly."));
+                }
+                let hour_num = parse_u32_opt(hour, "--hour")?;
+                let minute_num = parse_u32_opt(minute, "--minute")?;
+                let weekdays: Vec<String> = weekdays_raw
+                    .iter()
+                    .flat_map(|item| item.split(','))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let mut sched = json!({
+                    "kind": "preset",
+                    "preset": preset_val,
+                    "timezone": timezone.unwrap_or_else(|| "UTC".into()),
+                });
+                if let Some(h) = hour_num {
+                    sched["hour"] = json!(h);
+                }
+                if let Some(m) = minute_num {
+                    sched["minute"] = json!(m);
+                }
+                if !weekdays.is_empty() {
+                    sched["weekdays"] = json!(weekdays);
+                }
+                params.insert("schedule".into(), sched);
+            } else if let Some(cron_expr) = cron {
+                params.insert(
+                    "schedule".into(),
+                    json!({
+                        "kind": "cron",
+                        "cron": cron_expr,
+                        "timezone": timezone.unwrap_or_else(|| "UTC".into()),
+                    }),
+                );
+            } else if let Some(once_at) = once {
+                params.insert(
+                    "schedule".into(),
+                    json!({
+                        "kind": "once",
+                        "dtstart": once_at,
+                        "timezone": timezone.unwrap_or_else(|| "UTC".into()),
+                    }),
+                );
+            }
+
+            let poll_minutes = parse_u32_opt(poll_interval, "--poll-interval")?;
+            let max_per_tick = parse_u32_opt(max_runs_per_tick, "--max-runs-per-tick")?;
+            let max_per_day = parse_u32_opt(max_runs_per_day, "--max-runs-per-day")?;
+
+            if let Some(raw) = event_trigger_json {
+                let parsed: Value = serde_json::from_str(&raw)
+                    .map_err(|e| invalid(format!("--event-trigger is not valid JSON: {e}")))?;
+                params.insert("eventTrigger".into(), parsed);
+            } else if let Some(repo) = pr_repo {
+                let events: Vec<String> = if pr_events_raw.is_empty() {
+                    vec!["opened".into(), "pushed".into()]
+                } else {
+                    pr_events_raw
+                        .iter()
+                        .flat_map(|item| item.split(','))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                };
+                let labels: Vec<String> = pr_labels_raw
+                    .iter()
+                    .flat_map(|item| item.split(','))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let draft_val = match pr_draft.as_deref().map(str::trim) {
+                    None => None,
+                    Some("true") => Some(true),
+                    Some("false") => Some(false),
+                    Some(other) => {
+                        return Err(invalid(format!("--pr-draft must be `true` or `false`, got `{other}`.")))
+                    }
+                };
+                let mut source = json!({
+                    "kind": "githubPullRequest",
+                    "repo": repo,
+                    "events": events,
+                    "labels": labels,
+                    "fromForks": pr_from_forks,
+                });
+                if let Some(b) = pr_base {
+                    source["base"] = json!(b);
+                }
+                if let Some(a) = pr_author {
+                    source["author"] = json!(a);
+                }
+                if let Some(d) = draft_val {
+                    source["draft"] = json!(d);
+                }
+                let mut trigger = json!({
+                    "source": source,
+                    "pollIntervalMinutes": poll_minutes.unwrap_or(5),
+                    "maxRunsPerTick": max_per_tick.unwrap_or(3),
+                });
+                if let Some(cap) = max_per_day {
+                    trigger["maxRunsPerDay"] = json!(cap);
+                }
+                params.insert("eventTrigger".into(), trigger);
+            }
+
+            if let Some(raw) = issue_trigger_json {
+                let parsed: Value = serde_json::from_str(&raw)
+                    .map_err(|e| invalid(format!("--issue-trigger is not valid JSON: {e}")))?;
+                params.insert("issueTrigger".into(), parsed);
+            }
+
+            if let Some(cmd_str) = precheck_cmd {
+                let mut precheck = json!({ "command": cmd_str });
+                if let Some(secs) = parse_u32_opt(precheck_timeout, "--precheck-timeout")? {
+                    precheck["timeoutSeconds"] = json!(secs);
+                }
+                params.insert("precheck".into(), precheck);
+            }
+            if let Some(mins) = parse_u32_opt(run_timeout, "--run-timeout")? {
+                params.insert("runTimeoutMinutes".into(), json!(mins));
+            }
+            if let Some(mins) = parse_u32_opt(missed_run_grace, "--missed-run-grace")? {
+                params.insert("missedRunGraceMinutes".into(), json!(mins));
+            }
+
+            Ok(Action::Rpc {
+                command: format!("automations.{command}"),
+                params: Value::Object(params),
+                timeout: Duration::from_secs(60),
+            })
+        }
+        other => Err(invalid(format!(
+            "Unknown automations command {other}. Use list, show, runs, create, update, enable, disable, run or delete."
+        ))),
     }
 }
 
@@ -4014,6 +4406,128 @@ mod tests {
         assert!(PER_WORKSPACE_ENV_GUIDE.ends_with('\n') && !PER_WORKSPACE_ENV_GUIDE.ends_with("\n\n"));
         assert!(PER_WORKSPACE_ENV_SKILL_STUB.starts_with("---\nname: terminalx-per-workspace-env\n"));
         assert!(PER_WORKSPACE_ENV_SKILL_STUB.contains("terminalx skills get terminalx-per-workspace-env"));
+    }
+
+    #[test]
+    fn automations_cli_parses_create_flags_from_json_and_management_verbs() {
+        let rpc_of = |words: &[&str]| match parse(&args(words)).unwrap().action {
+            Action::Rpc { command, params, timeout } => (command, params, timeout),
+            other => panic!("expected rpc, got {other:?}"),
+        };
+
+        assert_eq!(
+            rpc_of(&["automations", "list", "--project", "api", "--include-duties", "--json"]).0,
+            "automations.list"
+        );
+        assert_eq!(
+            rpc_of(&["automations", "list", "--project", "api", "--include-duties"]).1,
+            json!({ "project": "api", "includeDuties": true })
+        );
+        assert_eq!(
+            rpc_of(&["automations", "show", "auto-1"]),
+            ("automations.show".into(), json!({ "automation": "auto-1" }), Duration::from_secs(30))
+        );
+        assert_eq!(
+            rpc_of(&["automations", "runs", "auto-1", "--limit", "10"]).1,
+            json!({ "automation": "auto-1", "limit": 10 })
+        );
+        assert_eq!(
+            rpc_of(&["automations", "enable", "auto-1"]).1,
+            json!({ "automation": "auto-1", "enabled": true })
+        );
+        assert_eq!(
+            rpc_of(&["automations", "disable", "auto-1"]).1,
+            json!({ "automation": "auto-1", "enabled": false })
+        );
+        assert_eq!(rpc_of(&["automations", "run", "auto-1"]).0, "automations.run");
+        assert_eq!(rpc_of(&["automations", "delete", "auto-1"]).0, "automations.delete");
+
+        // PR-triggered creation via convenience flags.
+        let (cmd, params, _) = rpc_of(&[
+            "automations", "create",
+            "--name", "PR Reviewer",
+            "--project", "api",
+            "--agent", "claude",
+            "--prompt", "Review this PR",
+            "--pr-repo", "acme/api",
+            "--pr-event", "opened,pushed",
+            "--pr-base", "main",
+            "--pr-label", "ready",
+            "--pr-draft", "false",
+            "--poll-interval", "10",
+            "--max-runs-per-tick", "2",
+            "--max-runs-per-day", "20",
+            "--json",
+        ]);
+        assert_eq!(cmd, "automations.create");
+        assert_eq!(params["name"], "PR Reviewer");
+        assert_eq!(params["project"], "api");
+        assert_eq!(params["harness"], "claude");
+        assert_eq!(params["prompt"], "Review this PR");
+        assert_eq!(params["eventTrigger"]["source"]["kind"], "githubPullRequest");
+        assert_eq!(params["eventTrigger"]["source"]["repo"], "acme/api");
+        assert_eq!(params["eventTrigger"]["source"]["events"], json!(["opened", "pushed"]));
+        assert_eq!(params["eventTrigger"]["source"]["base"], "main");
+        assert_eq!(params["eventTrigger"]["source"]["labels"], json!(["ready"]));
+        assert_eq!(params["eventTrigger"]["source"]["draft"], false);
+        assert_eq!(params["eventTrigger"]["pollIntervalMinutes"], 10);
+        assert_eq!(params["eventTrigger"]["maxRunsPerTick"], 2);
+        assert_eq!(params["eventTrigger"]["maxRunsPerDay"], 20);
+
+        // Scheduled creation via --preset and --cron.
+        let (_, preset_params, _) = rpc_of(&[
+            "automations", "create",
+            "--name", "Daily audit",
+            "--project", "api",
+            "--agent", "codex",
+            "--prompt", "Audit deps",
+            "--preset", "daily",
+            "--hour", "9",
+            "--minute", "30",
+            "--timezone", "America/New_York",
+        ]);
+        assert_eq!(preset_params["schedule"]["kind"], "preset");
+        assert_eq!(preset_params["schedule"]["preset"], "daily");
+        assert_eq!(preset_params["schedule"]["hour"], 9);
+        assert_eq!(preset_params["schedule"]["minute"], 30);
+        assert_eq!(preset_params["schedule"]["timezone"], "America/New_York");
+
+        // Creation from --from stdin with flag override.
+        let mut stdin = || Ok(r#"{"name":"From stdin","project":"api","harness":"claude","prompt":"Old"}"#.to_string());
+        let Action::Rpc { command, params, .. } = parse_with_stdin(
+            &args(&["automations", "create", "--from", "-", "--prompt", "New prompt"]),
+            &mut stdin,
+        )
+        .unwrap()
+        .action
+        else {
+            panic!("expected rpc");
+        };
+        assert_eq!(command, "automations.create");
+        assert_eq!(params["name"], "From stdin");
+        assert_eq!(params["prompt"], "New prompt");
+
+        // Update merges automation selector and flags.
+        let (cmd, params, _) = rpc_of(&[
+            "automations", "update", "auto-1", "--name", "Renamed", "--disabled",
+        ]);
+        assert_eq!(cmd, "automations.update");
+        assert_eq!(params["automation"], "auto-1");
+        assert_eq!(params["name"], "Renamed");
+        assert_eq!(params["enabled"], false);
+
+        // Invalid flag combinations are rejected.
+        for bad in [
+            &["automations"][..],
+            &["automations", "unknown"],
+            &["automations", "create", "--enabled", "--disabled"],
+            &["automations", "create", "--agent", "claude", "--harness", "codex"],
+            &["automations", "create", "--preset", "daily", "--cron", "0 9 * * *"],
+            &["automations", "create", "--pr-repo", "acme/api", "--pr-draft", "maybe"],
+            &["automations", "runs", "auto-1", "--limit", "0"],
+        ] {
+            assert!(parse(&args(bad)).is_err(), "expected error for {bad:?}");
+        }
     }
 }
 

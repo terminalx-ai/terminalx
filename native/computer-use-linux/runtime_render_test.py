@@ -344,6 +344,21 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertTrue(runtime.is_own_app_identity(pid=1234, names=["com.terminalx.next"], own_app=own_app))
         self.assertFalse(runtime.is_own_app_identity(pid=9999, names=["DevHost"], own_app=own_app))
 
+    def test_s18_allow_own_app_setting_lifts_terminalx_protection_while_keeping_password_managers_blocked(self):
+        own_app = {
+            "pid": 9999,
+            "releaseBundleId": "com.terminalx.next",
+            "allowOwnWindowsForTests": False,
+            "allowOwnApp": True,
+        }
+        self.assertFalse(runtime.is_own_app_identity(pid=1234, names=["com.terminalx.next"], own_app=own_app))
+        self.assertFalse(runtime.is_own_app_identity(pid=9999, names=["TerminalX"], own_app=own_app))
+        runtime.assert_query_allowed("TerminalX", own_app=own_app)
+        runtime.assert_query_allowed("com.terminalx.next", own_app=own_app)
+        runtime.assert_query_allowed("pid:9999", own_app=own_app)
+        with self.assertRaisesRegex(RuntimeError, "appBlocked"):
+            runtime.assert_query_allowed("1Password", own_app=own_app)
+
     def test_s18_descendant_process_of_terminalx_is_protected(self):
         own_app = {"pid": 7000, "allowOwnWindowsForTests": False}
         orig_ppid = runtime.process_parent_pid

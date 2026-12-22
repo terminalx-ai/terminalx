@@ -174,7 +174,8 @@ pub fn own_app_context(app_identifier: Option<&str>) -> Value {
         "releaseBundleId": RELEASE_APP_BUNDLE_ID,
         "appNames": ["TerminalX", "TerminalX Next", "Raccoon"],
         "windowClasses": ["terminalx", "terminalx-next", RELEASE_APP_BUNDLE_ID, "raccoon"],
-        "allowOwnWindowsForTests": own_windows_allowed_for_tests() || own_app_setting_allowed(),
+        "allowOwnWindowsForTests": own_windows_allowed_for_tests(),
+        "allowOwnApp": own_app_setting_allowed(),
     })
 }
 
@@ -650,6 +651,9 @@ impl ComputerService {
                         permissions::attach_to_capabilities(&mut capabilities, &status);
                     }
                 }
+                let own_app_allowed = own_app_setting_allowed();
+                capabilities["supports"]["safety"]["ownAppProtection"] = json!(!own_app_allowed);
+                capabilities["supports"]["safety"]["ownAppAllowedBySetting"] = json!(own_app_allowed);
                 capabilities["supports"]["safety"]["selfUi"] = json!({"authorization": "person-approved", "window": "main", "transport": "semantic", "maxSeconds": 900});
                 capabilities["supports"]["safety"]["windowLease"] = json!({"transport": "flock", "mode": "0600"});
                 capabilities["supports"]["safety"]["hidTypingGate"] = json!({
@@ -1103,6 +1107,50 @@ mod tests {
         assert_eq!(ctx["appIdentifier"], "com.terminalx.dev");
         assert_eq!(ctx["releaseBundleId"], RELEASE_APP_BUNDLE_ID);
         assert!(ctx["executablePath"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(ctx["allowOwnApp"].is_boolean());
+    }
+
+    #[test]
+    fn capabilities_and_own_app_context_reflect_computer_use_own_app_setting() {
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.experimental.computer_use_own_app = true;
+        crate::store::settings::save(&settings).unwrap();
+
+        assert_eq!(own_app_context(None)["allowOwnApp"], serde_json::json!(true));
+
+        let lease_dir = tempfile::tempdir().unwrap();
+        let service = ComputerService::with_test_harness(
+            Box::new(MockProvider {
+                snapshot_response: json!({}),
+                action_response: json!({}),
+            }),
+            window_lease::LeaseConfig {
+                lock_dir: lease_dir.path().to_path_buf(),
+                ..Default::default()
+            },
+            Arc::new(hid_gate::HidTypingGate::new(
+                Arc::new(StaticIdleProbe(None)),
+                hid_gate::HidGateConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+            )),
+            Arc::new(indicator::TargetWindowIndicator::new(
+                false,
+                Arc::new(indicator::NoopIndicatorBackend),
+            )),
+        );
+        let caps_on = service.call("capabilities", serde_json::json!({}), "c1").unwrap();
+        assert_eq!(caps_on["supports"]["safety"]["ownAppProtection"], false);
+        assert_eq!(caps_on["supports"]["safety"]["ownAppAllowedBySetting"], true);
+
+        settings.experimental.computer_use_own_app = false;
+        crate::store::settings::save(&settings).unwrap();
+        assert_eq!(own_app_context(None)["allowOwnApp"], serde_json::json!(false));
+        let caps_off = service.call("capabilities", serde_json::json!({}), "c2").unwrap();
+        assert_eq!(caps_off["supports"]["safety"]["ownAppProtection"], true);
+        assert_eq!(caps_off["supports"]["safety"]["ownAppAllowedBySetting"], false);
     }
 
     #[test]

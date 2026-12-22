@@ -2272,6 +2272,32 @@ terminalx bots duty-off <duty> [--bot <bot>] --json
 - Switching off gives a bot nothing, so it needs no person; switching a duty on, or changing
   one, is the owner's, in the window.
 
+### Automations
+
+Manage scheduled and event-triggered automations through the live app (never edit
+`~/.raccoon/automations.json` directly: going through the app preserves the write lock,
+refreshes the UI via `automations_changed`, and initializes `"Start from now"` PR/issue
+source baselines).
+
+```text
+terminalx automations list [--project PROJECT] [--include-duties] [--json]
+terminalx automations show AUTOMATION [--json]
+terminalx automations runs AUTOMATION [--limit N] [--json]
+terminalx automations create --name "Review PRs" --project PROJECT --agent claude \
+  --prompt "Review the pull request" --pr-repo owner/repo --pr-event opened,pushed --json
+terminalx automations create --name "Daily check" --project PROJECT --agent claude \
+  --prompt "Run nightly audit" --preset daily --hour 9 --minute 0 --timezone UTC --json
+terminalx automations create --from automation.json --json
+terminalx automations update AUTOMATION --prompt "Updated prompt" --json
+terminalx automations enable|disable|run|delete AUTOMATION [--json]
+```
+
+`automations create` accepts either `--from FILE` (`-` for stdin) or flags (or both, with
+flags overriding JSON fields). For `eventTrigger` or `issueTrigger` automations, `schedule`
+is defaulted automatically and `"Start from now"` baseline initialization runs on the live
+scheduler. The built-in MCP server also exposes `automations_list` and `automations_create`
+(and external full-parity MCP adds `automations_manage`).
+
 ### This guide
 
 ```text
