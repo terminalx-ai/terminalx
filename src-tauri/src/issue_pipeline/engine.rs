@@ -201,8 +201,8 @@ pub trait Host: Send + Sync {
     fn run_attempts(&self, _pr_url: &str, _runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> { bail!("Actions runs cannot be read on this host") }
     /// Run the failed jobs of a check's Actions run again.
     fn rerun_failed(&self, _pr_url: &str, _check_url: &str) -> Result<()> { bail!("Actions runs cannot be run again on this host") }
-    /// The logs of failed Actions checks. An error when any of them says nothing.
-    fn failed_logs(&self, _pr_url: &str, _checks: &[PrCheck]) -> Result<crate::github::checks::FailedLogs> { bail!("Check logs cannot be read on this host") }
+    /// The logs of failed Actions checks on `head_sha`. An error when any of them says nothing.
+    fn failed_logs(&self, _pr_url: &str, _head_sha: &str, _checks: &[PrCheck]) -> Result<crate::github::checks::FailedLogs> { bail!("Check logs cannot be read on this host") }
     /// Keep a log where the session's agent can open it.
     fn save_check_log(&self, _session_id: &str, _log: &str) -> Result<PathBuf> { bail!("Check logs cannot be kept on this host") }
     /// The project's own instructions for fixing checks.

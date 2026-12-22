@@ -159,13 +159,13 @@ function useUnpushedChange(cwd: string | null, base: string | undefined, head: s
 }
 
 /** The fixes a run has made for failed checks, and those it may still make. A summary is the author's own words. */
-function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
+function CiFixes({ ciFix, limit, working }: { ciFix: CiFix; limit: number; working: boolean }) {
   const made = [...(ciFix.history ?? [])].sort((a, b) => a.round - b.round);
   const current = working && !made.some(({ round }) => round === ciFix.round);
   const used = Math.max(ciFix.round, ...made.map(({ round }) => round), 0);
   return (
     <section aria-label="CI fixes" data-testid="pipeline-ci-fixes" className="min-w-0 rounded-lg bg-well text-xs">
-      <div className="flex items-baseline justify-between gap-2 px-3 py-2"><span className="font-medium">CI fixes</span><span className="text-2xs text-muted-foreground">{used} of {ciFix.maxRounds} used</span></div>
+      <div className="flex items-baseline justify-between gap-2 px-3 py-2"><span className="font-medium">CI fixes</span><span className="text-2xs text-muted-foreground">{used} of {ciFix.maxRounds || limit} used</span></div>
       {(made.length > 0 || current) && <ol className="divide-y divide-hairline border-t border-hairline">
         {made.map((fix) => (
           <li key={fix.round} className="flex min-w-0 items-baseline gap-2 px-3 py-2">
@@ -232,7 +232,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   // Once a fix is pushed there is only the next one to stop, and with the switch off there is none.
   const pushedFix = fixing?.phase === "waiting";
   const canStopFixing = fixing != null && (!pushedFix || !!pipeline.fixChecks);
-  const fixLimit = pipeline.ciFix?.maxRounds ?? fixChecksOf(settings).maxRounds;
+  const fixLimit = pipeline.ciFix?.maxRounds || fixChecksOf(settings).maxRounds;
   // Each failed Actions run once, as the pull request panel re-runs them.
   const failedRuns = [...new Map(failedChecks.filter(hasActionsLog).map((check) => [check.actions!.runId, check])).values()];
   const runUrl = failedChecks.map((check) => webUrl(check.url)).find(Boolean) ?? null;
@@ -290,8 +290,9 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           if (answer === "alternative") reviewChange();
           if (answer !== "action") return;
         }
-        await actOnPipeline(pipeline.id, action, commit);
-        return commit ? `Commit ${commit.slice(0, 7)} was pushed and is being reviewed.` : "One more CI fix is allowed. It starts as soon as the author session is free.";
+        const updated = await actOnPipeline(pipeline.id, action, commit);
+        if (commit) return !ciFixStop(updated) && updated.stage === "review" ? `Commit ${commit.slice(0, 7)} was pushed and is being reviewed.` : undefined;
+        return "One more CI fix is allowed. It starts as soon as the author session is free.";
       })}>
       {busy === action && <ProcessingMark size="icon" tone="current" decorative />}
       {label}
@@ -438,7 +439,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
 
       {stop && logOpen && authorCwd && failedRuns[0] && <CheckLogView pr={pipeline.pr!} check={failedRuns[0]} source={{ checkLog: (prUrl, checkUrl, failed) => gh.checkLog(authorCwd, prUrl, checkUrl, failed), errorMessage }} onClose={() => setLogOpen(false)} />}
       {checks && <PipelineCheckList view={checks} now={now} />}
-      {!place && pipeline.ciFix && (pipeline.ciFix.round > 0 || !!pipeline.ciFix.history?.length) && <CiFixes ciFix={pipeline.ciFix} working={fixing != null || (pipeline.state === "working" && pipeline.answered != null)} />}
+      {!place && pipeline.ciFix && (pipeline.ciFix.round > 0 || !!pipeline.ciFix.history?.length) && <CiFixes ciFix={pipeline.ciFix} limit={fixLimit} working={fixing != null || (pipeline.state === "working" && pipeline.answered != null)} />}
 
       {!done && place && (
         <p className="rounded-lg bg-well px-3 py-2 text-xs text-muted-foreground" data-testid="pipeline-cloud-merge">

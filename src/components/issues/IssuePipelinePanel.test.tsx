@@ -578,7 +578,8 @@ describe("fixing failed checks", () => {
 
   it("asks before it pushes past the guard, and pushes exactly the commit it names", async () => {
     const guarded = stopped({ kind: "protected", text: "CI fix 2 changes deploy configuration (.github/workflows/ci.yml), which this project leaves to a person. Commit 9c04be1 was not pushed.", commit: C9, actions: ["approveCiFix"] });
-    invoke.mockImplementation(async (command: string) => command === "changes_between" ? CHANGED : guarded);
+    const pushed = { ...guarded, stage: "review" as const, state: "working" as const, ciFix: { ...guarded.ciFix!, stop: undefined, phase: "waiting" } };
+    invoke.mockImplementation(async (command: string, args?: { action?: string }) => command === "changes_between" ? CHANGED : args?.action === "approveCiFix" ? pushed : guarded);
     render(<IssuePipelinePanel pipeline={guarded} />);
     const approve = screen.getByRole("button", { name: "Approve and push 9c04be1" });
     const acts = () => invoke.mock.calls.filter(([command, args]) => command === "issue_pipeline_act" && (args as { action: string }).action !== "refresh").map(([, args]) => args);
@@ -635,5 +636,18 @@ describe("fixing failed checks", () => {
       expect(buttons().filter((text) => /one more fix|Approve and push|Push and review|Stop fixing/.test(text ?? ""))).toEqual([]);
       unmount();
     }
+  });
+
+  it("falls back to project maxRounds when ciFix.maxRounds is 0 and omits pushed notice on push failure", async () => {
+    sessionStore.projects = [{ path: "/repo", name: "Widgets", issuePipeline: settings({ fixChecks: { enabled: true, maxRounds: 4, rerunFirst: true } }) }];
+    const stillStopped = stopped({ kind: "failed", text: "CI fix 1 could not be pushed: remote rejected. Commit 9c04be1 was not pushed.", commit: C9, actions: ["pushCiFix"] });
+    const zeroLimit = { ...stillStopped, ciFix: { ...stillStopped.ciFix!, maxRounds: 0 } };
+    invoke.mockImplementation(async (command: string) => command === "changes_between" ? CHANGED : stillStopped);
+    render(<IssuePipelinePanel pipeline={zeroLimit} />);
+    expect(screen.getByText("Up to 4 fixes for this pull request. Each uses the author's and the reviewer's agent.")).toBeTruthy();
+    expect(screen.getByTestId("pipeline-ci-fixes").textContent).toContain("2 of 4 used");
+    fireEvent.click(screen.getByRole("button", { name: "Push and review 9c04be1" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_act", { id: "p1", action: "pushCiFix", commit: C9 }));
+    expect(screen.queryByText(/was pushed and is being reviewed/)).toBeNull();
   });
 });

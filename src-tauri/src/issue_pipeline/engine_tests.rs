@@ -373,7 +373,7 @@ impl Host for FakeHost {
         Ok(())
     }
 
-    fn failed_logs(&self, _pr_url: &str, _checks: &[PrCheck]) -> Result<crate::github::checks::FailedLogs> {
+    fn failed_logs(&self, _pr_url: &str, _head_sha: &str, _checks: &[PrCheck]) -> Result<crate::github::checks::FailedLogs> {
         let hook = self.world().ci.during_log.take();
         if let Some(hook) = hook { hook(); }
         let world = self.world();

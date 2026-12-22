@@ -250,6 +250,26 @@ fn a_runs_request_joined_with_another_message_is_not_its_own_turn() {
     assert_eq!(own(vec![run()], TEXT, true).as_deref(), Some("run-1"));
     assert_eq!(own(vec![run()], TEXT, false), None, "a turn the CLI began by itself");
     assert_eq!(own(vec![run()], "Something else.", true), None);
+    assert_eq!(own(vec![run()], &format!("Pre-typed in composer.\n{TEXT}"), true), None, "pre-typed terminal input joined in");
     assert_eq!(own(vec![run(), sent("Use the new name.", None)], &format!("{TEXT}\nUse the new name."), true), None);
     assert_eq!(own(vec![run(), sent("Use the new name.", None)], TEXT, true), None, "another message may have gone with it");
+}
+
+#[test]
+fn a_failed_or_interrupted_pipeline_send_loses_turn_attribution() {
+    const RUN: &str = "run-1";
+    let asked = Asked::new();
+    // Refused send leaves no stale pipeline attribution.
+    asked.rig.rt().lock().unwrap().stopping = true;
+    assert!(asked.rig.manager.send_from_pipeline(SESSION, TAB, TEXT.into(), RUN).is_err());
+    asked.rig.rt().lock().unwrap().stopping = false;
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
+
+    // A message arriving mid-turn on a CLI tab clears the pipeline's sole ownership of that turn.
+    asked.rig.manager.send_from_pipeline(SESSION, TAB, TEXT.into(), RUN).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    assert!(asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
+    let _ = asked.rig.manager.send_from_person(SESSION, TAB, "Also change the title.".into(), Vec::new(), None, Vec::new(), None).unwrap();
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
 }

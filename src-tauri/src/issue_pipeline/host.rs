@@ -584,8 +584,8 @@ impl Host for LocalHost {
         crate::github::checks::rerun(Path::new("."), pr_url, check_url, true)
     }
 
-    fn failed_logs(&self, pr_url: &str, checks: &[crate::github::PrCheck]) -> Result<crate::github::checks::FailedLogs> {
-        crate::github::checks::logs_of(pr_url, checks)
+    fn failed_logs(&self, pr_url: &str, head_sha: &str, checks: &[crate::github::PrCheck]) -> Result<crate::github::checks::FailedLogs> {
+        crate::github::checks::logs_of(pr_url, head_sha, checks)
     }
 
     fn save_check_log(&self, session_id: &str, log: &str) -> Result<std::path::PathBuf> {

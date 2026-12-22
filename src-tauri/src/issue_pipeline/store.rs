@@ -71,7 +71,9 @@ pub fn waiting_since(pipeline: &Pipeline) -> Option<DateTime<Utc>> {
     let request = pipeline.merge_requested.as_ref().map(|request| request.at.as_str());
     // A branch that moved during a review is waited on from when it moved (#1018).
     let moved = pipeline.head_wait.as_ref().map(|wait| wait.since.as_str());
-    [moved, pipeline.waiting_since.as_deref(), request, pipeline.review_requested_at.as_deref(), Some(pipeline.modified.as_str())]
+    // A CI-fix wait has its own start time; otherwise an old review_requested_at would expire it immediately.
+    let ci_fix = pipeline.ci_fix.as_ref().and_then(|fix| fix.phase_since.as_deref());
+    [moved, pipeline.waiting_since.as_deref(), ci_fix, request, pipeline.review_requested_at.as_deref(), Some(pipeline.modified.as_str())]
         .into_iter()
         .flatten()
         .find_map(|at| DateTime::parse_from_rfc3339(at).ok())

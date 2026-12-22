@@ -586,10 +586,10 @@ impl Asker {
         let holds = |by_person: bool| self.sent.iter().any(|sent| sent.by_person == by_person && prompt.contains(&sent.text) && (!by_person || !sent.text.is_empty()));
         let only_a_persons = self.sent.iter().all(|sent| sent.by_person);
         self.turn = typed && !holds(false) && (only_a_persons || holds(true));
-        // A run's request is its own only by its words, and with nothing else
-        // that may have been taken along with it.
+        // A run's request is its own only when it is the sole message and the
+        // submitted prompt matches its exact words (no pre-typed terminal text joined in).
         self.pipeline = match self.sent.as_slice() {
-            [only] if typed && prompt.contains(&only.text) => only.pipeline.clone(),
+            [only] if typed && !only.text.is_empty() && prompt == only.text => only.pipeline.clone(),
             _ => None,
         };
         self.turn
@@ -8163,7 +8163,13 @@ impl SessionManager {
             let mut rt = rt.lock().unwrap();
             if let Some(at) = rt.asker.sent.iter().rposition(|sent| sent.seq.is_none()) {
                 // Refused or held: no turn will begin with it.
-                match given { Some(seq) => rt.asker.sent[at].seq = Some(seq), None => { rt.asker.sent.remove(at); } }
+                match given {
+                    Some(seq) => rt.asker.sent[at].seq = Some(seq),
+                    None => {
+                        let removed = rt.asker.sent.remove(at);
+                        if removed.pipeline.is_some() { rt.asker.pipeline = None; }
+                    }
+                }
             }
         }
         outcome
@@ -8180,9 +8186,12 @@ impl SessionManager {
         let alone = rt.asker.sent.is_empty();
         rt.asker.sent.push(SentText { seq: None, by_person: from.by_person, pipeline: pipeline.clone(), text: bare(text) });
         // The CLI's hook says whose turn begins when; no other engine does.
+        // Any message arriving mid-turn means the active turn is no longer solely a pipeline fix.
         if idle || !matches!(rt.engine, Engine::Cli(_)) {
             rt.asker.turn = from.by_person;
             rt.asker.pipeline = pipeline.filter(|_| idle && alone);
+        } else {
+            rt.asker.pipeline = None;
         }
         Ok(())
     }

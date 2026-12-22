@@ -923,3 +923,69 @@ fn a_launch_carries_the_choice_and_starts_no_run_for_it_alone() {
     let off = LaunchOptions { resolve_conflicts: true, fix_checks: Some(false), ..Default::default() };
     assert!(!continue_launch(&host, "author", "t1", &off).unwrap().unwrap().fix_checks);
 }
+
+#[test]
+fn waiting_since_uses_ci_fix_phase_since_instead_of_stale_review_time() {
+    let run = Run::start_with(failing(), None, None);
+    run.to_review();
+    run.host.world().pr.as_mut().unwrap().checks = vec![job("test", "in_progress")];
+    run.reviewer(&reviewed(C1, "merge", "[]"));
+    // Advance clock > 60 minutes after review_requested_at, then enter CI-fix settling wait.
+    run.host.world().now += chrono::Duration::minutes(90);
+    run.checks(vec![job("test", "failure"), job("e2e", "in_progress")]);
+    run.poll();
+    let pipeline = run.pipeline();
+    assert_eq!(pipeline.state, State::Waiting);
+    let phase_since = pipeline.ci_fix.as_ref().and_then(|fix| fix.phase_since.as_deref()).unwrap();
+    let expected = chrono::DateTime::parse_from_rfc3339(phase_since).unwrap().with_timezone(&chrono::Utc);
+    assert_eq!(store::waiting_since(&pipeline), Some(expected));
+    // A single transient GitHub error during the fresh CI-fix wait must not expire it immediately.
+    let saved_pr = run.host.world().pr.take();
+    run.poll();
+    run.host.world().pr = saved_pr;
+    assert_eq!(run.pipeline().state, State::Waiting);
+}
+
+#[test]
+fn a_new_pr_head_clears_a_stale_stop_and_protected_stop_rechecks_newer_local_commits() {
+    let run = Run::start_with(failing(), None, None);
+    run.to_gate();
+    run.host.commit(C2);
+    run.host.world().diff_against.insert(C1.into(), Diff { paths: vec![".github/workflows/ci.yml".into()], patch: String::new() });
+    run.author(&done("Updated workflow."));
+    assert_eq!(run.fix().stop.as_ref().unwrap().kind, "protected");
+    assert_eq!(run.fix().stop.as_ref().unwrap().commit.as_deref(), Some(C2));
+
+    // A newer local commit that adds another protected path updates the stop's listed paths before approval.
+    run.host.commit(C3);
+    run.host.world().diff_against.insert(C1.into(), Diff { paths: vec![".github/workflows/ci.yml".into(), "migrations/001.sql".into()], patch: String::new() });
+    run.poll();
+    let stop = run.fix().stop.unwrap();
+    assert_eq!(stop.kind, "protected");
+    assert_eq!(stop.commit.as_deref(), Some(C3));
+    assert!(stop.text.contains("migrations/001.sql"), "{}", stop.text);
+
+    // If someone pushes a newer commit to the PR head, the old commit's stop is cleared instead of masking new failures.
+    run.host.commit(C4);
+    run.host.world().pr.as_mut().unwrap().head_sha = C4.into();
+    run.host.world().diff_against.insert(C1.into(), Diff { paths: vec!["src/app.rs".into()], patch: String::new() });
+    run.checks(vec![job("lint", "failure")]);
+    run.poll();
+    assert!(run.pipeline().stage == Stage::Review || run.fix().stop.is_none());
+}
+
+#[test]
+fn failed_person_push_records_no_approval_and_preserves_completed_history() {
+    let run = Run::start_with(failing(), None, None);
+    run.to_gate();
+    run.host.commit(C2);
+    run.host.world().diff_against.insert(C1.into(), Diff { paths: vec![".github/workflows/ci.yml".into()], patch: String::new() });
+    run.author(&done("Updated workflow."));
+    assert_eq!(run.fix().stop.as_ref().unwrap().kind, "protected");
+
+    // Push fails: no false `ciFixApproved` event is persisted.
+    run.host.world().push_error = Some("remote rejected".into());
+    let updated = act_on(&run.host, &run.id, Action::ApproveCiFix, Some(C2)).unwrap();
+    assert!(updated.ci_fix.as_ref().and_then(|fix| fix.stop.as_ref()).is_some());
+    assert!(!updated.events.iter().any(|event| event.kind == "ciFixApproved"), "{:?}", updated.events);
+}

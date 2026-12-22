@@ -220,13 +220,25 @@ pub struct FailedLogs {
     pub missing: Vec<(String, String)>,
 }
 
-/// The failed logs of exactly these checks. An error when there is none at
-/// all; a log that came back empty is a missing one, never an empty failure.
-pub fn logs_of(pr_url: &str, checks: &[super::PrCheck]) -> Result<FailedLogs> {
+/// The failed logs of exactly these checks, verified to belong to `head_sha`
+/// of `pr_url`'s repository. An error when there is none at all; a log that
+/// came back empty is a missing one, never an empty failure.
+pub fn logs_of(pr_url: &str, head_sha: &str, checks: &[super::PrCheck]) -> Result<FailedLogs> {
     let _request = crate::github_process::scope();
-    logs_of_with(pr_url, checks, |job| {
+    let cwd = super::outside_checkouts();
+    logs_of_with(pr_url, head_sha, checks, |repo, job| {
+        let mut args = vec!["run".into(), "view".into()];
+        if let Some(job_id) = job.job_id {
+            args.extend(["--job".into(), job_id.to_string()]);
+        } else {
+            args.push(job.run_id.to_string());
+        }
+        args.extend(["--repo".into(), repo.into(), "--json".into(), "databaseId,headSha".into()]);
+        let raw = super::run(&cwd, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        Ok(serde_json::from_str(&raw)?)
+    }, |job| {
         let args = log_args(&repository(pr_url)?, job, true);
-        run_log(&super::outside_checkouts(), &args.iter().map(String::as_str).collect::<Vec<_>>())
+        run_log(&cwd, &args.iter().map(String::as_str).collect::<Vec<_>>())
     })
 }
 
@@ -241,7 +253,18 @@ const CUT: &str = "[Earlier output of this job is not shown]\n";
 
 /// Job by job, never a whole run: a run's log is one text with its jobs in
 /// order, so its end is the last job, often one that only sums up the others.
-fn logs_of_with(pr_url: &str, checks: &[super::PrCheck], mut load: impl FnMut(&ActionsCheck) -> Result<CheckLog>) -> Result<FailedLogs> {
+/// Each job's owning run and head commit are verified against `head_sha` before
+/// its log is downloaded, so a forged check URL cannot pull logs from another
+/// workflow or commit in the same repository.
+fn logs_of_with(
+    pr_url: &str,
+    head_sha: &str,
+    checks: &[super::PrCheck],
+    mut verify: impl FnMut(&str, &ActionsCheck) -> Result<serde_json::Value>,
+    mut load: impl FnMut(&ActionsCheck) -> Result<CheckLog>,
+) -> Result<FailedLogs> {
+    if head_sha.trim().is_empty() { bail!("GitHub omitted the pull request's head commit."); }
+    let repo = repository(pr_url)?;
     let mut jobs: Vec<(ActionsCheck, Vec<&str>)> = Vec::new();
     for check in checks {
         let actions = check.url.as_deref().and_then(|url| map_check(pr_url, url)).with_context(|| format!("{} is not a GitHub Actions run of this repository.", check.name))?;
@@ -260,7 +283,17 @@ fn logs_of_with(pr_url: &str, checks: &[super::PrCheck], mut load: impl FnMut(&A
     for (job, names) in jobs {
         let name = named(names);
         if let Some(why) = &over { logs.missing.push((name, why.clone())); continue; }
-        let log = load(&job).and_then(|log| if log.text.trim().is_empty() { bail!("GitHub returned an empty log.") } else { Ok(log) });
+        let verified = verify(&repo, &job).and_then(|target| {
+            if target["databaseId"].as_u64() != Some(job.run_id) {
+                bail!("This job does not belong to the check's Actions run.");
+            }
+            let run_head = target["headSha"].as_str().filter(|sha| !sha.is_empty()).context("GitHub omitted the Actions run's head commit.")?;
+            if !run_head.eq_ignore_ascii_case(head_sha) {
+                bail!("This Actions run does not match the pull request's current head.");
+            }
+            Ok(())
+        });
+        let log = verified.and_then(|()| load(&job)).and_then(|log| if log.text.trim().is_empty() { bail!("GitHub returned an empty log.") } else { Ok(log) });
         match log {
             Ok(log) => {
                 let page = job.job_id.map(|id| format!("/job/{id}")).unwrap_or_default();
