@@ -1961,6 +1961,7 @@ export function TabView({
           : undefined,
       }
     : null;
+  const remoteMachineId = !local ? parseMachineKey(backend.key)?.machineId : undefined;
   const failureSignIn = signInAgent
     ? {
         label: "Sign in & retry",
@@ -1969,12 +1970,12 @@ export function TabView({
         pending: loginPending === loginIncident && !loginIncident.cancelled,
         disabledReason: signInBlockedReason ?? undefined,
       }
-    : !local && signIn?.machine
+    : remoteMachineId
       ? {
           label: "Sign in & retry",
           remote: true,
           harness: tab.harness,
-          machineId: parseMachineKey(backend.key)?.machineId,
+          machineId: remoteMachineId,
           disabledReason: !backend.caps.write ? (backend.readOnlyReason ?? "Read-only session") : undefined,
         }
       : cloudSignIn;

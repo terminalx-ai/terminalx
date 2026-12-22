@@ -13,14 +13,12 @@
 //!   envelope to send over E2EE RPC.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use zeroize::Zeroizing;
 
 use crate::cloud_grants::SealedGrant;
 use crate::remote::auth_relay::{
@@ -129,21 +127,132 @@ fn grant_consents() -> &'static Mutex<HashMap<String, PendingGrantConsent>> {
     GRANT_CONSENTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+struct VerifiedMachineGrantKey {
+    workspace_id: String,
+    runtime_generation: u64,
+    grant_public_key_b64: String,
+    key_thumbprint: String,
+    observed_at: Instant,
+}
+
+const VERIFIED_KEY_TTL: Duration = Duration::from_secs(300);
+
+static VERIFIED_MACHINE_KEYS: OnceLock<Mutex<HashMap<String, VerifiedMachineGrantKey>>> =
+    OnceLock::new();
+
+fn verified_machine_keys() -> &'static Mutex<HashMap<String, VerifiedMachineGrantKey>> {
+    VERIFIED_MACHINE_KEYS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Observe decrypted inbound JSON-RPC frames arriving natively over an
+/// authenticated `MachineClient` connection and record verified `auth.grantKey`
+/// responses bound to `machine_id`, so the renderer can never substitute an
+/// attacker-chosen recipient public key or workspace ID.
+pub fn observe_authenticated_machine_frame(machine_id: &str, frame: &Value) {
+    if frame.get("ok").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(result) = frame.get("result").and_then(Value::as_object) else {
+        return;
+    };
+    if result.get("alg").and_then(Value::as_str) != Some(crate::cloud_grants::ALG) {
+        return;
+    }
+    let (Some(workspace_id), Some(runtime_generation), Some(grant_public_key_b64), Some(key_thumbprint)) = (
+        result.get("workspaceId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+        result.get("runtimeGeneration").and_then(Value::as_u64),
+        result.get("grantPublicKeyB64").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+        result.get("keyThumbprint").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+    ) else {
+        return;
+    };
+    let mut map = verified_machine_keys()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.insert(
+        machine_id.trim().to_string(),
+        VerifiedMachineGrantKey {
+            workspace_id: workspace_id.to_string(),
+            runtime_generation,
+            grant_public_key_b64: grant_public_key_b64.to_string(),
+            key_thumbprint: key_thumbprint.to_string(),
+            observed_at: Instant::now(),
+        },
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn record_verified_machine_grant_key_for_tests(
+    machine_id: &str,
+    workspace_id: &str,
+    runtime_generation: u64,
+    grant_public_key_b64: &str,
+    key_thumbprint: &str,
+) {
+    let frame = json!({
+        "ok": true,
+        "result": {
+            "alg": crate::cloud_grants::ALG,
+            "workspaceId": workspace_id,
+            "runtimeGeneration": runtime_generation,
+            "grantPublicKeyB64": grant_public_key_b64,
+            "keyThumbprint": key_thumbprint,
+        }
+    });
+    observe_authenticated_machine_frame(machine_id, &frame);
+}
+
 /// Mint a backend-bound one-shot confirmation token tied to a verified paired
-/// machine, provider, account, recipient key, workspace, generation, and TTL.
+/// machine, its natively observed `auth.grantKey` recipient identity, explicit
+/// native OS confirmation, provider, account, and TTL.
 pub fn prepare_ephemeral_grant_consent(
     request: PrepareEphemeralGrantRequest,
     machine_verified: bool,
+    native_confirmed: bool,
 ) -> Result<PreparedEphemeralGrantConsent> {
     ensure!(machine_verified, "Target machine is not a verified paired machine.");
+    ensure!(
+        native_confirmed,
+        "Lending an ephemeral access token was cancelled by the user."
+    );
     let machine_id = request.machine_id.trim();
     ensure!(!machine_id.is_empty(), "machineId is required");
     let provider = RelayCli::parse(&request.provider)
         .with_context(|| format!("unsupported grant provider {}", request.provider))?;
-    let workspace_id = request.workspace_id.trim();
-    ensure!(!workspace_id.is_empty(), "workspaceId is required");
-    let recipient_key = request.recipient_public_key_b64.trim();
-    ensure!(!recipient_key.is_empty(), "recipientPublicKeyB64 is required");
+    ensure!(
+        provider.supports_ephemeral_grant(),
+        "Ephemeral grant lending is only supported for Claude Code and Codex; use \"Sign in from this computer\" for {}.",
+        provider.label()
+    );
+
+    // Resolve recipient public key, workspace ID, and runtime generation NATIVELY
+    // from the authenticated MachineClient connection (never trust renderer values).
+    let verified_key = {
+        let map = verified_machine_keys()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map.get(machine_id).context(
+            "No authenticated grant key has been observed from this paired machine. Reconnect and try again.",
+        )?;
+        ensure!(
+            entry.observed_at.elapsed() <= VERIFIED_KEY_TTL,
+            "Observed grant key from this paired machine expired; retry lending."
+        );
+        ensure!(
+            entry.workspace_id == request.workspace_id.trim()
+                && entry.runtime_generation == request.runtime_generation
+                && entry.grant_public_key_b64 == request.recipient_public_key_b64.trim(),
+            "Requested recipient grant key does not match the authenticated paired machine."
+        );
+        (
+            entry.workspace_id.clone(),
+            entry.runtime_generation,
+            entry.grant_public_key_b64.clone(),
+            entry.key_thumbprint.clone(),
+        )
+    };
+    let _ = verified_key.3;
+
     let ttl_seconds = request.ttl_seconds.unwrap_or(DEFAULT_LENT_GRANT_TTL_SECS);
     let account_id = request
         .account_id
@@ -163,9 +272,9 @@ pub fn prepare_ephemeral_grant_consent(
             machine_id: machine_id.to_string(),
             provider,
             account_id,
-            workspace_id: workspace_id.to_string(),
-            runtime_generation: request.runtime_generation,
-            recipient_public_key_b64: recipient_key.to_string(),
+            workspace_id: verified_key.0,
+            runtime_generation: verified_key.1,
+            recipient_public_key_b64: verified_key.2,
             ttl_seconds,
             expires_at: now + CONSENT_TTL,
         },
@@ -475,69 +584,77 @@ pub fn mint_ephemeral_grant_with_material_for_tests(
     seal_ephemeral_grant_material(&request, provider, account_id, ttl_seconds, &stripped)
 }
 
-/// Read ONLY validated short-lived OAuth access material from the exact
-/// provider-specific and account-specific local credential file.
-/// Never falls back from a named account to default files, never accepts static
-/// API keys, and never passes through arbitrary unknown credential JSON.
+/// Read ONLY validated short-lived OAuth access material using the canonical
+/// provider-specific readers in `crate::agent_local_login` (which respect
+/// custom `CLAUDE_CONFIG_DIR` / `CODEX_HOME`, Keychain entries, strict OAuth
+/// provenance, remaining lifetime checks, and zero refresh-token export).
 fn read_local_access_only_material(provider: RelayCli, account_id: &str) -> Result<Value> {
-    let home = dirs::home_dir().context("could not resolve local home directory")?;
+    ensure!(
+        provider.supports_ephemeral_grant(),
+        "Ephemeral grant lending is only supported for Claude Code and Codex; use \"Sign in from this computer\" for {}.",
+        provider.label()
+    );
     let is_named_account = account_id != super::LOCAL;
 
-    let candidate_files: Vec<std::path::PathBuf> = match provider {
-        RelayCli::Codex => {
-            if is_named_account {
-                let dir = super::directory("codex", account_id)?
-                    .with_context(|| format!("Named Codex account '{account_id}' was not found."))?;
-                vec![dir.join("auth.json")]
-            } else {
-                vec![home.join(".codex").join("auth.json")]
-            }
-        }
+    let local_login = match provider {
         RelayCli::Claude => {
             if is_named_account {
                 let dir = super::directory("claude", account_id)?
                     .with_context(|| format!("Named Claude account '{account_id}' was not found."))?;
-                vec![dir.join(".credentials.json")]
+                crate::agent_local_login::claude_in(&dir)
             } else {
-                vec![home.join(".claude").join(".credentials.json")]
+                crate::agent_local_login::claude()
             }
         }
-        RelayCli::Gemini => {
-            ensure!(!is_named_account, "Named account lending is not supported for Gemini CLI.");
-            vec![home.join(".gemini").join("oauth_creds.json")]
+        RelayCli::Codex => {
+            if is_named_account {
+                let dir = super::directory("codex", account_id)?
+                    .with_context(|| format!("Named Codex account '{account_id}' was not found."))?;
+                crate::agent_local_login::codex_in(&dir)
+            } else {
+                crate::agent_local_login::codex()
+            }
         }
-        RelayCli::Antigravity => {
-            ensure!(!is_named_account, "Named account lending is not supported for Antigravity.");
-            vec![home.join(".config").join("antigravity-acp").join("oauth_creds.json")]
-        }
-        RelayCli::OpenCode => {
-            ensure!(!is_named_account, "Named account lending is not supported for OpenCode.");
-            vec![
-                home.join(".local").join("share").join("opencode").join("auth.json"),
-                home.join(".config").join("opencode").join("auth.json"),
-            ]
-        }
-        RelayCli::Copilot => {
-            ensure!(!is_named_account, "Named account lending is not supported for Copilot.");
-            vec![home.join(".config").join("github-copilot").join("hosts.json")]
-        }
-        RelayCli::Kimi => {
-            ensure!(!is_named_account, "Named account lending is not supported for Kimi.");
-            vec![home.join(".kimi").join("credentials.json")]
-        }
-    };
-
-    for path in candidate_files {
-        if let Ok(material) = read_validated_oauth_access_file(&path) {
-            return Ok(material);
-        }
+        _ => bail!(
+            "Ephemeral grant lending is only supported for Claude Code and Codex."
+        ),
     }
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "No lendable short-lived OAuth access token found locally for {} (account: {}). Static API keys and expired credentials are never lent; use \"Sign in from this computer\" instead.",
+            provider.label(),
+            account_id
+        )
+    })?;
 
-    bail!(
-        "No lendable short-lived OAuth access token found locally for {} (account: {}). Static API keys are never lent; use \"Sign in from this computer\" instead.",
-        provider.label(),
-        account_id
-    )
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    ensure!(
+        local_login.expires_at_ms > now_ms.saturating_add(60_000),
+        "Local OAuth access token for {} has less than 60 seconds remaining.",
+        provider.label()
+    );
+
+    let parsed: Value = serde_json::from_str(&local_login.secret)
+        .context("parse canonical local OAuth credential")?;
+    let token = match provider {
+        RelayCli::Claude => parsed
+            .get("claudeAiOauth")
+            .and_then(|o| o.get("accessToken"))
+            .and_then(Value::as_str),
+        RelayCli::Codex => parsed
+            .get("tokens")
+            .and_then(|t| t.get("access_token"))
+            .and_then(Value::as_str),
+        _ => None,
+    }
+    .map(str::trim)
+    .filter(|s| !s.is_empty() && !looks_like_static_key(s))
+    .context("Canonical local login did not yield a short-lived OAuth access token.")?;
+
+    Ok(json!({ "accessToken": token }))
 }
 
 fn looks_like_static_key(value: &str) -> bool {
@@ -546,70 +663,6 @@ fn looks_like_static_key(value: &str) -> bool {
         || trimmed.starts_with("sk-proj-")
         || trimmed.starts_with("sk-svcacct-")
         || trimmed.starts_with("AIza")
-}
-
-fn validate_remaining_lifetime_if_present(obj: &serde_json::Map<String, Value>) -> Result<()> {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    for field in ["expiresAt", "expires_at", "expiry_date", "expiryDate"] {
-        if let Some(raw) = obj.get(field).and_then(Value::as_u64) {
-            let exp_ms = if raw < 10_000_000_000 { raw * 1000 } else { raw };
-            ensure!(
-                exp_ms > now_ms.saturating_add(60_000),
-                "Local OAuth access token is expired or has less than 60 seconds remaining."
-            );
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
-fn read_validated_oauth_access_file(path: &Path) -> Result<Value> {
-    let raw_bytes = Zeroizing::new(std::fs::read(path)?);
-    let parsed: Value = serde_json::from_slice(&raw_bytes)?;
-    let stripped = strip_refresh_fields(&parsed);
-    let obj = stripped
-        .as_object()
-        .context("credential file is not a JSON object")?;
-
-    // Provider-specific canonical OAuth access token extraction ONLY — never accept
-    // static API keys (`apiKey`, `OPENAI_API_KEY`, etc.) or pass through arbitrary shapes.
-    if let Some(tokens) = obj.get("tokens").and_then(Value::as_object) {
-        validate_remaining_lifetime_if_present(tokens)?;
-        if let Some(at) = tokens
-            .get("access_token")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !looks_like_static_key(s))
-        {
-            return Ok(json!({ "accessToken": at }));
-        }
-    }
-    if let Some(oauth) = obj.get("claudeAiOauth").and_then(Value::as_object) {
-        validate_remaining_lifetime_if_present(oauth)?;
-        if let Some(at) = oauth
-            .get("accessToken")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !looks_like_static_key(s))
-        {
-            return Ok(json!({ "accessToken": at }));
-        }
-    }
-    validate_remaining_lifetime_if_present(obj)?;
-    for field in ["accessToken", "access_token"] {
-        if let Some(val) = obj
-            .get(field)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !looks_like_static_key(s))
-        {
-            return Ok(json!({ "accessToken": val }));
-        }
-    }
-    bail!("No validated short-lived OAuth access token present in credential file")
 }
 
 #[cfg(test)]
@@ -684,6 +737,46 @@ mod tests {
 
         assert_eq!(sealed.header.provider, "claude");
         assert_eq!(sealed.header.epoch, 1);
+
+        // Verify native recipient key binding rejects spoofed keys and accepts observed machine keys.
+        let spoofed = prepare_ephemeral_grant_consent(
+            PrepareEphemeralGrantRequest {
+                machine_id: "m-verified-1".into(),
+                provider: "claude".into(),
+                workspace_id: "ws-desktop-test".into(),
+                runtime_generation: 9,
+                recipient_public_key_b64: "spoofed_key".into(),
+                ttl_seconds: Some(300),
+                account_id: None,
+            },
+            true,
+            true,
+        );
+        assert!(spoofed.is_err(), "unobserved/spoofed recipient key must be rejected");
+
+        let info2 = store.key_info();
+        record_verified_machine_grant_key_for_tests(
+            "m-verified-1",
+            &info2.workspace_id,
+            info2.runtime_generation,
+            &info2.grant_public_key_b64,
+            &info2.key_thumbprint,
+        );
+        let prepared = prepare_ephemeral_grant_consent(
+            PrepareEphemeralGrantRequest {
+                machine_id: "m-verified-1".into(),
+                provider: "claude".into(),
+                workspace_id: info2.workspace_id.clone(),
+                runtime_generation: info2.runtime_generation,
+                recipient_public_key_b64: info2.grant_public_key_b64.clone(),
+                ttl_seconds: Some(300),
+                account_id: None,
+            },
+            true,
+            true,
+        )
+        .expect("natively observed machine key with native confirmation must succeed");
+        assert_eq!(prepared.provider, "claude");
     }
 
     #[test]

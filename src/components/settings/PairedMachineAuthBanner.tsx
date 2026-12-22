@@ -287,7 +287,7 @@ function PairedMachineAuthRow({
                 <Button size="sm" variant="outline" onClick={() => void startRelaySignIn()}>
                   Sign in from this computer
                 </Button>
-                {!showLendConfirm && (
+                {(alert.cli === "claude" || alert.cli === "codex") && !showLendConfirm && (
                   <Button size="sm" variant="ghost" onClick={() => setShowLendConfirm(true)}>
                     <KeyRound /> Lend temporary token
                   </Button>

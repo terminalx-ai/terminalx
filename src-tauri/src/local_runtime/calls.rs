@@ -276,6 +276,42 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "usage" => return Ok(serde_json::to_value(manager.usage_snapshot())?),
         // The account a new session starts on, as automatic switching would choose it (#981).
         "accountChoice" => return Ok(serde_json::to_value(manager.launch_account_choice(string(&params, "harness")?, params["project"].as_str(), params["account"].as_str()))?),
+        "autoResumeArm" => {
+            let req: crate::session_recovery::ArmAutoResumeRequest =
+                serde_json::from_value(params.clone())?;
+            let entry = manager.auto_resume().arm(req).map_err(anyhow::Error::msg)?;
+            return Ok(serde_json::to_value(entry)?);
+        }
+        "autoResumeCancel" => {
+            let sid = string(&params, "sessionId")?;
+            let tid = string(&params, "tabId")?;
+            let why = crate::session_recovery::normalize_cancel_reason(
+                params["reason"].as_str().unwrap_or("user_cancelled"),
+            );
+            let entry = manager
+                .auto_resume()
+                .cancel(sid, tid, why)
+                .map_err(anyhow::Error::msg)?;
+            return Ok(serde_json::to_value(entry)?);
+        }
+        "autoResumeSnooze" => {
+            let sid = string(&params, "sessionId")?;
+            let tid = string(&params, "tabId")?;
+            let snooze_ms = params["snoozeMs"].as_i64();
+            let entry = manager
+                .auto_resume()
+                .snooze(sid, tid, snooze_ms)
+                .map_err(anyhow::Error::msg)?;
+            return Ok(serde_json::to_value(entry)?);
+        }
+        "autoResumeGet" => {
+            let sid = string(&params, "sessionId")?;
+            let tid = string(&params, "tabId")?;
+            return Ok(serde_json::to_value(manager.auto_resume().get(sid, tid))?);
+        }
+        "autoResumeList" => {
+            return Ok(serde_json::to_value(manager.auto_resume().list())?);
+        }
         "refreshUsage" => return Ok(serde_json::to_value(manager.refresh_usage(params["manual"].as_bool().context("manual must be a boolean")?))?),
         "resetCodexUsage" => return Ok(serde_json::to_value(manager.reset_codex_usage()?)?),
         "activity" => return Ok(serde_json::to_value(crate::store::activity::summary()?)?),

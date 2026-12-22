@@ -252,6 +252,61 @@ impl Sessions {
         }
     }
 
+    pub fn auto_resume_arm(
+        &self,
+        req: &crate::session_recovery::ArmAutoResumeRequest,
+    ) -> Result<crate::session_recovery::AutoResumeEntry> {
+        self.call("runtime.session.autoResumeArm", serde_json::to_value(req)?)
+    }
+
+    pub fn auto_resume_cancel(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        reason: &str,
+    ) -> Result<Option<crate::session_recovery::AutoResumeEntry>> {
+        self.call(
+            "runtime.session.autoResumeCancel",
+            json!({ "sessionId": session_id, "tabId": tab_id, "reason": reason }),
+        )
+    }
+
+    pub fn auto_resume_snooze(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        snooze_ms: Option<i64>,
+    ) -> Result<Option<crate::session_recovery::AutoResumeEntry>> {
+        self.call(
+            "runtime.session.autoResumeSnooze",
+            json!({ "sessionId": session_id, "tabId": tab_id, "snoozeMs": snooze_ms }),
+        )
+    }
+
+    pub fn auto_resume_get(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Result<Option<crate::session_recovery::AutoResumeEntry>> {
+        match self.quick::<Value>(
+            "runtime.session.autoResumeGet",
+            json!({ "sessionId": session_id, "tabId": tab_id }),
+        ) {
+            Ok(Value::Null) => Ok(None),
+            Ok(value) => Ok(Some(serde_json::from_value(value)?)),
+            Err(error) if unsupported(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn auto_resume_list(&self) -> Result<Vec<crate::session_recovery::AutoResumeEntry>> {
+        match self.quick::<Value>("runtime.session.autoResumeList", json!({})) {
+            Ok(value) => Ok(serde_json::from_value(value)?),
+            Err(error) if unsupported(&error) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The person is typing in a tab's composer (#981). Older runtimes have no use for it.
     pub fn note_typing(&self, session: &str, tab: &str) -> Result<()> {
         match self.quick_tab::<Value>("noteTyping", session, tab, json!({})) {

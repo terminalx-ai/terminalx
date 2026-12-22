@@ -1350,26 +1350,21 @@ enum Background {
 
 /// A background attempt under way. Dropping it cancels the attempt.
 struct BackgroundTask {
-    is_provision: bool,
     task: tokio::task::JoinHandle<()>,
     done: tokio::sync::oneshot::Receiver<Background>,
 }
 
 impl BackgroundTask {
     fn spawn(attempt: impl Future<Output = Background> + Send + 'static) -> Self {
-        Self::spawn_with_kind(false, attempt)
-    }
-
-    fn spawn_provision(attempt: impl Future<Output = Background> + Send + 'static) -> Self {
-        Self::spawn_with_kind(true, attempt)
-    }
-
-    fn spawn_with_kind(is_provision: bool, attempt: impl Future<Output = Background> + Send + 'static) -> Self {
         let (sender, done) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let _ = sender.send(attempt.await);
         });
-        Self { is_provision, task, done }
+        Self { task, done }
+    }
+
+    fn spawn_provision(attempt: impl Future<Output = Background> + Send + 'static) -> Self {
+        Self::spawn(attempt)
     }
 
     /// Cancel it, and wait until it has let go of what it was dialing.
@@ -1416,6 +1411,10 @@ struct Run {
     last_seen_at: Option<i64>,
     local_network_denied: bool,
     background: Option<BackgroundTask>,
+    /// Relay credential provisioning runs independently of route probes and link
+    /// replacements so a post-sleep wake or heartbeat timeout never discards a
+    /// newly issued relay credential.
+    provision_task: Option<BackgroundTask>,
     own_requests: u64,
     /// The route kinds of the last round, for the waiting states.
     trying: Vec<RouteKind>,
@@ -1456,6 +1455,7 @@ impl Run {
             last_seen_at: None,
             local_network_denied: false,
             background: None,
+            provision_task: None,
             own_requests: 0,
             trying: Vec::new(),
             updating: None,
@@ -1512,6 +1512,17 @@ impl Run {
             // relay credential already got is kept, and what is still under
             // way is cancelled first, so two attempts never run for one
             // machine at once and nobody waits for a probe of dead routes.
+            // Harvest any completed relay credential provisioning without aborting an
+            // in-flight provisioning task across link replacement.
+            if let Some(mut prov) = self.provision_task.take() {
+                match prov.done.try_recv() {
+                    Ok(Background::Provision(result)) => self.keep_credential(result).await,
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                        self.provision_task = Some(prov);
+                    }
+                    _ => {}
+                }
+            }
             let mut ready = None;
             if let Some(mut background) = self.background.take() {
                 match background.done.try_recv() {
@@ -1785,12 +1796,12 @@ impl Run {
     }
 
     fn start_provision(&mut self, access: RelayAccess) {
-        if self.background.is_some() {
+        if self.provision_task.is_some() {
             return;
         }
         let Some(user) = self.env.signed_in_user() else { return };
         let (dialer, env) = (self.dialer.clone(), self.env.clone());
-        self.background = Some(BackgroundTask::spawn_provision(async move {
+        self.provision_task = Some(BackgroundTask::spawn_provision(async move {
             let result = async {
                 let target = Arc::new(tokio::task::spawn_blocking(move || env.target()).await??);
                 tokio::time::timeout(RELAY_TIMEOUT + CALL_TIMEOUT, dialer.provision(target, access, user)).await.map_err(|_| anyhow!("relay invite timed out"))?
@@ -1906,6 +1917,10 @@ impl Run {
                                     None => {}
                                 }
                                 if !own {
+                                    crate::agent_accounts::remote_auth::observe_authenticated_machine_frame(
+                                        &self.shared.machine_id,
+                                        &message,
+                                    );
                                     let _ = self.events.send(ClientEvent::Message(message));
                                 } else if check.as_ref().is_some_and(|(wanted, _, _)| message["id"] == wanted.as_str()) {
                                     let (_, sent, _) = check.take().expect("a check");
@@ -1959,22 +1974,9 @@ impl Run {
                         }
                         Some(Command::Wake) => {
                             // Cancel any pre-sleep background route probe that may be stuck on a half-open socket,
-                            // while preserving any in-flight or completed relay credential provisioning result.
-                            if let Some(mut bg) = self.background.take() {
-                                if bg.is_provision {
-                                    match bg.done.try_recv() {
-                                        Ok(Background::Provision(result)) => {
-                                            self.keep_credential(result).await;
-                                        }
-                                        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
-                                            // Keep in-flight credential provisioning running so relay fallback is never lost.
-                                            self.background = Some(bg);
-                                        }
-                                        _ => {}
-                                    }
-                                } else {
-                                    bg.cancel().await;
-                                }
+                            // while leaving independent relay credential provisioning untouched.
+                            if let Some(bg) = self.background.take() {
+                                bg.cancel().await;
                             }
                             let now_std = Instant::now();
                             let wake_cap = super::wake_reconnect::bounded_wake_check_deadline(None, now_std);
@@ -2045,6 +2047,12 @@ impl Run {
                 _ = tokio::time::sleep_until(drain_deadline) => {
                     // Dropping its frames and tunnel lease closes and reaps it.
                     draining = None;
+                    None
+                }
+                provisioned = finish(&mut self.provision_task) => {
+                    if let Some(Background::Provision(result)) = provisioned {
+                        self.keep_credential(result).await;
+                    }
                     None
                 }
                 finished = finish(&mut self.background) => {

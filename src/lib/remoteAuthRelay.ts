@@ -522,6 +522,7 @@ export function installRemoteAuthRelayBridge(
       const outcome = await signInPairedMachineFromThisComputer(client, {
         machineId,
         cli: request.harness,
+        signal: request.signal,
       });
       if (outcome.status === "completed") {
         return { status: "authenticated" };
@@ -529,6 +530,7 @@ export function installRemoteAuthRelayBridge(
       if (outcome.status === "codeExchangePending") {
         return {
           status: "pending",
+          attemptId: outcome.attemptId,
           verificationUrl: outcome.authorizeUrl,
           userCode: outcome.userCode ?? undefined,
         };

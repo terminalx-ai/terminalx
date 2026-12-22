@@ -1676,13 +1676,39 @@ impl SwarmHost {
     ///
     /// Returns the number of wakes successfully delivered in this pass.
     pub fn pump(&self, swarm_id: &str) -> usize {
-        self.pump_skipping(swarm_id, HashSet::new())
+        self.pump_skipping_detailed(swarm_id, HashSet::new()).0.len()
+    }
+
+    /// Detailed wake pump returning `(delivered_members, deferred_or_failed_members)`
+    /// so remote transport wake tracking acknowledges ONLY genuinely delivered recipients.
+    pub fn pump_detailed(&self, swarm_id: &str) -> (Vec<String>, Vec<String>) {
+        self.pump_skipping_detailed(swarm_id, HashSet::new())
+    }
+
+    /// Post a message to `swarm_id` and run the wake pump, returning the committed message
+    /// alongside the exact delivered and failed/deferred wake recipient handles.
+    pub fn post_message_and_pump_detailed(
+        &self,
+        swarm_id: &str,
+        author: &str,
+        text: String,
+        opts: crate::swarm_board::PostMessageOptions,
+    ) -> Result<(crate::swarm_board::SwarmBoardMessage, Vec<String>, Vec<String>)> {
+        let message = self
+            .manager
+            .post_message_with_options(swarm_id, author, text, opts)?;
+        let (delivered, failed) = self.pump_detailed(swarm_id);
+        Ok((message, delivered, failed))
     }
 
     /// [`Self::pump`] that leaves the named members' wakes queued for a later pass.
     fn pump_skipping(&self, swarm_id: &str, skip: HashSet<String>) -> usize {
+        self.pump_skipping_detailed(swarm_id, skip).0.len()
+    }
+
+    fn pump_skipping_detailed(&self, swarm_id: &str, skip: HashSet<String>) -> (Vec<String>, Vec<String>) {
         let _guard = self.pump_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut delivered = 0usize;
+        let mut delivered_members: Vec<String> = Vec::new();
         let mut failed_this_pass = skip;
         let root_for_cap = self
             .manager
@@ -1782,8 +1808,9 @@ impl SwarmHost {
                             "swarm ack_wake(true) failed for '@{}' in '{swarm_id}': {err:#}",
                             wake.member
                         );
+                        failed_this_pass.insert(wake.member);
                     } else {
-                        delivered += 1;
+                        delivered_members.push(wake.member);
                     }
                 }
                 Err(err) => {
@@ -1803,7 +1830,9 @@ impl SwarmHost {
             }
         }
 
-        delivered
+        let mut failed_list: Vec<String> = failed_this_pass.into_iter().collect();
+        failed_list.sort();
+        (delivered_members, failed_list)
     }
 
     /// Dispatch a typed `runtime.session.swarm` operation (shared by desktop Tauri IPC

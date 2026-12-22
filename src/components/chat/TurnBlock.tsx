@@ -69,6 +69,7 @@ import {
   isAutoResumePending,
   type AutoResumeControls,
 } from "@/lib/sessionAutoResume";
+import { isRemoteAuthRelayCli, reportPairedMachineUnauthenticated } from "@/lib/remoteAuthRelay";
 import { InlineSignInAction, type InlineSignInState } from "@/components/session/InlineSignInAction";
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
@@ -1033,7 +1034,14 @@ function FailureCard({
   const [remoteAuthResult, setRemoteAuthResult] = useState<RemoteAuthRelayResult | null>(null);
   const remoteAuthOpRef = useRef(0);
   const remoteAuthAbortRef = useRef<AbortController | null>(null);
-  const incidentKey = `${sessionId ?? ""}:${tabId ?? ""}:${turn.key}:${failure.seq}`;
+  const seq = turn.prompt?.seq;
+  const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => {
+    if (retrying) return;
+    setRetrying(true);
+    onRetry(seq);
+  } : undefined;
+  const canRetry = Boolean(retry);
+  const incidentKey = `${sessionId ?? ""}:${tabId ?? ""}:${turn.key}:${failure.seq}:${canRetry ? "1" : "0"}`;
   const activeIncidentRef = useRef(incidentKey);
   activeIncidentRef.current = incidentKey;
   const autoResumePending = isAutoResumePending(autoResume?.entry);
@@ -1058,12 +1066,6 @@ function FailureCard({
     return () => window.clearInterval(id);
   }, [autoResumePending, autoResume?.entry.resumeAtMs]);
   const time = messageTime(turn.completed?.ts);
-  const seq = turn.prompt?.seq;
-  const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => {
-    if (retrying) return;
-    setRetrying(true);
-    onRetry(seq);
-  } : undefined;
   const fresh = onRetryInNewChat && turn.prompt ? () => onRetryInNewChat(turn) : undefined;
   const continueFresh = onContinueInNewChat ?? fresh;
   // Not offered here: the control stays, off, with why (#1289).
@@ -1071,6 +1073,17 @@ function FailureCard({
   const continueFreshOff = !continueFresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
   // Signed out or mid-turn 401/token_expired/authentication_failed: sign in & retry comes first.
   const signedOut = authReason ? signIn : undefined;
+  useEffect(() => {
+    if (!authReason || !signedOut?.remote || !signedOut.machineId) return;
+    const cli = signedOut.harness ?? agent?.id ?? "";
+    if (!isRemoteAuthRelayCli(cli)) return;
+    reportPairedMachineUnauthenticated({
+      machineId: signedOut.machineId,
+      machineName: signedOut.machineId,
+      cli,
+      reason: failure.text,
+    });
+  }, [authReason, signedOut?.remote, signedOut?.machineId, signedOut?.harness, agent?.id, failure.text]);
   const canInvokeSignIn = !!(signedOut && (signedOut.onSignInAndRetry || signedOut.onSignIn || signedOut.remote));
   const signInLabel = signedOut?.label ?? "Sign in & retry";
   const handleSignInClick = () => {
@@ -1092,6 +1105,7 @@ function FailureCard({
         machineId: signedOut.machineId,
         reason: authReason,
         errorText: failure.text,
+        signal: abortController.signal,
       })
         .then((result) => {
           if (

@@ -161,6 +161,10 @@ impl RelayCli {
         }
     }
 
+    pub fn supports_ephemeral_grant(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex)
+    }
+
     pub fn host_allowed(self, host: &str) -> bool {
         let lower = host.to_ascii_lowercase();
         self.allowed_hosts()
@@ -358,7 +362,9 @@ pub fn parse_loopback_authorize_url(cli: RelayCli, raw: &str) -> Option<ParsedLo
         return None;
     }
     let host = redirect.host_str()?;
-    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+    // Enforce IPv4 loopback only so desktop bind, browser redirect, and remote loopback forward
+    // always use a matching address family.
+    if !matches!(host, "127.0.0.1" | "localhost") {
         return None;
     }
     let local_port = redirect.port()?;
@@ -457,8 +463,8 @@ pub fn extract_loopback_redirect_port(authorize_url: &str) -> Result<Option<u16>
             redirect.scheme() == "http"
                 && redirect
                     .host_str()
-                    .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]")),
-            "authorize URL redirect_uri must be an HTTP loopback URI"
+                    .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost")),
+            "authorize URL redirect_uri must be an IPv4 HTTP loopback URI"
         );
         let port = redirect
             .port()
@@ -699,8 +705,8 @@ fn rewrite_authorize_url(
                     redirect.scheme() == "http"
                         && redirect
                             .host_str()
-                            .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]")),
-                    "authorize URL redirect_uri must be an HTTP loopback URI"
+                            .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost")),
+                    "authorize URL redirect_uri must be an IPv4 HTTP loopback URI"
                 );
                 let host = redirect.host_str().unwrap_or("127.0.0.1");
                 let local_redirect = format!("http://{host}:{local_port}{callback_path}");
@@ -937,6 +943,11 @@ pub fn mint_sealed_ephemeral_grant(
 ) -> Result<SealedGrant> {
     ensure!(!workspace_id.trim().is_empty() && !workspace_id.contains('\n'), "invalid workspace id");
     ensure!(!credential_id.trim().is_empty() && !credential_id.contains('\n'), "invalid credential id");
+    ensure!(
+        provider.supports_ephemeral_grant(),
+        "Ephemeral grant lending is only supported for Claude Code and Codex; use \"Sign in from this computer\" for {}.",
+        provider.label()
+    );
     ensure!(epoch > 0, "ephemeral grant epoch must be positive");
     ensure!(
         (1..=MAX_LENT_GRANT_TTL_SECS).contains(&ttl_seconds),
@@ -1080,7 +1091,7 @@ pub struct EphemeralGrantStore {
     workspace_id: String,
     tmpfs_override: Mutex<Option<PathBuf>>,
     disable_system_tmpfs: std::sync::atomic::AtomicBool,
-    state: Mutex<GrantStoreState>,
+    state: Arc<Mutex<GrantStoreState>>,
 }
 
 struct GrantStoreState {
@@ -1101,13 +1112,13 @@ impl EphemeralGrantStore {
             workspace_id,
             tmpfs_override: Mutex::new(tmpfs_override),
             disable_system_tmpfs: std::sync::atomic::AtomicBool::new(false),
-            state: Mutex::new(GrantStoreState {
+            state: Arc::new(Mutex::new(GrantStoreState {
                 runtime_generation,
                 recipient_secret,
                 recipient_public,
                 highest_epoch: HashMap::new(),
                 active: HashMap::new(),
-            }),
+            })),
         }
     }
 
@@ -1233,6 +1244,11 @@ impl EphemeralGrantStore {
         let Some(provider) = RelayCli::parse(&header.provider) else {
             return Err(RpcError::invalid("unsupported grant provider"));
         };
+        if !provider.supports_ephemeral_grant() {
+            return Err(RpcError::invalid(
+                "ephemeral grants are only supported for claude and codex",
+            ));
+        }
         if header.epoch == 0 {
             return Err(RpcError::invalid("grant epoch must be positive"));
         }
@@ -1342,6 +1358,47 @@ impl EphemeralGrantStore {
             drop(old);
         }
         guard.active.insert(provider, active);
+        let wait_ms = header.expires_at.saturating_sub(now_ms);
+        let grant_id_for_reaper = header.grant_id.clone();
+        drop(guard);
+
+        // Schedule proactive expiration removal so idle runtimes never leave expired
+        // credential files readable on tmpfs past TTL.
+        if wait_ms > 0 {
+            let weak_state = Arc::downgrade(&self.state);
+            let _ = std::thread::Builder::new()
+                .name("tx-grant-expiry-reaper".into())
+                .spawn(move || {
+                    let mut remaining = Duration::from_millis(wait_ms);
+                    let step = Duration::from_secs(5);
+                    while !remaining.is_zero() {
+                        let sleep_for = remaining.min(step);
+                        std::thread::sleep(sleep_for);
+                        remaining = remaining.saturating_sub(sleep_for);
+                        let Some(state_arc) = weak_state.upgrade() else {
+                            return;
+                        };
+                        let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        let still_same = guard
+                            .active
+                            .get(&provider)
+                            .is_some_and(|g| g.grant_id == grant_id_for_reaper);
+                        if !still_same {
+                            return;
+                        }
+                    }
+                    if let Some(state_arc) = weak_state.upgrade() {
+                        let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard
+                            .active
+                            .get(&provider)
+                            .is_some_and(|g| g.grant_id == grant_id_for_reaper)
+                        {
+                            guard.active.remove(&provider);
+                        }
+                    }
+                });
+        }
 
         Ok(AppliedGrantSummary {
             provider: provider.id().to_string(),
@@ -1362,13 +1419,27 @@ impl EphemeralGrantStore {
         }
     }
 
-    /// Build a production `LaunchGrant` for an active, unexpired lent ephemeral grant.
-    /// Automatically prunes and drops expired grants before returning.
-    pub fn launch_grant_for(&self, harness: &str, now_ms: u64) -> Option<crate::cloud_grants::LaunchGrant> {
+    /// Build a production `LaunchGrant` for an active, unexpired lent ephemeral grant
+    /// ONLY when `requested_account` is absent, `"local"`, or matches the grant's
+    /// credential ID so an explicitly assigned account is never silently overridden.
+    pub fn launch_grant_for(
+        &self,
+        harness: &str,
+        requested_account: Option<&str>,
+        now_ms: u64,
+    ) -> Option<crate::cloud_grants::LaunchGrant> {
         let provider = RelayCli::parse(harness)?;
+        if !provider.supports_ephemeral_grant() {
+            return None;
+        }
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune_expired_locked(&mut guard, now_ms);
         let grant = guard.active.get(&provider)?;
+        if let Some(req) = requested_account.map(str::trim).filter(|s| !s.is_empty()) {
+            if req != crate::agent_accounts::LOCAL && req != grant.credential_id {
+                return None;
+            }
+        }
         match provider {
             RelayCli::Claude => {
                 let mut lg = crate::cloud_grants::LaunchGrant::local(
@@ -1388,14 +1459,6 @@ impl EphemeralGrantStore {
                     None,
                 );
                 lg.codex_auth = Some(Some(grant.tmpfs_file.clone()));
-                lg.account = Some(grant.credential_id.clone());
-                Some(lg)
-            }
-            RelayCli::Gemini => {
-                let mut lg = crate::cloud_grants::LaunchGrant::local(
-                    vec![("GEMINI_OAUTH_ACCESS_TOKEN".to_string(), Some(grant.access_token.to_string()))],
-                    None,
-                );
                 lg.account = Some(grant.credential_id.clone());
                 Some(lg)
             }
@@ -1445,15 +1508,21 @@ pub fn install_active_service(service: &Arc<AuthRelayService>) {
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(service));
 }
 
-/// Resolve any active, unexpired lent ephemeral grant for `harness` in `agent_keys::launch_grant_on`.
-pub fn active_lent_launch_grant(harness: &str) -> Option<crate::cloud_grants::LaunchGrant> {
+/// Resolve any active, unexpired lent ephemeral grant for `harness` in `agent_keys::launch_grant_on`,
+/// honoring explicit non-matching account assignments.
+pub fn active_lent_launch_grant(
+    harness: &str,
+    requested_account: Option<&str>,
+) -> Option<crate::cloud_grants::LaunchGrant> {
     let slot = INSTALLED_AUTH_RELAY.get()?;
     let service = slot
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|w| w.upgrade())?;
-    service.grant_store().launch_grant_for(harness, current_unix_ms())
+    service
+        .grant_store()
+        .launch_grant_for(harness, requested_account, current_unix_ms())
 }
 
 fn current_unix_ms() -> u64 {
@@ -1528,11 +1597,18 @@ impl Drop for ProductionCliHandle {
     }
 }
 
-struct AntigravityCliHandle;
+struct AntigravityCliHandle {
+    flow_id: String,
+}
 
 impl RemoteCliHandle for AntigravityCliHandle {
     fn phase(&self) -> RelayPhase {
-        match crate::agent_accounts::antigravity_login::sign_in_status().phase.as_str() {
+        let Some(status) =
+            crate::agent_accounts::antigravity_login::sign_in_status_for_flow(&self.flow_id)
+        else {
+            return RelayPhase::Cancelled;
+        };
+        match status.phase.as_str() {
             "signed_in" => RelayPhase::Completed,
             "verifying" => RelayPhase::Relaying,
             "cancelled" => RelayPhase::Cancelled,
@@ -1542,7 +1618,7 @@ impl RemoteCliHandle for AntigravityCliHandle {
     }
 
     fn cancel(&self) {
-        let _ = crate::agent_accounts::antigravity_login::cancel_sign_in();
+        let _ = crate::agent_accounts::antigravity_login::cancel_sign_in_flow(&self.flow_id);
     }
 }
 
@@ -1567,8 +1643,8 @@ impl RemoteCliLauncher for ProductionCliLauncher {
                 callback_path: Some("/oauth-callback".to_string()),
                 remote_state: Some(parsed.state),
                 user_code: None,
-                antigravity_flow_id: Some(flow_id),
-                handle: Some(Box::new(AntigravityCliHandle)),
+                antigravity_flow_id: Some(flow_id.clone()),
+                handle: Some(Box::new(AntigravityCliHandle { flow_id })),
             });
         }
 
@@ -1726,6 +1802,11 @@ impl RemoteCliLauncher for ProductionCliLauncher {
         })?;
 
         let handle: Box<dyn RemoteCliHandle> = Box::new(ProductionCliHandle { inner });
+        let parsed_url = url::Url::parse(authorize_url.trim())
+            .context("CLI emitted a malformed authorize URL")?;
+        let looks_like_oauth_redirect = parsed_url
+            .query_pairs()
+            .any(|(k, _)| matches!(k.as_ref(), "redirect_uri" | "response_type" | "state"));
         if let Some(parsed) = parse_loopback_authorize_url(cli, &authorize_url) {
             Ok(LaunchedRemoteCli {
                 flow: RelayFlow::OauthLoopback,
@@ -1737,7 +1818,24 @@ impl RemoteCliLauncher for ProductionCliLauncher {
                 antigravity_flow_id: None,
                 handle: Some(handle),
             })
+        } else if looks_like_oauth_redirect {
+            handle.cancel();
+            bail!(
+                "{} emitted an invalid or unsupported OAuth loopback URL (rejected instead of falling back to device code)",
+                cli.label()
+            );
         } else {
+            let path_lower = parsed_url.path().to_ascii_lowercase();
+            let valid_device_flow = found_code.is_some()
+                || path_lower.contains("device")
+                || path_lower.contains("activate");
+            if !valid_device_flow {
+                handle.cancel();
+                bail!(
+                    "{} emitted an unrecognized non-device sign-in URL",
+                    cli.label()
+                );
+            }
             Ok(LaunchedRemoteCli {
                 flow: RelayFlow::DeviceCode,
                 authorize_url,
@@ -1801,8 +1899,13 @@ pub struct AuthRelayService {
 }
 
 impl AuthRelayService {
-    pub fn new(runtime_generation: u64) -> Self {
-        let workspace_id = format!("runtime-gen-{runtime_generation}");
+    pub fn new(workspace_identity: &str, runtime_generation: u64) -> Self {
+        let mut digest = sha2::Sha256::new();
+        use sha2::Digest;
+        digest.update(workspace_identity.as_bytes());
+        let id_hash = general_purpose::URL_SAFE_NO_PAD.encode(&digest.finalize()[..8]);
+        let instance_salt = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let workspace_id = format!("ws-{id_hash}-{instance_salt}");
         Self::with_components(
             workspace_id,
             runtime_generation,
@@ -1871,6 +1974,24 @@ impl AuthRelayService {
             .ok_or_else(|| RpcError::invalid("unsupported cli for auth relay"))?;
         let account_id = params.get("accountId").and_then(Value::as_str);
 
+        // Retire and cancel any prior active attempt for this CLI BEFORE launching its
+        // replacement so a stale handle can never cancel the newly started flow.
+        {
+            let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+            let stale: Vec<String> = guard
+                .iter()
+                .filter(|(_, existing)| existing.cli == cli)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in stale {
+                if let Some(prev) = guard.remove(&id) {
+                    if let Some(handle) = prev.handle {
+                        handle.cancel();
+                    }
+                }
+            }
+        }
+
         let launcher = self.launcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let ttl = *self.relay_ttl.lock().unwrap_or_else(|e| e.into_inner());
         let launched = launcher
@@ -1913,19 +2034,6 @@ impl AuthRelayService {
         };
 
         let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-        // Cancel any prior active attempt for the same CLI so only one runs at a time.
-        let stale: Vec<String> = guard
-            .iter()
-            .filter(|(_, existing)| existing.cli == cli)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in stale {
-            if let Some(prev) = guard.remove(&id) {
-                if let Some(handle) = prev.handle {
-                    handle.cancel();
-                }
-            }
-        }
         guard.insert(attempt_id, attempt);
 
         serde_json::to_value(response).map_err(|e| RpcError::internal(e.to_string()))
@@ -1961,21 +2069,48 @@ impl AuthRelayService {
                 }
             }
 
-            // Reconstruct the forwarded query strictly from validated parameters and ensure
-            // no conflicting `state` value can differ between `restored_state` and `cb.query`.
+            // Enforce identical callback parameter cardinality on the remote server too
+            // (single `state`, at most one `code`/`error`/`iss`, never both `code` and `error`).
             let mut query_states: Vec<&str> = Vec::new();
+            let mut code_count = 0usize;
+            let mut error_count = 0usize;
+            let mut iss_count = 0usize;
             let mut filtered_query: Vec<(String, String)> = Vec::new();
             for (k, v) in &cb.query {
                 match k.as_str() {
                     "state" => query_states.push(v.as_str()),
-                    "code" | "error" | "error_description" | "iss" | "scope" => {
+                    "code" => {
+                        if v.trim().is_empty() {
+                            return Err(RpcError::invalid("empty code parameter in relay callback"));
+                        }
+                        code_count += 1;
+                        filtered_query.push((k.clone(), v.clone()));
+                    }
+                    "error" => {
+                        if v.trim().is_empty() {
+                            return Err(RpcError::invalid("empty error parameter in relay callback"));
+                        }
+                        error_count += 1;
+                        filtered_query.push((k.clone(), v.clone()));
+                    }
+                    "iss" => {
+                        iss_count += 1;
+                        filtered_query.push((k.clone(), v.clone()));
+                    }
+                    "error_description" | "scope" => {
                         filtered_query.push((k.clone(), v.clone()));
                     }
                     _ => {}
                 }
             }
-            if query_states.len() > 1 {
-                return Err(RpcError::invalid("conflicting state parameters in relay callback"));
+            if query_states.len() > 1 || code_count > 1 || error_count > 1 || iss_count > 1 {
+                return Err(RpcError::invalid("duplicate parameters in relay callback"));
+            }
+            if code_count > 0 && error_count > 0 {
+                return Err(RpcError::invalid("conflicting code and error parameters in relay callback"));
+            }
+            if attempt.flow == RelayFlow::OauthLoopback && code_count == 0 && error_count == 0 {
+                return Err(RpcError::invalid("relay callback must include code or error"));
             }
             if let (Some(restored), Some(q_state)) = (cb.restored_state.as_deref(), query_states.first().copied()) {
                 let eq = restored.len() == q_state.len()

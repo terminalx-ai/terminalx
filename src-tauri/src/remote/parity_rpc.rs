@@ -433,12 +433,14 @@ impl WorkspaceRpc {
         let requested_repo = optional_trimmed_string(&params, "prRepo")?
             .or(optional_trimmed_string(&params, "repo")?);
         let requested_host = optional_trimmed_string(&params, "githubHost")?;
-        let (_derived_host, derived_slug) = validate_pr_target_against_checkout(
+        let (derived_host, derived_slug) = validate_pr_target_against_checkout(
             &repo_dir,
             requested_repo.as_deref(),
             requested_host.as_deref(),
         )?;
 
+        // Pass fully qualified `host/owner/repo` so environment variables like `GH_HOST`
+        // can never redirect publication to an unrelated host carrying the same slug.
         let req = InlineReviewCommentRequest {
             workspace_path: repo_dir.to_string_lossy().into_owned(),
             pr_number,
@@ -447,7 +449,7 @@ impl WorkspaceRpc {
             line,
             side,
             body,
-            repo: Some(derived_slug),
+            repo: Some(format!("{derived_host}/{derived_slug}")),
         };
 
         let result = self.run_inline_comment_post(&req).map_err(|err| {

@@ -700,6 +700,44 @@ pub fn complete_sign_in(flow_id: &str, pasted: &str) -> anyhow::Result<Antigravi
     Ok(mgr.status.clone())
 }
 
+/// Read the Antigravity sign-in flow status only if it belongs to `flow_id`.
+pub fn sign_in_status_for_flow(flow_id: &str) -> Option<AntigravitySignInStatus> {
+    let mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+    let matches_active = mgr
+        .active
+        .as_ref()
+        .is_some_and(|a| a.flow_id == flow_id);
+    if matches_active || mgr.status.flow_id.as_deref() == Some(flow_id) {
+        Some(mgr.status.clone())
+    } else {
+        None
+    }
+}
+
+/// Cancel only the specific Antigravity sign-in flow `flow_id`, never terminating
+/// a newer replacement login flow started concurrently or afterward.
+pub fn cancel_sign_in_flow(flow_id: &str) -> bool {
+    let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+    let matches_active = mgr
+        .active
+        .as_ref()
+        .is_some_and(|a| a.flow_id == flow_id);
+    if !matches_active {
+        return false;
+    }
+    if let Some(active) = mgr.active.take() {
+        let _ = active.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Ok(mut child) = active.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        mgr.status.phase = "cancelled".into();
+        mgr.status.authorization_url = None;
+        mgr.status.redirect_uri = None;
+    }
+    true
+}
+
 /// Cancel any active `agy acp --login` flow and terminate its child process.
 pub fn cancel_sign_in() -> AntigravitySignInStatus {
     let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());

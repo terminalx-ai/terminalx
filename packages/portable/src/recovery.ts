@@ -129,11 +129,13 @@ export interface RemoteAuthRelayRequest {
   machineId?: string;
   reason: MidTurnAuthReason;
   errorText: string;
+  signal?: AbortSignal;
 }
 
 /** Outcome returned by a pluggable remote auth-relay handler. */
 export interface RemoteAuthRelayResult {
   status: "authenticated" | "pending" | "cancelled" | "failed";
+  attemptId?: string;
   verificationUrl?: string;
   userCode?: string;
   message?: string;

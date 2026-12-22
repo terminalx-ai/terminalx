@@ -784,7 +784,14 @@ impl WorkspaceRpc {
     }
 
     fn serving(scope: Scope, generation: u64, sink: Arc<dyn EventSink>, terminals: Arc<Terminals>, sessions: Option<SessionManager>) -> Arc<Self> {
-        let auth_relay = Arc::new(super::auth_relay::AuthRelayService::new(generation));
+        let workspace_identity = match &scope {
+            Scope::Workspace { project, .. } => format!("workspace:{}", project.root.to_string_lossy()),
+            Scope::Machine { identity, .. } => format!("machine:{}", identity.machine_id),
+        };
+        let auth_relay = Arc::new(super::auth_relay::AuthRelayService::new(
+            &workspace_identity,
+            generation,
+        ));
         #[cfg(not(test))]
         super::auth_relay::install_active_service(&auth_relay);
         let rpc = Arc::new(Self {
@@ -1889,6 +1896,32 @@ impl WorkspaceRpc {
             if self.peers.lock().unwrap().insert(peer.id, Arc::downgrade(peer)).is_none() {
                 if let Some(agents) = self.agents.get() {
                     agents.client_attached();
+                }
+            }
+            // Re-pump any orphaned Swarm wakes on peer reconnect (bounded, idempotent).
+            if let Some(host) = self.swarm_host.get() {
+                let now_ms = crate::cloud_agents::now_ms();
+                let orphaned = self.wake_reconnect.collect_orphaned_wakes(now_ms);
+                let mut repumped_swarms = std::collections::HashSet::new();
+                for wake in orphaned {
+                    if self.wake_reconnect.begin_swarm_wake(
+                        &wake.swarm_id,
+                        &wake.worker_name,
+                        wake.through_seq,
+                        peer.id(),
+                        now_ms,
+                    ) == super::wake_reconnect::WakeDispatchDecision::Dispatch
+                        && repumped_swarms.insert(wake.swarm_id.clone())
+                    {
+                        let (delivered, _failed) = host.pump_detailed(&wake.swarm_id);
+                        for worker in delivered {
+                            self.wake_reconnect.ack_swarm_wake(
+                                &wake.swarm_id,
+                                &worker,
+                                wake.through_seq,
+                            );
+                        }
+                    }
                 }
             }
             // Register first so a concurrent role refresh either sees this
@@ -4878,7 +4911,7 @@ impl WorkspaceRpc {
             return Err(everyone_configuration_refusal());
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
 
         let author = match params.get("author") {
             None | Some(Value::Null) => "coordinator",
@@ -4911,48 +4944,32 @@ impl WorkspaceRpc {
             is_control: false,
         };
         let now_ms = crate::cloud_agents::now_ms();
-        let next_seq = snap
-            .messages
-            .last()
-            .map(|m| m.seq)
-            .unwrap_or(0)
-            .saturating_add(1);
-        let mentions = crate::swarm_board::extract_mentions(text);
-        let mut target_workers: Vec<String> = snap
-            .workers
-            .iter()
-            .filter(|m| m.name != author && m.state != crate::swarm_board::SwarmMemberState::Killed)
-            .filter(|m| {
-                mentions.is_empty()
-                    || mentions.iter().any(|tag| tag == "all" || tag == &m.name || m.name.starts_with(&format!("{tag}-")))
-            })
-            .map(|m| m.name.clone())
-            .collect();
-        target_workers.sort();
-        target_workers.dedup();
-
-        // Register real recipient wakes BEFORE dispatch and honor deduplication decisions.
-        let mut tracked_targets = Vec::new();
-        for worker_name in &target_workers {
-            match self.wake_reconnect.begin_swarm_wake(swarm_id, worker_name, next_seq, peer.id(), now_ms) {
-                super::wake_reconnect::WakeDispatchDecision::Dispatch => {
-                    tracked_targets.push(worker_name.clone());
-                }
-                super::wake_reconnect::WakeDispatchDecision::Deduplicated
-                | super::wake_reconnect::WakeDispatchDecision::BudgetExhausted => {}
-            }
-        }
-
-        let message = host
-            .post_message_and_pump(swarm_id, author, text.to_string(), opts)
+        let (message, delivered_workers, failed_workers) = host
+            .post_message_and_pump_detailed(swarm_id, author, text.to_string(), opts)
             .map_err(Self::swarm_error)?;
 
-        // Acknowledge only when peer is still connected after the board pump succeeded;
-        // if the peer disconnected mid-call, leave InFlight/Orphaned for reconnect recovery.
-        if !peer.hung_up() {
-            for worker_name in &tracked_targets {
-                self.wake_reconnect.ack_swarm_wake(swarm_id, worker_name, next_seq);
-            }
+        // Track actual committed `message.seq` delivery outcomes:
+        // acknowledge ONLY recipients whose wake actually succeeded; leave failed or
+        // deferred recipients tracked as in-flight/orphaned for idempotent reconnect re-poke.
+        for worker_name in &delivered_workers {
+            let _ = self.wake_reconnect.begin_swarm_wake(
+                swarm_id,
+                worker_name,
+                message.seq,
+                peer.id(),
+                now_ms,
+            );
+            self.wake_reconnect
+                .ack_swarm_wake(swarm_id, worker_name, message.seq);
+        }
+        for worker_name in &failed_workers {
+            let _ = self.wake_reconnect.begin_swarm_wake(
+                swarm_id,
+                worker_name,
+                message.seq,
+                peer.id(),
+                now_ms,
+            );
         }
         Ok(json!({ "message": message }))
     }

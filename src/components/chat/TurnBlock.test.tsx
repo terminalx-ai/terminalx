@@ -2224,6 +2224,7 @@ describe("mid-turn inline re-auth recovery and usage-limit auto-resume chip on F
         machineId: "machine-gpu-1",
         reason: "token_expired",
         errorText: "API Error: status 401 Unauthorized",
+        signal: expect.any(AbortSignal),
       });
       expect(onRetry).toHaveBeenCalledWith(15);
     });

@@ -9,7 +9,6 @@ import { errorMessage } from "@/lib/api";
 import { AgentAccountAdd, MCP_NOTE } from "./AgentAccountAdd";
 import { AgentAccountRow } from "./AgentAccountRow";
 import { AgentAutoSwitch } from "./AgentAutoSwitch";
-import { PairedMachineAuthBanner } from "./PairedMachineAuthBanner";
 
 /**
  * One agent's accounts (#980), read again whenever `revision` changes.
@@ -81,12 +80,10 @@ export function AgentAccountsSection({ harness, agentName, accounts, localReadin
   };
 
   const add = <AgentAccountAdd harness={harness} agentName={agentName} onClose={() => setAdding(false)} onAdded={(account, next) => void added(account, next)} />;
-  const pairedBanner = <PairedMachineAuthBanner harness={harness} agentName={agentName} onAuthenticated={onChanged} />;
   if (!several) {
     return <div className="mt-3">
       {!adding && <Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={() => setAdding(true)}><UserPlus /> Add account</Button>}
       {adding && add}
-      {pairedBanner}
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
     </div>;
   }
@@ -101,7 +98,6 @@ export function AgentAccountsSection({ harness, agentName, accounts, localReadin
     </ul>
     <p className="mt-1.5 text-xs text-faint">The default is what new tabs use; choose another one when you start a session.{harness === "claude" ? ` ${MCP_NOTE}` : ""}</p>
     {adding && add}
-    {pairedBanner}
     {/* With two or more subscription accounts only (#981). */}
     <AgentAutoSwitch harness={harness} agentName={agentName} view={view!} onView={accounts.take} />
     {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}

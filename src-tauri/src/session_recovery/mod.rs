@@ -405,6 +405,10 @@ pub struct AutoResumeWorker {
     persist_gate: Mutex<u64>,
     wake: Condvar,
     store_path: Option<PathBuf>,
+    /// In production (`open_default()`), durable receipt persistence is mandatory:
+    /// if the storage root could not be resolved, dispatch fails closed rather than
+    /// silently running in memory and risking double-fire across restarts.
+    require_durable: bool,
     sink: Mutex<Option<Arc<dyn EventSink>>>,
     dispatcher: Mutex<Option<Arc<dyn AutoResumeDispatcher>>>,
     shutdown: AtomicBool,
@@ -412,14 +416,20 @@ pub struct AutoResumeWorker {
 }
 
 impl AutoResumeWorker {
-    /// Create a worker backed by `$TERMINALX_HOME/session-auto-resume.json`.
+    /// Create a production worker backed by `$TERMINALX_HOME/session-auto-resume.json`
+    /// with fail-closed durability enforcement.
     pub fn open_default() -> Arc<Self> {
         let path = crate::store::root().ok().map(|dir| dir.join(STORE_FILE));
-        Self::new(path)
+        Self::new_with_durability(path, true)
     }
 
-    /// Create a worker with an explicit persistence file path (or `None` for in-memory only).
+    /// Create a worker with an explicit persistence file path (or `None` for in-memory tests).
     pub fn new(store_path: Option<PathBuf>) -> Arc<Self> {
+        let require_durable = store_path.is_some();
+        Self::new_with_durability(store_path, require_durable)
+    }
+
+    fn new_with_durability(store_path: Option<PathBuf>, require_durable: bool) -> Arc<Self> {
         let state = store_path
             .as_deref()
             .and_then(load_persisted)
@@ -429,6 +439,7 @@ impl AutoResumeWorker {
             persist_gate: Mutex::new(0),
             wake: Condvar::new(),
             store_path,
+            require_durable,
             sink: Mutex::new(None),
             dispatcher: Mutex::new(None),
             shutdown: AtomicBool::new(false),
@@ -505,9 +516,13 @@ impl AutoResumeWorker {
     }
 
     /// Persist `snapshot` only if its revision is strictly newer than the last persisted
-    /// revision, returning an error if durable disk persistence fails.
+    /// revision, returning an error if durable disk persistence fails or if production
+    /// storage is unavailable (fail-closed).
     fn persist_snapshot_durable(&self, rev: u64, snapshot: &PersistedState) -> Result<()> {
         let Some(path) = self.store_path.as_deref() else {
+            if self.require_durable {
+                anyhow::bail!("auto-resume durable storage path is unavailable");
+            }
             return Ok(());
         };
         let mut last_rev = self.persist_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -517,6 +532,16 @@ impl AutoResumeWorker {
         write_persisted_atomic(path, snapshot)?;
         *last_rev = rev;
         Ok(())
+    }
+
+    /// Revalidate right at tab-send admission that `dispatch_id` is still the active
+    /// `Dispatching` claim and was not cancelled or superseded between claim and send.
+    pub fn confirm_dispatch_active(&self, session_id: &str, tab_id: &str, dispatch_id: &str) -> bool {
+        let key = entry_key(session_id, tab_id);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.entries.get(&key).is_some_and(|current| {
+            current.dispatch_id == dispatch_id && current.status == AutoResumeStatus::Dispatching
+        })
     }
 
     fn persist_snapshot(&self, rev: u64, snapshot: &PersistedState) {
@@ -1006,12 +1031,23 @@ fn load_persisted(path: &Path) -> Option<WorkerState> {
 }
 
 fn write_persisted_atomic(path: &Path, state: &PersistedState) -> Result<()> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4().simple()));
     let bytes = serde_json::to_vec_pretty(state)?;
-    std::fs::write(&tmp, bytes)?;
+    {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
     std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
     Ok(())
 }

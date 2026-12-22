@@ -642,7 +642,7 @@ async fn semantic_review_enforces_viewer_read_and_driver_manager_post() {
         f.root,
         "server must resolve served workspace root, never client-supplied other_root"
     );
-    assert_eq!(recorded[0].repo.as_deref(), Some("acme/repo"));
+    assert_eq!(recorded[0].repo.as_deref(), Some("github.com/acme/repo"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

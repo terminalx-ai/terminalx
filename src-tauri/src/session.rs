@@ -4417,11 +4417,23 @@ impl SessionManager {
                     entry: &crate::session_recovery::AutoResumeEntry,
                     prompt: &str,
                 ) -> Result<()> {
-                    let _ = self.0.send(
+                    // Revalidate the exact dispatch_id claim right before send admission so
+                    // a manual resume or cancellation racing pre-send never delivers a stale prompt.
+                    if !self.0.auto_resume.confirm_dispatch_active(
+                        &entry.session_id,
+                        &entry.tab_id,
+                        &entry.dispatch_id,
+                    ) {
+                        anyhow::bail!("auto-resume dispatch was cancelled or superseded before send");
+                    }
+                    let _ = self.0.send_pressed_with_request(
                         &entry.session_id,
                         &entry.tab_id,
                         prompt.to_string(),
                         Vec::new(),
+                        None,
+                        Vec::new(),
+                        None,
                     )?;
                     Ok(())
                 }
@@ -6985,6 +6997,9 @@ impl SessionManager {
         files: Vec<FileRef>,
         request_id: Option<uuid::Uuid>,
     ) -> Result<SendOutcome> {
+        // Cancel any pending auto-resume timer at manual send admission (ignored if this
+        // send is our own in-flight auto-resume dispatch via `self_dispatching`).
+        self.auto_resume.on_manual_resume(session_id, tab_id);
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
             self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None)
