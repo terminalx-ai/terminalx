@@ -144,11 +144,12 @@ export function PortfolioView() {
           const liveManagerId = latest.portfolioManagerSessionId ?? null;
           const liveLocalSessions =
             typeof getSessionStore === "function" ? getSessionStore().sessions : store.sessions;
-          const managerIsLive = Boolean(
-            liveManagerId &&
-              (unifiedSessions.some((s) => s.id === liveManagerId && !s.archived) ||
-                liveLocalSessions.some((s) => s.id === liveManagerId && !s.archived)),
-          );
+          // Use the live session store (never stale render-captured unifiedSessions)
+          // so an archived manager cannot be reactivated by a pacing prompt.
+          const liveManagerSession = liveManagerId
+            ? liveLocalSessions.find((s) => s.id === liveManagerId)
+            : undefined;
+          const managerIsLive = Boolean(liveManagerSession && !liveManagerSession.archived);
           const trimmed = prompt?.trim();
           if (managerIsLive && liveManagerId) {
             if (!trimmed) {

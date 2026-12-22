@@ -10,6 +10,7 @@ import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import {
   archiveSessions,
   conversationTitle,
+  getSessionStore,
   selectSession,
   upsertSession,
   useSessionStore,
@@ -207,11 +208,7 @@ export function resetPortfolioStoresForTests() {
   managerActionTail = Promise.resolve();
   reportsStore = { data: EMPTY_REPORTS, loaded: false, loading: false, error: null, updatedAt: null };
   emitReports();
-  if (quotaResetTimer !== null) {
-    clearTimeout(quotaResetTimer);
-    quotaResetTimer = null;
-  }
-  quotaListening = false;
+  teardownQuotaSubscriptions();
   quotaPaceCache.clear();
   quotaRequestSeq.clear();
   for (const l of quotaListeners) l();
@@ -315,7 +312,9 @@ const DEFAULT_QUOTA_STATE: QuotaRangeState = { snapshot: null, loaded: false, lo
 const quotaPaceCache = new Map<QuotaPaceRange, QuotaRangeState>();
 const quotaRequestSeq = new Map<QuotaPaceRange, number>();
 const quotaListeners = new Set<() => void>();
-let quotaListening = false;
+let quotaActiveSubscribers = 0;
+let quotaListenerGeneration = 0;
+let quotaUnlisteners: (() => void)[] = [];
 let quotaResetTimer: ReturnType<typeof setTimeout> | null = null;
 const MAX_QUOTA_RESET_TIMER_MS = 6 * 3_600_000;
 
@@ -347,6 +346,7 @@ function scheduleQuotaResetRefresh() {
     clearTimeout(quotaResetTimer);
     quotaResetTimer = null;
   }
+  if (quotaActiveSubscribers <= 0) return;
   const nowMs = Date.now();
   let earliestMs: number | null = null;
   for (const entry of quotaPaceCache.values()) {
@@ -521,16 +521,55 @@ export async function refreshPortfolioQuotaPace(range: QuotaPaceRange = "6h"): P
   }
 }
 
-function ensureQuotaListener() {
-  if (quotaListening) return;
-  quotaListening = true;
-  const refreshAllCached = () => {
-    for (const range of quotaPaceCache.keys()) {
-      void refreshPortfolioQuotaPace(range);
+function teardownQuotaSubscriptions() {
+  quotaActiveSubscribers = 0;
+  quotaListenerGeneration += 1;
+  for (const unsub of quotaUnlisteners) {
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  }
+  quotaUnlisteners = [];
+  if (quotaResetTimer !== null) {
+    clearTimeout(quotaResetTimer);
+    quotaResetTimer = null;
+  }
+}
+
+function acquireQuotaSubscription(): () => void {
+  quotaActiveSubscribers += 1;
+  if (quotaActiveSubscribers === 1) {
+    const gen = ++quotaListenerGeneration;
+    const refreshAllCached = () => {
+      if (quotaActiveSubscribers <= 0 || gen !== quotaListenerGeneration) return;
+      for (const range of quotaPaceCache.keys()) {
+        void refreshPortfolioQuotaPace(range);
+      }
+    };
+    for (const evt of ["quota_pace_updated", "status_usage"]) {
+      void listen(evt, refreshAllCached)
+        .then((unsub) => {
+          if (quotaActiveSubscribers > 0 && gen === quotaListenerGeneration) {
+            quotaUnlisteners.push(unsub);
+          } else {
+            unsub();
+          }
+        })
+        .catch(() => {});
+    }
+    scheduleQuotaResetRefresh();
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    quotaActiveSubscribers = Math.max(0, quotaActiveSubscribers - 1);
+    if (quotaActiveSubscribers === 0) {
+      teardownQuotaSubscriptions();
     }
   };
-  void listen("quota_pace_updated", refreshAllCached).catch(() => {});
-  void listen("status_usage", refreshAllCached).catch(() => {});
 }
 
 export function usePortfolioQuotaPace(range: QuotaPaceRange = "6h") {
@@ -543,10 +582,11 @@ export function usePortfolioQuotaPace(range: QuotaPaceRange = "6h") {
     () => getQuotaRangeState(range),
   );
   useEffect(() => {
-    ensureQuotaListener();
+    const release = acquireQuotaSubscription();
     if (!getQuotaRangeState(range).loaded && !getQuotaRangeState(range).loading) {
       void refreshPortfolioQuotaPace(range);
     }
+    return release;
   }, [range]);
   const refresh = useCallback(() => refreshPortfolioQuotaPace(range), [range]);
   const snapshot = useMemo(() => pruneExpiredPortfolioQuotaSnapshot(state.snapshot), [state.snapshot]);
@@ -708,8 +748,15 @@ export async function sendPromptToPortfolioManager(
     openPortfolioThread(sessionId);
     return;
   }
-  const session = localSessions.find((s) => s.id === sessionId);
-  const tabId = session?.activeTab || session?.tabs[0]?.id;
+  const resolveLiveSession = (fallback: readonly SessionEntry[]) => {
+    const current = typeof getSessionStore === "function" ? getSessionStore().sessions : fallback;
+    return current.find((s) => s.id === sessionId) ?? fallback.find((s) => s.id === sessionId);
+  };
+  const session = resolveLiveSession(localSessions);
+  if (!session || session.archived) {
+    throw new Error("Portfolio Manager session is archived or unavailable.");
+  }
+  const tabId = session.activeTab || session.tabs[0]?.id;
   if (!tabId) {
     throw new Error("Portfolio Manager session has no active tab to receive the request.");
   }
@@ -718,11 +765,16 @@ export async function sendPromptToPortfolioManager(
   } catch {
     // Headless or already-started harnesses still accept agent.send directly.
   }
-  // Revalidate both the experimental.portfolio gate and active Portfolio Manager
-  // identity after tab startup so a concurrent replacement never delivers to a stale thread.
+  // Revalidate both the experimental.portfolio gate, active Portfolio Manager
+  // identity, and live non-archived session state after tab startup so a
+  // concurrent replacement or archive never delivers to a stale/archived thread.
   const latest = await refreshPortfolioReports({ throwOnError: true });
   if (latest.portfolioManagerSessionId !== sessionId) {
     throw new Error("Portfolio Manager changed before the request could be delivered. Please retry.");
+  }
+  const postStartSession = resolveLiveSession(localSessions);
+  if (!postStartSession || postStartSession.archived) {
+    throw new Error("Portfolio Manager session was archived before the request could be delivered.");
   }
   await agent.send(sessionId, tabId, trimmed);
   openPortfolioThread(sessionId);
@@ -1318,7 +1370,12 @@ export function usePortfolioNavIndicator(enabled = true): {
     () => DEFAULT_QUOTA_STATE,
   );
   useEffect(() => {
-    if (enabled) ensureQuotaListener();
+    if (!enabled) return;
+    const release = acquireQuotaSubscription();
+    if (!getQuotaRangeState("6h").loaded && !getQuotaRangeState("6h").loading) {
+      void refreshPortfolioQuotaPace("6h");
+    }
+    return release;
   }, [enabled]);
 
   return useMemo(() => {

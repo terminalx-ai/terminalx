@@ -170,6 +170,10 @@ export const PORTFOLIO_MANAGER_SKILL: PortfolioManagerSkill = {
   prompt: PORTFOLIO_MANAGER_STARTER_PROMPT,
 };
 
+type WorkstreamReportsOutcome =
+  | { ok: true; data: WorkstreamReportsState }
+  | { ok: false; cause: unknown };
+
 let reportsState: WorkstreamReportsSnapshot = {
   portfolioManagerSessionId: null,
   reports: {},
@@ -178,6 +182,8 @@ let reportsState: WorkstreamReportsSnapshot = {
   error: null,
 };
 let reportsRequestSeq = 0;
+let activeReportsOutcome: Promise<WorkstreamReportsOutcome> | null = null;
+let latestReportsOutcome: WorkstreamReportsOutcome | null = null;
 
 const reportsListeners = new Set<() => void>();
 const subscribeReports = (listener: () => void) => {
@@ -264,30 +270,50 @@ function toQueryArg(filter?: ChangelogFilter): Record<string, unknown> | null {
 export async function refreshWorkstreamReports(): Promise<WorkstreamReportsState> {
   const seq = ++reportsRequestSeq;
   setReportsState({ loading: true });
-  try {
-    const saved = await invoke<WorkstreamReportsState>("workstreams_reports_get");
-    if (seq !== reportsRequestSeq) {
-      return {
-        portfolioManagerSessionId: reportsState.portfolioManagerSessionId,
-        reports: reportsState.reports,
+  const outcomePromise = (async (): Promise<WorkstreamReportsOutcome> => {
+    try {
+      const saved = await invoke<WorkstreamReportsState>("workstreams_reports_get");
+      const next: WorkstreamReportsState = {
+        portfolioManagerSessionId: saved?.portfolioManagerSessionId ?? null,
+        reports: saved?.reports ?? {},
       };
+      if (seq === reportsRequestSeq) {
+        const outcome: WorkstreamReportsOutcome = { ok: true, data: next };
+        latestReportsOutcome = outcome;
+        setReportsState({ ...next, loaded: true, loading: false, error: null });
+        return outcome;
+      }
+      return activeReportsOutcome
+        ? await activeReportsOutcome
+        : (latestReportsOutcome ?? {
+            ok: true,
+            data: {
+              portfolioManagerSessionId: reportsState.portfolioManagerSessionId,
+              reports: reportsState.reports,
+            },
+          });
+    } catch (cause) {
+      if (seq === reportsRequestSeq) {
+        const outcome: WorkstreamReportsOutcome = { ok: false, cause };
+        latestReportsOutcome = outcome;
+        setReportsState({ loading: false, error: errorMessage(cause) });
+        return outcome;
+      }
+      return activeReportsOutcome
+        ? await activeReportsOutcome
+        : (latestReportsOutcome ?? { ok: false, cause });
+    } finally {
+      if (seq === reportsRequestSeq) {
+        activeReportsOutcome = null;
+      }
     }
-    const next: WorkstreamReportsState = {
-      portfolioManagerSessionId: saved?.portfolioManagerSessionId ?? null,
-      reports: saved?.reports ?? {},
-    };
-    setReportsState({ ...next, loaded: true, loading: false, error: null });
-    return next;
-  } catch (cause) {
-    if (seq !== reportsRequestSeq) {
-      return {
-        portfolioManagerSessionId: reportsState.portfolioManagerSessionId,
-        reports: reportsState.reports,
-      };
-    }
-    setReportsState({ loading: false, error: errorMessage(cause) });
-    throw cause;
+  })();
+  activeReportsOutcome = outcomePromise;
+  const finalOutcome = await outcomePromise;
+  if (!finalOutcome.ok) {
+    throw finalOutcome.cause;
   }
+  return finalOutcome.data;
 }
 
 export async function refreshWorkstreamChangelog(
@@ -483,17 +509,20 @@ export async function appendWorkstreamChangelog(
 
 export async function setPortfolioManager(
   sessionId: string | null,
+  options?: { onlyIfNoLiveManager?: boolean },
 ): Promise<WorkstreamReportsState> {
   const seq = ++reportsRequestSeq;
   try {
-    const saved = await invoke<WorkstreamReportsState>("workstreams_portfolio_manager_set", {
-      sessionId,
-    });
+    const payload = options?.onlyIfNoLiveManager
+      ? { sessionId, onlyIfNoLiveManager: true }
+      : { sessionId };
+    const saved = await invoke<WorkstreamReportsState>("workstreams_portfolio_manager_set", payload);
     const next: WorkstreamReportsState = {
       portfolioManagerSessionId: saved?.portfolioManagerSessionId ?? null,
       reports: saved?.reports ?? reportsState.reports,
     };
     if (seq === reportsRequestSeq) {
+      latestReportsOutcome = { ok: true, data: next };
       setReportsState({ ...next, loaded: true, loading: false, error: null });
     } else {
       void refreshWorkstreamReports().catch(() => {});
@@ -501,6 +530,7 @@ export async function setPortfolioManager(
     return next;
   } catch (cause) {
     if (seq === reportsRequestSeq) {
+      latestReportsOutcome = { ok: false, cause };
       setReportsState({ loading: false, error: errorMessage(cause) });
     }
     throw cause;
@@ -554,7 +584,7 @@ export async function createPortfolioManagerThread(
         tab,
       });
 
-  await setPortfolioManager(session.id);
+  await setPortfolioManager(session.id, { onlyIfNoLiveManager: true });
 
   const firstTab = session.tabs[0];
   const prompt = options?.prompt ?? PORTFOLIO_MANAGER_STARTER_PROMPT;
@@ -578,6 +608,8 @@ export async function createPortfolioManagerThread(
 export function resetWorkstreamsStoreForTests() {
   booting = undefined;
   reportsRequestSeq += 1;
+  activeReportsOutcome = null;
+  latestReportsOutcome = null;
   reportsState = {
     portfolioManagerSessionId: null,
     reports: {},

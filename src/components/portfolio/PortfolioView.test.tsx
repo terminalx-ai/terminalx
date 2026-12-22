@@ -657,6 +657,7 @@ describe("PortfolioView 4-view control room", () => {
     );
     expect(mocks.invoke).toHaveBeenCalledWith("workstreams_portfolio_manager_set", {
       sessionId: "new-pm-session",
+      onlyIfNoLiveManager: true,
     });
     expect(mocks.agentSend).toHaveBeenCalledWith(
       "new-pm-session",
@@ -852,6 +853,18 @@ describe("PortfolioView 4-view control room", () => {
     await expect(
       sendPromptToPortfolioManager("pm-1", "Rebalance now", mockLocalSessions),
     ).rejects.toThrow("Portfolio Manager changed");
+    expect(mocks.agentSend).not.toHaveBeenCalled();
+
+    // Archived manager refuses prompt delivery even if archived mid-startup
+    activePm = "pm-1";
+    mocks.agentEnsureStarted.mockImplementationOnce(async () => {
+      mockLocalSessions = mockLocalSessions.map((s) =>
+        s.id === "pm-1" ? { ...s, archived: true } : s,
+      );
+    });
+    await expect(
+      sendPromptToPortfolioManager("pm-1", "Rebalance now", mockLocalSessions),
+    ).rejects.toThrow("archived");
     expect(mocks.agentSend).not.toHaveBeenCalled();
 
     // Serialized queue runs overlapping actions strictly sequentially

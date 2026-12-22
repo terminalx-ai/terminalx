@@ -372,8 +372,13 @@ impl ControlService {
                     ));
                 }
                 let session_id = optional_string(&params, "sessionId");
-                let state = workstreams::set_portfolio_manager_authorized::<WorkstreamsTxErr, _>(
+                let only_if_no_live_manager = params
+                    .get("onlyIfNoLiveManager")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let state = workstreams::set_portfolio_manager_cas_authorized::<WorkstreamsTxErr, _>(
                     session_id,
+                    only_if_no_live_manager,
                     || {
                         crate::sections_control::require_portfolio_enabled()?;
                         Ok(())

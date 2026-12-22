@@ -2839,14 +2839,19 @@ pub async fn workstreams_changelog_append(
 pub async fn workstreams_portfolio_manager_set(
     app: AppHandle,
     session_id: Option<String>,
+    only_if_no_live_manager: Option<bool>,
 ) -> CmdResult<store::workstreams::WorkstreamReportsState> {
     tauri::async_runtime::spawn_blocking(move || {
-        let saved = store::workstreams::set_portfolio_manager_authorized::<anyhow::Error, _>(session_id, || {
-            if !store::settings::load().experimental.portfolio {
-                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
-            }
-            Ok(())
-        })
+        let saved = store::workstreams::set_portfolio_manager_cas_authorized::<anyhow::Error, _>(
+            session_id,
+            only_if_no_live_manager.unwrap_or(false),
+            || {
+                if !store::settings::load().experimental.portfolio {
+                    anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+                }
+                Ok(())
+            },
+        )
         .map_err(err)?;
         let _ = app.emit(
             "workstreams_changed",

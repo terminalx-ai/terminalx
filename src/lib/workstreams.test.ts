@@ -262,6 +262,7 @@ describe("workstreams store and portfolio-manager playbook", () => {
     });
     expect(mocks.invoke).toHaveBeenCalledWith("workstreams_portfolio_manager_set", {
       sessionId: "pm-quick",
+      onlyIfNoLiveManager: true,
     });
     expect(mocks.ensureStarted).toHaveBeenCalledWith("pm-quick", "tab-quick");
     expect(mocks.send).toHaveBeenCalledWith(
@@ -295,6 +296,7 @@ describe("workstreams store and portfolio-manager playbook", () => {
     });
     expect(mocks.invoke).toHaveBeenCalledWith("workstreams_portfolio_manager_set", {
       sessionId: "pm-proj",
+      onlyIfNoLiveManager: true,
     });
     expect(mocks.send).toHaveBeenCalledWith(
       "pm-proj",

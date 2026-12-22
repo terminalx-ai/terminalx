@@ -531,6 +531,7 @@ where
 fn set_portfolio_manager_in_authorized<E, F>(
     dir: &Path,
     session_id: Option<String>,
+    only_if_no_live_manager: bool,
     authorize: F,
 ) -> std::result::Result<WorkstreamReportsState, E>
 where
@@ -551,6 +552,7 @@ where
             auth_err = Some(err);
             return Ok(None);
         }
+        let mut live_sessions_cache = None;
         if let Some(ref sid) = cleaned {
             ensure!(
                 !crate::store::index::local_sections::is_remote_session_key(sid),
@@ -558,11 +560,25 @@ where
             );
             let (live_sessions, _) = crate::store::index::load_sessions_and_sections_uncached()?;
             ensure!(
-                live_sessions.iter().any(|s| s.id == *sid),
-                "Portfolio Manager session does not exist."
+                live_sessions.iter().any(|s| s.id == *sid && !s.archived),
+                "Portfolio Manager session must be a live, non-archived local session."
             );
+            live_sessions_cache = Some(live_sessions);
         }
         let mut state = load_reports_in(dir)?;
+        if only_if_no_live_manager {
+            if let Some(ref existing_id) = state.portfolio_manager_session_id {
+                if cleaned.as_deref() != Some(existing_id.as_str()) {
+                    let live_sessions = match live_sessions_cache {
+                        Some(sessions) => sessions,
+                        None => crate::store::index::load_sessions_and_sections_uncached()?.0,
+                    };
+                    if live_sessions.iter().any(|s| s.id == *existing_id && !s.archived) {
+                        bail!("A live Portfolio Manager is already designated.");
+                    }
+                }
+            }
+        }
         state.portfolio_manager_session_id = cleaned;
         store::write_json(&reports_path(dir), &state)?;
         Ok(Some(state))
@@ -578,13 +594,16 @@ where
 }
 
 pub fn set_portfolio_manager(session_id: Option<String>) -> Result<WorkstreamReportsState> {
-    set_portfolio_manager_authorized::<anyhow::Error, _>(session_id, || Ok(()))
+    set_portfolio_manager_cas_authorized::<anyhow::Error, _>(session_id, false, || Ok(()))
 }
 
-/// Atomically serialize authorization against `index.lock` + `workstreams/.lock`
-/// before updating `portfolioManagerSessionId`.
-pub fn set_portfolio_manager_authorized<E, F>(
+/// Atomically serialize authorization and optional compare-and-set
+/// (`only_if_no_live_manager`) against `index.lock` + `workstreams/.lock`
+/// so two concurrent windows cannot both create and designate competing
+/// Portfolio Manager threads.
+pub fn set_portfolio_manager_cas_authorized<E, F>(
     session_id: Option<String>,
+    only_if_no_live_manager: bool,
     authorize: F,
 ) -> std::result::Result<WorkstreamReportsState, E>
 where
@@ -594,7 +613,12 @@ where
     let dir = workstreams_dir()?;
     let mut inner_err: Option<E> = None;
     let locked = crate::store::index::with_transaction_lock(|| {
-        match set_portfolio_manager_in_authorized::<E, _>(&dir, session_id, authorize) {
+        match set_portfolio_manager_in_authorized::<E, _>(
+            &dir,
+            session_id,
+            only_if_no_live_manager,
+            authorize,
+        ) {
             Ok(state) => Ok(Some(state)),
             Err(err) => {
                 inner_err = Some(err);
@@ -826,10 +850,49 @@ mod tests {
             "tabs": []
         }))
         .unwrap();
-        crate::store::index::save(&[pm_entry]).unwrap();
+        let pm2_entry: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "pm-2",
+            "projectPath": "/repo",
+            "cwd": "/repo",
+            "title": "Competing Portfolio Manager",
+            "created": "2026-12-01T00:00:00Z",
+            "modified": "2026-12-01T00:00:00Z",
+            "archived": false,
+            "tabs": []
+        }))
+        .unwrap();
+        let archived_entry: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "pm-archived",
+            "projectPath": "/repo",
+            "cwd": "/repo",
+            "title": "Archived PM",
+            "created": "2026-12-01T00:00:00Z",
+            "modified": "2026-12-01T00:00:00Z",
+            "archived": true,
+            "tabs": []
+        }))
+        .unwrap();
+        crate::store::index::save(&[pm_entry, pm2_entry, archived_entry]).unwrap();
 
-        let updated_state = set_portfolio_manager(Some("pm-1".into())).unwrap();
+        // Archived sessions cannot be designated as Portfolio Manager.
+        assert!(set_portfolio_manager(Some("pm-archived".into())).is_err());
+
+        let updated_state = set_portfolio_manager_cas_authorized::<anyhow::Error, _>(
+            Some("pm-1".into()),
+            true,
+            || Ok(()),
+        )
+        .unwrap();
         assert_eq!(updated_state.portfolio_manager_session_id.as_deref(), Some("pm-1"));
+
+        // Competing CAS designation must fail while pm-1 is live.
+        assert!(set_portfolio_manager_cas_authorized::<anyhow::Error, _>(
+            Some("pm-2".into()),
+            true,
+            || Ok(()),
+        )
+        .is_err());
+        assert_eq!(load_reports().unwrap().portfolio_manager_session_id.as_deref(), Some("pm-1"));
 
         let saved = publish_report(PublishReportInput {
             section_id: "sec-schema".into(),
