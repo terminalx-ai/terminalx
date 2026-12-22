@@ -4242,12 +4242,22 @@ impl SessionManager {
                             .structured_chat
                             .current_instance_id(&entry.id, &tab.id)
                             == Some(info.instance_id);
+                        let adopted_by_fg = mgr.structured_chat.is_adopted_by_foreground(
+                            &entry.id,
+                            &tab.id,
+                            info.instance_id,
+                        );
                         if !rt.stopping
                             && rt.stop_rev == prewarm_stop_rev
                             && !mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire)
                             && still_current
-                            && matches!(rt.engine, Engine::None)
+                            && !adopted_by_fg
+                            && !rt.turn_open
                         {
+                            // Publish prewarmed engine metadata & callback token whether
+                            // `rt.engine` was `Engine::None` OR `Engine::StructuredStdio`
+                            // from a previously exited dead driver (preventing stale
+                            // `structured_callback_token` from discarding replacement output).
                             rt.lent_grant_id = lent_grant_id;
                             rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
@@ -4263,17 +4273,15 @@ impl SessionManager {
                                 provider_session_id,
                             });
                         } else if info.created_fresh
-                            && matches!(rt.engine, Engine::None)
+                            && !adopted_by_fg
                             && (rt.stopping
                                 || rt.stop_rev != prewarm_stop_rev
                                 || mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire))
                         {
-                            // Only tear down the prewarmed driver on Stop/shutdown while
-                            // `rt.engine` is still `Engine::None`; if foreground delivery
-                            // already adopted this driver (`Engine::StructuredStdio`),
-                            // never terminate the active foreground session.
+                            // Atomically stop ONLY if still unadopted under `sessions` lock,
+                            // so a concurrent foreground adoption can never be terminated.
                             drop(rt);
-                            mgr.structured_chat.stop_session_if_instance(
+                            mgr.structured_chat.stop_prewarm_if_unadopted(
                                 &entry.id,
                                 &tab.id,
                                 info.instance_id,
@@ -9220,6 +9228,20 @@ impl SessionManager {
                                 return Ok(());
                             }
                             target_instance_id = Some(info.instance_id);
+                            // Synchronize freshest persisted permission mode onto the newly
+                            // started driver before delivering the queued prompt.
+                            if let Ok(latest_session) = index::get(session_id) {
+                                if let Some(latest_tab) = latest_session.tab(tab_id) {
+                                    let latest_mode = index::permission_mode_or_default(Some(
+                                        &latest_tab.permission_mode,
+                                    ));
+                                    let _ = self.structured_chat.set_permission_mode(
+                                        session_id,
+                                        tab_id,
+                                        &latest_mode,
+                                    );
+                                }
+                            }
                             rt.lent_grant_id = lent_grant_id;
                             rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
@@ -10141,12 +10163,15 @@ impl SessionManager {
     /// cannot launch into a directory or conversation while it is being
     /// deleted, and no other session's prompt waits for it (#727).
     pub(crate) fn delete_session(&self, session_id: &str) -> Result<()> {
-        self.secret_handles.revoke_for_session(session_id);
         use crate::issue_pipeline::admission::{fence, Kind, Scope, SESSION_DELETED};
         let _deleting = fence(Kind::Refuse(SESSION_DELETED), [Scope::Session(session_id.into())]);
         self.accepting_work()?;
         let entry = index::get(session_id)?;
+        // Confirm all agents and PTY transcript tails stopped BEFORE revoking session
+        // redaction handles so in-flight transcript readers never persist unredacted
+        // borrowed OAuth tokens (and failed deletions retain active redaction).
         self.stop_session_confirmed(&entry)?;
+        self.secret_handles.revoke_for_session(session_id);
         crate::session_ops::delete_session_blocking(self.sink.as_ref(), session_id, &|_| {})
             .map_err(anyhow::Error::msg)?;
         let prefix = format!("{session_id}/");
@@ -10587,6 +10612,17 @@ impl SessionManager {
                 ) {
                     if !self.structured_chat.is_request_open(request_id) {
                         rt.pending.remove(request_id);
+                        self.publish(
+                            &mut rt,
+                            Payload::PermissionDecided {
+                                request_id: request_id.into(),
+                                tool_use_id: Some(tool_use_id),
+                                allowed: false,
+                                label: "Cancelled".into(),
+                                automatic: true,
+                            },
+                            None,
+                        );
                         if rt.pending.is_empty() && rt.status == TabStatus::Waiting {
                             let next = if rt.turn_open { TabStatus::InProgress } else { TabStatus::Idle };
                             self.set_status(&mut rt, next);
@@ -11985,7 +12021,8 @@ impl SessionManager {
         // Set again after the login shell's profile, which could export its
         // own: an added account's directory (`cloud_grants::env_prefix`).
         let after_profile = grant.after_profile.clone();
-        let has_lent_grant = grant.lent_grant_id.is_some();
+        let lent_gid_for_redact = grant.lent_grant_id.clone();
+        let has_lent_grant = lent_gid_for_redact.is_some();
         let mut unset = Vec::new();
         for (name, value) in grant.env {
             match value {
@@ -12006,6 +12043,21 @@ impl SessionManager {
                     env.push((name, value));
                 }
                 None => unset.push(name),
+            }
+        }
+        // Also register file-backed lent grant tokens (e.g. Codex `auth.json`
+        // `access_token` + `id_token`) for PTY scrollback and transcript redaction.
+        if let Some(ref gid) = lent_gid_for_redact {
+            let now_ms = crate::enterprise_secrets::current_unix_ms();
+            for secret in crate::remote::auth_relay::lent_grant_redaction_secrets(&tab.harness, gid) {
+                self.secret_handles.register_redaction_secret_for_tab(
+                    &entry.id,
+                    &tab.id,
+                    "LENT_OAUTH_TOKEN",
+                    secret,
+                    60 * 60 * 1000,
+                    now_ms,
+                );
             }
         }
         // One appended prompt for everything the agent is told: the

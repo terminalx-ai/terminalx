@@ -156,6 +156,9 @@ struct StructuredSessionEntry {
     lent_grant: Option<(String, String)>,
     /// Monotonic identifier unique to this entry instance.
     instance_id: u64,
+    /// Set atomically when a non-prewarm foreground start claims or creates this
+    /// entry so a racing prewarm teardown can never terminate an adopted driver.
+    adopted_by_foreground: AtomicBool,
 }
 
 type StartGate = Arc<(Mutex<bool>, Condvar)>;
@@ -266,6 +269,74 @@ impl StructuredChatEngine {
             }
         }
         Ok(())
+    }
+
+    /// Return whether the currently registered entry for `(session_id, tab_id)`
+    /// has `instance_id` AND has already been claimed by a foreground launch.
+    pub fn is_adopted_by_foreground(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        instance_id: u64,
+    ) -> bool {
+        let key = tab_key(session_id, tab_id);
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .is_some_and(|e| {
+                e.instance_id == instance_id && e.adopted_by_foreground.load(Ordering::SeqCst)
+            })
+    }
+
+    /// Stop a prewarmed entry ONLY if it still has `instance_id` AND has NOT been
+    /// adopted by a concurrent foreground launch (atomic under `self.sessions` lock).
+    pub fn stop_prewarm_if_unadopted(&self, session_id: &str, tab_id: &str, instance_id: u64) {
+        let key = tab_key(session_id, tab_id);
+        let removed_entry = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if map.get(&key).is_some_and(|e| {
+                e.instance_id == instance_id && !e.adopted_by_foreground.load(Ordering::SeqCst)
+            }) {
+                map.remove(&key)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = removed_entry {
+            if let Some((ref provider, ref gid)) = entry.lent_grant {
+                let mut lg_map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
+                if lg_map
+                    .get(&key)
+                    .is_some_and(|(_, _, p, g)| p == provider && g == gid)
+                {
+                    lg_map.remove(&key);
+                }
+            }
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let _ = self
+                .requests
+                .cancel_session(&key, "session_stopped", now_ms);
+            self.sidekick.reset_session(&key);
+            if let Some(cancel_flag) = entry
+                .active_sidekick_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                cancel_flag.store(true, Ordering::SeqCst);
+            }
+            let driver = {
+                let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+                entry.stopped.store(true, Ordering::SeqCst);
+                *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                guard.take()
+            };
+            if let Some(driver) = driver {
+                let _ = driver.close();
+            }
+            self.secret_handles.revoke_for_tab(session_id, tab_id);
+        }
     }
 
     /// Compare-and-swap stop by entry instance ID: stops `(session_id, tab_id)` ONLY
@@ -1243,6 +1314,9 @@ impl StructuredChatEngine {
                         }
                     }
                     if let Some(info) = Self::live_info(&key, &entry) {
+                        if !prewarm_only {
+                            entry.adopted_by_foreground.store(true, Ordering::SeqCst);
+                        }
                         if on_event.is_some() {
                             *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
                         }
@@ -1303,6 +1377,9 @@ impl StructuredChatEngine {
                                 }
                             }
                             if let Some(info) = Self::live_info(&key, &entry) {
+                                if !prewarm_only {
+                                    entry.adopted_by_foreground.store(true, Ordering::SeqCst);
+                                }
                                 if on_event.is_some() {
                                     *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) =
                                         on_event;
@@ -1385,6 +1462,9 @@ impl StructuredChatEngine {
                         }
                     }
                     if let Some(info) = Self::live_info(&key, &entry) {
+                        if !prewarm_only {
+                            entry.adopted_by_foreground.store(true, Ordering::SeqCst);
+                        }
                         if on_event.is_some() {
                             *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
                         }
@@ -1451,11 +1531,15 @@ impl StructuredChatEngine {
                     active_sidekick_cancel: Mutex::new(None),
                     lent_grant: lent_binding.clone(),
                     instance_id,
+                    adopted_by_foreground: AtomicBool::new(!prewarm_only),
                 });
                 map.insert(key.clone(), Arc::clone(&fresh));
                 fresh
             } else {
                 let existing = Arc::clone(map.get(&key).expect("checked above"));
+                if !prewarm_only {
+                    existing.adopted_by_foreground.store(true, Ordering::SeqCst);
+                }
                 if on_event.is_some() {
                     *existing.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
                 }
@@ -1656,6 +1740,22 @@ impl StructuredChatEngine {
                         &config.tab_id,
                         k,
                         RedactedSecret::new(v.clone()),
+                        60 * 60 * 1000,
+                        now_ms,
+                    );
+                }
+            }
+            // Also register file-backed lent grant tokens (e.g. Codex `auth.json`
+            // `access_token` + `id_token`) that are not passed via `config.env`.
+            if let Some((ref provider, ref gid)) = entry.lent_grant {
+                for secret in crate::remote::auth_relay::lent_grant_redaction_secrets(provider, gid) {
+                    let copy = RedactedSecret::new(secret.expose_secret().to_string());
+                    redaction_secrets.push(secret);
+                    self.secret_handles.register_redaction_secret_for_tab(
+                        &config.session_id,
+                        &config.tab_id,
+                        "LENT_OAUTH_TOKEN",
+                        copy,
                         60 * 60 * 1000,
                         now_ms,
                     );
@@ -3055,6 +3155,7 @@ impl StructuredChatEngine {
                         active_sidekick_cancel: Mutex::new(None),
                         lent_grant: None,
                         instance_id,
+                        adopted_by_foreground: AtomicBool::new(true),
                     });
 
                     let (dispatch_event, on_exit) =

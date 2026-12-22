@@ -1801,6 +1801,60 @@ pub fn install_active_service(service: &Arc<AuthRelayService>) {
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(service));
 }
 
+/// Extract secret credential strings (`access_token`, plus `id_token` for Codex `auth.json`)
+/// from an active lent grant solely to populate output/transcript redaction snapshots so
+/// borrowed Claude or Codex OAuth credentials can never leak to scrollback or transcripts.
+pub(crate) fn lent_grant_redaction_secrets(
+    provider: &str,
+    grant_id: &str,
+) -> Vec<crate::enterprise_secrets::RedactedSecret> {
+    let Some(cli) = RelayCli::parse(provider) else {
+        return Vec::new();
+    };
+    let Some(slot) = INSTALLED_AUTH_RELAY.get() else {
+        return Vec::new();
+    };
+    let Some(service) = slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|w| w.upgrade())
+    else {
+        return Vec::new();
+    };
+    let guard = service
+        .grant_store()
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(active) = guard.active.get(&cli).filter(|g| g.grant_id == grant_id) else {
+        return Vec::new();
+    };
+    let mut secrets = Vec::new();
+    if !active.access_token.trim().is_empty() {
+        secrets.push(crate::enterprise_secrets::RedactedSecret::new(
+            active.access_token.to_string(),
+        ));
+    }
+    if let Ok(parsed) = serde_json::from_slice::<Value>(&active.material_json) {
+        for ptr in [
+            "/tokens/access_token",
+            "/tokens/id_token",
+            "/access_token",
+            "/id_token",
+        ] {
+            if let Some(tok) = parsed.pointer(ptr).and_then(Value::as_str).map(str::trim) {
+                if !tok.is_empty() && tok != active.access_token.as_str() {
+                    secrets.push(crate::enterprise_secrets::RedactedSecret::new(
+                        tok.to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    secrets
+}
+
 /// Resolve any active, unexpired lent ephemeral grant for `harness` in `agent_keys::launch_grant_on`,
 /// honoring explicit non-matching account assignments.
 pub fn active_lent_launch_grant(

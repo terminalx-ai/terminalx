@@ -788,6 +788,19 @@ impl SessionManager {
         {
             let mut rt = rt_arc.lock().unwrap();
             rt.lent_grant_id = grant.lent_grant_id.clone();
+            if let Some(ref gid) = grant.lent_grant_id {
+                let now_ms = crate::enterprise_secrets::current_unix_ms();
+                for secret in crate::remote::auth_relay::lent_grant_redaction_secrets("codex", gid) {
+                    self.secret_handles.register_redaction_secret_for_tab(
+                        session,
+                        tab,
+                        "LENT_OAUTH_TOKEN",
+                        secret,
+                        60 * 60 * 1000,
+                        now_ms,
+                    );
+                }
+            }
             if let Some(text) = native.notice { self.publish(&mut rt, Payload::Status { text, handoff: None }, None); }
             if let (Some(model), Engine::CodexStdio(engine)) = (native.model, &mut rt.engine) { engine.route_model(model); }
         }
