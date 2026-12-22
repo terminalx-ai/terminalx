@@ -1384,8 +1384,8 @@ mod structured_handover_tests {
         .unwrap();
         // Names its own conversation unless told which to resume, as Claude
         // does, keeps a helper of its own as an MCP server is, and does what
-        // each message asks. In dash, which `sh` is on most Linux systems: it
-        // leaves what died in the background unreaped while it waits for input.
+        // each message asks. In dash where there is one: it leaves what died in
+        // the background unreaped while it waits for input.
         let script = dir.join("claude");
         std::fs::write(
             &script,
@@ -1409,7 +1409,7 @@ while IFS= read -r line; do
   printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'
 done
 "#
-            .replace("SHELL", if cfg!(target_os = "macos") { "/bin/dash" } else { "/bin/sh" }),
+            .replace("SHELL", if std::path::Path::new("/bin/dash").exists() { "/bin/dash" } else { "/bin/sh" }),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
