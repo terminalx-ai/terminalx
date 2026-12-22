@@ -185,6 +185,18 @@ export async function openConversation(page, title) {
   await page.locator('main header [data-testid="session-title"], [role="tablist"][aria-label="Workspace tabs"]').first().waitFor();
 }
 
+/**
+ * Open the Bots page by its shortcut (⇧⌘J). Bots is not among the sidebar's destinations since bad3aeae5: the sidebar
+ * has the section of bots alone, whose rows open a bot, not the page.
+ */
+export async function openBotsPage(page) {
+  const rail = await sidebar(page);
+  await rail.locator('[data-testid="bots-sidebar-section"]').waitFor();
+  await page.keyboard.press("Meta+Shift+J");
+  await page.locator('main [data-testid="bots-header"]').waitFor();
+  return rail;
+}
+
 /** Init script snippet enabling legacy sidebar destinations and row extras for feature checks. */
 export const LEGACY_SIDEBAR_SCRIPT = `localStorage.setItem("terminalx.sidebar.visibility", ${JSON.stringify(JSON.stringify({
   showOverview: true,
@@ -314,8 +326,22 @@ export async function openComposerPlus(page, scope = page) {
   return popover;
 }
 
-/** A tab in the title bar's row of tabs, by its label. */
-export const tab = (page, label) => page.getByRole("tab", { name: label, exact: true });
+/**
+ * Bring the open session's conversation named `label` to the front. The centre column has had no row of tabs since
+ * 3a43c2eda, and the sidebar lists a local session once, whatever its tabs (695cf9be7): a conversation other than the
+ * one in front is reached from the command palette, which lists it as "<session> › <label>". Resolves with the front
+ * conversation's panel once the palette has closed.
+ */
+export async function openAgentTab(page, label) {
+  await page.keyboard.press("Meta+K");
+  const palette = page.getByRole("dialog");
+  await palette.locator("input").fill(label);
+  await palette.getByRole("option", { name: new RegExp(`› ${escapeRegExp(label)}`) }).first().click();
+  await palette.waitFor({ state: "hidden" });
+  const panel = page.locator('main [role="tabpanel"]:not([aria-hidden="true"])');
+  await panel.waitFor();
+  return panel;
+}
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

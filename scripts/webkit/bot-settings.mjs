@@ -13,7 +13,7 @@
 //
 //   pnpm build && node scripts/webkit/bot-settings.mjs
 //   BOT_SETTINGS_SHOTS=<dir> also saves a screenshot of each case.
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, openBotsPage } from "./harness.mjs";
 
 const LONG_NAME = "Kestrel the very thorough reviewer of every pull request and dependency upgrade x".slice(0, 80);
 
@@ -200,8 +200,7 @@ try {
   for (const [orgs, scheme] of shots ? [[0, "dark"], [1, "light"], [1, "dark"]] : [[0, "dark"], [1, "light"]]) {
     const name = `${orgs ? "one organisation" : "no organisation"}, ${scheme}`;
     const page = await open(browser, server.url, { cloud: orgs > 0, localProjects: 1 }, viewports[0], { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${extra(orgs)}`, colorScheme: scheme });
-    const rail = await sidebar(page);
-    await rail.getByTestId("destination-list").getByRole("button", { name: "Bots", exact: true }).click();
+    await openBotsPage(page);
     const main = page.locator("main");
     await main.locator("[data-testid=bot-card]").nth(1).waitFor();
     await main.locator("[data-testid=bot-card][data-bot=b1] [data-testid=bot-setup-open]").click();

@@ -103,7 +103,7 @@ try {
     // The session sits in a sidebar section, where its row is named by more than its title.
     await sidebar(page);
     await page.locator('[data-testid="conversation-list"]').getByText("Fix duplicate permission cards", { exact: true }).click();
-    await page.getByRole("tablist", { name: "Workspace tabs" }).waitFor();
+    await page.locator('main header [data-testid="session-title"]').first().waitFor();
     const dialog = page.getByRole("dialog");
     const shot = async (name) => { if (shots) await page.screenshot({ path: join(shots, `${name}-${colorScheme}.png`) }); };
 

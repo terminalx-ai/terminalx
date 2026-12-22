@@ -10,7 +10,7 @@
 //
 // pnpm build && pnpm test:webkit-prompt-dot-rail
 import assert from "node:assert/strict";
-import { launch, open, openConversation, report, serve, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, report, serve } from "./harness.mjs";
 
 const TOTAL = 60;
 const ERROR_INDEX = 17; // 1-based Prompt 18
@@ -72,7 +72,7 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
 
     await openConversation(page, "Local long session");
-    await tab(page, "gemini tab").click();
+    await openAgentTab(page, "gemini tab");
 
     const scroller = page.locator("[data-chat-scroller]:visible");
     const nav = page.locator('[data-testid="prompt-map"]:visible');

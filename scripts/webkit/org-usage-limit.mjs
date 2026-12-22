@@ -73,8 +73,7 @@ for (const [width, height] of [[960, 600], [1280, 760]]) {
   const name = `organization usage-limit card at ${width}x${height}`;
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session }, { width, height }, { extra });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
-  // A manager reads the tab until they drive it: the card's actions are for the one driving.
-  await page.getByRole("button", { name: "Take the wheel" }).click();
+  // A manager alone in the workspace acts without taking the wheel first (3808040da): the card is there with its actions.
   const body = page.getByTestId("org-usage-limit");
   await body.waitFor();
   await page.getByText("Ada Lovelace", { exact: false }).first().waitFor();

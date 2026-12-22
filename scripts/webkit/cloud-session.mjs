@@ -40,10 +40,18 @@
 // its tabs are reached from the session itself.
 //
 //   pnpm build && npx playwright install webkit && pnpm test:webkit-layout
-import { launch, open, openCloudSession, openComposerPlus, openConversation, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openCloudSession, openComposerPlus, openConversation, report, serve, sidebar } from "./harness.mjs";
 
 const VIEWPORT = { width: 1280, height: 700 };
 const SLACK = 1;
+/**
+ * The session is joined and its composer drawn. Not told by the bar that says who drives the tab: since 3808040da a
+ * manager alone in the workspace has none.
+ */
+const joined = async (page) => {
+  await page.getByTestId("session-connection").filter({ hasText: "Live" }).waitFor();
+  await page.locator("main [data-composer-toolbar]").waitFor();
+};
 const painted = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
 const measure = (page) =>
@@ -275,7 +283,7 @@ for (const role of ["manager", "viewer"]) {
   // ---- repro: a long transcript
   await openCloudSession(page, title);
   await page.getByText("chunk 25 of 25", { exact: true }).waitFor();
-  await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
+  await joined(page);
   await painted(page);
   let layout = await measure(page);
   failed += report(`${name}, long transcript`, inPlace(layout, { "the transcript starts at its bottom": layout.scroller?.fromBottom <= SLACK }), layout);
@@ -444,7 +452,7 @@ for (const session of [
 ]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session }, { width: 1000, height: 520 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
-  await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
+  await joined(page);
   await page.locator("main [data-composer-toolbar]").waitFor();
   await page.locator('main [data-composer-toolbar] [data-testid="composer-options-menu"]').waitFor();
   for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760 }]) {
@@ -540,7 +548,7 @@ for (const session of [
   const name = "cloud session (older runtime)";
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 3, sessionTerminals: false } }, VIEWPORT);
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
-  await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
+  await joined(page);
   await page.evaluate(() => window.__PW_RUNTIME__.openTerminal(false));
   // Past the terminal poll (3 s): a session terminal would have arrived by now.
   const putUnderSession = await page.locator('[role="tabpanel"][id^="session-terminal-panel"]').waitFor({ timeout: 3_500, state: "attached" }).then(() => true, () => false);
@@ -593,7 +601,7 @@ for (const session of [
   await openConversation(page, "Local long session");
   for (const label of ["claude tab", "gemini tab"]) {
     const name = `local session (${label})`;
-    await tab(page, label).click();
+    await openAgentTab(page, label);
     const panel = page.locator('[role="tabpanel"]:not([aria-hidden="true"])');
     await panel.getByText("chunk 30 of 30", { exact: true }).waitFor();
     await panel.locator('[data-ask-card]').waitFor();
@@ -724,7 +732,7 @@ function headerChecks(measured, { collapsed, terminalSwitch = false }) {
 for (const terminalSwitch of [false, true]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "driver", canApprove: true, lines: 4, branch: "terminalx/share-demo-57f2a9c0", agentTerminal: terminalSwitch } }, { width: 960, height: 700 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
-  await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
+  await joined(page);
   // The side panel is the one `aside` inside the main slot, next to the header.
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
   await page.locator("main aside").first().waitFor();
@@ -792,7 +800,7 @@ const MODE_SHORT = { bypassPermissions: "Bypass", manual: "Ask", plan: "Plan" };
 for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4, permissionMode } }, { width: 960, height: 700 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
-  await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
+  await joined(page);
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
   await page.locator("main aside").first().waitFor();
   await page.locator('main [data-testid="panel-presence"][data-side="right"][data-state="open"]').waitFor();

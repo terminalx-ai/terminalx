@@ -3,7 +3,7 @@
 // with only the native boundary replaced by the durable fixture below.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
-import { launch, open, openConversation, serve, tab } from './harness.mjs';
+import { launch, open, openAgentTab, openConversation, serve } from './harness.mjs';
 
 const server = await serve();
 const browser = await launch({ headless: true });
@@ -41,7 +41,7 @@ try {
  const page = await open(browser, server.url, {cloud:false,localProjects:1,localSession:true}, {width:1500,height:1000}, {extra});
  page.on('pageerror', error=>errors.push(String(error)));
  await openConversation(page, 'Local long session');
- await tab(page,'gemini tab').click();
+ await openAgentTab(page, 'gemini tab');
  await page.getByRole('button',{name:'Branch',exact:true}).click();
  await page.getByRole('tab',{name:'Changes',exact:true}).click();
  await page.getByRole('button',{name:/^Modified review\.ts/}).click();
@@ -130,7 +130,7 @@ try {
  // Reopen the page with persisted notes from the fixture, just like a store reload.
  await page.reload();
  await openConversation(page, 'Local long session');
- await tab(page,'gemini tab').click();
+ await openAgentTab(page, 'gemini tab');
  await page.getByRole('button',{name:'Branch',exact:true}).click();
  await page.getByRole('tab',{name:'Changes',exact:true}).click();
  await page.getByText('3 review comments',{exact:true}).filter({visible:true}).waitFor();
