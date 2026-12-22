@@ -345,6 +345,19 @@ export function checksHeadline(view: PipelineChecksView | null): PipelineHeadlin
   return { label: view.counts.failed.length === 1 ? "A required check failed" : "Required checks failed", tone: "failed" };
 }
 
+/** How the engine begins the note of a failed check; the panel's list and the chip say the same. */
+const CHECKS_FAILED = /^(?:A check|Checks) failed on the reviewed commit: .*?\.(?: |$)/;
+
+/**
+ * What a stop on a failed check says beyond the check itself, as when the
+ * author's terminal holds the message for it and a person has to answer
+ * there; null when the note says no more than which check failed.
+ */
+export function checksFailedDetail(pipeline: IssuePipeline): string | null {
+  if (pipeline.state !== "needsYou" || pipeline.reason?.kind !== "checksFailed" || !pipeline.note) return null;
+  return pipeline.note.replace(CHECKS_FAILED, "").trim() || null;
+}
+
 // ---- fixing failed checks
 
 /** A project's choice for failed checks, with the defaults for whatever it has not set: off, three fixes, one run again first. */
@@ -454,6 +467,8 @@ function cardNote(pipeline: IssuePipeline): string | null {
   if (trial) return trial;
   const said = reason?.kind === "authorNotDone" && typeof reason.detail === "string" ? reason.detail.trim() : "";
   if (said) return said;
+  const detail = checksFailedDetail(pipeline);
+  if (detail) return detail;
   return (note?.startsWith(PASSED_LEAD) ? note.slice(PASSED_LEAD.length) : note) || null;
 }
 

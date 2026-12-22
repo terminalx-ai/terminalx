@@ -546,6 +546,12 @@ describe("fixing failed checks", () => {
     expect(await screen.findByText("Commit 9c04be1 was pushed and is being reviewed.")).toBeTruthy();
   });
 
+  it("says what a person has to do where the author's terminal holds the message", () => {
+    const held = `Its terminal asks "Trust this repository?", so the message for it was held, not sent. Answer or clear that in the terminal, then press Send now on the held message.`;
+    render(<IssuePipelinePanel pipeline={run({}, { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] }, note: `A check failed on the reviewed commit: e2e. ${held}` })} />);
+    expect(screen.getByTestId("pipeline-check-failed").textContent).toBe(`e2e failed on 1111111. Nothing is merged. ${held}`);
+  });
+
   it("keeps the manual way while fixing is off, and turns fixing on for this run", async () => {
     const off = waiting(failing, ["build", "e2e"], { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] } });
     invoke.mockImplementation(async () => ({ ...off, fixChecks: true }));

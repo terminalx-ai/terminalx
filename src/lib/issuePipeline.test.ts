@@ -577,6 +577,14 @@ describe("a pipeline on its session's card", () => {
   });
 });
 
+it("says on the card what a failed check's note adds, and the whole note when it adds nothing", async () => {
+  const { pipelineSummary } = await load();
+  const note = (note: string) => pipelineSummary(pipeline({ stage: "merge", state: "needsYou", reason: { kind: "checksFailed", names: ["build"] }, note })).note;
+  expect(note("A check failed on the reviewed commit: build v1.2.")).toBe("A check failed on the reviewed commit: build v1.2.");
+  expect(note("Checks failed on the reviewed commit: a, b, c, d and 2 more. Answer in the terminal.")).toBe("Answer in the terminal.");
+  expect(note("Still failing after 3 CI fixes: build.")).toBe("Still failing after 3 CI fixes: build.");
+});
+
 describe("Trial", () => {
   const C2 = "2222222222222222222222222222222222222222";
   const at = (minute: number) => `2026-10-12T10:${String(minute).padStart(2, "0")}:00Z`;
