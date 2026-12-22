@@ -45,7 +45,40 @@ impl AgentWorld {
         ] {
             assert!(Command::new("git").args(args).current_dir(&project).status().unwrap().success());
         }
-        Self { _dir: dir, home, data, project, bin }
+        let world = Self { _dir: dir, home, data, project, bin };
+        world.choose_own_agents();
+        world
+    }
+
+    /// Every agent is the one in this world's `bin`, or not installed. Left to
+    /// itself the runtime looks where people install agents before it looks in
+    /// PATH, `/opt/homebrew/bin` for one, and would start the real one there. A
+    /// program chosen in Settings is never stood in for.
+    fn choose_own_agents(&self) {
+        let mut chosen = serde_json::Map::new();
+        let mut id = None;
+        // The agents this build knows, from its own table: the crate keeps it private.
+        for line in include_str!("../../../src/harness/mod.rs").lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix("id: \"") {
+                id = name.strip_suffix("\",");
+            } else if let Some(binary) = line.strip_prefix("binary: \"").and_then(|name| name.strip_suffix("\",")) {
+                if let Some(id) = id.take() { chosen.insert(id.into(), json!(self.bin.join(binary))); }
+            }
+        }
+        assert!(["claude", "codex", "cursor", "opencode", "gemini"].iter().all(|agent| chosen.contains_key(*agent)), "the agents were not read: {chosen:?}");
+        add_settings(&self.data, json!({ "agents": { "executables": chosen } }));
+    }
+
+    /// An agent called `name` where the runtime looks by itself, which must
+    /// not be started. Returns the file it would leave.
+    pub fn decoy(&self, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let started = self.home.join(format!("{name}-started"));
+        std::fs::write(bin.join(name), format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", started.display())).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        started
     }
 
     /// The runtime's environment: the fake `claude` first on PATH, and a
@@ -73,11 +106,31 @@ impl AgentWorld {
             .env_remove("TERMINALX_LOCAL_APPLICATION")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("CODEX_API_KEY")
+            .env_remove("CODEX_HOME")
             .env("RUST_LOG", "info")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         command
     }
+}
+
+/// Add `more` to the settings in `data`. What is there stays: without the
+/// agents chosen in [`AgentWorld::new`] a test could start a real one.
+pub fn add_settings(data: &Path, more: Value) {
+    fn merge(into: &mut Value, more: Value) {
+        match (into, more) {
+            (Value::Object(into), Value::Object(more)) => {
+                for (key, value) in more { merge(into.entry(key).or_insert(Value::Null), value); }
+            }
+            (into, more) => *into = more,
+        }
+    }
+    let path = data.join("settings.json");
+    let mut settings = std::fs::read(&path).map_or_else(|_| json!({}), |bytes| serde_json::from_slice(&bytes).unwrap());
+    merge(&mut settings, more);
+    std::fs::write(path, settings.to_string()).unwrap();
 }
 
 /// One running runtime, its JSON stdout lines and its control socket.
