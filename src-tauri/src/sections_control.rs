@@ -42,6 +42,9 @@ fn ensure_live_scoped_tab_locked(
     let Some(entry) = sessions.iter().find(|session| session.id == cap.session_id) else {
         return Err(forbidden(format!("The calling session no longer exists and cannot {action}.")));
     };
+    if entry.archived {
+        return Err(forbidden(format!("An archived session cannot {action}.")));
+    }
     if crate::orchestration::guard::limited(entry) {
         return Err(forbidden(format!("A limited orchestration worker cannot {action}.")));
     }

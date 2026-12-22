@@ -127,6 +127,13 @@ fn ensure_scoped_tab_may_write_locked(
             Some("Refresh sessions and retry from an active manager tab.".into()),
         ));
     };
+    if entry.archived {
+        return Err(ControlError::new(
+            "forbidden",
+            format!("An archived session cannot {action}."),
+            Some("Unarchive the manager session before publishing workstream updates.".into()),
+        ));
+    }
     if crate::orchestration::guard::limited(entry) {
         return Err(ControlError::new(
             "forbidden",

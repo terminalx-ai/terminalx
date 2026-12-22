@@ -4802,14 +4802,19 @@ impl Caller {
     /// process left behind with `setsid`, S-16).
     fn gate_unplaced(&self, command: &str, params: &Value) -> Result<(), ControlError> {
         let portfolio_mutation = is_portfolio_mutation(command);
+        let new_portfolio_mutation = is_new_portfolio_mutation(command);
         // Never grant the human authorization path for Portfolio mutations to an
         // unplaced detached process without a verified controlling terminal or
-        // scoped tab capability (on Windows, any external peer without a cap fails closed).
+        // scoped tab capability. On Windows (where `own_terminal` is unavailable),
+        // enforce fail-closed on new Portfolio mutations while preserving existing
+        // human CLI `sessions.pin`/`unpin`/`status` behavior.
         #[cfg(unix)]
-        let unverified_detached = self.unplaced_without_terminal();
+        let unverified_detached = portfolio_mutation && self.unplaced_without_terminal();
         #[cfg(not(unix))]
-        let unverified_detached = self.placed.is_none() && self.cap.is_none() && self.peer.is_some();
-        if portfolio_mutation && unverified_detached {
+        let unverified_detached =
+            new_portfolio_mutation && self.placed.is_none() && self.cap.is_none() && self.peer.is_some();
+        let _ = new_portfolio_mutation;
+        if unverified_detached {
             return Err(ControlError::new(
                 "person_required",
                 format!("`{command}` came from an unplaced process without a verified terminal or tab capability, so it is refused."),
@@ -4911,17 +4916,19 @@ fn gone() -> ControlError {
 const OUTWARD_SAFE_ACTIONS: &[&str] = &["stop", "refresh"];
 
 /// [`person_terminal`] for a caller: a test stands in for a person at a terminal, which CI has none of.
-fn is_portfolio_mutation(command: &str) -> bool {
+fn is_new_portfolio_mutation(command: &str) -> bool {
     matches!(
         command,
-        "sessions.pin"
-            | "sessions.unpin"
-            | "sessions.status"
-            | "sections.manage"
+        "sections.manage"
             | "workstreams.report.publish"
             | "workstreams.changelog.append"
             | "workstreams.portfolioManager.set"
     )
+}
+
+fn is_portfolio_mutation(command: &str) -> bool {
+    is_new_portfolio_mutation(command)
+        || matches!(command, "sessions.pin" | "sessions.unpin" | "sessions.status")
 }
 
 #[cfg(unix)]

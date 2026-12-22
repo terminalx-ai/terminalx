@@ -503,19 +503,20 @@ function normalizeQuotaPaceSnapshot(raw: unknown): QuotaPaceSnapshot | null {
 }
 
 export async function refreshPortfolioQuotaPace(range: QuotaPaceRange = "6h"): Promise<QuotaPaceSnapshot | null> {
+  const gen = quotaListenerGeneration;
   const seq = (quotaRequestSeq.get(range) ?? 0) + 1;
   quotaRequestSeq.set(range, seq);
   setQuotaRangeState(range, { loading: true, error: null });
   try {
     const raw = await invoke<unknown>("quota_pace_get", { range });
-    if (quotaRequestSeq.get(range) !== seq) {
+    if (gen !== quotaListenerGeneration || quotaRequestSeq.get(range) !== seq) {
       return getQuotaRangeState(range).snapshot;
     }
     const snapshot = normalizeQuotaPaceSnapshot(raw);
     setQuotaRangeState(range, { snapshot, loaded: true, loading: false, error: null });
     return snapshot;
   } catch (cause) {
-    if (quotaRequestSeq.get(range) !== seq) {
+    if (gen !== quotaListenerGeneration || quotaRequestSeq.get(range) !== seq) {
       return getQuotaRangeState(range).snapshot;
     }
     setQuotaRangeState(range, { loaded: true, loading: false, error: errorMessage(cause) });
@@ -539,8 +540,8 @@ function teardownQuotaSubscriptions() {
     quotaResetTimer = null;
   }
   // Drop cached quota state on disable/unmount so re-enabling Portfolio always fetches fresh data.
+  // Never reset `quotaRequestSeq` (monotonic) so pre-teardown responses cannot match new requests.
   quotaPaceCache.clear();
-  quotaRequestSeq.clear();
 }
 
 function acquireQuotaSubscription(): () => void {
