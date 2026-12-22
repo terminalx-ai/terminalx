@@ -2769,13 +2769,13 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     refuse_jira(session)?;
     let session_id = &session.id;
     let issue = session.issue.clone();
-    let settings = host.settings(&session.project_path).context("The project's issue pipeline settings could not be read.")?;
+    let settings = host.settings(&session.project_path).context("The project's Autopilot settings could not be read.")?;
     if !settings.enabled {
-        bail!("The issue pipeline is turned off for this project.");
+        bail!("Autopilot is turned off for this project.");
     }
-    let workspace = host.workspace(Path::new(&session.cwd)).context("The issue pipeline needs a Git project.")?;
+    let workspace = host.workspace(Path::new(&session.cwd)).context("Autopilot needs a Git project.")?;
     let Some(branch) = workspace.branch.as_deref() else {
-        bail!("The issue pipeline needs the session on a branch.");
+        bail!("Autopilot needs the session on a branch.");
     };
     if workspace.default_branch.as_deref() == Some(branch) {
         bail!("This session runs on {branch} itself, so there is no branch to open a pull request from. Start the issue in a worktree to have it carried to a pull request.");

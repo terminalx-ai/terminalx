@@ -27,7 +27,7 @@ const APP_UNAVAILABLE_RECOVERY: &str =
 const LINEAR_INTEGRATION_RECOVERY: &str =
     "Add an API key in TerminalX Settings → Integrations.";
 /// Why a session started from a Jira issue has no pipeline.
-const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no issue pipeline: TerminalX reads Jira issues only.";
+const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no Autopilot run: TerminalX reads Jira issues only.";
 const JIRA_INTEGRATION_RECOVERY: &str =
     "Connect your Jira site in TerminalX Settings → Integrations.";
 
@@ -2206,7 +2206,7 @@ impl ControlService {
             }
         }
         if p.experimental_codex_stdio && (p.agent != "codex" || p.issue.is_some()) {
-            return Err(ControlError::invalid("Experimental stdio requires a new Codex session without an issue pipeline."));
+            return Err(ControlError::invalid("Experimental stdio requires a new Codex session without Autopilot."));
         }
         // Settled before anything is created, like the parent.
         let account = p.account.as_deref().map(|selector| resolve_account(&p.agent, selector)).transpose()?;
@@ -2386,7 +2386,7 @@ impl ControlService {
     /// Start the issue pipeline for a new session: the pipeline and what the
     /// author's first prompt must carry for it, or why there is none.
     fn start_pipeline(&self, session_id: &str, tab_id: &str, switches: crate::issue_pipeline::Switches, issue_body: Option<&str>, actor: &crate::issue_pipeline::SwitchActor) -> Result<(Value, String), String> {
-        if !cfg!(feature = "desktop") && self.local_lifetime.is_none() { return Err("Issue pipelines need a local desktop owner.".into()); }
+        if !cfg!(feature = "desktop") && self.local_lifetime.is_none() { return Err("Autopilot needs a local desktop owner.".into()); }
         let pipeline = crate::issue_pipeline::engine::start_with_switches(&self.pipeline_host(), session_id, tab_id, switches, issue_body, actor).map_err(|error| format!("{error:#}"))?;
         Ok((json!(pipeline), crate::issue_pipeline::prompts::author_brief()))
     }
@@ -4682,9 +4682,9 @@ impl Caller {
                 }
                 Ok(())
             }
-            "pipelines.autoMerge" | "pipelines.resolveConflicts" => self.refuse_outward("change how an issue pipeline merges"),
+            "pipelines.autoMerge" | "pipelines.resolveConflicts" => self.refuse_outward("change how an Autopilot run merges"),
             "pipelines.act" if OUTWARD_SAFE_ACTIONS.contains(&params["action"].as_str().unwrap_or_default()) => Ok(()),
-            "pipelines.act" => self.refuse_outward("move an issue pipeline on: it pushes, reviews and merges"),
+            "pipelines.act" => self.refuse_outward("move an Autopilot run on: it pushes, reviews and merges"),
             "issues.comment" | "issues.create" | "issues.status" | "issues.assign" | "issues.label" => self.refuse_outward("write to an issue"),
             "artifacts.publish" => self.refuse_outward("publish to everyone in an organization"),
             // Held to the bot's access as its local sessions are (PRO-514): how, in `Self::cloud`.
@@ -4714,7 +4714,7 @@ impl Caller {
             }
             "permissions.deny" => Ok(()),
             "permissions.allow" => Err(self.forbidden("approve permissions: only a person's answer counts")),
-            "pipelines.start" => Err(self.forbidden("start an issue pipeline: its sessions could not be held to the bot's access")),
+            "pipelines.start" => Err(self.forbidden("start an Autopilot run: its sessions could not be held to the bot's access")),
             _ if command.starts_with("machine.") => {
                 Err(self.forbidden("act on another computer: it could not be held to the bot's access"))
             }

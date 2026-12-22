@@ -4298,7 +4298,7 @@ impl WorkspaceRpc {
     /// One of this workspace's pipelines, by its id.
     fn own_pipeline(&self, params: &Value) -> Result<crate::issue_pipeline::Pipeline, RpcError> {
         let id = required_str(params, "pipeline")?;
-        crate::issue_pipeline::store::get(id).ok().filter(|pipeline| self.owns(&pipeline.project_path, None)).ok_or_else(|| RpcError::not_found(format!("issue pipeline {id} not found")))
+        crate::issue_pipeline::store::get(id).ok().filter(|pipeline| self.owns(&pipeline.project_path, None)).ok_or_else(|| RpcError::not_found(format!("Autopilot run {id} not found")))
     }
 
     /// `pipeline/1`: this workspace's pipelines, newest first, as many as fit
