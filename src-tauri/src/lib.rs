@@ -126,6 +126,7 @@ mod organization_workspace_config;
 pub mod computer;
 mod control;
 mod quota_pace_control;
+mod sections_control;
 mod cloud_control;
 mod machine_control;
 #[cfg(windows)]

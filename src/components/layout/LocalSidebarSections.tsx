@@ -1,20 +1,37 @@
-import type { ReactNode } from "react";
-import { Check, ChevronDown, EllipsisVertical, Folder, FolderInput, FolderMinus, FolderPlus, Layers, Plus } from "@/icons";
+import { useState, type ReactNode } from "react";
+import { Archive, ArrowUpDown, Check, ChevronDown, ChevronRight, Crown, EllipsisVertical, Folder, FolderInput, FolderMinus, FolderPlus, FoldVertical, Layers, PanelLeftDashed, Pause, Plus, X } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuItemText } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { RowActions, actionRow } from "./RowActions";
 import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import { useFold } from "./useFold";
+import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { holdMenuFocus, keepFocusForNameField } from "@/lib/cloudSidebarSections";
-import { openSectionDialog, runSectionEdit, useLocalSections, type LocalSection } from "@/lib/localSections";
-import { conversationTitle, startSessionInSection, useSessionStore } from "@/lib/sessions";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
+import { dismissAgentSidebarEdit, editLocalSection, openSectionDialog, runSectionEdit, undoAgentSidebarEdit, useLocalSections, type LocalSection } from "@/lib/localSections";
+import { archiveSessions, conversationTitle, startSessionInSection, useSessionStore } from "@/lib/sessions";
 import { customSessionOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { SortableStatusGroups, SidebarDragScope, SidebarSection, SidebarSectionOrder, SidebarSortList, useInSidebarDragScope, useSidebarSectionDrag } from "./SidebarSort";
 import type { SessionEntry } from "@/types/session";
 
 function openDialog(dialog: Parameters<typeof openSectionDialog>[0]) { holdMenuFocus(); openSectionDialog(dialog); }
+
+function isRunningSession(session: SessionEntry): boolean {
+  return session.tabs.some((tab) => tab.status === "in_progress");
+}
+
+function isActiveSession(session: SessionEntry): boolean {
+  return session.tabs.some((tab) => tab.status === "in_progress" || tab.status === "waiting");
+}
+
+function isFinishedSession(session: SessionEntry): boolean {
+  if (session.archived || isActiveSession(session)) return false;
+  if (session.manualStatus === "done" || session.manualStatus === "canceled") return true;
+  return session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed");
+}
 
 /**
  * Same menu for single sessions and rows representing several sessions on a branch (02.19): a heading, each section
@@ -59,8 +76,8 @@ export function MoveToLocalSectionItems({ sessionIds, home, contextMenu = false 
  * A group's header in the session list (02.14): its icon, name and count, then its actions on hover and its fold
  * at the end. A section, the Pinned group.
  */
-export function GroupHeader({ icon, name, count, open, onToggle, handle, actions, surface, headerRef, className }: {
-  icon: ReactNode; name: string; count: number; open: boolean; onToggle: () => void; actions?: ReactNode;
+export function GroupHeader({ icon, prefix, name, count, badge, open, onToggle, handle, actions, surface, headerRef, className }: {
+  icon: ReactNode; prefix?: ReactNode; name: string; count: number; badge?: ReactNode; open: boolean; onToggle: () => void; actions?: ReactNode;
   /** A keyboard grip that drags the group: always reachable, drawn on hover or focus by itself. */
   handle?: ReactNode;
   surface?: Record<string, unknown>; headerRef?: (node: HTMLElement | null) => void; className?: string;
@@ -68,9 +85,10 @@ export function GroupHeader({ icon, name, count, open, onToggle, handle, actions
   return (
     <div ref={headerRef} className={cn(actionRow, "relative mt-2 flex h-8 min-w-0 items-center gap-0.5 rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-hover", className)} {...surface}>
       <button type="button" data-row-trigger aria-expanded={open} aria-label={`${name} ${count}`} onClick={onToggle} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left text-muted-foreground outline-none">
+        {prefix}
         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
         <span className="min-w-0 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{name}</span>
-        <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{count}</span>
+        {badge ?? <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{count}</span>}
       </button>
       {handle}
       {actions && <RowActions trailingInset="chevron">{actions}</RowActions>}
@@ -89,14 +107,43 @@ export function LocalSidebarSections({ groups, filtered, statusFiltered = false,
   groupByStatus?: boolean;
   renderSession: (session: SessionEntry) => ReactNode;
 }) {
-  const { error } = useLocalSections();
+  const { error, lastAgentEdit } = useLocalSections();
+  const portfolioOn = (useExperimentalSettings() as { portfolio?: boolean } | null)?.portfolio === true;
   const order = useSidebarOrder();
   const scoped = useInSidebarDragScope();
   const content = <>
     <SidebarSectionOrder ids={groups.map(({ section }) => section.id)}>
-      {groups.map(({ section, items }, index) => (!filtered || items.length > 0) && <Section key={section.id} section={section} sessions={order.custom ? customSessionOrder(items, order) : items} index={index} count={groups.length} filtered={filtered} statusFiltered={statusFiltered} groupByStatus={groupByStatus} renderSession={renderSession} />)}
+      {groups.map(({ section, items }, index) => (!filtered || items.length > 0) && <Section key={section.id} section={section} sessions={order.custom ? customSessionOrder(items, order) : items} index={index} count={groups.length} filtered={filtered} statusFiltered={statusFiltered} groupByStatus={groupByStatus} portfolioOn={portfolioOn} renderSession={renderSession} />)}
     </SidebarSectionOrder>
     {/* No standing "New section…" row: a section is made from a chat's menu, Move to section → New section…, where there is a chat to put in it. */}
+    {portfolioOn && lastAgentEdit && (
+      <div
+        role="status"
+        data-testid="agent-sidebar-edit-toast"
+        title={lastAgentEdit.summary}
+        className="mx-1 mt-1.5 mb-1 flex items-center gap-2 rounded-lg border border-border bg-surface-raised px-2.5 py-1.5 text-xs text-foreground shadow-sm"
+      >
+        <PanelLeftDashed className="size-3.5 shrink-0 text-violet-400" />
+        <span className="min-w-0 flex-1 truncate">
+          Sidebar updated by <strong className="font-semibold">{lastAgentEdit.actorLabel}</strong>
+        </span>
+        <button
+          type="button"
+          onClick={() => { void undoAgentSidebarEdit(lastAgentEdit.editId).catch(() => {}); }}
+          className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-selected"
+        >
+          Undo
+        </button>
+        <button
+          type="button"
+          aria-label="Dismiss sidebar edit notice"
+          onClick={dismissAgentSidebarEdit}
+          className="shrink-0 rounded-sm p-0.5 text-faint hover:text-foreground"
+        >
+          <X className="size-3" />
+        </button>
+      </div>
+    )}
     {error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p>}
   </>;
   // Inside the sidebar's own drag scope the main list is a drop target too. Alone (the simple layout), sessions move
@@ -104,23 +151,164 @@ export function LocalSidebarSections({ groups, filtered, statusFiltered = false,
   return scoped ? content : <SidebarDragScope main={false} mainTarget>{content}</SidebarDragScope>;
 }
 
-function Section({ section, sessions, index, count, filtered, statusFiltered, groupByStatus, renderSession }: {
-  section: LocalSection; sessions: SessionEntry[]; index: number; count: number; filtered: boolean; statusFiltered: boolean; groupByStatus: boolean; renderSession: (session: SessionEntry) => ReactNode;
+function PriorityDialog({ section, onClose }: { section: LocalSection; onClose: () => void }) {
+  const [priorityText, setPriorityText] = useState(section.workstream?.priority != null ? String(section.workstream.priority) : "");
+  const [basis, setBasis] = useState(section.workstream?.priorityBasis ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    const trimmed = priorityText.trim();
+    let parsed: number | null = null;
+    if (trimmed) {
+      const n = Number(trimmed);
+      if (!Number.isInteger(n) || n < 1) {
+        setError("Priority must be a positive whole number (1, 2, 3…).");
+        return;
+      }
+      parsed = n;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await editLocalSection({ kind: "setPriority", id: section.id, priority: parsed, basis: basis.trim() || null });
+      onClose();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const inputClass = "mt-1 w-full rounded-md border border-border bg-well px-2.5 py-1.5 text-sm outline-none focus:border-ring";
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
+      <DialogContent width="max-w-[24rem]" onEscapeKeyDown={(event) => event.stopPropagation()}>
+        <DialogHeader>
+          <DialogTitle className="text-base font-semibold">Set standing priority</DialogTitle>
+          <DialogDescription>Rank “{section.name}” relative to other workstreams (1 is highest; leave empty to clear).</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
+          <label className="block text-sm">
+            Priority rank
+            <input
+              autoFocus
+              type="number"
+              min={1}
+              max={99}
+              value={priorityText}
+              disabled={busy}
+              onChange={(event) => setPriorityText(event.target.value)}
+              placeholder="1"
+              className={inputClass}
+            />
+          </label>
+          <label className="mt-3 block text-sm">
+            Rationale (optional)
+            <input
+              value={basis}
+              maxLength={500}
+              disabled={busy}
+              onChange={(event) => setBasis(event.target.value)}
+              placeholder="Why this priority now?"
+              className={inputClass}
+            />
+          </label>
+          {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={busy}>Save</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Section({ section, sessions, index, count, filtered, statusFiltered, groupByStatus, portfolioOn, renderSession }: {
+  section: LocalSection; sessions: SessionEntry[]; index: number; count: number; filtered: boolean; statusFiltered: boolean; groupByStatus: boolean; portfolioOn: boolean; renderSession: (session: SessionEntry) => ReactNode;
 }) {
   const [expanded, toggle] = useFold(`local-section:${section.id}`, true);
+  const [showFoldedWorkers, setShowFoldedWorkers] = useState(false);
+  const [priorityDialogOpen, setPriorityDialogOpen] = useState(false);
   const menu = useRowMenu();
   const open = expanded || filtered;
   const drag = useSidebarSectionDrag(section, count > 1);
+  const workstream = portfolioOn ? (section.workstream ?? null) : null;
+
+  const runningCount = workstream ? sessions.filter(isRunningSession).length : 0;
+  const finishedSessions = workstream ? sessions.filter(isFinishedSession) : [];
+  const managerIds = workstream ? new Set(workstream.managerSessionIds) : null;
+
   // The section's emoji is its icon; one with none has a line icon in the accent colour (02.14).
-  const icon = section.emoji ? <span className="max-w-6 truncate text-xs leading-none">{section.emoji}</span> : <Layers className="size-3.5 text-accent" />;
+  const icon = section.emoji
+    ? <span className="max-w-6 truncate text-xs leading-none">{section.emoji}</span>
+    : workstream
+      ? workstream.state === "paused"
+        ? <Pause className="size-3 text-faint" />
+        : <span className={cn("size-2 rounded-full", runningCount > 0 || workstream.state === "active" ? "bg-emerald-500" : workstream.state === "completed" ? "bg-sky-400" : "bg-muted-foreground/50")} />
+      : <Layers className="size-3.5 text-accent" />;
+
+  const priorityPrefix = workstream?.priority != null ? (
+    <span data-workstream-priority className="shrink-0 font-mono text-2xs font-semibold tabular-nums text-faint">
+      P{workstream.priority}
+    </span>
+  ) : undefined;
+
+  const workstreamBadge = workstream ? (
+    runningCount > 0 ? (
+      <span data-workstream-running className="ml-auto shrink-0 font-mono text-2xs tabular-nums text-emerald-500">
+        {runningCount} run
+      </span>
+    ) : workstream.state === "paused" ? (
+      <span data-workstream-state className="ml-auto shrink-0 text-2xs text-faint">paused</span>
+    ) : workstream.state === "completed" ? (
+      <span data-workstream-state className="ml-auto shrink-0 text-2xs text-faint">done</span>
+    ) : workstream.state === "queued" ? (
+      <span data-workstream-state className="ml-auto shrink-0 text-2xs text-faint">queued</span>
+    ) : undefined
+  ) : undefined;
+
+  const renderRow = (session: SessionEntry) => {
+    const row = renderSession(session);
+    if (!managerIds?.has(session.id)) return row;
+    return (
+      <div key={session.id} className="relative" data-workstream-manager={session.id}>
+        {row}
+        <span
+          aria-label="Manager thread"
+          title="Manager thread"
+          data-workstream-manager-crown={session.id}
+          className="pointer-events-none absolute top-1/2 left-1 z-10 -translate-y-1/2 text-amber-400"
+        >
+          <Crown className="size-3" />
+        </span>
+      </div>
+    );
+  };
+
+  const compactActive = Boolean(workstream?.compactSidebar && !filtered && !groupByStatus);
+  const visibleSessions = compactActive
+    ? sessions.filter((session) => managerIds?.has(session.id) || isActiveSession(session))
+    : sessions;
+  const foldedSessions = compactActive
+    ? sessions.filter((session) => !(managerIds?.has(session.id) || isActiveSession(session)))
+    : [];
+  const foldedDoneCount = foldedSessions.filter(isFinishedSession).length;
+  const foldedIdleCount = foldedSessions.length - foldedDoneCount;
+  const foldedSummary = [
+    foldedIdleCount > 0 ? `${foldedIdleCount} idle` : null,
+    foldedDoneCount > 0 ? `${foldedDoneCount} done` : null,
+  ].filter(Boolean).join(" · ");
+
   return <section ref={drag.ref} style={drag.style} aria-label={`${section.name} section`} className={cn("mb-2 rounded-md", drag.over && "bg-info/10 ring-1 ring-inset ring-info/45")} data-local-section={section.id} data-drop-over={drag.over || undefined}>
     <DropdownMenu {...menu.root}>
       <GroupHeader
         headerRef={drag.headerRef}
         surface={menu.surface}
+        prefix={priorityPrefix}
         icon={icon}
         name={section.name}
         count={sessions.length}
+        badge={workstreamBadge}
         open={open}
         onToggle={toggle}
         handle={drag.handle}
@@ -130,6 +318,62 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
         </>}
       />
       <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} onCloseAutoFocus={keepFocusForNameField}>
+        {workstream && <>
+          <DropdownMenuLabel className="px-2 pt-1 pb-1 font-normal tracking-wider uppercase text-faint">
+            {section.name}{workstream.priority != null ? ` · P${workstream.priority}` : ""}
+          </DropdownMenuLabel>
+          <DropdownMenuItem onSelect={() => {
+            window.dispatchEvent(new CustomEvent("terminalx:open-portfolio-workstream", { detail: { sectionId: section.id } }));
+          }}>
+            <Layers className="text-primary" /> Open in Portfolio
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => { holdMenuFocus(); setPriorityDialogOpen(true); }}>
+            <ArrowUpDown /> Set standing priority…
+          </DropdownMenuItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger><Crown className="text-amber-400" /> Designate manager thread</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="max-h-72 w-[236px] overflow-y-auto">
+              {sessions.length === 0 ? (
+                <DropdownMenuItem disabled>No sessions in section</DropdownMenuItem>
+              ) : sessions.map((session) => {
+                const isMgr = managerIds?.has(session.id) ?? false;
+                return (
+                  <DropdownMenuItem
+                    key={session.id}
+                    role="menuitemcheckbox"
+                    aria-checked={isMgr}
+                    onSelect={() => {
+                      const next = isMgr
+                        ? workstream.managerSessionIds.filter((id) => id !== session.id)
+                        : [...workstream.managerSessionIds, session.id];
+                      runSectionEdit({ kind: "setManagers", id: section.id, managerSessionIds: next });
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{conversationTitle(session)}</span>
+                    <span className="grid w-4 shrink-0 place-items-center">{isMgr && <Check className="text-foreground!" />}</span>
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem
+            role="menuitemcheckbox"
+            aria-checked={workstream.compactSidebar}
+            onSelect={() => runSectionEdit({ kind: "setCompact", id: section.id, compactSidebar: !workstream.compactSidebar })}
+          >
+            <FoldVertical />
+            <span className="min-w-0 flex-1">Compact worker rows</span>
+            {workstream.compactSidebar && <Check className="ml-auto text-emerald-500" />}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={finishedSessions.length === 0}
+            onSelect={() => { void archiveSessions(finishedSessions.map((s) => s.id), true); }}
+          >
+            <Archive />
+            {finishedSessions.length > 0 ? `Archive ${finishedSessions.length} finished threads` : "Archive finished threads"}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>}
         <DropdownMenuItem onSelect={() => { holdMenuFocus(); startSessionInSection(section.id); }}>New session in section</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openDialog({ kind: "rename", section })}>Rename section…</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openDialog({ kind: "emoji", section })}>Change emoji…</DropdownMenuItem>
@@ -140,6 +384,34 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
         <DropdownMenuItem destructive onSelect={() => openDialog({ kind: "delete", section })}>Delete section…</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    {open && <SidebarSection id={section.id} name={section.name}>{sessions.length ? <ul className="flex flex-col [--indent:10px]">{groupByStatus ? <SortableStatusGroups sessions={sessions} scope={`local-section:${section.id}`} onAdd={() => startSessionInSection(section.id)} filtered={statusFiltered}>{renderSession}</SortableStatusGroups> : <SidebarSortList items={sessions.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{sessions.map(renderSession)}</SidebarSortList>}</ul> : <p className={cn("mx-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-xs text-faint", drag.over && "border-info/60 text-foreground")}>Drag sessions here</p>}</SidebarSection>}
+    {priorityDialogOpen && <PriorityDialog section={section} onClose={() => setPriorityDialogOpen(false)} />}
+    {open && <SidebarSection id={section.id} name={section.name}>{sessions.length ? <>
+      <ul className="flex flex-col [--indent:10px]">
+        {groupByStatus
+          ? <SortableStatusGroups sessions={sessions} scope={`local-section:${section.id}`} onAdd={() => startSessionInSection(section.id)} filtered={statusFiltered}>{renderRow}</SortableStatusGroups>
+          : <SidebarSortList items={visibleSessions.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{visibleSessions.map(renderRow)}</SidebarSortList>}
+      </ul>
+      {foldedSessions.length > 0 && (
+        <div className="mt-0.5 pl-1">
+          <button
+            type="button"
+            data-workstream-compact-toggle={section.id}
+            aria-expanded={showFoldedWorkers}
+            onClick={() => setShowFoldedWorkers((prev) => !prev)}
+            className="flex h-6 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-faint transition-colors hover:bg-surface-hover hover:text-muted-foreground"
+          >
+            <ChevronRight className={cn("size-3 shrink-0 transition-transform", showFoldedWorkers && "rotate-90")} />
+            <span className="truncate">{foldedSummary}</span>
+          </button>
+          {showFoldedWorkers && (
+            <ul className="flex flex-col [--indent:10px]">
+              <SidebarSortList items={foldedSessions.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>
+                {foldedSessions.map(renderRow)}
+              </SidebarSortList>
+            </ul>
+          )}
+        </div>
+      )}
+    </> : <p className={cn("mx-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-xs text-faint", drag.over && "border-info/60 text-foreground")}>Drag sessions here</p>}</SidebarSection>}
   </section>;
 }
