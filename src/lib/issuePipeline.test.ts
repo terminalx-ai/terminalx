@@ -3,6 +3,7 @@ import type { IssuePipeline } from "@/types/issuePipeline";
 // A pipeline exactly as the Rust side writes it; a Rust test holds it to that.
 import stored from "../../src-tauri/src/fixtures/issue_pipeline.json?raw";
 import storedChecks from "../../src-tauri/src/fixtures/issue_pipeline_checks.json?raw";
+import noteCases from "../../packages/portable/src/pipelineStopNoteCases.json";
 
 const { list, start, setAutoMerge, act, notePipelineState, listeners } = vi.hoisted(() => ({
   list: vi.fn(),
@@ -577,12 +578,41 @@ describe("a pipeline on its session's card", () => {
   });
 });
 
-it("says on the card what a failed check's note adds, and the whole note when it adds nothing", async () => {
-  const { pipelineSummary } = await load();
-  const note = (note: string) => pipelineSummary(pipeline({ stage: "merge", state: "needsYou", reason: { kind: "checksFailed", names: ["build"] }, note })).note;
-  expect(note("A check failed on the reviewed commit: build v1.2.")).toBe("A check failed on the reviewed commit: build v1.2.");
-  expect(note("Checks failed on the reviewed commit: a, b, c, d and 2 more. Answer in the terminal.")).toBe("Answer in the terminal.");
-  expect(note("Still failing after 3 CI fixes: build.")).toBe("Still failing after 3 CI fixes: build.");
+describe("a stop that asks something of a person", () => {
+  const stop = (reason: IssuePipeline["reason"], note: string, stage: IssuePipeline["stage"] = "merge") => pipeline({ stage, state: "needsYou", reason, note });
+
+  it("takes the checks' names out of the note as the engine wrote them in, full stops and all", async () => {
+    const { checksFailedDetail, pipelineSummary } = await load();
+    for (const { names, lead } of noteCases.checksFailed) {
+      const said = (note: string) => stop({ kind: "checksFailed", names }, note);
+      expect(checksFailedDetail(said(lead)), lead).toBeNull();
+      expect(pipelineSummary(said(lead)).note).toBe(lead);
+      expect(checksFailedDetail(said(`${lead} Something to do. Now.`)), lead).toBe("Something to do. Now.");
+      expect(pipelineSummary(said(`${lead} Something to do. Now.`)).note).toBe("Something to do. Now.");
+    }
+    // A sentence it does not know is shown whole, and a run that is not stopped has none.
+    expect(checksFailedDetail(stop({ kind: "checksFailed", names: ["e2e"] }, "Still failing after 3 fixes: e2e."))).toBe("Still failing after 3 fixes: e2e.");
+    expect(checksFailedDetail(pipeline({ stage: "merge", state: "working", reason: { kind: "checksFailed", names: ["e2e"] }, note: "At work." }))).toBeNull();
+  });
+
+  it("says first what to do where a message waits at a terminal, for the author and the reviewer", async () => {
+    const { checksFailedDetail, pipelineSummary } = await load();
+    for (const { note, checkNote, card } of noteCases.held) {
+      const failed = stop({ kind: "checksFailed", names: ["e2e"] }, checkNote);
+      expect(pipelineSummary(failed).note).toBe(card);
+      expect(checksFailedDetail(failed)).toBe(card);
+      expect(pipelineSummary(stop({ kind: "sessionStopped", role: "author", detail: "" }, note, "work")).note).toBe(card);
+      expect(pipelineSummary(stop({ kind: "sessionStopped", role: "reviewer", detail: "" }, note, "review")).note).toBe(card.replace("author's", "reviewer's"));
+    }
+  });
+
+  it("names the fix that was left behind before it says that the branch moved", async () => {
+    const { pipelineSummary } = await load();
+    const { reviewed, head, note, card } = noteCases.moved;
+    expect(pipelineSummary(stop({ kind: "headMoved", reviewed, head }, note)).note).toBe(card);
+    const plain = "The branch moved to 3333333333 after the review of 1111111111. The new commit has not been reviewed.";
+    expect(pipelineSummary(stop({ kind: "headMoved", reviewed, head }, plain)).note).toBe(plain);
+  });
 });
 
 describe("Trial", () => {

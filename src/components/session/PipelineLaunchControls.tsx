@@ -3,7 +3,7 @@ import { Switch } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MergedCleanupSettings } from "@/components/settings/MergedCleanupSettings";
 import { mergedCleanupOn, useMergedCleanup } from "@/lib/mergedCleanup";
-import { TRIAL_RUN_HELD } from "@/lib/issuePipeline";
+import { canFixChecks, TRIAL_RUN_HELD } from "@/lib/issuePipeline";
 import { automates, type usePipelineLaunch } from "@/lib/pipelineLaunch";
 
 const TRIAL_LABEL = { choice: "Start in Trial", held: "In Trial" };
@@ -25,7 +25,7 @@ export function PipelineLaunchControls({ launch, disabled, plain = false }: { la
       <Switch aria-label={TRIAL_LABEL[launch.trial]} checked={!!launch.value.trial} disabled={disabled || !!unavailable || launch.trial === "held"} onCheckedChange={(trial) => launch.change({ trial })} /></label>
     : <label className="flex items-center justify-between gap-2"><span>Merge when green</span>
       <Switch aria-label="Merge when green" checked={launch.value.autoMerge} disabled={disabled || !!unavailable || !!launch.mergeUnavailable || launch.settings.requirePerson} onCheckedChange={(autoMerge) => launch.change({ autoMerge })} /></label>}
-    {!launch.mergeUnavailable && <label className="flex items-center justify-between gap-2" title={automates(launch.value) ? undefined : "Turn on another Autopilot switch first. This one does not start a run."}><span>Fix failed checks</span>
+    {!launch.mergeUnavailable && canFixChecks(launch.settings) && <label className="flex items-center justify-between gap-2" title={automates(launch.value) ? undefined : "Turn on another Autopilot switch first. This one does not start a run."}><span>Fix failed checks</span>
       <Switch aria-label="Fix failed checks" checked={!!launch.value.fixChecks} disabled={disabled || !!unavailable || !automates(launch.value)} onCheckedChange={(fixChecks) => launch.change({ fixChecks })} /></label>}
     {!unavailable && launch.trial && <p className="text-faint">{launch.trial === "held" ? TRIAL_RUN_HELD : "This project is in Trial. Autopilot opens a pull request, reviews it, records what Auto would have done, and stops at Ready to merge."}</p>}
     {!unavailable && !launch.trial && <p className="text-faint">{plain ? "Opens a pull request and reviews it. Without merge, it stops at Ready to merge." : "With automation enabled, TerminalX opens a pull request and reviews it. With merge off, it stops at Ready to merge."}</p>}

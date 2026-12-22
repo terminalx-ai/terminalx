@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { pipelineSettings, pipelineLaunchDefaults, continuePipeline, startPipeline, setPipelineFixChecks, setPipelineResolveConflicts } from "@/lib/issuePipeline";
+import { canFixChecks, pipelineSettings, pipelineLaunchDefaults, continuePipeline, startPipeline, setPipelineFixChecks, setPipelineResolveConflicts } from "@/lib/issuePipeline";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 
 export interface PipelineLaunch {
@@ -37,7 +37,7 @@ export function usePipelineLaunch(projectPath: string | null, settings: IssuePip
       resolveConflicts: settings.enabled && !unavailable && value.resolveConflicts,
       ...(trial ? { trial: trial === "held" || (settings.enabled && !unavailable && !!value.trial) } : {}),
       // A cloud workspace, where nothing merges by itself, does not fix checks either.
-      ...(value.fixChecks !== undefined ? { fixChecks: settings.enabled && !unavailable && !mergeUnavailable && value.fixChecks } : {}),
+      ...(canFixChecks(settings) && value.fixChecks !== undefined ? { fixChecks: settings.enabled && !unavailable && !mergeUnavailable && value.fixChecks } : {}),
     } satisfies PipelineLaunch as PipelineLaunch,
     change: (patch: Partial<PipelineLaunch>) => setChoice({ projectPath, value: { ...value, ...patch } }),
   };
