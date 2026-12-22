@@ -1427,6 +1427,13 @@ mod tests {
                     height: 200.0,
                 }),
             );
+            // The helper looks the window up once it has started, which on a
+            // busy machine takes longer than the READY wait. It must end by
+            // itself, well before its own timeout would end it.
+            let deadline = Instant::now() + Duration::from_millis(DEFAULT_INDICATOR_TIMEOUT_MS / 2);
+            while ghost_guard.has_live_overlay() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             assert!(
                 !ghost_guard.has_live_overlay(),
                 "non-existent windowId must exit cleanly without floating a ghost rim"

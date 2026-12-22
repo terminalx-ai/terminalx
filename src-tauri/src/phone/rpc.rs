@@ -1955,6 +1955,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
     // `transcript`, `conditionalLists` and `promptImages` (`session.image`) are this app's own.
     // `notificationFilters`: notices carry a `kind`, and `notifications.subscribe`
     // and `notifications.missedSince` take a `filter` (#990).
+    // `pushEncryption`: this app keeps the phone's push key and encrypts to it.
     // `prefetch`: `sync.prefetch` sends the newest part of the most recently
     // active conversations ahead of time, as `session.prefetch` (#1283).
     // `prefetchOpen`: it takes `open`, the conversations on the phone's screen, and sends none of them (#1337).
@@ -6353,13 +6354,13 @@ mod tests {
         every["previewsSnapshots"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
-        let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
+        let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
         assert_eq!(capabilities(&runtime_of(Some("0.2.21"), None)), app_only,
             "no terminal, session controls, new sessions, Mac settings or send ids from a 0.2.21 runtime");
         assert_eq!(capabilities(&runtime_of(None, None)), app_only, "nor from one that would not say its version");
         // A runtime that names features is taken at its word, at the level this app knows.
         let named = capabilities(&runtime_of(Some("9.0.0"), Some(json!({ "terminal": 2, "sendIds": 0, "sessionCreate": "1", "futureThing": 1 }))));
-        assert_eq!(named, json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "terminal": 1 }));
+        assert_eq!(named, json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "terminal": 1 }));
     }
 
     /// #730: an operation the runtime does not know reads as what to do about it.

@@ -5246,6 +5246,18 @@ git lfs post-checkout "$@"
     fn worktree_and_checkout_skip_hanging_lfs_filter_and_stock_lfs_post_checkout_hook() {
         use std::os::unix::fs::PermissionsExt;
         let _home = crate::store::temp_home();
+        // This computer's own `git lfs install` must not answer for the filters set here.
+        struct NoGlobalConfig(Option<std::ffi::OsString>);
+        impl Drop for NoGlobalConfig {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("GIT_CONFIG_GLOBAL", value),
+                    None => std::env::remove_var("GIT_CONFIG_GLOBAL"),
+                }
+            }
+        }
+        let _config = NoGlobalConfig(std::env::var_os("GIT_CONFIG_GLOBAL"));
+        std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
         let dir = repo();
         let p = dir.path();
         let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
@@ -5291,6 +5303,9 @@ git lfs post-checkout "$@"
         assert_eq!(current_branch(Path::new(&wt.path)).as_deref(), Some("lfs-subbranch"));
 
         // Verify filter.lfs.clean is still preserved on user commits (`add`/`commit`).
+        // Git runs `process` instead of `clean` while both are set, so the
+        // stand-in that hangs is taken away first.
+        run(Path::new(&wt.path), &["config", "--unset", "filter.lfs.process"]).unwrap();
         run(Path::new(&wt.path), &["config", "filter.lfs.clean", "sed s/RAW/CLEANED/"]).unwrap();
         std::fs::write(Path::new(&wt.path).join("hosted_docs/assets/videos/new.mp4"), "RAW payload\n").unwrap();
         commit_all(Path::new(&wt.path), "commit lfs file", None).unwrap();

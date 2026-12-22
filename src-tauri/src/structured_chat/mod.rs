@@ -4085,6 +4085,7 @@ done
             ));
         }
         noisy_body.push_str("src/auth.rs:42: token verification guard\\n");
+        // Printed with `printf '%s\n'`: dash's `echo` turns the JSON's `\n` into line breaks.
         std::fs::write(
             &fake_sidekick,
             format!(
@@ -4094,7 +4095,7 @@ done
                  while IFS= read -r line; do\n\
                    case \"$line\" in\n\
                      *'\"type\":\"user\"'*)\n\
-                       echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{noisy_body}\"}}'\n\
+                       printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{noisy_body}\"}}'\n\
                        exit 0\n\
                        ;;\n\
                    esac\n\
