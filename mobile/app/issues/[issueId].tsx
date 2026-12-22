@@ -671,7 +671,7 @@ export function IssueDetailView({
             {matchedPipeline && matchedProgress ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Open live issue pipeline"
+                accessibilityLabel="Open live Autopilot run"
                 testID="detail-pipeline-card"
                 onPress={() => setPipelineDrawerOpen(true)}
                 style={({ pressed }) => [
@@ -692,7 +692,7 @@ export function IssueDetailView({
                   <View style={styles.pipelineCardTitleRow}>
                     <Sparkles size={15} color={palette.info} strokeWidth={2} />
                     <Text style={[styles.pipelineCardTitle, { color: palette.ink }]}>
-                      Issue Pipeline
+                      Autopilot
                     </Text>
                     <View style={[styles.pipelineBadge, { backgroundColor: infoSoft }]}>
                       <Text style={[styles.pipelineBadgeText, { color: palette.info }]}>

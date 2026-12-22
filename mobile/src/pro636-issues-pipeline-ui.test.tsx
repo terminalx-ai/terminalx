@@ -1104,6 +1104,30 @@ describe("PRO-636 NewIssueScreen", () => {
 });
 
 describe("PRO-636 LinkedIssueChip, IssuePipelineDrawer & WorkClaimCollisionDialog", () => {
+  it("holds the merge switch on in Trial, for a run and for a project about to start one", async () => {
+    const onConfigure = vi.fn();
+    const onStart = vi.fn();
+    const show = async (props: Partial<React.ComponentProps<typeof IssuePipelineDrawer>>) => {
+      await act(async () => {
+        root.render(<IssuePipelineDrawer visible pipeline={null} canMutate onClose={vi.fn()} onConfigure={onConfigure} onStart={onStart} {...props} />);
+      });
+      return container.querySelector('[data-testid="confirm-auto-merge-switch"]') as HTMLInputElement;
+    };
+    const held = await show({ pipeline: makePipeline({ autoMerge: false, trial: { decisions: [] } }) });
+    expect([held.checked, held.disabled]).toEqual([true, true]);
+    expect(container.textContent).toContain("This run is in Trial. Leave Trial on your computer first.");
+    // Left: the switch is the run's own again.
+    expect((await show({ pipeline: makePipeline({ autoMerge: false, trial: { decisions: [], leftAt: "2026-12-22T10:00:00Z" } }) })).disabled).toBe(false);
+
+    const settings = { enabled: true, trial: true, autoMerge: false, maxResolutions: 3, requirePerson: false, maxRounds: 3, mergeMethod: "merge" };
+    expect((await show({ settings, sessionId: "s", tabId: "t" })).disabled).toBe(true);
+    await act(async () => {
+      (container.querySelector('[data-testid="start-pipeline-button"]') as HTMLButtonElement).click();
+    });
+    expect(onStart).toHaveBeenCalledWith({ sessionId: "s", tabId: "t", autoMerge: false });
+    expect(onConfigure).not.toHaveBeenCalled();
+  });
+
   it("renders LinkedIssueChip and IssuePipelineDrawer with 6 stages, reviewer jump, auto-merge toggle, and Driver controls", async () => {
     const onPause = vi.fn();
     const onCancel = vi.fn();
