@@ -920,6 +920,46 @@ pub fn refuse_mirror(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// What always keeps a merge for a person, kept for a project that an agent
+/// or the CLI removed. Removing it and adding it again would otherwise wipe
+/// what a person chose. In a file of its own: an older build rewrites
+/// `projects.json` without what it does not know.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Holds {
+    require_person: bool,
+    protected: ProtectedCategories,
+}
+
+fn holds_path() -> Result<PathBuf> {
+    Ok(super::root()?.join("removed-project-holds.json"))
+}
+
+fn kept_holds() -> Result<BTreeMap<String, Holds>> {
+    Ok(super::read_json(&holds_path()?)?.unwrap_or_default())
+}
+
+/// Forget what was kept for `path`: it is back in the project, or a person removed it.
+fn drop_kept_holds(path: &str) {
+    let dropped = kept_holds().and_then(|mut kept| if kept.remove(path).is_some() { super::write_json(&holds_path()?, &kept) } else { Ok(()) });
+    if let Err(error) = dropped { log::warn!("forget a removed project's holds: {error:#}"); }
+}
+
+/// A project's first entry: in Trial, with what a person had held for its
+/// path when an agent or the CLI removed it.
+fn new_project(path: &str, kind: ProjectKind, now: String) -> Project {
+    let mut settings = IssuePipelineSettings::for_new_project();
+    match kept_holds() {
+        Ok(mut kept) => if let Some(Holds { require_person, protected }) = kept.remove(path) {
+            settings.require_person = require_person;
+            settings.protected = protected;
+        },
+        // It still starts in Trial, where nothing merges by itself.
+        Err(error) => log::warn!("read the removed projects' holds: {error:#}"),
+    }
+    Project { kind, name: project_name(path), path: path.into(), last_opened: Some(now), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: Some(settings), agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() }
+}
+
 pub fn add(path: &str) -> Result<Project> {
     let path = canonical_directory(path)?;
     refuse_mirror(&path)?;
@@ -934,10 +974,11 @@ pub fn add(path: &str) -> Result<Project> {
         save(&f)?;
         return Ok(out);
     }
-    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(now), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: Some(IssuePipelineSettings::for_new_project()), agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
+    let p = new_project(&path, kind, now);
     f.projects.push(p.clone());
     f.last_selected = Some(path);
     save(&f)?;
+    drop_kept_holds(&p.path);
     Ok(p)
 }
 
@@ -975,13 +1016,33 @@ fn ensure_as(path: &str, kind: Option<ProjectKind>) -> Result<Project> {
         return Ok(existing.clone());
     }
     let kind = kind.unwrap_or(if crate::git::is_repo(Path::new(&path)) { ProjectKind::Git } else { ProjectKind::Folder });
-    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(chrono::Utc::now().to_rfc3339()), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: Some(IssuePipelineSettings::for_new_project()), agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
+    let p = new_project(&path, kind, chrono::Utc::now().to_rfc3339());
     f.projects.push(p.clone());
     save(&f)?;
+    drop_kept_holds(&p.path);
     Ok(p)
 }
 
+/// Remove a project for a person, in the app: everything about it goes.
 pub fn remove(path: &str) -> Result<()> {
+    remove_entry(path)?;
+    drop_kept_holds(path);
+    Ok(())
+}
+
+/// Remove a project for the CLI or an agent. What a person held for
+/// themselves is kept first, and comes back if the same path is added again.
+pub fn remove_for_agent(path: &str) -> Result<()> {
+    let settings = issue_pipeline_settings(path)?;
+    if settings.require_person || settings.protected != ProtectedCategories::default() {
+        let mut kept = kept_holds()?;
+        kept.insert(path.into(), Holds { require_person: settings.require_person, protected: settings.protected });
+        super::write_json(&holds_path()?, &kept)?;
+    }
+    remove_entry(path)
+}
+
+fn remove_entry(path: &str) -> Result<()> {
     let mut f = load()?;
     f.projects.retain(|p| p.path != path);
     if f.last_selected.as_deref() == Some(path) {
@@ -1456,5 +1517,35 @@ mod tests {
         assert_eq!(issue_pipeline_settings(&project.path).unwrap(), sent);
         mirror_issue_pipeline(&project.path, IssuePipelineSettings::default()).unwrap();
         assert_eq!(list().unwrap().0[0].issue_pipeline, None);
+    }
+
+    #[test]
+    fn what_a_person_held_comes_back_when_an_agent_removes_and_adds_a_project() {
+        let _home = crate::store::temp_home();
+        let (dir, project) = added();
+        let path = dir.path().to_str().unwrap();
+        let held = serde_json::json!({ "trial": true, "requirePerson": true, "maxRounds": 7, "protected": { "paths": ["billing/"] } });
+        for again in [add, add_new, ensure, ensure_folder] {
+            save_pipeline(&project.path, held.clone()).unwrap();
+            remove_for_agent(&project.path).unwrap();
+            assert!(list().unwrap().0.is_empty());
+            let back = again(path).unwrap().issue_pipeline.unwrap();
+            assert!(back.in_trial() && back.require_person);
+            assert_eq!((back.protected.paths, back.max_rounds), (vec!["billing/".to_string()], DEFAULT_REVIEW_ROUNDS), "only what holds a merge");
+            assert!(kept_holds().unwrap().is_empty(), "given back once");
+        }
+        // Nothing was held: nothing is kept.
+        save_pipeline(&project.path, serde_json::json!({ "trial": true })).unwrap();
+        remove_for_agent(&project.path).unwrap();
+        assert!(kept_holds().unwrap().is_empty());
+        // A person removing it in the app clears it all.
+        add(path).unwrap();
+        save_pipeline(&project.path, held).unwrap();
+        remove(&project.path).unwrap();
+        assert!(!add(path).unwrap().issue_pipeline.unwrap().require_person);
+        // What was kept and cannot be read stops no project from being added.
+        std::fs::write(holds_path().unwrap(), "not JSON").unwrap();
+        remove(&project.path).unwrap();
+        assert!(add(path).unwrap().issue_pipeline.unwrap().in_trial());
     }
 }

@@ -1047,7 +1047,7 @@ impl ControlService {
                     crate::session_archive::set_archived(self.sink.as_ref(), &open, true, by)
                         .map_err(ControlError::internal)?;
                 }
-                projects::remove(&project.path).map_err(ControlError::internal)?;
+                projects::remove_for_agent(&project.path).map_err(ControlError::internal)?;
                 self.sink.emit("projects_changed", &());
                 Ok(json!({ "project": project, "archivedSessions": open }))
             }
