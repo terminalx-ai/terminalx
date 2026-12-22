@@ -2371,6 +2371,16 @@ impl Step<'_> {
         // Reopened on GitHub after this run ended with it, while another run
         // carries it: this one stays ended.
         if pr.state == "OPEN" && ending_of(&self.p) == Some(Ending::Closed) && refuse_taken(self.host, &pr.url, Some(&self.p.id)).is_err() { return Ok(()); }
+        // A stop for an older PR head no longer applies once the PR moves to a new commit.
+        if pr.state == "OPEN" {
+            if let Some(fix) = self.p.ci_fix.as_mut() {
+                if fix.stop.is_some() && !fix.commit.is_empty() && !same_commit(&fix.commit, &pr.head_sha) {
+                    fix.stop = None;
+                    fix.unread = 0;
+                    fix.leave();
+                }
+            }
+        }
         // Listed again below only where this pass waits on the checks or stops on them.
         let previous_checks = self.p.checks.take();
         // Adoption waits for the original author to yield the checkout. It
