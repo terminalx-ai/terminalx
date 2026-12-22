@@ -68,6 +68,10 @@ it("fixes failed checks for a new run where the project does, only beside a swit
   render(<SessionPipelineControls session={session({ issue })} project={fixing} tabId="tab-1" />);
   const fix = screen.getByRole("switch", { name: "Fix failed checks" }) as HTMLButtonElement;
   expect([fix.getAttribute("aria-checked"), fix.disabled]).toEqual(["true", false]);
+  // Off for this run alone: the engine started it as the project says, so it is told.
+  fireEvent.click(fix);
+  fireEvent.click(screen.getByRole("button", { name: "Turn on autopilot" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_fix_checks", { id: "p1", value: false }));
   // It starts no run by itself.
   for (const name of ["Resolve conflicts automatically", "Merge when green"]) fireEvent.click(screen.getByRole("switch", { name }));
   await waitFor(() => expect(fix.disabled).toBe(true));
