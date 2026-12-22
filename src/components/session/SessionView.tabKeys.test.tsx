@@ -261,6 +261,18 @@ describe("two chats side by side", () => {
     await waitFor(() => expect(chatShown().sort()).toEqual(["one", "two"]));
   });
 
+  it("are still side by side after a restart", async () => {
+    await show();
+    await press("O", "KeyO", { shift: true, alt: true });
+    await waitFor(() => expect(chatShown().sort()).toEqual(["three", "two"]));
+    // What the backend kept is all that a new launch has.
+    cleanup();
+    localStorage.clear();
+    resetTabLayouts({ workspaces: structuredClone(backend.layouts), closed: [] });
+    await show();
+    await waitFor(() => expect(chatShown().sort()).toEqual(["three", "two"]));
+  });
+
   it("gives no room to a saved split of tabs that are not chats", async () => {
     backend.layouts = { [MAIN]: { order: [], pinned: [], muted: [], titles: {}, panes: [{ id: "left", tabs: ["agent:one", "agent:two", "agent:three"], active: "agent:two" }, { id: "right", tabs: ["terminal:gone"], active: "terminal:gone" }], focusedPane: "left" } };
     await show();
