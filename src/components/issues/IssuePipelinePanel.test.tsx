@@ -430,3 +430,40 @@ describe("the checks a merge waits on (#881)", () => {
     expect(panel.queryByTestId("pipeline-checks-count")).toBeNull();
   });
 });
+
+describe("a run in Trial", () => {
+  const decision = { commit: C1, at: "2026-10-12T10:06:00.000Z", would: "merge" };
+
+  it("says what Autopilot would have done, refuses automatic merge, and is left by a person", async () => {
+    render(<IssuePipelinePanel pipeline={pipeline({ trial: { decisions: [decision] } })} />);
+    expect(screen.getByTestId("pipeline-trial").textContent).toBe("Trial: would have merged 1111111111.");
+    expect(screen.getByText("This run is in Trial. Leave Trial first.")).toBeTruthy();
+    const merge = screen.getByRole("switch", { name: MERGE_SWITCH });
+    expect([merge.hasAttribute("disabled"), merge.getAttribute("aria-checked")]).toEqual([true, "false"]);
+    // The person's own Merge stays.
+    expect(screen.getByRole("button", { name: "Merge" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Leave Trial" }));
+    await waitFor(() => expect(acts()).toEqual([["issue_pipeline_act", { id: "p1", action: "leaveTrial" }]]));
+  });
+
+  it("gives the switch back once left, and tells what became of it when the pull request ended", () => {
+    const left = { decisions: [decision], leftAt: "2026-10-12T10:07:00.000Z" };
+    const view = render(<IssuePipelinePanel pipeline={pipeline({ trial: left })} />);
+    expect(screen.queryByTestId("pipeline-trial")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Leave Trial" })).toBeNull();
+    expect(screen.getByRole("switch", { name: MERGE_SWITCH }).hasAttribute("disabled")).toBe(false);
+    view.rerender(<IssuePipelinePanel pipeline={pipeline({ state: "merged", trial: { ...left, decisions: [{ ...decision, outcome: "merged" }] } })} />);
+    expect(screen.getByTestId("pipeline-trial").textContent).toBe("Trial: would have merged 1111111111. It was merged as it was.");
+  });
+
+  it("keeps the refusal where the leaving time cannot be read", () => {
+    render(<IssuePipelinePanel pipeline={pipeline({ trial: { decisions: [], leftAt: "soon" } })} />);
+    expect(screen.getByRole("switch", { name: MERGE_SWITCH }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByTestId("pipeline-trial").textContent).toContain("This run is in Trial.");
+  });
+
+  it("does not list the checks again at Ready to merge, where the count has said them", () => {
+    render(<IssuePipelinePanel pipeline={pipeline({ checks: { commit: C1, checks: [{ name: "build", state: "success" }], required: ["build"], limitMinutes: 60 } })} />);
+    expect(screen.queryByTestId("pipeline-checks-count")).toBeNull();
+  });
+});

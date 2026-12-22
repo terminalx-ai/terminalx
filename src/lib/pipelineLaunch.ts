@@ -5,6 +5,13 @@ import type { IssuePipelineSettings } from "@/types/issuePipeline";
 export interface PipelineLaunch {
   autoMerge: boolean;
   resolveConflicts: boolean;
+  /** Start in Trial. Set only where the project is in it; automatic merge is then off. */
+  trial?: boolean;
+}
+
+/** Whether anything is switched on: a launch with everything off starts no run. */
+export function automates(launch: PipelineLaunch | null | undefined): launch is PipelineLaunch {
+  return !!launch && (launch.autoMerge || launch.resolveConflicts || !!launch.trial);
 }
 
 /**
@@ -18,17 +25,23 @@ export type PipelineLaunchStart = "issue" | "session" | PipelineLaunch;
 export function usePipelineLaunch(projectPath: string | null, settings: IssuePipelineSettings, unavailable?: string, mergeUnavailable?: string, start: PipelineLaunchStart = "session") {
   const [choice, setChoice] = useState<{ projectPath: string | null; value: PipelineLaunch } | null>(null);
   const value = choice?.projectPath === projectPath ? choice.value : typeof start === "string" ? pipelineLaunchDefaults(settings, start === "issue") : start;
+  // Offered to a new session of a project in Trial; held by a run already in it, which only a person's Leave Trial ends.
+  const trial: "choice" | "held" | null = typeof start !== "string" ? (start.trial ? "held" : null) : settings.trial ? "choice" : null;
   return {
-    projectPath, settings, unavailable, mergeUnavailable,
+    projectPath, settings, unavailable, mergeUnavailable, trial,
     reset: () => setChoice(null),
-    value: { autoMerge: settings.enabled && !unavailable && !mergeUnavailable && !settings.requirePerson && value.autoMerge, resolveConflicts: settings.enabled && !unavailable && value.resolveConflicts },
+    value: {
+      autoMerge: settings.enabled && !unavailable && !mergeUnavailable && !settings.requirePerson && !trial && value.autoMerge,
+      resolveConflicts: settings.enabled && !unavailable && value.resolveConflicts,
+      ...(trial ? { trial: trial === "held" || (settings.enabled && !unavailable && !!value.trial) } : {}),
+    } satisfies PipelineLaunch as PipelineLaunch,
     change: (patch: Partial<PipelineLaunch>) => setChoice({ projectPath, value: { ...value, ...patch } }),
   };
 }
 
 export async function preparePipelineLaunch(sessionId: string, tabId: string, prompt: string, choice?: PipelineLaunch): Promise<string> {
-  if (!choice || (!choice.autoMerge && !choice.resolveConflicts)) return prompt;
-  const started = await startPipeline(sessionId, tabId, choice.autoMerge);
+  if (!automates(choice)) return prompt;
+  const started = await startPipeline(sessionId, tabId, choice.autoMerge, ...(choice.trial === undefined ? [] : [choice.trial]));
   await setPipelineResolveConflicts(started.pipeline.id, choice.resolveConflicts);
   return `${prompt}\n\n${started.authorBrief}`;
 }
