@@ -2027,6 +2027,9 @@ impl PooledCodexDriver {
                     if is_prompt_frame {
                         if let Some(ref pm_session) = parsed.portfolio_guard_session {
                             if let Err(err) = server_for_cb.send_guarded(&out_frame, Some(pm_session)) {
+                                if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
+                                    p.pending_turn_req_ids.remove(&req_id);
+                                }
                                 p.awaiting_completion = false;
                                 parsed.events.push(StructuredEvent::TurnCompleted {
                                     turn_id: None,
@@ -2129,6 +2132,9 @@ impl PooledCodexDriver {
                     if is_prompt_frame {
                         if let Some(ref pm_session) = parsed.portfolio_guard_session {
                             if let Err(err) = server_for_cb.send_guarded(&out_frame, Some(pm_session)) {
+                                if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
+                                    p.pending_turn_req_ids.remove(&req_id);
+                                }
                                 p.awaiting_completion = false;
                                 parsed.events.push(StructuredEvent::TurnCompleted {
                                     turn_id: None,
@@ -2309,6 +2315,9 @@ impl PooledCodexDriver {
         if is_direct_prompt {
             if let Some(session_id) = portfolio_manager_session_id {
                 if let Err(err) = self.lease.server.send_guarded(&frame, Some(session_id)) {
+                    if let Some(req_id) = frame.get("id").and_then(Value::as_u64) {
+                        p.pending_turn_req_ids.remove(&req_id);
+                    }
                     p.awaiting_completion = false;
                     return Err(err);
                 }

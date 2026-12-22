@@ -1198,6 +1198,109 @@ impl TimeoutStdin {
     }
 }
 
+#[cfg(unix)]
+struct NonblockingGuard {
+    fd: std::os::unix::io::RawFd,
+}
+
+#[cfg(unix)]
+impl Drop for NonblockingGuard {
+    fn drop(&mut self) {
+        let _ = set_nonblocking(self.fd, false);
+    }
+}
+
+/// Write `bytes` to a Unix stdin pipe using nonblocking `write(2)` syscalls,
+/// acquiring `lock_portfolio_delivery()` + `verify_live_portfolio_manager_locked`
+/// ONLY around each individual nonblocking write attempt (never across sleeps
+/// or blocked pipe waits). Returns `(result, non_fatal_refusal)`.
+///
+/// - If cancelled or authorization is revoked before any byte is written
+///   (`offset == 0`), returns `non_fatal_refusal = true` so the pipe stays open.
+/// - If cancelled or authorization is revoked after a partial write (`offset > 0`),
+///   returns `non_fatal_refusal = false` so the writer thread breaks and closes
+///   stdin immediately, safely retiring the partial frame.
+#[cfg(unix)]
+fn write_guarded_nonblocking(
+    file: &mut std::fs::File,
+    bytes: &[u8],
+    session_id: &str,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+) -> (std::io::Result<()>, bool) {
+    use std::os::unix::io::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    if let Err(err) = set_nonblocking(fd, true) {
+        return (Err(err), true);
+    }
+    let _restore = NonblockingGuard { fd };
+    let deadline = Instant::now() + timeout;
+    let mut offset = 0usize;
+
+    while offset < bytes.len() {
+        if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out or cancelled before completion",
+                )),
+                offset == 0,
+            );
+        }
+        let step = {
+            let pm = crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                Ok(guard)
+            });
+            match pm {
+                Ok(_pm_guard) => {
+                    if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Provider stdin write timed out or cancelled before completion",
+                        ))
+                    } else {
+                        file.write(&bytes[offset..])
+                    }
+                }
+                Err(err) => Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    err.to_string(),
+                )),
+            }
+        };
+        match step {
+            Ok(0) => {
+                return (
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "Provider stdin closed during guarded write",
+                    )),
+                    false,
+                );
+            }
+            Ok(n) => {
+                offset += n;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return (Err(err), offset == 0);
+            }
+            Err(err) => return (Err(err), false),
+        }
+    }
+    (Ok(()), false)
+}
+
 /// Spawn a child process with retry on Unix `ETXTBSY`.
 #[cfg(unix)]
 pub fn spawn_command_resilient(command: &mut Command) -> std::io::Result<Child> {
@@ -2052,34 +2155,20 @@ impl StdioChild {
                         } else {
                             let mut guard = stdin_slot.lock().unwrap_or_else(|e| e.into_inner());
                             match guard.as_mut() {
-                                Some(file) => {
-                                    let pm_guard = match req.portfolio_manager_session_id.as_deref() {
-                                        Some(session_id) => crate::store::workstreams::lock_portfolio_delivery()
-                                            .and_then(|g| {
-                                                crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
-                                                Ok(Some(g))
-                                            })
-                                            .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())),
-                                        None => Ok(None),
-                                    };
-                                    match pm_guard {
-                                        Ok(_pm) => {
-                                            if req.cancelled.load(Ordering::Acquire) {
-                                                non_fatal_refusal = true;
-                                                Err(std::io::Error::new(
-                                                    std::io::ErrorKind::TimedOut,
-                                                    "Provider stdin write cancelled after caller timeout",
-                                                ))
-                                            } else {
-                                                file.write_all(&req.bytes).and_then(|_| file.flush())
-                                            }
-                                        }
-                                        Err(err) => {
-                                            non_fatal_refusal = true;
-                                            Err(err)
-                                        }
+                                Some(file) => match req.portfolio_manager_session_id.as_deref() {
+                                    Some(session_id) => {
+                                        let (res, non_fatal) = write_guarded_nonblocking(
+                                            file,
+                                            &req.bytes,
+                                            session_id,
+                                            &req.cancelled,
+                                            STDIN_WRITE_TIMEOUT,
+                                        );
+                                        non_fatal_refusal = non_fatal;
+                                        res
                                     }
-                                }
+                                    None => file.write_all(&req.bytes).and_then(|_| file.flush()),
+                                },
                                 None => Err(std::io::Error::new(
                                     std::io::ErrorKind::BrokenPipe,
                                     "Provider stdin closed",
@@ -2405,17 +2494,16 @@ impl StdioChild {
                             "Provider stdin write cancelled after caller timeout",
                         ))
                     } else {
-                        let pm_guard = match req.portfolio_manager_session_id.as_deref() {
-                            Some(session_id) => crate::store::workstreams::lock_portfolio_delivery()
-                                .and_then(|g| {
-                                    crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
-                                    Ok(Some(g))
-                                })
+                        // Release the cross-process delivery lock BEFORE the blocking
+                        // Windows pipe write so a stalled child can never wedge Portfolio
+                        // operations across processes.
+                        let verified = match req.portfolio_manager_session_id.as_deref() {
+                            Some(session_id) => crate::store::workstreams::verify_live_portfolio_manager(session_id)
                                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())),
-                            None => Ok(None),
+                            None => Ok(()),
                         };
-                        match pm_guard {
-                            Ok(_pm) => {
+                        match verified {
+                            Ok(()) => {
                                 if req.cancelled.load(Ordering::Acquire) {
                                     non_fatal_refusal = true;
                                     Err(std::io::Error::new(

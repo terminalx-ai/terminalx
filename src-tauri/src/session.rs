@@ -14778,6 +14778,7 @@ impl SessionManager {
     }
 
     fn cancel_shared_prompt(&self, rt: &mut TabRuntime, seq: u64) {
+        rt.portfolio_manager_prompts.remove(&seq);
         let owns_pending = if let Engine::Cli(cli) = &mut rt.engine {
             cli.echoed.retain(|echo| echo.seq != seq);
             cli.held.retain(|&held_seq| held_seq != seq);
@@ -15922,8 +15923,7 @@ impl SessionManager {
                 }
             }
             None if text.trim().is_empty() => return false,
-            None if !rt.portfolio_manager_prompts.is_empty()
-                || matches!(&rt.engine, Engine::Cli(p) if p.echoed.iter().any(|e| e.portfolio_manager_required)) =>
+            None if matches!(&rt.engine, Engine::Cli(p) if p.echoed.iter().any(|e| e.portfolio_manager_required || rt.portfolio_manager_prompts.contains(&e.seq))) =>
             {
                 return false;
             }
