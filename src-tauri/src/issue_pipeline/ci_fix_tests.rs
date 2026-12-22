@@ -609,6 +609,28 @@ fn what_cannot_be_read_or_helped_is_not_sent() {
 }
 
 #[test]
+fn one_more_fix_allowed_while_the_author_is_busy_waits_and_is_then_sent_once() {
+    let host = failing();
+    host.world().checks = vec![outside("scan", None)];
+    let run = Run::start_with(host, None, None);
+    run.to_gate();
+    run.stopped_for("external");
+    run.host.agent(&author_tab(), true);
+    act(&run.host, &run.id, Action::AllowCiFix).unwrap();
+    for _ in 0..2 {
+        let waiting = run.poll();
+        assert_eq!((waiting.state, run.fix().phase.as_deref(), run.fix().allowed, run.sent_to_author()), (State::Waiting, Some("authorBusy"), true, 0));
+    }
+    // A restart keeps the person's word.
+    recover(&run.host);
+    assert!(run.fix().allowed);
+    run.host.agent(&author_tab(), false);
+    run.poll();
+    run.poll();
+    assert_eq!((run.fix().phase.as_deref(), run.fix().allowed, run.fix().stop, run.fix().round, run.sent_to_author()), (Some("fixing"), false, None, 1, 1));
+}
+
+#[test]
 fn a_persons_own_push_wins_and_an_ended_pull_request_is_not_pushed_to() {
     let run = fixing();
     run.host.commit(C2);
