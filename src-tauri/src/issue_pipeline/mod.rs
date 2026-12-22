@@ -32,6 +32,8 @@
 pub mod admission;
 pub mod carry;
 pub mod categories;
+pub mod ci_fix;
+pub mod ci_fix_prompt;
 pub mod cloud_merge;
 #[cfg(feature = "desktop")]
 pub mod desktop;
