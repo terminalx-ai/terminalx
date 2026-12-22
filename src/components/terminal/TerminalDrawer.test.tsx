@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 describe("the bottom terminal drawer", () => {
-  it("lives under the chat in the middle column, and the right panel no longer has a dock", () => {
+  it("lives under the chat in the middle column, and the right panel keeps its own dock", () => {
     const sessionView = readFileSync(resolve(process.cwd(), "src/components/session/SessionView.tsx"), "utf8");
     const rightPanel = readFileSync(resolve(process.cwd(), "src/components/layout/RightPanel.tsx"), "utf8");
     const chat = sessionView.indexOf("Center column is strictly dedicated");
@@ -69,7 +69,7 @@ describe("the bottom terminal drawer", () => {
     expect(chat).toBeGreaterThan(-1);
     expect(drawerAt).toBeGreaterThan(chat);
     expect(drawerAt).toBeLessThan(sessionView.indexOf("<PanelPresence side=\"right\""));
-    expect(rightPanel).not.toMatch(/<TerminalDock\b/);
+    expect(rightPanel).toMatch(/<TerminalDock\b/);
   });
 
   it("opens and closes with Ctrl+` and keeps its terminals mounted while closed", async () => {

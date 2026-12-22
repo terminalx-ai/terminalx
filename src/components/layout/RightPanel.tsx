@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/menu";
 import { Segmented } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
+import { TerminalDock } from "@/components/terminal/TerminalDock";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
@@ -2511,8 +2512,7 @@ export const RightPanel = memo(function RightPanel({
               hasTerminals={Boolean(terminals || dock || renderDock)}
               canOpenLocalShell={canOpenLocalShell || Boolean(onOpenExternalTerminal)}
               showLegacyBottomDock={showBottomDock}
-              // Only a cloud or machine session has this dock; a local session's terminals are in the drawer.
-              onToggleLegacyBottomDock={renderDock || dock ? () => {
+              onToggleLegacyBottomDock={terminals || renderDock || dock ? () => {
                 if (showBottomDock) {
                   handleHideBottomDock();
                 } else {
@@ -2863,9 +2863,12 @@ export const RightPanel = memo(function RightPanel({
             />
           </div>
         </div>
-        {/* A cloud or paired machine session's terminal dock: collapsed 40px bar by default; hide via its header or
-            + More menu (`showBottomDock`). A local session's terminals live in the drawer under the chat instead. */}
+        {/* The terminal dock: collapsed 40px bar by default; hide via its header or + More menu (`showBottomDock`).
+            A local session's has the same terminals as the drawer under the chat. */}
         <div className="contents" data-panel-dock="">
+          {showBottomDock && terminals && sessionId && (
+            <TerminalDock sessionId={sessionId} cwd={cwd} onHideDock={handleHideBottomDock} />
+          )}
           {showBottomDock && (renderDock ? renderDock(handleHideBottomDock) : dock)}
         </div>
       </div>

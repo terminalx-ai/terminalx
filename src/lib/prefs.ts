@@ -90,7 +90,7 @@ export interface Prefs {
   /** Explicit per-source, per-path choices. Missing keys follow diffWrap. */
   diffWrapFiles: Record<string, boolean>;
   /**
-   * A cloud or machine session's terminal dock below the right panel's tabs: whether it is shown at all
+   * The terminal dock below the right panel's tabs: whether it is shown at all
    * (`panelTerminalDock`, on by default as a collapsed bar), whether it is
    * unfolded (`panelTerminalOpen`), and its height. Unfolding it from anywhere
    * ("Move to dock", "Show setup log", a run) also shows it, and it stays shown
@@ -102,8 +102,8 @@ export interface Prefs {
   /**
    * The terminal drawer under the chat in the middle column: whether it is
    * open and its height. The height starts from the right panel dock's saved
-   * one; it starts closed. Unfolding a remote dock (`panelTerminalOpen`) never
-   * opens it: a local session's openers set `terminalDrawerOpen` themselves.
+   * one; it starts closed. Unfolding the panel's dock (`panelTerminalOpen`)
+   * never opens it: each place opens on its own.
    */
   terminalDrawerOpen: boolean;
   terminalDrawerHeight: number;

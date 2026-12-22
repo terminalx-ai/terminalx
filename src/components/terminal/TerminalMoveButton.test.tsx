@@ -21,11 +21,11 @@ beforeEach(() => setPrefs({ panelOpen: false, panelTerminalOpen: false, terminal
 afterEach(cleanup);
 
 describe("a local shell's way to its terminals", () => {
-  it("Move to dock opens the drawer under the chat, not an empty right panel", async () => {
+  it("Move to dock opens the dock of the right panel, where the shell's tab is", async () => {
     render(<TerminalMoveButton id="s1:shell-1" docked={false} />);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Move to dock" })));
     expect(moveTerminal).toHaveBeenCalledWith("s1:shell-1", true);
-    expect(getPrefs()).toMatchObject({ terminalDrawerOpen: true, panelOpen: false, panelTerminalOpen: false });
+    expect(getPrefs()).toMatchObject({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true, terminalDrawerOpen: false });
   });
 
   it("Show setup log opens the drawer, not an empty right panel", () => {

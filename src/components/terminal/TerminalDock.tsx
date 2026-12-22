@@ -10,6 +10,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { setPrefs, usePrefs } from "@/lib/prefs";
+import { claimDockShell, dockPlaceOf, nextDockPlace, openDockPlace, useDockPlaces, type DockPlace } from "@/lib/dockPlaces";
 import { closeTerminal, dockPanes, moveTerminal, openDockTerminal, peekInstance, selectSessionTab, useTerminals } from "@/lib/terminal";
 import { useSessionStore } from "@/lib/sessions";
 import { visibleActions, type RepositoryAction } from "@/lib/repositoryActions";
@@ -58,11 +59,23 @@ export type DockDrawer = {
   onClose: () => void;
 };
 
+/** Stands where a shell would be while its one screen is drawn in the dock's other place. */
+function ShellElsewhere({ title, place, onShowHere }: { title: string; place: DockPlace; onShowHere: () => void }) {
+  return (
+    <div data-testid="terminal-elsewhere" className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground">
+      <p>{title} is shown {place === "drawer" ? "in the drawer under the chat" : "in the right panel"}.</p>
+      <Button size="xs" variant="outline" onClick={onShowHere}>Show here</Button>
+    </div>
+  );
+}
+
 /**
- * The session's terminals: shells in the session's folder, below the
- * panel's tabs. Any number of them, one shown at a time; folded, only the
- * tab row stays. They are the session's, so each window lists the same ones
- * and they close with the session.
+ * The session's terminals: shells in the session's folder, below the right
+ * panel's tabs and in the drawer under the chat, with the same tabs in both.
+ * Any number of them, one shown at a time; folded, only the tab row stays.
+ * They are the session's, so each window lists the same ones and they close
+ * with the session. A shell shown in one place is not drawn in the other
+ * (`dockPlaces`): picking its tab there moves it, still running.
  */
 export function TerminalDock({
   sessionId,
@@ -89,7 +102,13 @@ export function TerminalDock({
     : "Show terminal";
   const terminals = useTerminals();
   const panes = dockPanes(sessionId, terminals.panes);
-  const moved = panes.find((pane) => pane.id === terminals.active[sessionId])?.id;
+  const place: DockPlace = drawer ? "drawer" : "panel";
+  const showing = drawer ? drawer.open : open;
+  const places = useDockPlaces();
+  const isHere = (paneId: string) => dockPlaceOf(places, sessionId, paneId) === place;
+  useLayoutEffect(() => (showing ? openDockPlace(sessionId, place) : undefined), [showing, sessionId, place]);
+  // A shell just opened or moved is picked in its own place; the other stays on what it shows.
+  const moved = panes.find((pane) => pane.id === terminals.active[sessionId] && isHere(pane.id))?.id;
   const setups = useWorkspaceSetups();
   const setup = setups.runs.find((run) => run.sessionId === sessionId);
   const store = useSessionStore();
@@ -105,13 +124,18 @@ export function TerminalDock({
   const [split, setSplit] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const current = panes.find((pane) => pane.id === picked) ?? panes.at(-1);
-  const secondary = split && panes.length > 1 ? (panes.find((pane) => pane.id !== current?.id) ?? null) : null;
+  const current = panes.find((pane) => pane.id === picked) ?? panes.filter((pane) => isHere(pane.id)).at(-1) ?? panes.at(-1);
+  const secondary = split && panes.length > 1 ? (panes.find((pane) => pane.id !== current?.id && isHere(pane.id)) ?? panes.find((pane) => pane.id !== current?.id) ?? null) : null;
   const view = picked === "setup" || picked === "run" || picked === "device" ? picked : current ? "terminal" : "setup";
   const showingSetup = view === "setup";
   const showingRun = view === "run";
   // One Tab stop for the strip: the selected tab, or Setup when none is (the dock is closed).
   const anyTabSelected = open && (showingSetup || showingRun || view === "device" || (view === "terminal" && !!current));
+  // What a place shows is its, so opening the other one takes nothing away.
+  const shownHere = [current, secondary].filter((pane) => showing && view === "terminal" && !!pane && isHere(pane.id)).map((pane) => pane!.id).join("\n");
+  useLayoutEffect(() => {
+    for (const id of shownHere ? shownHere.split("\n") : []) claimDockShell(id, place);
+  }, [shownHere, place]);
   useEffect(() => {
     if (panes.length < 2 && split) setSplit(false);
   }, [panes.length, split]);
@@ -126,18 +150,20 @@ export function TerminalDock({
 
   const add = useCallback(async () => {
     if (starting) return;
+    nextDockPlace(place);
     setStarting(true);
     setError(null);
     unfold();
     try {
       const pane = await openDockTerminal(sessionId, cwd);
+      claimDockShell(pane.id, place);
       setPicked(pane.id);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setStarting(false);
     }
-  }, [sessionId, cwd, starting, unfold]);
+  }, [sessionId, cwd, starting, unfold, place]);
 
   const splitTerminal = useCallback(async () => {
     if (starting) return;
@@ -145,11 +171,13 @@ export function TerminalDock({
       setSplit((prev) => !prev);
       return;
     }
+    nextDockPlace(place);
     setStarting(true);
     setError(null);
     unfold();
     try {
       const pane = await openDockTerminal(sessionId, cwd);
+      claimDockShell(pane.id, place);
       setPicked(pane.id);
       if (panes.length >= 1) setSplit(true);
     } catch (e) {
@@ -157,9 +185,12 @@ export function TerminalDock({
     } finally {
       setStarting(false);
     }
-  }, [starting, panes.length, view, open, sessionId, cwd, unfold]);
+  }, [starting, panes.length, view, open, sessionId, cwd, unfold, place]);
 
   const show = (tab: string) => {
+    // A shell's tab asks for it here; Setup's output is a shell too.
+    if (panes.some((pane) => pane.id === tab)) claimDockShell(tab, place);
+    else if (tab === "setup" && setup) claimDockShell(setup.paneId, place);
     setPicked(tab);
     unfold();
   };
@@ -205,8 +236,8 @@ export function TerminalDock({
 
   return (
     <section
-      aria-label="Terminal"
-      data-testid="panel-terminal"
+      aria-label={drawer ? "Terminal under the chat" : "Terminal"}
+      data-testid={drawer ? "drawer-terminal" : "panel-terminal"}
       className={drawer ? "relative flex h-full min-h-0 flex-col bg-card" : "relative flex shrink-0 flex-col border-t border-hairline bg-card"}
       style={open && !drawer ? { height, maxHeight: "75%" } : undefined}
     >
@@ -399,7 +430,9 @@ export function TerminalDock({
             </p>
           )}
           {showingSetup && (setup
-            ? <WorkspaceSetupPane key={setup.paneId} run={setup} />
+            ? setup.hasPane && !isHere(setup.paneId)
+              ? <ShellElsewhere title="Setup" place={place === "drawer" ? "panel" : "drawer"} onShowHere={() => show("setup")} />
+              : <WorkspaceSetupPane key={setup.paneId} run={setup} />
             : <WorkspaceSetupPane sessionId={setupHere ? sessionId : undefined} script={project?.scripts?.setup} />)}
           {showingRun && <DockRun sessionId={sessionId} cwd={cwd} actions={actions} runs={actionRuns} />}
           {view === "device" && (
@@ -427,10 +460,12 @@ export function TerminalDock({
               >
                 {/* The terminal's own header row (title, Move to tab, Clear); the dock's row has no Move button of its own.
                     In the drawer those live in the drawer's header, so the shell gets the whole height. */}
-                {drawer
+                {!isHere(pane.id)
+                  ? visible && <ShellElsewhere title={panes.length === 1 ? "Terminal" : pane.title} place={place === "drawer" ? "panel" : "drawer"} onShowHere={() => show(pane.id)} />
+                  : drawer
                   ? <TerminalView id={pane.id} visible={drawer.open && visible} focused={drawer.open && isPrimary} redraw={false} shell />
                   : <TerminalView id={pane.id} visible={visible} focused={isPrimary} redraw={false} moveToTab />}
-                {pane.exited && (
+                {pane.exited && isHere(pane.id) && (
                   <span className="absolute bottom-2.5 left-3 rounded-full bg-popover px-2.5 py-1 text-2xs text-muted-foreground shadow-elevated hairline">
                     Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                   </span>
