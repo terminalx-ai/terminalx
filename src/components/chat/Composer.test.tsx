@@ -63,7 +63,6 @@ const { resetComposerHistory, sentMessages } = await import("./useComposerHistor
 const { buildTranscript } = await import("@/lib/transcript");
 const { RECOVERY_PROMPT } = await import("@/lib/recovery");
 const { resetAttachmentNotices, useAttachmentNotices } = await import("@/lib/attachmentNotices");
-const { resetLongContextWarningDismissals } = await import("./UsagePopovers");
 
 const tab: TabEntry = {
   id: "tab-1",
@@ -99,7 +98,6 @@ function nativeFiles(read: (path: string) => unknown = (path) => ({ name: path.s
 beforeEach(() => {
   resetComposerHistory();
   resetAttachmentNotices();
-  resetLongContextWarningDismissals();
   dragDropListener.mockResolvedValue(vi.fn());
   invoke.mockReset();
   openDialog.mockReset();
@@ -1829,41 +1827,25 @@ it("compacts from the ring through the CLI send path while keeping the draft", a
   expect((within(busyDialog).getByRole("button", { name: "Compact now" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-it("shows proactive long-context warning bar above the composer with Compact now, Continue in new chat, and per-tab dismiss", async () => {
-  const send = vi.fn();
-  const onContinueInNewChat = vi.fn();
+it("does not show a proactive long-session warning banner above the composer at high token counts", () => {
   const baseProps = {
     tab,
     busy: false,
     draft: "keep me",
     onDraftChange: vi.fn(),
-    onSend: send,
+    onSend: vi.fn(),
     onStop: vi.fn(),
     onSetModel: vi.fn(),
     onSetEffort: vi.fn(),
     onSetMode: vi.fn(),
-    onContinueInNewChat,
   };
-  const view = render(<Composer {...baseProps} contextUsed={120_000} contextMax={1_000_000} />);
+  const view = render(<Composer {...baseProps} contextUsed={347_000} contextMax={1_000_000} />);
   expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
+  expect(screen.queryByText(/avoid provider 400 errors/i)).toBeNull();
 
-  // Crosses 200k tokens even on a 1M context window.
-  view.rerender(<Composer {...baseProps} contextUsed={300_000} contextMax={1_000_000} />);
-  const bar = screen.getByTestId("long-context-warning-bar");
-  expect(bar.textContent).toContain("Long session (~300k tokens)");
-  expect(bar.textContent).toContain("avoid provider 400 errors");
-
-  fireEvent.click(within(bar).getByRole("button", { name: "Compact now" }));
-  await waitFor(() => expect(send).toHaveBeenCalledWith("/compact", []));
-  fireEvent.click(within(bar).getByRole("button", { name: "Continue in new chat" }));
-  expect(onContinueInNewChat).toHaveBeenCalledOnce();
-
-  // Dismiss hides for current tab, resets cleanly on another tab.
-  fireEvent.click(screen.getByTestId("long-context-warning-dismiss"));
+  view.rerender(<Composer {...baseProps} contextUsed={90_000} contextMax={100_000} />);
   expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
-  view.rerender(<Composer {...baseProps} tab={{ ...tab, id: "tab-2" }} contextUsed={76_000} contextMax={100_000} />);
-  const secondBar = screen.getByTestId("long-context-warning-bar");
-  expect(secondBar.textContent).toContain("76% of context");
+  expect(screen.queryByText(/Long session/i)).toBeNull();
 });
 
 describe("attaching any file (PRO-290)", () => {
