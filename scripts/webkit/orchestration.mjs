@@ -464,7 +464,7 @@ try {
         };
         // Edit: a model changed where it is read is saved as the plan, with every other piece as it was.
         await view.getByRole("button", { name: "Model and effort of Typed store module and migration", exact: true }).click();
-        await page.getByRole("group", { name: "Model of Typed store module and migration", exact: true }).getByRole("menuitemradio", { name: "Sonnet 5.5", exact: true }).click();
+        await page.getByRole("group", { name: "Model of Typed store module and migration", exact: true }).getByRole("menuitemradio", { name: /^Sonnet 5\.5( latest)?$/ }).click();
         await page.waitForFunction(() => window.__RUNS__.calls.some((call) => call.name === "updatePlan"));
         let calls = await page.evaluate(() => window.__RUNS__.calls);
         checks["changing a piece's model saves the whole plan with that one change"] = calls[0].args.id === "01a1cabc-2fa5-7380-8770-af2097ca9149" && calls[0].args.plan.pieces.length === 6 && calls[0].args.plan.pieces[1].model === "sonnet" && calls[0].args.plan.pieces[1].effort === "medium" && calls[0].args.plan.pieces[2].goal === "Every settings read in the session code goes through the typed store.";

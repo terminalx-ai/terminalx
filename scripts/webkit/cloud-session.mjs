@@ -153,7 +153,7 @@ for (const ready of [false, true]) {
       "the start log stays at the bottom of the conversation": !!dockBox && dockBox.y + dockBox.height <= viewport.height + SLACK,
       "the dock shows member-safe events": await log.getByText("Workspace credentials ready", { exact: false }).isVisible(),
       "the current phase and finished duration are visible": await card.locator('[aria-current="step"]').getByText("Install the workspace runtime").isVisible() &&
-        await card.getByText("3s", { exact: true }).isVisible(),
+        await card.getByText("00:00:03", { exact: true }).isVisible(),
       "the right panel has its empty state": await page.getByTestId("cloud-start-panel").getByText("Nothing to show yet").isVisible(),
       "a viewer has no cancel or follow-up composer": (await card.getByRole("button", { name: "Cancel" }).count()) === 0 &&
         (await page.locator("main textarea[placeholder]").count()) === 0,
@@ -214,7 +214,8 @@ for (const ready of [false, true]) {
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
   const menu = page.getByTestId("session-location");
   await menu.waitFor();
-  const details = page.getByRole("button", { name: "Workspace details", exact: true });
+  // The header has no details button of its own (3808040da): the workspace's menu opens them.
+  const details = page.getByRole("menuitem", { name: "Workspace details…" });
   await menu.click();
   const copyMachine = page.getByRole("menuitem", { name: "Copy machine ID" });
   const copyInfo = page.getByRole("menuitem", { name: "Copy workspace info" });
@@ -236,6 +237,7 @@ for (const ready of [false, true]) {
   await menu.click();
   await copyInfo.click();
   await page.getByText("Copied workspace info", { exact: true }).waitFor();
+  await menu.click();
   await details.click();
   const popover = page.getByRole("dialog", { name: "Workspace details" });
   await popover.getByText("4 cores · 25% used").waitFor();
@@ -256,18 +258,21 @@ for (const ready of [false, true]) {
   await confirmation.getByText(/Restart pending/).waitFor();
   await confirmation.getByRole("button", { name: "Close", exact: true }).click();
   await confirmation.waitFor({ state: "hidden" });
-  await page.getByTestId("cloud-workspace-restarting").waitFor();
+  // The header's Restarting chip went with its details button (3808040da): the details say it, under Workspace health.
+  await menu.click();
+  await details.click();
+  await popover.getByText("Restarting", { exact: true }).waitFor();
   await page.waitForFunction(() => window.__PW_DETAILS__.polls.length > 0);
   const noEarlySuccess = (await page.getByText("Restarted workspace", { exact: true }).count()) === 0;
   await page.evaluate(() => { window.__PW_DETAILS__.done = true; });
   await page.getByText("Restarted workspace", { exact: true }).waitFor();
-  await page.getByTestId("cloud-workspace-restarting").waitFor({ state: "hidden" });
+  await popover.getByText("Restarting", { exact: true }).waitFor({ state: "hidden" });
   const check = await page.evaluate(() => window.__PW_DETAILS__);
   failed += report("Phase 2 workspace details and restart", {
-    "short viewport contains the details popover with live CPU, memory and disk": fits && resourceReadings,
+    "short viewport contains the details dialog with live CPU, memory and disk": fits && resourceReadings,
     "copy actions and provision log use the returned workspace details": check.copied[0] === "machine-w1" &&
       /Organisation ID: org-a[\s\S]+Workspace ID: w1[\s\S]+Runtime SHA256: fixture-sha/.test(check.copied[1]) &&
-      check.opened[0] === "https://console.example/organizations/org-a" && check.requests.length === 3 &&
+      check.opened[0] === "https://console.example/organizations/org-a" && check.requests.length === 4 &&
       check.requests.every((request) => request.orgId === "org-a" && request.workspaceId === "w1"),
     "restart waits for confirmation and a matching terminal operation": requiresConfirmation && noEarlySuccess &&
       JSON.stringify(check.restarts) === JSON.stringify([{ workspaceId: "w1", orgId: "org-a" }]) &&

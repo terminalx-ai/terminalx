@@ -443,14 +443,15 @@ try {
     await page.getByTestId("voice-mode-close").click();
     await settle(page, 80);
 
-    // Open Model picker -> Loadouts submenu -> verify 5 slots render cleanly
+    // Open the Model picker: Favourites above the agent, model and effort panes (866b66997 replaced the loadouts with one Favourites list)
     await page.getByTestId("model-picker").click();
-    await page.getByTestId("model-picker-loadouts").hover();
-    await page.getByTestId("model-loadouts-picker").waitFor({ timeout: 5000 }).catch(async () => {
-      await page.getByTestId("model-picker-loadouts").click();
-      await page.getByTestId("model-loadouts-picker").waitFor();
+    await page.getByTestId("model-picker-three-pane").waitFor();
+    const picker = await page.evaluate(() => {
+      const box = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
+      const menu = document.querySelector('[data-testid="model-picker-three-pane"]').closest('[role="menu"]');
+      const [favourites, panes] = [box("model-picker-favourites"), box("model-picker-three-pane")];
+      return { stacked: !!favourites && !!panes && favourites.height > 0 && panes.height > 0 && favourites.bottom <= panes.top + 1, overflows: menu.scrollWidth > menu.clientWidth + 1 };
     });
-    const loadoutSlots = await page.locator('[data-testid^="loadout-slot-"]').count();
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await settle(page, 80);

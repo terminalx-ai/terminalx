@@ -158,10 +158,10 @@ function measure(page) {
     out.tabs = [...dialog.querySelectorAll('[role="tab"]')].map((tab) => [tab.textContent, tab.getAttribute("aria-selected")]);
     out.wrappedButtons = [...dialog.querySelectorAll("button")].filter(shown).filter((button) => getComputedStyle(button).whiteSpace !== "nowrap" && button.textContent.trim()).map((button) => button.textContent.trim());
     const transcript = dialog.querySelector('[data-testid="server-transcript"]');
-    // PRO-398: the code field shows the whole code and has no focus ring while locked; the waiting spinner is the arc.
+    // PRO-398: the code field shows the whole code and has no focus ring while locked; the waiting sign is the four-dot mark (010585a45).
     const code = dialog.querySelector("textarea#machine-code");
     out.code = code ? { whole: code.scrollHeight <= code.clientHeight + 1, readOnly: code.readOnly, focused: document.activeElement === code, ring: getComputedStyle(code).boxShadow } : null;
-    out.waitingMark = [...dialog.querySelectorAll('[role="status"]')].find((el) => el.textContent.includes("Waiting for approval"))?.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null;
+    out.waitingMark = [...dialog.querySelectorAll('[role="status"]')].find((el) => el.textContent.includes("Waiting for approval"))?.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel") ?? null;
     // PRO-350: agents sign in from the machine's page, so the footer names no command to type on the server.
     out.footer = dialog.querySelector("footer")?.textContent ?? null;
     out.footerCommands = [...dialog.querySelectorAll("footer code")].map((el) => el.textContent);
@@ -348,7 +348,7 @@ try {
         "the relay hint follows owner decision 4": m.text.includes("TerminalX Relay is used once this Mac and Mac mini are signed in to the same account"),
         "the code field shows the whole code": m.code?.whole === true,
         "the locked code field is read-only with no focus ring": m.code?.readOnly === true && m.code.ring === "none",
-        "the waiting spinner is the arc": m.waitingMark === "loader-circle",
+        "the waiting sign is the four-dot mark": m.waitingMark !== null,
       }, m);
       await dialog.getByRole("radio", { name: "Only this network" }).click();
       await page.evaluate(() => window.__MACHINES__.pair({ paired: true }));

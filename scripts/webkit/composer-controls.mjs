@@ -229,7 +229,7 @@ try {
         modelPane.boundingBox(),
         effortPane.boundingBox(),
       ]);
-      assert.ok(inside(menuBox, viewport), `${scheme}: picker menu inside viewport ${JSON.stringify(menuBox)}`);
+      assert.ok(inside({ left: menuBox.x, top: menuBox.y, right: menuBox.x + menuBox.width, bottom: menuBox.y + menuBox.height }, viewport), `${scheme}: picker menu inside viewport ${JSON.stringify(menuBox)}`);
       assert.ok(railBox.x < modelBox.x && modelBox.x < effortBox.x, `${scheme}: panes laid out side by side ${JSON.stringify({ railBox, modelBox, effortBox })}`);
       assert.ok(!(await menu.textContent()).includes("prompt cache"), `${scheme}: no standing cache paragraph`);
       assert.deepEqual(await modelPane.getByRole("menuitemradio").allTextContents(), ["Opus 5.5", "Sonnet 5.5"], `${scheme}: models in the middle pane`);
