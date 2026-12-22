@@ -26,7 +26,9 @@ import { pipelineSettings } from "@/lib/issuePipeline";
 import { openWorkspaceDelete } from "@/lib/dialogs";
 import { canDeleteMergedWorkspace, offersWorkspaceDelete, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { Landed, WorkspaceDisposition, WorkStatus } from "@/types/session";
-import { parseCloudWorkspaceKey } from "@/types/target";
+import { isLocalKey, parseCloudWorkspaceKey } from "@/types/target";
+import { VERIFY_PR_CAPABILITY } from "@/lib/verifyPr";
+import { hasUnifiedCapability } from "@/lib/unifiedWorkspace";
 import { Deployments, PrChecks, webUrl } from "./PrChecks";
 import { actionsRuns, checkCounts, isFailingCheck, runSignature, withPendingChecks, type PendingCheckRun } from "@/lib/checks";
 import type { PrCheck } from "@/lib/api";
@@ -786,10 +788,21 @@ export function PrPanel({
             {pr.autoMergeEnabled ? "Automerge on" : "Automerge"}
           </Button>
         ) : null;
+        const remoteVerifyCapable = Boolean(
+          source.cloud && hasUnifiedCapability(source.remoteClient, VERIFY_PR_CAPABILITY),
+        );
+        const remoteVerifyRouting =
+          source.cloud && remoteVerifyCapable
+            ? {
+                client: source.remoteClient ?? null,
+                targetKey: source.key,
+                repo: source.remoteRepo ?? null,
+              }
+            : undefined;
         const verifyWorkspaceDir = !source.cloud
           ? (cwd ?? null)
-          : boundCloudVmId
-            ? (cwd && !cwd.startsWith("cloud:") ? cwd : "/workspace")
+          : remoteVerifyCapable || boundCloudVmId
+            ? (cwd && isLocalKey(cwd) ? cwd : "/workspace")
             : null;
         const verifyTarget = githubOnly && pr.state === "OPEN" && verifyWorkspaceDir
           ? parseGithubPrTarget(pr.url)
@@ -806,8 +819,10 @@ export function PrPanel({
             headSha={pr.headSha ?? ""}
             workspaceDir={verifyWorkspaceDir}
             githubHost={verifyTarget.githubHost}
-            defaultRuntime={source.cloud ? "cloudVm" : undefined}
+            defaultRuntime={source.cloud ? (remoteVerifyCapable ? "localHost" : "cloudVm") : undefined}
             isRemoteWorkspace={Boolean(source.cloud)}
+            remoteVerify={remoteVerifyRouting}
+            remoteVerifyCapable={remoteVerifyCapable}
             cloudVmId={boundCloudVmId}
             localVmId={localVmId}
             onClose={() => setVerifyOpenPrs((old) => ({ ...old, [row.identity]: false }))}

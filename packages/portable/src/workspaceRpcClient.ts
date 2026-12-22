@@ -53,7 +53,13 @@ export function workspaceRpcTargetKey(target: WorkspaceRpcTarget): string {
 export type WorkspaceRpcConnectionState =
   | { status: "idle" }
   | { status: "connecting" }
-  | { status: "connected"; protocol: string; generation?: number; latestSequence?: number }
+  | {
+      status: "connected";
+      protocol: string;
+      generation?: number;
+      latestSequence?: number;
+      capabilities?: readonly string[];
+    }
   | { status: "reconnecting"; attempt: number; reason?: string }
   | { status: "disconnected"; reason?: string }
   | { status: "error"; message: string; code?: string };
@@ -135,6 +141,7 @@ export interface WorkspaceRpcTransport {
     params: WorkspaceRpcSubscribeParams,
     listener: (frame: WorkspaceRpcStreamFrame<TPayload>) => void,
   ): Promise<() => void> | (() => void);
+  hasCapability?: (capability: string) => boolean;
   onStateChange?: (listener: (state: WorkspaceRpcConnectionState) => void) => () => void;
   close?: () => void | Promise<void>;
 }
@@ -737,6 +744,75 @@ export interface SwarmNamespace {
   ): Promise<ResumableStreamHandle>;
 }
 
+export interface SemanticReviewAnalyzeRpcParams {
+  baseRef?: string | null;
+  headRef?: string | null;
+  rawDiff?: string | null;
+  repo?: string | null;
+  checkout?: string | null;
+  projectId?: string;
+}
+
+export interface SemanticReviewPostCommentRpcParams {
+  prNumber: number;
+  commitSha: string;
+  filePath: string;
+  line: number;
+  side: "LEFT" | "RIGHT";
+  body: string;
+  repo?: string | null;
+  prRepo?: string | null;
+  checkout?: string | null;
+  projectId?: string;
+}
+
+export interface SemanticReviewNamespace {
+  analyze<TReport = Record<string, unknown>>(
+    params?: SemanticReviewAnalyzeRpcParams,
+  ): Promise<TReport>;
+  postComment<TResult = Record<string, unknown>>(
+    params: SemanticReviewPostCommentRpcParams,
+  ): Promise<TResult>;
+}
+
+export interface VerifyPrSuggestRpcParams {
+  targetRuntime?: string | null;
+  repo?: string | null;
+  projectId?: string;
+}
+
+export interface VerifyPrListRpcParams {
+  repoSlug?: string | null;
+  prNumber?: number | null;
+  projectId?: string;
+}
+
+export interface VerifyPrNamespace {
+  suggest<TPlan = Record<string, unknown>>(params?: VerifyPrSuggestRpcParams): Promise<TPlan>;
+  run<TRecord = Record<string, unknown>>(params: Record<string, unknown>): Promise<TRecord>;
+  status<TRecord = Record<string, unknown>>(runId: string): Promise<TRecord>;
+  cancel<TRecord = Record<string, unknown>>(runId: string): Promise<TRecord>;
+  list<TSummary = Record<string, unknown>>(params?: VerifyPrListRpcParams): Promise<TSummary[]>;
+}
+
+export interface AutomationsPendingReviewsNamespace {
+  list<TResponse = Record<string, unknown>>(params?: { automationId?: string }): Promise<TResponse>;
+  approve<TReview = Record<string, unknown>>(params: {
+    automationId: string;
+    reviewId: string;
+    expectedVersion: string;
+  }): Promise<TReview>;
+  reject(params: {
+    automationId: string;
+    reviewId: string;
+    expectedVersion: string;
+  }): Promise<boolean>;
+}
+
+export interface AutomationsNamespace {
+  readonly pendingReviews: AutomationsPendingReviewsNamespace;
+}
+
 // ---------------------------------------------------------------------------
 // Internal resumable subscription engine
 // ---------------------------------------------------------------------------
@@ -1047,6 +1123,9 @@ export class WorkspaceRpcClient {
   readonly terminal: TerminalNamespace;
   readonly structuredChat: StructuredChatNamespace;
   readonly swarm: SwarmNamespace;
+  readonly semanticReview: SemanticReviewNamespace;
+  readonly verifyPr: VerifyPrNamespace;
+  readonly automations: AutomationsNamespace;
 
   private readonly transport: WorkspaceRpcTransport;
   private readonly defaultTimeoutMs: number;
@@ -1089,6 +1168,19 @@ export class WorkspaceRpcClient {
     this.terminal = this.createTerminalNamespace();
     this.structuredChat = this.createStructuredChatNamespace();
     this.swarm = this.createSwarmNamespace();
+    this.semanticReview = this.createSemanticReviewNamespace();
+    this.verifyPr = this.createVerifyPrNamespace();
+    this.automations = this.createAutomationsNamespace();
+  }
+
+  hasCapability(capability: string): boolean {
+    if (typeof this.transport.hasCapability === "function") {
+      return this.transport.hasCapability(capability);
+    }
+    if (this.connectionState.status === "connected" && Array.isArray(this.connectionState.capabilities)) {
+      return this.connectionState.capabilities.includes(capability);
+    }
+    return this.target.kind === "local";
   }
 
   get targetKey(): string {
@@ -1449,6 +1541,82 @@ export class WorkspaceRpcClient {
             ...(swarmId !== undefined ? { swarmId } : {}),
           },
         }),
+    };
+  }
+
+  private createSemanticReviewNamespace(): SemanticReviewNamespace {
+    return {
+      analyze: async <TReport = Record<string, unknown>>(
+        params?: SemanticReviewAnalyzeRpcParams,
+      ): Promise<TReport> => {
+        const res = await this.request<TReport | { report: TReport }>(
+          "semanticReview.analyze",
+          { ...(params ?? {}) },
+        );
+        return res && typeof res === "object" && "report" in res
+          ? (res as { report: TReport }).report
+          : (res as TReport);
+      },
+      postComment: async <TResult = Record<string, unknown>>(
+        params: SemanticReviewPostCommentRpcParams,
+      ): Promise<TResult> => {
+        return this.mutate<TResult>("semanticReview.postComment", { ...params });
+      },
+    };
+  }
+
+  private createVerifyPrNamespace(): VerifyPrNamespace {
+    return {
+      suggest: <TPlan = Record<string, unknown>>(params?: VerifyPrSuggestRpcParams) =>
+        this.request<TPlan>("verifyPr.suggest", { ...(params ?? {}) }),
+      run: <TRecord = Record<string, unknown>>(params: Record<string, unknown>) =>
+        this.mutate<TRecord>("verifyPr.run", { ...params }),
+      status: <TRecord = Record<string, unknown>>(runId: string) =>
+        this.request<TRecord>("verifyPr.status", { runId }),
+      cancel: <TRecord = Record<string, unknown>>(runId: string) =>
+        this.mutate<TRecord>("verifyPr.cancel", { runId }),
+      list: async <TSummary = Record<string, unknown>>(
+        params?: VerifyPrListRpcParams,
+      ): Promise<TSummary[]> => {
+        const res = await this.request<TSummary[] | { runs: TSummary[] }>(
+          "verifyPr.list",
+          { ...(params ?? {}) },
+        );
+        return Array.isArray(res) ? res : res.runs;
+      },
+    };
+  }
+
+  private createAutomationsNamespace(): AutomationsNamespace {
+    return {
+      pendingReviews: {
+        list: <TResponse = Record<string, unknown>>(params?: { automationId?: string }) =>
+          this.request<TResponse>("automations.pendingReviews.list", { ...(params ?? {}) }),
+        approve: async <TReview = Record<string, unknown>>(params: {
+          automationId: string;
+          reviewId: string;
+          expectedVersion: string;
+        }): Promise<TReview> => {
+          const res = await this.mutate<TReview | { review: TReview }>(
+            "automations.pendingReviews.approve",
+            { ...params },
+          );
+          return res && typeof res === "object" && "review" in res
+            ? (res as { review: TReview }).review
+            : (res as TReview);
+        },
+        reject: async (params: {
+          automationId: string;
+          reviewId: string;
+          expectedVersion: string;
+        }): Promise<boolean> => {
+          const res = await this.mutate<boolean | { rejected: boolean }>(
+            "automations.pendingReviews.reject",
+            { ...params },
+          );
+          return typeof res === "boolean" ? res : Boolean(res?.rejected);
+        },
+      },
     };
   }
 }

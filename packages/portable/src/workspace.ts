@@ -92,7 +92,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -222,6 +222,16 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "swarm.switchModel": "swarm/1",
   "swarm.getSticky": "swarm/1",
   "swarm.setSticky": "swarm/1",
+  "semanticReview.analyze": "semantic-review/1",
+  "semanticReview.postComment": "semantic-review/1",
+  "verifyPr.suggest": "verify-pr/1",
+  "verifyPr.run": "verify-pr/1",
+  "verifyPr.status": "verify-pr/1",
+  "verifyPr.cancel": "verify-pr/1",
+  "verifyPr.list": "verify-pr/1",
+  "automations.pendingReviews.list": "automation-reviews/1",
+  "automations.pendingReviews.approve": "automation-reviews/1",
+  "automations.pendingReviews.reject": "automation-reviews/1",
 };
 
 /**
@@ -236,7 +246,7 @@ export function agentPtyId(tabId: string): string {
 }
 
 /** Methods a machine serves per project: they name the project (docs/MACHINES.md "Project scoping"). */
-const PROJECT_SCOPED = /^(?:(fs|git)\.|transfer\.pack$)/;
+const PROJECT_SCOPED = /^(?:(fs|git|semanticReview|verifyPr)\.|transfer\.pack$)/;
 
 /** How much a caller may cost: only an interactive action may wake compute. */
 export type Activation = "cache-only" | "sync" | "connect" | "wake";
@@ -300,6 +310,11 @@ export const MUTATING_METHODS = new Set([
   "swarm.killWorker",
   "swarm.switchModel",
   "swarm.setSticky",
+  "semanticReview.postComment",
+  "verifyPr.run",
+  "verifyPr.cancel",
+  "automations.pendingReviews.approve",
+  "automations.pendingReviews.reject",
 ]);
 
 /** A person's collaboration role on a shared workspace (saas contract §21.1). */
@@ -2762,6 +2777,100 @@ export class WorkspaceRpcClient {
         });
       }
     });
+  }
+
+  /** `semantic-review/1`: analyze a diff on the remote repository or from `rawDiff`. */
+  semanticReviewAnalyze<TReport = Record<string, unknown>>(params: {
+    baseRef?: string | null;
+    headRef?: string | null;
+    rawDiff?: string | null;
+    repo?: string | null;
+    checkout?: string | null;
+    projectId?: string;
+  } = {}): Promise<TReport> {
+    return this.call<TReport>("semanticReview.analyze", { ...params });
+  }
+
+  /** `semantic-review/1`: post an inline PR review comment on the remote repository (Driver/Manager). */
+  semanticReviewPostComment<TResult = Record<string, unknown>>(
+    params: {
+      prNumber: number;
+      commitSha: string;
+      filePath: string;
+      line: number;
+      side: "LEFT" | "RIGHT";
+      body: string;
+      repo?: string | null;
+      prRepo?: string | null;
+      checkout?: string | null;
+      projectId?: string;
+    },
+    clientRequestId?: string,
+  ): Promise<TResult> {
+    return this.mutate<TResult>("semanticReview.postComment", { ...params }, clientRequestId);
+  }
+
+  /** `verify-pr/1`: suggest a verification plan on the remote runtime (Viewer+). */
+  verifyPrSuggest<TPlan = Record<string, unknown>>(params: {
+    targetRuntime?: string | null;
+    repo?: string | null;
+    projectId?: string;
+  } = {}): Promise<TPlan> {
+    return this.call<TPlan>("verifyPr.suggest", { ...params });
+  }
+
+  /** `verify-pr/1`: start a PR verification run on the remote runtime (Driver/Manager). */
+  verifyPrRun<TRecord = Record<string, unknown>>(
+    params: Record<string, unknown>,
+    clientRequestId?: string,
+  ): Promise<TRecord> {
+    return this.mutate<TRecord>("verifyPr.run", { ...params }, clientRequestId);
+  }
+
+  /** `verify-pr/1`: read live status of a PR verification run (Viewer+). */
+  verifyPrStatus<TRecord = Record<string, unknown>>(runId: string): Promise<TRecord> {
+    return this.call<TRecord>("verifyPr.status", { runId });
+  }
+
+  /** `verify-pr/1`: cancel an active PR verification run (Driver/Manager). */
+  verifyPrCancel<TRecord = Record<string, unknown>>(
+    runId: string,
+    clientRequestId?: string,
+  ): Promise<TRecord> {
+    return this.mutate<TRecord>("verifyPr.cancel", { runId }, clientRequestId);
+  }
+
+  /** `verify-pr/1`: list PR verification runs scoped to the remote workspace (Viewer+). */
+  async verifyPrList<TSummary = Record<string, unknown>>(params: {
+    repoSlug?: string | null;
+    prNumber?: number | null;
+    projectId?: string;
+  } = {}): Promise<TSummary[]> {
+    const res = await this.call<TSummary[] | { runs: TSummary[] }>("verifyPr.list", { ...params });
+    return Array.isArray(res) ? res : res.runs;
+  }
+
+  /** `automation-reviews/1`: list pending ReviewBeforeSend events on the remote runtime (Viewer+). */
+  listAutomationPendingReviews<TResponse = Record<string, unknown>>(params: {
+    automationId?: string;
+  } = {}): Promise<TResponse> {
+    return this.call<TResponse>("automations.pendingReviews.list", { ...params });
+  }
+
+  /** `automation-reviews/1`: approve a pending ReviewBeforeSend event with optimistic concurrency (Manager only). */
+  approveAutomationPendingReview<TReview = Record<string, unknown>>(
+    params: { automationId: string; reviewId: string; expectedVersion: string },
+    clientRequestId?: string,
+  ): Promise<{ review: TReview }> {
+    return this.mutate<{ review: TReview }>("automations.pendingReviews.approve", { ...params }, clientRequestId);
+  }
+
+  /** `automation-reviews/1`: reject a pending ReviewBeforeSend event with optimistic concurrency (Manager only). */
+  rejectAutomationPendingReview(
+    params: { automationId: string; reviewId: string; expectedVersion: string },
+    clientRequestId?: string,
+  ): Promise<{ rejected: boolean }> {
+    return this.mutate<{ rejected: boolean }>("automations.pendingReviews.reject", { ...params }, clientRequestId);
   }
 
   /** `machine.updateStatus` (`machine/3`): how the machine updates, what it could update to, and what an update would stop. `refresh` checks for a release now. */

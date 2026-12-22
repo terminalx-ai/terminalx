@@ -1,4 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
+import {
+  WorkspaceRpcClientError,
+  resolveUnifiedRpcClient,
+  type UnifiedWorkspaceRoutingInput,
+} from "@/lib/unifiedWorkspace";
+
+export const SEMANTIC_REVIEW_CAPABILITY = "semantic-review/1" as const;
 
 // ---------------------------------------------------------------------------
 // Semantic Review Report Types (mirrors `src-tauri/src/semantic_review`)
@@ -225,7 +232,7 @@ export interface AutofixPayload {
 export type InlineReviewCommentSide = "RIGHT" | "LEFT";
 
 export interface PostInlineReviewCommentParams {
-  readonly workspacePath: string;
+  readonly workspacePath?: string | null;
   readonly prNumber: number;
   readonly commitSha: string;
   readonly filePath: string;
@@ -233,6 +240,7 @@ export interface PostInlineReviewCommentParams {
   readonly side: InlineReviewCommentSide;
   readonly body: string;
   readonly repo?: string | null;
+  readonly remote?: UnifiedWorkspaceRoutingInput;
 }
 
 export interface InlineReviewCommentResult {
@@ -253,6 +261,8 @@ export interface AnalyzeSemanticDiffParams {
   readonly baseRef?: string | null;
   readonly headRef?: string | null;
   readonly rawDiff?: string | null;
+  readonly repo?: string | null;
+  readonly remote?: UnifiedWorkspaceRoutingInput;
 }
 
 export interface BuildAiReviewPromptParams {
@@ -273,8 +283,51 @@ export interface BuildAutofixPromptParams {
   readonly workspaceDir?: string | null;
 }
 
-/** Analyze a workspace git diff or raw unified diff into semantic groups, moves, and static findings. */
-export function analyzeSemanticDiff(params: AnalyzeSemanticDiffParams): Promise<SemanticReviewReport> {
+/** Check whether a remote workspace advertises `semantic-review/1`. */
+export async function isRemoteSemanticReviewSupported(
+  remote?: UnifiedWorkspaceRoutingInput,
+): Promise<boolean> {
+  const ctx = await resolveUnifiedRpcClient(remote);
+  if (!ctx.isRemote) return true;
+  return Boolean(ctx.client && ctx.hasCapability(SEMANTIC_REVIEW_CAPABILITY));
+}
+
+/**
+ * Analyze a workspace git diff or raw unified diff into semantic groups, moves,
+ * and static findings. Routes to `semanticReview.analyze` over `WorkspaceRpcClient`
+ * when a remote target advertises `semantic-review/1`, with graceful fallback to
+ * local `rawDiff` analysis for older remote runtimes.
+ */
+export async function analyzeSemanticDiff(
+  params: AnalyzeSemanticDiffParams,
+): Promise<SemanticReviewReport> {
+  if (params.remote) {
+    const ctx = await resolveUnifiedRpcClient(params.remote);
+    if (ctx.isRemote) {
+      if (ctx.client && ctx.hasCapability(SEMANTIC_REVIEW_CAPABILITY)) {
+        return ctx.client.semanticReview.analyze<SemanticReviewReport>({
+          baseRef: params.baseRef ?? null,
+          headRef: params.headRef ?? null,
+          rawDiff: params.rawDiff ?? null,
+          repo: params.repo ?? ctx.repo ?? null,
+          ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+        });
+      }
+      if (params.rawDiff !== undefined && params.rawDiff !== null) {
+        return invoke<SemanticReviewReport>("semantic_review_analyze_diff", {
+          cwd: null,
+          baseRef: params.baseRef ?? null,
+          headRef: params.headRef ?? null,
+          rawDiff: params.rawDiff,
+        });
+      }
+      throw new WorkspaceRpcClientError(
+        "capability_not_granted",
+        "Remote workspace does not advertise semantic-review/1 capability.",
+        "semanticReview.analyze",
+      );
+    }
+  }
   return invoke<SemanticReviewReport>("semantic_review_analyze_diff", {
     cwd: params.cwd ?? null,
     baseRef: params.baseRef ?? null,
@@ -310,12 +363,39 @@ export function buildSemanticAutofixPrompt(params: BuildAutofixPromptParams): Pr
   });
 }
 
-/** Post a secret-redacted inline line-level GitHub PR review comment via `gh api --input -`. */
-export function postSemanticReviewInlineComment(
+/**
+ * Post a secret-redacted inline line-level GitHub PR review comment via `gh api --input -`
+ * locally, or via `semanticReview.postComment` on a remote workspace advertising
+ * `semantic-review/1`.
+ */
+export async function postSemanticReviewInlineComment(
   params: PostInlineReviewCommentParams,
 ): Promise<InlineReviewCommentResult> {
+  if (params.remote) {
+    const ctx = await resolveUnifiedRpcClient(params.remote);
+    if (ctx.isRemote) {
+      if (!ctx.client || !ctx.hasCapability(SEMANTIC_REVIEW_CAPABILITY)) {
+        throw new WorkspaceRpcClientError(
+          "capability_not_granted",
+          "Remote workspace does not advertise semantic-review/1 capability.",
+          "semanticReview.postComment",
+        );
+      }
+      return ctx.client.semanticReview.postComment<InlineReviewCommentResult>({
+        prNumber: params.prNumber,
+        commitSha: params.commitSha,
+        filePath: params.filePath,
+        line: params.line,
+        side: params.side,
+        body: params.body,
+        repo: params.repo ?? null,
+        ...(ctx.repo ? { checkout: ctx.repo } : {}),
+        ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+      });
+    }
+  }
   return invoke<InlineReviewCommentResult>("semantic_review_post_inline_comment", {
-    workspacePath: params.workspacePath,
+    workspacePath: params.workspacePath ?? "",
     prNumber: params.prNumber,
     commitSha: params.commitSha,
     filePath: params.filePath,
@@ -346,15 +426,20 @@ export function isInlinePrCommentBodyValid(draft: string): boolean {
 }
 
 /**
- * Return true when active PR context (`prNumber`, hex `commitSha`, and non-empty
- * local `workspacePath`) is ready for inline PR comments.
+ * Return true when active PR context (`prNumber`, hex `commitSha`, and either a
+ * non-empty local `workspacePath` or a remote workspace advertising
+ * `semantic-review/1`) is ready for inline PR comments.
  */
 export function isPrReviewContextReady(
   prNumber?: number | null,
   commitSha?: string | null,
   workspacePath?: string | null,
+  options?: { remoteCapable?: boolean },
 ): boolean {
-  if (typeof workspacePath !== "string" || workspacePath.trim().length === 0) {
+  const hasWorkspace =
+    options?.remoteCapable === true ||
+    (typeof workspacePath === "string" && workspacePath.trim().length > 0);
+  if (!hasWorkspace) {
     return false;
   }
   if (typeof prNumber !== "number" || !Number.isInteger(prNumber) || prNumber <= 0) {

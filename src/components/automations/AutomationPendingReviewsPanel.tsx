@@ -20,6 +20,7 @@ import {
   filterAndSortPendingReviews,
   formatPendingReviewLoadErrors,
   formatTaintProvenance,
+  isAutomationReviewsCapabilityError,
   isStaleVersionConflictError,
   isTauriUnavailableError,
   listPendingReviewsForAutomations,
@@ -30,6 +31,7 @@ import {
   sanitizePayloadPreview,
   sanitizeUntrustedText,
   type AutomationPendingReview,
+  type AutomationReviewsRemoteOptions,
   type PendingReviewLoadFailure,
 } from "@/lib/automationReviews";
 import { cn } from "@/lib/cn";
@@ -38,6 +40,8 @@ import { relativeTime } from "@/lib/time";
 export type PendingReviewActionState = "approving" | "rejecting";
 
 export interface UseAutomationPendingReviewsOptions {
+  /** Optional remote workspace target/client for routing `automation-reviews/1` RPC calls. */
+  remote?: AutomationReviewsRemoteOptions;
   /** Optional callback invoked after an approve or reject mutates backend state (e.g. refresh automation notices/runs). */
   onMutated?: (automationId: string) => void | Promise<void>;
 }
@@ -87,6 +91,8 @@ export function useAutomationPendingReviews(
   const inFlightAutomationsRef = useRef<Set<string>>(new Set());
   const onMutatedRef = useRef(options.onMutated);
   onMutatedRef.current = options.onMutated;
+  const remoteRef = useRef<AutomationReviewsRemoteOptions>(options.remote);
+  remoteRef.current = options.remote;
 
   const automationKey = useMemo(
     () => automations.map((entry) => `${entry.id}\u0000${entry.name}`).join("\u0001"),
@@ -124,10 +130,12 @@ export function useAutomationPendingReviews(
     }
 
     try {
-      const batch = await listPendingReviewsForAutomations(targets);
+      const batch = await listPendingReviewsForAutomations(targets, remoteRef.current);
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
 
-      const realErrors = batch.errors.filter((entry) => !entry.tauriUnavailable);
+      const realErrors = batch.errors.filter(
+        (entry) => !entry.tauriUnavailable && !isAutomationReviewsCapabilityError(entry.message),
+      );
       const failedAutomationIds = new Set(realErrors.map((entry) => entry.automationId));
       const targetIds = new Set(targets.map((entry) => entry.id));
 
@@ -195,7 +203,7 @@ export function useAutomationPendingReviews(
       });
     } catch (cause) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
-      if (!isTauriUnavailableError(cause)) {
+      if (!isTauriUnavailableError(cause) && !isAutomationReviewsCapabilityError(cause)) {
         const message = errorMessage(cause);
         setLoadErrors([
           {
@@ -266,11 +274,14 @@ export function useAutomationPendingReviews(
       setDecisionBusy(item.automationId, versionKey, "approving");
       setError(null);
       try {
-        await approvePendingReview({
-          automationId: item.automationId,
-          reviewId: item.review.reviewId,
-          expectedVersion: item.review.version,
-        });
+        await approvePendingReview(
+          {
+            automationId: item.automationId,
+            reviewId: item.review.reviewId,
+            expectedVersion: item.review.version,
+          },
+          remoteRef.current,
+        );
         if (!mountedRef.current) return;
         setItems((prev) =>
           prev.filter(
@@ -314,11 +325,14 @@ export function useAutomationPendingReviews(
       setDecisionBusy(item.automationId, versionKey, "rejecting");
       setError(null);
       try {
-        const rejected = await rejectPendingReview({
-          automationId: item.automationId,
-          reviewId: item.review.reviewId,
-          expectedVersion: item.review.version,
-        });
+        const rejected = await rejectPendingReview(
+          {
+            automationId: item.automationId,
+            reviewId: item.review.reviewId,
+            expectedVersion: item.review.version,
+          },
+          remoteRef.current,
+        );
         if (!mountedRef.current) return;
         if (!rejected) {
           setError(STALE_REJECT_MISSING_MESSAGE);
