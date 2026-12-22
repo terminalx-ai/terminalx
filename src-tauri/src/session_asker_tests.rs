@@ -248,6 +248,8 @@ fn a_runs_request_joined_with_another_message_is_not_its_own_turn() {
     };
     let run = || sent(TEXT, Some("run-1"));
     assert_eq!(own(vec![run()], TEXT, true).as_deref(), Some("run-1"));
+    assert_eq!(own(vec![run()], &format!("\n\n<pasted_content id=\"ca15\">\n{TEXT}\n</pasted_content id=\"ca15\">\n"), true).as_deref(), Some("run-1"), "Claude Code bracketed paste wrapper");
+    assert_eq!(own(vec![run()], &format!("Pre-typed.\n<pasted_content id=\"ca15\">\n{TEXT}\n</pasted_content id=\"ca15\">\n"), true), None, "pre-typed terminal text outside paste wrapper");
     assert_eq!(own(vec![run()], TEXT, false), None, "a turn the CLI began by itself");
     assert_eq!(own(vec![run()], "Something else.", true), None);
     assert_eq!(own(vec![run()], &format!("Pre-typed in composer.\n{TEXT}"), true), None, "pre-typed terminal input joined in");

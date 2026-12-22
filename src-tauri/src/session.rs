@@ -582,14 +582,21 @@ impl Asker {
     /// to have sent are a person's: a person not believed sends again, where
     /// an agent believed has its work pushed.
     fn submitted(&mut self, prompt: &str, typed: bool) -> bool {
-        let prompt = bare(prompt);
+        // Claude Code wraps multi-line bracketed pastes in `<pasted_content id="...">...</pasted_content id="...">`.
+        static PASTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?s)<pasted_content(?:\s+[^>]*)?>(.*?)</pasted_content(?:\s+[^>]*)?>").unwrap()
+        });
+        let raw = prompt;
+        let prompt = bare(raw);
+        let unwrapped = bare(&PASTED.replace_all(raw, "$1"));
         let holds = |by_person: bool| self.sent.iter().any(|sent| sent.by_person == by_person && prompt.contains(&sent.text) && (!by_person || !sent.text.is_empty()));
         let only_a_persons = self.sent.iter().all(|sent| sent.by_person);
         self.turn = typed && !holds(false) && (only_a_persons || holds(true));
         // A run's request is its own only when it is the sole message and the
-        // submitted prompt matches its exact words (no pre-typed terminal text joined in).
+        // submitted prompt matches its exact words (unwrapping CLI paste tags,
+        // while still rejecting any pre-typed terminal text joined outside them).
         self.pipeline = match self.sent.as_slice() {
-            [only] if typed && !only.text.is_empty() && prompt == only.text => only.pipeline.clone(),
+            [only] if typed && !only.text.is_empty() && (prompt == only.text || unwrapped == only.text) => only.pipeline.clone(),
             _ => None,
         };
         self.turn
