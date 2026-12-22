@@ -9,7 +9,7 @@
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::{login, AgentAccounts, Finished};
+use super::{login, remote_auth, AgentAccounts, Finished};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -144,6 +144,36 @@ pub async fn agent_accounts_readiness(harness: String, account_id: String) -> Cm
     blocking(move || super::readiness(&harness, &account_id)).await
 }
 
+/// Begin the primary-desktop one-shot state-swapped OAuth loopback listener
+/// for a paired SSH machine (`auth-relay/1` Path A).
+#[tauri::command]
+pub async fn agent_accounts_remote_relay_begin(
+    request: remote_auth::BeginDesktopRelayRequest,
+) -> CmdResult<remote_auth::DesktopRelayStarted> {
+    blocking(move || remote_auth::begin_desktop_relay(request)).await
+}
+
+/// Poll the desktop one-shot loopback callback listener for a validated callback.
+#[tauri::command]
+pub async fn agent_accounts_remote_relay_poll(relay_id: String) -> CmdResult<remote_auth::DesktopRelayPoll> {
+    blocking(move || remote_auth::poll_desktop_relay(&relay_id)).await
+}
+
+/// Cancel an active desktop one-shot loopback callback listener.
+#[tauri::command]
+pub async fn agent_accounts_remote_relay_cancel(relay_id: String) -> CmdResult<()> {
+    blocking(move || remote_auth::cancel_desktop_relay(&relay_id)).await
+}
+
+/// Opt-in Path B: mint a short-lived sealed ephemeral access-token grant
+/// (strictly stripping refresh tokens) for a paired SSH machine's tmpfs.
+#[tauri::command]
+pub async fn agent_accounts_remote_grant_mint(
+    request: remote_auth::MintEphemeralGrantRequest,
+) -> CmdResult<crate::cloud_grants::SealedGrant> {
+    blocking(move || remote_auth::mint_ephemeral_grant(request)).await
+}
+
 #[cfg(test)]
 mod tests {
     /// A synchronous Tauri command runs on the main thread, and these reach
@@ -153,7 +183,7 @@ mod tests {
         let file = include_str!("commands.rs");
         let source = &file[..file.find("#[cfg(test)]").unwrap()];
         let commands = source.matches("#[tauri::command]").count();
-        assert_eq!(commands, 15);
+        assert_eq!(commands, 19);
         assert_eq!(source.matches("#[tauri::command]\npub async fn agent_accounts_").count(), commands);
         assert_eq!(source.matches("blocking(move ||").count(), commands);
     }

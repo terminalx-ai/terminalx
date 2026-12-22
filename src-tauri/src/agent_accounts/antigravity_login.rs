@@ -636,6 +636,42 @@ pub fn start_sign_in(account_key: &str) -> anyhow::Result<AntigravitySignInStatu
     Ok(status)
 }
 
+/// Start an `agy acp --login` flow for `auth-relay/1` and wait up to `wait`
+/// for the CLI to emit its validated Google/Antigravity authorization URL.
+pub fn start_sign_in_for_relay(
+    account_key: &str,
+    wait: std::time::Duration,
+) -> anyhow::Result<(String, ParsedAuthorizationUrl)> {
+    let started = start_sign_in(account_key)?;
+    let flow_id = started
+        .flow_id
+        .ok_or_else(|| anyhow::anyhow!("Antigravity sign-in did not produce a flow id."))?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        {
+            let mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(active) = mgr.active.as_ref().filter(|a| a.flow_id == flow_id) {
+                if let Some(parsed) = active.pending_auth.clone() {
+                    return Ok((flow_id, parsed));
+                }
+            }
+            if matches!(mgr.status.phase.as_str(), "failed" | "cancelled") {
+                let msg = mgr
+                    .status
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Antigravity sign-in did not emit an authorize URL.".into());
+                anyhow::bail!("{msg}");
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = cancel_sign_in();
+            anyhow::bail!("Antigravity sign-in timed out before emitting an authorize URL.");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Submit the pasted verification code or `https://antigravity.google/oauth-callback`
 /// URL to the running `agy acp --login` process after verifying `redirect_uri` & `state`.
 pub fn complete_sign_in(flow_id: &str, pasted: &str) -> anyhow::Result<AntigravitySignInStatus> {

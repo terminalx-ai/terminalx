@@ -684,6 +684,7 @@ pub struct WorkspaceRpc {
     update_baseline: Mutex<Option<(usize, String)>>,
     /// Clones started from another computer (`machine/6`, PRO-351).
     machine_clones: Arc<super::machine_projects::Clones>,
+    pub(crate) auth_relay: Arc<super::auth_relay::AuthRelayService>,
     /// Stands in for the runtime user's home directory in tests (`machine/6`).
     #[cfg(test)]
     home_for_tests: Mutex<Option<std::path::PathBuf>>,
@@ -808,6 +809,7 @@ impl WorkspaceRpc {
             machine_updates: Mutex::new(None),
             update_baseline: Mutex::new(None),
             machine_clones: Arc::new(super::machine_projects::Clones::default()),
+            auth_relay: Arc::new(super::auth_relay::AuthRelayService::new(generation)),
             #[cfg(test)]
             home_for_tests: Mutex::new(None),
             #[cfg(test)]
@@ -2435,6 +2437,13 @@ impl WorkspaceRpc {
             | "antigravity.complete"
             | "antigravity.cancel"
             | "antigravity.signOut" => self.antigravity_login_call(method, &params),
+            "auth.relayStart"
+            | "auth.relayCallback"
+            | "auth.relayStatus"
+            | "auth.relayCancel"
+            | "auth.grantKey"
+            | "auth.grantApply"
+            | "auth.grantRevoke" => self.auth_relay.call(method, &params),
             "bots.list" | "bots.home" | "bots.answer" | "bots.importPart" | "bots.import" | "bots.export" | "bots.exportPart" | "bots.remove" => {
                 super::bots::call(self.manager()?, method, &params, peer.user_id.as_deref(), &peer.device_id)
             }

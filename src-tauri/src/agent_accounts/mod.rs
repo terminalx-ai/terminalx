@@ -39,6 +39,7 @@ pub mod claude_dir;
 pub mod commands;
 #[cfg(feature = "desktop")]
 pub mod login;
+pub mod remote_auth;
 #[cfg(test)]
 mod tests;
 

@@ -546,9 +546,34 @@ pub fn open(secret: &StaticSecret, sealed: &SealedGrant) -> Result<Zeroizing<Vec
     Ok(Zeroizing::new(plaintext))
 }
 
-/// Seal deterministically: the server's half, for the shared vector and the
-/// fake server in the tests.
-#[cfg(test)]
+/// Seal a grant payload for `recipient_public` using X25519-HKDF-SHA256 /
+/// A256GCM-KW / A256GCM with the full [`GrantHeader`] bound as AAD.
+pub fn seal(recipient_public: &[u8; 32], header: GrantHeader, plaintext: &[u8]) -> Result<SealedGrant> {
+    use rand_core::RngCore as _;
+    if [&header.workspace_id, &header.provider, &header.credential_id, &header.key_thumbprint, &header.grant_id]
+        .iter()
+        .any(|field| field.contains('\n'))
+    {
+        bail!("the grant header has a newline in a field");
+    }
+    let mut ephemeral = Zeroizing::new([0u8; 32]);
+    let mut content_material = Zeroizing::new([0u8; 32]);
+    let mut wrap_iv = [0u8; 12];
+    let mut iv = [0u8; 12];
+    OsRng.fill_bytes(&mut ephemeral[..]);
+    OsRng.fill_bytes(&mut content_material[..]);
+    OsRng.fill_bytes(&mut wrap_iv);
+    OsRng.fill_bytes(&mut iv);
+    let ephemeral_dh = StaticSecret::from(*ephemeral);
+    let shared = ephemeral_dh.diffie_hellman(&PublicKey::from(*recipient_public));
+    if !shared.was_contributory() {
+        bail!("the recipient public key is a low-order point");
+    }
+    Ok(seal_with(*ephemeral, *content_material, wrap_iv, iv, recipient_public, header, plaintext))
+}
+
+/// Seal deterministically: the server's half, for the shared vector, the
+/// fake server in the tests, and [`seal`].
 fn seal_with(ephemeral: [u8; 32], content_key: [u8; 32], wrap_iv: [u8; 12], iv: [u8; 12], recipient: &[u8; 32], header: GrantHeader, plaintext: &[u8]) -> SealedGrant {
     let secret = StaticSecret::from(ephemeral);
     let ephemeral_public = PublicKey::from(&secret).to_bytes();

@@ -25,6 +25,7 @@
 
 pub mod account_link;
 pub mod agent_commands;
+pub mod auth_relay;
 pub mod bootstrap_link;
 pub mod bots;
 pub mod client;
