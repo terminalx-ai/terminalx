@@ -1,3 +1,4 @@
+import { isCompactWindow } from "@/lib/appWindow";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 
 /**
@@ -8,16 +9,32 @@ import { getPrefs, setPrefs } from "@/lib/prefs";
  * without consuming sidebar width.
  */
 let pendingSessionId: string | null = null;
+let closedPanelForSessionId: string | null = null;
 const listeners = new Set<(sessionId: string) => void>();
 
 /**
  * Prepare a newly created session whose first message was just sent:
  * ensure the right panel does not auto-open and arm a one-shot auto-open
  * of `SessionOverviewMenu` for `sessionId`.
+ *
+ * Compact floating windows render neither the right sidebar nor the Session
+ * Overview menu, so they never touch shared `prefs.panelOpen` or arm state.
  */
 export function prepareNewSessionOverview(sessionId: string): void {
-  if (!sessionId) return;
-  if (getPrefs().panelOpen) setPrefs({ panelOpen: false });
+  if (!sessionId || isCompactWindow()) return;
+  const prefs = getPrefs();
+  if (prefs.panelOpen) {
+    setPrefs({ panelOpen: false });
+    closedPanelForSessionId = sessionId;
+  } else {
+    closedPanelForSessionId = null;
+  }
+  // In Zen mode the session header (and SessionOverviewMenu) is hidden; avoid
+  // leaving a stale armed id that would pop open later when exiting Zen mode.
+  if (prefs.zenMode) {
+    pendingSessionId = null;
+    return;
+  }
   pendingSessionId = sessionId;
   for (const listener of listeners) listener(sessionId);
 }
@@ -40,14 +57,29 @@ export function consumeNewSessionOverview(sessionId: string): boolean {
 export function migrateNewSessionOverview(optimisticId: string, realSessionId: string): void {
   if (!optimisticId || !realSessionId) return;
   if (pendingSessionId === optimisticId) pendingSessionId = realSessionId;
+  // Once reconciled, the session exists and will not roll back.
+  if (closedPanelForSessionId === optimisticId) closedPanelForSessionId = null;
 }
 
 /**
- * Clear a pending auto-open request (e.g. when an optimistic start rolls back,
- * or between tests).
+ * Roll back an optimistic session start: clear any pending auto-open request
+ * and restore `prefs.panelOpen` if this start was what closed it.
+ */
+export function rollbackNewSessionOverview(optimisticId: string): void {
+  if (!optimisticId) return;
+  if (pendingSessionId === optimisticId) pendingSessionId = null;
+  if (closedPanelForSessionId === optimisticId) {
+    closedPanelForSessionId = null;
+    if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
+  }
+}
+
+/**
+ * Clear pending state (tests).
  */
 export function clearNewSessionOverview(sessionId?: string): void {
   if (!sessionId || pendingSessionId === sessionId) pendingSessionId = null;
+  if (!sessionId || closedPanelForSessionId === sessionId) closedPanelForSessionId = null;
 }
 
 /**

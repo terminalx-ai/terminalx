@@ -1430,7 +1430,7 @@ export function NewSessionView({
         startedAt: Date.now(),
         error: null,
       });
-      prepareNewSessionOverview(optId);
+      if (!compact) prepareNewSessionOverview(optId);
       optimisticHost.begin({
         id: optId,
         kind: quick ? "quick" : "project",
@@ -1560,7 +1560,7 @@ export function NewSessionView({
       setText("");
       attach.clear();
       setQuickCwd(null);
-      prepareNewSessionOverview(s.id);
+      if (!compact) prepareNewSessionOverview(s.id);
       selectSession(s.id);
       if (files.length) onCreated?.(s.id, tabId, finalPrompt, images, files);
       else onCreated?.(s.id, tabId, finalPrompt, images);
@@ -1644,7 +1644,7 @@ export function NewSessionView({
         startedAt: Date.now(),
       };
       showFirstMessage(optId, optTabId, { ...preview, error: null });
-      prepareNewSessionOverview(optId);
+      if (!compact) prepareNewSessionOverview(optId);
       optimisticHost.begin({
         id: optId,
         kind: "project",
@@ -1848,7 +1848,7 @@ export function NewSessionView({
       setText("");
       setIssue(null);
       attach.clear();
-      prepareNewSessionOverview(s.id);
+      if (!compact) prepareNewSessionOverview(s.id);
       selectSession(s.id);
       if (files.length) onCreated?.(s.id, s.tabs[0].id, prompt, images, files);
       else onCreated?.(s.id, s.tabs[0].id, prompt, images);

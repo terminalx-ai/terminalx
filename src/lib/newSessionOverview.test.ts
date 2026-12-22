@@ -1,20 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPrefs, setPrefs } from "@/lib/prefs";
-import {
+
+const appWindowMock = vi.hoisted(() => ({ compact: false }));
+vi.mock("@/lib/appWindow", () => ({
+  isCompactWindow: () => appWindowMock.compact,
+}));
+
+const {
   clearNewSessionOverview,
   consumeNewSessionOverview,
   migrateNewSessionOverview,
   onNewSessionOverview,
   prepareNewSessionOverview,
-} from "./newSessionOverview";
+  rollbackNewSessionOverview,
+} = await import("./newSessionOverview");
 
 beforeEach(() => {
   localStorage.clear();
+  appWindowMock.compact = false;
   clearNewSessionOverview();
-  setPrefs({ panelOpen: false });
+  setPrefs({ panelOpen: false, zenMode: false });
 });
 
 afterEach(() => {
+  appWindowMock.compact = false;
   clearNewSessionOverview();
 });
 
@@ -52,10 +61,42 @@ describe("newSessionOverview", () => {
     expect(consumeNewSessionOverview("real-sess-2")).toBe(false);
   });
 
-  it("clears the pending request on rollback", () => {
+  it("restores panelOpen and clears armed state on optimistic rollback", () => {
+    setPrefs({ panelOpen: true });
     prepareNewSessionOverview("optimistic:3");
-    clearNewSessionOverview("optimistic:3");
+    expect(getPrefs().panelOpen).toBe(false);
 
+    rollbackNewSessionOverview("optimistic:3");
+
+    expect(getPrefs().panelOpen).toBe(true);
     expect(consumeNewSessionOverview("optimistic:3")).toBe(false);
+  });
+
+  it("does not restore panelOpen on rollback if it was already closed", () => {
+    setPrefs({ panelOpen: false });
+    prepareNewSessionOverview("optimistic:4");
+    rollbackNewSessionOverview("optimistic:4");
+
+    expect(getPrefs().panelOpen).toBe(false);
+    expect(consumeNewSessionOverview("optimistic:4")).toBe(false);
+  });
+
+  it("is a no-op in compact floating windows so shared prefs.panelOpen is never touched", () => {
+    appWindowMock.compact = true;
+    setPrefs({ panelOpen: true });
+
+    prepareNewSessionOverview("floating-sess");
+
+    expect(getPrefs().panelOpen).toBe(true);
+    expect(consumeNewSessionOverview("floating-sess")).toBe(false);
+  });
+
+  it("closes panelOpen without arming stale overview state in Zen mode", () => {
+    setPrefs({ panelOpen: true, zenMode: true });
+
+    prepareNewSessionOverview("zen-sess");
+
+    expect(getPrefs().panelOpen).toBe(false);
+    expect(consumeNewSessionOverview("zen-sess")).toBe(false);
   });
 });

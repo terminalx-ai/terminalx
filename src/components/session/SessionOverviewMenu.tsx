@@ -576,13 +576,14 @@ export function SessionOverviewMenu({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
   const setOpen = useCallback(
-    (next: boolean) => {
-      if (!next) autoOpenedRef.current = false;
+    (next: boolean, options?: { auto?: boolean }) => {
+      autoOpenedRef.current = next ? Boolean(options?.auto) : false;
       if (controlledOpen === undefined) setUncontrolledOpen(next);
       onOpenChange?.(next);
     },
     [controlledOpen, onOpenChange],
   );
+  const handleOpenChange = useCallback((next: boolean) => setOpen(next), [setOpen]);
 
   // Auto-open in the clicked state when arriving at a newly started session,
   // preserving state across optimistic -> real reconciliation and closing if
@@ -593,22 +594,18 @@ export function SessionOverviewMenu({
     const prev = prevStableIdRef.current;
     prevStableIdRef.current = stableId;
     if (controlledOpen !== undefined) return;
-    const activate = () => {
-      autoOpenedRef.current = true;
-      setUncontrolledOpen(true);
-    };
+    const activate = () => setOpen(true, { auto: true });
     if (consumeNewSessionOverview(session.id)) {
       activate();
     } else if (prev !== stableId) {
-      autoOpenedRef.current = false;
-      setUncontrolledOpen(false);
+      setOpen(false);
     }
     return onNewSessionOverview((targetId) => {
       if (targetId === session.id && consumeNewSessionOverview(session.id)) {
         activate();
       }
     });
-  }, [session.id, stableId, controlledOpen]);
+  }, [session.id, stableId, controlledOpen, setOpen]);
 
   // Close reliably on outside pointer/mouse clicks (including environments without delayed pointer listeners).
   useEffect(() => {
@@ -664,7 +661,7 @@ export function SessionOverviewMenu({
   useEffect(() => {
     const wasOpen = prevPanelOpenRef.current;
     prevPanelOpenRef.current = prefs.panelOpen;
-    if (!wasOpen && prefs.panelOpen && open) {
+    if (!wasOpen && prefs.panelOpen && open && autoOpenedRef.current) {
       setOpen(false);
     }
   }, [prefs.panelOpen, open, setOpen]);
@@ -1153,7 +1150,7 @@ export function SessionOverviewMenu({
     uploads.length > 0;
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <WithTooltip label="Session overview">
         <Popover.Trigger asChild>
           <Button
@@ -1184,6 +1181,9 @@ export function SessionOverviewMenu({
           onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           onOpenAutoFocus={(event) => {
             if (autoOpenedRef.current) event.preventDefault();
+          }}
+          onFocusCapture={() => {
+            autoOpenedRef.current = false;
           }}
           onFocusOutside={(event) => {
             if (autoOpenedRef.current) event.preventDefault();

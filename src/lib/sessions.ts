@@ -26,7 +26,7 @@ import {
   saveOptimisticRollback,
   type OptimisticRollback,
 } from "@/lib/optimisticSession";
-import { clearNewSessionOverview, migrateNewSessionOverview } from "@/lib/newSessionOverview";
+import { migrateNewSessionOverview, rollbackNewSessionOverview } from "@/lib/newSessionOverview";
 import type { NewQuickChat, OpenTarget } from "@/lib/api";
 import { isLocalKey } from "@/types/target";
 import { hasHeldHandoffs, pruneHandoffs } from "@/lib/pendingHandoffs";
@@ -523,7 +523,7 @@ export function reconcileOptimisticSession(optimisticId: string, realSession: Se
 export function rollbackOptimisticSession(optimisticId: string, rollback?: OptimisticRollback) {
   const origin = optimisticOrigins.get(optimisticId);
   optimisticOrigins.delete(optimisticId);
-  clearNewSessionOverview(optimisticId);
+  rollbackNewSessionOverview(optimisticId);
   // Anything typed into the starting session's composer goes back with the first prompt.
   const typed = takeOptimisticDrafts(state.sessions.find((x) => x.id === optimisticId));
   if (rollback) saveOptimisticRollback(typed ? { ...rollback, text: [rollback.text.trimEnd(), typed].filter(Boolean).join("\n\n") } : rollback);
