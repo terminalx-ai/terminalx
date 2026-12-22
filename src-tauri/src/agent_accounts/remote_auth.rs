@@ -23,9 +23,8 @@ use serde_json::{json, Value};
 use crate::cloud_grants::SealedGrant;
 use crate::remote::auth_relay::{
     bind_loopback_listener_on_port, extract_loopback_redirect_port, handle_loopback_connection,
-    mint_sealed_ephemeral_grant, strip_refresh_fields, RelayCli, RelayFlow, RelayStartResponse,
-    StateSwapSession, ValidatedRelayCallback, DEFAULT_LENT_GRANT_TTL_SECS, DEFAULT_RELAY_TTL,
-    MAX_RELAY_TTL,
+    mint_sealed_ephemeral_grant, RelayCli, RelayFlow, RelayStartResponse, StateSwapSession,
+    ValidatedRelayCallback, DEFAULT_LENT_GRANT_TTL_SECS, DEFAULT_RELAY_TTL, MAX_RELAY_TTL,
 };
 
 /// Input to start the primary desktop half of a Path A OAuth callback relay.
@@ -580,7 +579,7 @@ pub fn mint_ephemeral_grant_with_material_for_tests(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(super::LOCAL);
-    let stripped = strip_refresh_fields(&raw_material);
+    let stripped = crate::remote::auth_relay::strip_refresh_fields(&raw_material);
     seal_ephemeral_grant_material(&request, provider, account_id, ttl_seconds, &stripped)
 }
 

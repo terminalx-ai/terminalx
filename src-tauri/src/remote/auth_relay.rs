@@ -480,6 +480,7 @@ impl StateSwapSession {
     /// Construct a new desktop-owned state-swap session and rewrite the
     /// authorize URL for the local browser with `desktop_state` and the
     /// validated loopback port.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         attempt_id: String,
         cli: RelayCli,

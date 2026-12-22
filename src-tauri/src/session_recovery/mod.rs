@@ -392,7 +392,7 @@ impl WorkerState {
     fn next_snapshot_persisted(&mut self) -> (u64, PersistedState) {
         self.revision = self.revision.saturating_add(1);
         let mut entries: Vec<AutoResumeEntry> = self.entries.values().cloned().collect();
-        entries.sort_by(|a, b| a.resume_at_ms.cmp(&b.resume_at_ms));
+        entries.sort_by_key(|entry| entry.resume_at_ms);
         (
             self.revision,
             PersistedState {
@@ -991,7 +991,7 @@ impl AutoResumeWorker {
             .values()
             .cloned()
             .collect();
-        entries.sort_by(|a, b| a.resume_at_ms.cmp(&b.resume_at_ms));
+        entries.sort_by_key(|entry| entry.resume_at_ms);
         entries
     }
 
