@@ -31,7 +31,7 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
 ];
 
 /// Canonical names of the built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 33] = [
+pub const TOOL_NAMES: [&str; 35] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -65,6 +65,8 @@ pub const TOOL_NAMES: [&str; 33] = [
     "memory_search",
     "memory_write",
     "memory_delete",
+    "workstream_report_get",
+    "workstream_changelog_list",
 ];
 
 /// The tools that only read what `terminalx` lists: each is one control
@@ -72,12 +74,14 @@ pub const TOOL_NAMES: [&str; 33] = [
 /// under its own name, so the app holds it to the rules it holds
 /// `terminalx projects list` and the rest to when a tab's agent runs them.
 /// An argument that is not listed is dropped, not forwarded.
-const LISTING_TOOLS: [(&str, &str, &[&str]); 5] = [
+const LISTING_TOOLS: [(&str, &str, &[&str]); 7] = [
     ("projects_list", "projects.list", &[]),
     ("sessions_list", "sessions.list", &["project", "archived", "quick"]),
     ("sessions_show", "sessions.show", &["session"]),
     ("worktrees_list", "worktrees.list", &["project"]),
     ("issues_list", "issues.list", &["project", "provider", "assignedToMe", "team", "search"]),
+    ("workstream_report_get", "workstreams.report.get", &["sectionId"]),
+    ("workstream_changelog_list", "workstreams.changelog.list", &["sectionId", "kind", "limit", "before"]),
 ];
 
 /// Tools that start, prompt, rename or archive sessions. They are offered only
@@ -89,11 +93,13 @@ const LISTING_TOOLS: [(&str, &str, &[&str]); 5] = [
 /// runs none of them, and a run's worker cannot start or archive sessions.
 /// Left out on purpose: the permission mode, the account and the folder of a
 /// new session, who started it, and the issue pipeline's merge switches.
-const SESSION_TOOLS: [(&str, &str, &[&str]); 4] = [
+const SESSION_TOOLS: [(&str, &str, &[&str]); 6] = [
     ("sessions_create", "sessions.create", &["project", "quick", "agent", "prompt", "title", "useWorktree", "model", "effort", "issue", "provider"]),
     ("send_prompt", "send", &["target", "text"]),
     ("sessions_rename", "sessions.rename", &["session", "title"]),
     ("sessions_archive", "sessions.archive", &["sessions"]),
+    ("workstream_report_publish", "workstreams.report.publish", &["sectionId", "goal", "finishLine", "cadenceNote", "milestones"]),
+    ("workstream_changelog_append", "workstreams.changelog.append", &["sectionId", "kind", "summary", "detail"]),
 ];
 
 /// What the server reads from the tab's environment: which session and tab
@@ -109,7 +115,7 @@ pub const TAB_ENV_VARS: [&str; 5] = [
 ];
 
 /// Number of session tools added when the setting is on.
-pub const SESSION_TOOL_COUNT: u32 = 4;
+pub const SESSION_TOOL_COUNT: u32 = 6;
 
 /// The tools `tools/list` offers with the session tools on or off.
 pub fn tool_count(session_tools: bool) -> u32 {
@@ -277,6 +283,57 @@ pub fn session_tool_definitions() -> Vec<Value> {
                 "required": ["sessions"],
                 "properties": {
                     "sessions": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The sessions' ids, or the start of each." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "workstream_report_publish",
+            "description": "Publish or update a structured workstream report (goal, finish line, cadence note, and milestones). Requires Workstream Manager scope for that section or Portfolio Manager scope. Automatically records report_updated and milestone_done changelog entries.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["sectionId", "goal", "finishLine"],
+                "properties": {
+                    "sectionId": { "type": "string", "minLength": 1, "description": "The local section id of the workstream." },
+                    "goal": { "type": "string", "minLength": 1, "description": "Concise goal statement for the workstream." },
+                    "finishLine": { "type": "string", "minLength": 1, "description": "Concrete definition of done / finish line." },
+                    "cadenceNote": { "type": "string", "description": "Optional note on review cadence or staffing." },
+                    "milestones": {
+                        "type": "array",
+                        "description": "Structured milestones for the workstream.",
+                        "items": {
+                            "type": "object",
+                            "required": ["title", "status"],
+                            "properties": {
+                                "id": { "type": "string", "description": "Optional stable milestone id; auto-generated when omitted." },
+                                "title": { "type": "string", "minLength": 1 },
+                                "status": { "type": "string", "enum": ["not_started", "in_progress", "done", "blocked"] },
+                                "estHoursLeft": { "type": "number", "minimum": 0 },
+                                "basis": { "type": "string", "description": "Evidence, PR, commit, or estimate basis." },
+                                "updatedAt": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "workstream_changelog_append",
+            "description": "Append a structured decision, priority change, quota rebalance, milestone, or audit entry to the workstream changelog. Requires Workstream Manager scope for the named section or Portfolio Manager scope.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["kind", "summary"],
+                "properties": {
+                    "sectionId": { "type": "string", "description": "Optional workstream section id (required for non-Portfolio-Manager callers)." },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["priority_change", "quota_rebalance", "milestone_done", "report_updated", "sidebar_edit", "decision"],
+                        "description": "Changelog event category."
+                    },
+                    "summary": { "type": "string", "minLength": 1, "description": "Short single-line headline for the changelog entry." },
+                    "detail": { "type": "string", "description": "Optional detailed explanation or context." }
                 },
                 "additionalProperties": false
             }
@@ -1106,6 +1163,51 @@ pub fn tool_definitions() -> Vec<Value> {
                 "required": ["id"],
                 "properties": {
                     "id": { "type": "string", "minLength": 1, "description": "ID of the memory entry to remove." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "workstream_report_get",
+            "description": "Read a single workstream report by sectionId, or all workstream reports and the designated Portfolio Manager session id when sectionId is omitted. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sectionId": {
+                        "type": "string",
+                        "description": "Optional workstream section id. Omit to read all workstream reports."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "workstream_changelog_list",
+            "description": "List structured workstream changelog entries in reverse chronological order, optionally filtered by sectionId, kind, limit, and before cursor. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sectionId": {
+                        "type": "string",
+                        "description": "Optional workstream section id filter."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["priority_change", "quota_rebalance", "milestone_done", "report_updated", "sidebar_edit", "decision"],
+                        "description": "Optional changelog entry kind filter."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5000,
+                        "description": "Maximum number of entries to return (default 100)."
+                    },
+                    "before": {
+                        "type": "string",
+                        "description": "Optional cursor (entry id or RFC3339 timestamp) to paginate older entries."
+                    }
                 },
                 "additionalProperties": false
             }
@@ -1941,6 +2043,8 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "workstream_report_get", "arguments": {"sectionId": "sec-1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 38, "method": "tools/call", "params": {"name": "workstream_changelog_list", "arguments": {"sectionId": "sec-1", "limit": 20}}}).to_string(),
         ]
         .join("\n")
             + "\n";
@@ -2103,7 +2207,17 @@ mod tests {
         assert_eq!(on.len() as u32, tool_count(true));
         assert_eq!(tool_count(true), TOOL_COUNT + SESSION_TOOL_COUNT);
         assert_eq!(&on[..TOOL_COUNT as usize], &TOOL_NAMES[..]);
-        assert_eq!(&on[TOOL_COUNT as usize..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive"]);
+        assert_eq!(
+            &on[TOOL_COUNT as usize..],
+            &[
+                "sessions_create",
+                "send_prompt",
+                "sessions_rename",
+                "sessions_archive",
+                "workstream_report_publish",
+                "workstream_changelog_append",
+            ]
+        );
 
         // Off, a call to one is refused before it reaches the app, and says how to turn it on.
         for (tool, _, _) in SESSION_TOOLS {
@@ -2157,6 +2271,51 @@ mod tests {
         assert_eq!(sent("send_prompt", json!({"target": "s2", "text": "go on", "tab": "t9"})), ("send".to_string(), json!({"target": "s2", "text": "go on"})));
         assert_eq!(sent("sessions_rename", json!({"session": "s2", "title": "New"})), ("sessions.rename".to_string(), json!({"session": "s2", "title": "New"})));
         assert_eq!(sent("sessions_archive", json!({"sessions": ["s2", "s3"]})), ("sessions.archive".to_string(), json!({"sessions": ["s2", "s3"]})));
+        assert_eq!(
+            sent(
+                "workstream_report_publish",
+                json!({
+                    "sectionId": "sec-1",
+                    "goal": "Ship v3",
+                    "finishLine": "Green",
+                    "cadenceNote": "Daily",
+                    "milestones": [{"title": "M1", "status": "done"}],
+                    "updatedBySessionId": "spoof"
+                })
+            ),
+            (
+                "workstreams.report.publish".to_string(),
+                json!({
+                    "sectionId": "sec-1",
+                    "goal": "Ship v3",
+                    "finishLine": "Green",
+                    "cadenceNote": "Daily",
+                    "milestones": [{"title": "M1", "status": "done"}]
+                })
+            )
+        );
+        assert_eq!(
+            sent(
+                "workstream_changelog_append",
+                json!({
+                    "sectionId": "sec-1",
+                    "kind": "decision",
+                    "summary": "Prioritize v3",
+                    "detail": "More context",
+                    "actorSessionId": "spoof",
+                    "revertEditId": "spoof"
+                })
+            ),
+            (
+                "workstreams.changelog.append".to_string(),
+                json!({
+                    "sectionId": "sec-1",
+                    "kind": "decision",
+                    "summary": "Prioritize v3",
+                    "detail": "More context"
+                })
+            )
+        );
     }
 
     /// Only the tab's own scoped token holds a request to the tab's permission

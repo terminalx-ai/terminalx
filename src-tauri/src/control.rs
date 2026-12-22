@@ -21,6 +21,8 @@ use crate::store::projects::{self, Project};
 pub(crate) mod review;
 #[path = "mcp_control.rs"]
 pub(crate) mod mcp_control;
+#[path = "workstreams_control.rs"]
+pub(crate) mod workstreams_control;
 
 const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
@@ -1172,6 +1174,11 @@ impl ControlService {
             }
             "worktrees.delete" => self.worktree_delete(params, sender),
             "review.comment" | "review.comments" => self.review_comments(command, params),
+            "workstreams.report.get"
+            | "workstreams.report.publish"
+            | "workstreams.changelog.list"
+            | "workstreams.changelog.append"
+            | "workstreams.portfolioManager.set" => self.workstreams(command, params),
             cmd if cmd.starts_with("mcp.") => self.mcp_tool(cmd, params, request_id),
             "issues.list" => self.issues_list(params),
             // Non-deletion operations use the owner's credentials without a
@@ -3973,6 +3980,8 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "machine.worktrees.list",
     "vm.inventory",
     "vm.status",
+    "workstreams.report.get",
+    "workstreams.changelog.list",
 ];
 
 /// Whether `command` is one of the verified read-only commands: for a tool
@@ -4012,7 +4021,14 @@ const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
 
 /// The commands behind the MCP session tools (`mcp_server::SESSION_TOOLS`):
 /// only a tab in auto or bypass-permissions mode runs them.
-const SESSION_TOOL_COMMANDS: &[&str] = &["sessions.create", "send", "sessions.rename", "sessions.archive"];
+const SESSION_TOOL_COMMANDS: &[&str] = &[
+    "sessions.create",
+    "send",
+    "sessions.rename",
+    "sessions.archive",
+    "workstreams.report.publish",
+    "workstreams.changelog.append",
+];
 
 fn permission_mode_rank(mode: &str) -> u8 {
     match mode {
@@ -4579,6 +4595,9 @@ impl Caller {
                     | "pipelines.autoMerge"
                     | "pipelines.resolveConflicts"
                     | "pipelines.act"
+                    | "workstreams.report.publish"
+                    | "workstreams.changelog.append"
+                    | "workstreams.portfolioManager.set"
             ) || command.starts_with("share.")
                 || command.strip_prefix("machine.").is_some_and(|a| LIMITED_MACHINE_ACTIONS.contains(&a)))
         {
@@ -4722,6 +4741,13 @@ impl Caller {
                 self.refuse_while_paused("modify shared project memory")?;
                 if self.access != crate::bots::BotAccess::Full {
                     return Err(self.forbidden("modify shared project memory without full access"));
+                }
+                Ok(())
+            }
+            "workstreams.report.publish" | "workstreams.changelog.append" => {
+                self.refuse_while_paused("update workstream reports or changelog")?;
+                if self.access != crate::bots::BotAccess::Full {
+                    return Err(self.forbidden("update workstream reports or changelog without full access"));
                 }
                 Ok(())
             }
