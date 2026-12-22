@@ -2681,14 +2681,17 @@ fn enter_trial(host: &dyn Host, pipeline: &mut Pipeline, actor: &SwitchActor) {
     pipeline.record(&stamp(host.now()), "note", message).actor = Some(actor.clone());
 }
 
-/// Start a pipeline for a session that was started from an issue.
-/// `auto_merge` is the issue's own switch; `None` takes the project's default.
-/// `issue_body` is the issue's text as the session was started with it, kept
-/// for the reviewer where the tracker cannot be read again (a cloud workspace).
+/// [`start_with_switches`] for a person who chose at most the merge switch.
+#[cfg(test)]
 pub fn start(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Option<bool>, issue_body: Option<&str>) -> Result<Pipeline> {
     start_with_switches(host, session_id, tab_id, Switches { auto_merge, ..Default::default() }, issue_body, &SwitchActor::Person)
 }
 
+/// Start a pipeline for a session that was started from an issue. What
+/// `switches` leaves out is the project's default. `issue_body` is the issue's
+/// text as the session was started with it, kept for the reviewer where the
+/// tracker cannot be read again (a cloud workspace).
+///
 /// Explicit launch choices override defaults independently. `actor` is who
 /// made them: an agent's may not go beyond the project's own.
 pub fn start_with_switches(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
