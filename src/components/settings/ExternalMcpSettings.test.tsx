@@ -44,12 +44,14 @@ let currentStatus: ExternalMcpStatusView;
 beforeEach(() => {
   currentStatus = makeStatus();
   Object.defineProperty(navigator, "clipboard", {
-    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    value: { writeText: vi.fn().mockRejectedValue(new Error("WebKit gesture required")) },
     configurable: true,
   });
   invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     calls.push([command, args]);
     switch (command) {
+      case "copy_text":
+        return undefined;
       case "external_mcp_status":
         return currentStatus;
       case "external_mcp_update_settings": {
@@ -213,7 +215,7 @@ describe("ExternalMcpSettings", () => {
     expect(calls).toContainEqual(["external_mcp_revoke_client", { clientId: "client-chatgpt" }]);
   });
 
-  it("only requests the static Bearer token on explicit Copy Bearer Token click", async () => {
+  it("only requests the static Bearer token on explicit Copy Bearer Token click and copies via native copy_text", async () => {
     render(<ExternalMcpSettings />);
     await screen.findByText("External MCP Server");
 
@@ -222,5 +224,9 @@ describe("ExternalMcpSettings", () => {
     await waitFor(() =>
       expect(calls).toContainEqual(["external_mcp_client_config", { includeToken: true }]),
     );
+    await waitFor(() =>
+      expect(calls).toContainEqual(["copy_text", { text: "secret-token-value-1234567890123456" }]),
+    );
+    expect(screen.getByRole("status").textContent).toContain("Copied static Bearer token to clipboard.");
   });
 });

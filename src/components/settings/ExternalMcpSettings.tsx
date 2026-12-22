@@ -13,6 +13,7 @@ import {
 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import {
   DEFAULT_EXTERNAL_MCP_PORT,
@@ -121,9 +122,9 @@ export function ExternalMcpSettings() {
     return () => window.clearInterval(id);
   }, [status?.activePin]);
 
-  const copyText = async (key: string, text: string, label: string) => {
+  const copyWithFeedback = async (key: string, text: string, label: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopiedKey(key);
       setNotice(`Copied ${label} to clipboard.`);
       window.setTimeout(() => {
@@ -327,7 +328,7 @@ export function ExternalMcpSettings() {
         setError("Bearer token is unavailable.");
         return;
       }
-      await copyText("bearerToken", withToken.bearerToken, "static Bearer token");
+      await copyWithFeedback("bearerToken", withToken.bearerToken, "static Bearer token");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -557,7 +558,7 @@ export function ExternalMcpSettings() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => void copyText("mcpUrl", effectiveUrl, "MCP URL")}
+                onClick={() => void copyWithFeedback("mcpUrl", effectiveUrl, "MCP URL")}
               >
                 {copiedKey === "mcpUrl" ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
                 {copiedKey === "mcpUrl" ? "Copied" : "Copy URL"}
@@ -643,7 +644,7 @@ export function ExternalMcpSettings() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void copyText("stdioJson", snippets.stdioJson, "Stdio config")}
+                    onClick={() => void copyWithFeedback("stdioJson", snippets.stdioJson, "Stdio config")}
                   >
                     <Copy aria-hidden className="size-3" />
                     Copy
@@ -659,7 +660,7 @@ export function ExternalMcpSettings() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void copyText("httpJson", snippets.httpJson, "HTTP config")}
+                    onClick={() => void copyWithFeedback("httpJson", snippets.httpJson, "HTTP config")}
                   >
                     <Copy aria-hidden className="size-3" />
                     Copy
@@ -675,7 +676,7 @@ export function ExternalMcpSettings() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void copyText("responsesApiJson", snippets.responsesApiJson, "Groq / OpenAI API config")}
+                    onClick={() => void copyWithFeedback("responsesApiJson", snippets.responsesApiJson, "Groq / OpenAI API config")}
                   >
                     <Copy aria-hidden className="size-3" />
                     Copy
