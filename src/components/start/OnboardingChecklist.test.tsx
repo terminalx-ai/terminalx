@@ -158,4 +158,21 @@ describe("OnboardingChecklist", () => {
     fireEvent.click(screen.getByTestId("onboarding-open-quick-setup"));
     expect(onLaunchQuickSetup).toHaveBeenCalledTimes(1);
   });
+
+  it("routes signed-out Antigravity sign-in into Agents settings (or Quick Setup) for full code exchange", async () => {
+    mocks.store.harnesses = [
+      { id: "antigravity", name: "Antigravity", binary: "agy", available: true, installable: false, installHint: "", installUrl: "", caps },
+    ];
+    mocks.checkAgentReadiness.mockResolvedValue({
+      state: "signed_out",
+      checkedAt: "2026-12-22T00:00:00Z",
+      version: "1.0.0",
+    });
+    const onOpenAgentsSettings = vi.fn();
+    render(<OnboardingChecklist onOpenAgentsSettings={onOpenAgentsSettings} />);
+
+    const agySignIn = await screen.findByTestId("onboarding-signin-antigravity");
+    fireEvent.click(agySignIn);
+    expect(onOpenAgentsSettings).toHaveBeenCalledTimes(1);
+  });
 });

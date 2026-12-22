@@ -114,14 +114,19 @@ function PairedMachineAuthRow({
         onProgress: setProgress,
       });
       if (outcome.status === "completed") {
+        setProgress(null);
         setDoneNotice(`Signed in to ${agentName} on ${alert.machineName}.`);
         onAuthenticated?.(alert.machineId);
       } else if (outcome.status === "codeExchangePending") {
         setPendingCodeAttemptId(outcome.attemptId);
       } else if (outcome.status === "expired") {
+        setProgress(null);
         setError(`Sign-in for ${alert.machineName} expired before completing. Try again.`);
+      } else {
+        setProgress(null);
       }
     } catch (e) {
+      setProgress(null);
       setError(errorMessage(e));
     } finally {
       abortRef.current = null;
@@ -265,7 +270,9 @@ function PairedMachineAuthRow({
           {showLendConfirm && !busy && (
             <div className="mt-2 rounded-md border border-hairline bg-card p-2.5">
               <p className="text-xs text-muted-foreground">
-                Opt-in temporary grant: seals only a short-lived access token into memory-only tmpfs on {alert.machineName}. Refresh tokens are stripped and never written to remote disk.
+                {alert.cli === "codex"
+                  ? `Opt-in temporary grant (local account): seals your short-lived Codex OAuth access token, ID token, and account ID into an isolated memory-only tmpfs home on ${alert.machineName}. Refresh tokens and permanent API keys are never sent.`
+                  : `Opt-in temporary grant (local account): seals only your short-lived Claude OAuth access token into memory on ${alert.machineName} with zero remote files. Refresh tokens and permanent API keys are never sent.`}
               </p>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <Button size="sm" variant="outline" onClick={() => void confirmLendToken()}>

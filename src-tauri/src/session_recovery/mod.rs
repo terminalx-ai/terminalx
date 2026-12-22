@@ -682,16 +682,23 @@ impl AutoResumeWorker {
 
         if let Err(err) = self.persist_snapshot_durable(snapshot_rev, &snapshot) {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state
-                .entries
-                .get(&key)
-                .is_some_and(|e| e.dispatch_id == entry.dispatch_id)
-            {
+            // Roll back ONLY if no concurrent cancellation, snooze, or completion advanced
+            // the state revision or mutated this entry while disk persistence was in flight.
+            let unchanged = state.revision == snapshot_rev
+                && state
+                    .entries
+                    .get(&key)
+                    .is_some_and(|e| e.dispatch_id == entry.dispatch_id && e.status == entry.status);
+            if unchanged {
                 if let Some(prev) = previous {
                     state.entries.insert(key, prev);
                 } else {
                     state.entries.remove(&key);
                 }
+            } else {
+                // Another transition (e.g. cancellation) superseded this arm; never restore
+                // the predecessor over it, and force a durable flush before future dispatches.
+                state.dirty_persist = true;
             }
             return Err(format!("Failed to persist auto-resume timer: {err}"));
         }

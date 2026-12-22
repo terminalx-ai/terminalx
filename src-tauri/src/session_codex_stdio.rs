@@ -731,17 +731,35 @@ impl SessionManager {
                 }
             }
         }
-        // In a workspace Codex signs in with the workspace's credential, in a
-        // home of its own with no Raccoon hooks; on a Mac, the reader's home.
-        if grant.codex_auth.is_some() {
-            let home = codex::home::prepare_native(cwd, grant.codex_auth.clone()).context("prepare the native Codex home")?;
+        // In a workspace or lent-grant launch, Codex signs in with the isolated
+        // credential in a hook-free home of its own; on a Mac, the reader's home.
+        let uses_isolated_lent_home = if let (Some(isolated_home), Some(Some(auth_file))) =
+            (&grant.isolated_codex_home, &grant.codex_auth)
+        {
+            let home = codex::home::prepare_native_isolated(
+                isolated_home,
+                auth_file,
+                cwd,
+                &store::root()?,
+            )
+            .context("prepare the isolated lent native Codex home")?;
             env.push(("CODEX_HOME".into(), home.to_string_lossy().into_owned()));
-        }
+            true
+        } else {
+            if grant.codex_auth.is_some() {
+                let home = codex::home::prepare_native(cwd, grant.codex_auth.clone())
+                    .context("prepare the native Codex home")?;
+                env.push(("CODEX_HOME".into(), home.to_string_lossy().into_owned()));
+            }
+            false
+        };
         env.extend(native.env);
         // An added account's grant names its terminal home, whose hooks a
         // native tab cannot answer: native Codex runs in the account's
-        // hook-free native home instead (#980).
-        native_account_home(&mut env, &grant, cwd)?;
+        // hook-free native home instead (#980). Skip for isolated lent grants.
+        if !uses_isolated_lent_home {
+            native_account_home(&mut env, &grant, cwd)?;
+        }
         // A thread switched between This Mac's login and an added account is
         // in the other one's home: bring its newest copy here first (#980).
         if grant.codex_auth.is_none() {

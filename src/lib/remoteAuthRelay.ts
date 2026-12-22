@@ -234,10 +234,17 @@ export async function signInPairedMachineFromThisComputer(
 
   options.onProgress?.({ phase: "starting" });
 
-  const remoteStart: AuthRelayStartResult = await client.authRelayStart({
-    cli: options.cli,
-    ...(options.accountId ? { accountId: options.accountId } : {}),
-  });
+  let remoteStart: AuthRelayStartResult;
+  try {
+    remoteStart = await client.authRelayStart({
+      cli: options.cli,
+      ...(options.accountId ? { accountId: options.accountId } : {}),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    options.onProgress?.({ phase: "failed", message });
+    throw error;
+  }
 
   let desktop: DesktopRelayStarted;
   try {
@@ -246,6 +253,8 @@ export async function signInPairedMachineFromThisComputer(
     });
   } catch (error) {
     await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
+    const message = error instanceof Error ? error.message : String(error);
+    options.onProgress?.({ phase: "failed", message });
     throw error;
   }
 
@@ -257,7 +266,17 @@ export async function signInPairedMachineFromThisComputer(
     attemptId: remoteStart.attemptId,
   });
 
-  await openBrowser(desktop.browserAuthorizeUrl);
+  try {
+    await openBrowser(desktop.browserAuthorizeUrl);
+  } catch (error) {
+    await Promise.allSettled([
+      invoke("agent_accounts_remote_relay_cancel", { relayId: desktop.relayId }),
+      client.authRelayCancel(remoteStart.attemptId),
+    ]);
+    const message = error instanceof Error ? error.message : String(error);
+    options.onProgress?.({ phase: "failed", message });
+    throw error;
+  }
 
   // Code-exchange flow (e.g. Antigravity official website code paste): retain attempt-bound
   // remoteState so `completePairedMachineCodeExchange` can satisfy server state validation.
@@ -294,6 +313,8 @@ export async function signInPairedMachineFromThisComputer(
           return { status: "completed", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
         }
         if (status.phase === "expired") {
+          await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
+          options.onProgress?.({ phase: "failed", message: "Remote sign-in expired." });
           return { status: "expired", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
         }
         if (status.phase === "cancelled") {
@@ -302,6 +323,7 @@ export async function signInPairedMachineFromThisComputer(
         }
         if (status.phase === "failed") {
           const message = status.error ?? "Remote sign-in failed.";
+          await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
           options.onProgress?.({ phase: "failed", message });
           throw new Error(message);
         }
@@ -313,60 +335,74 @@ export async function signInPairedMachineFromThisComputer(
   }
 
   // OAuth loopback flow: wait for desktop one-shot listener to validate callback & restore remote state.
-  for (;;) {
-    if (options.signal?.aborted) {
-      await Promise.allSettled([
-        invoke("agent_accounts_remote_relay_cancel", { relayId: desktop.relayId }),
-        client.authRelayCancel(remoteStart.attemptId),
-      ]);
-      options.onProgress?.({ phase: "cancelled" });
-      return { status: "cancelled", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
-    }
+  try {
+    for (;;) {
+      if (options.signal?.aborted) {
+        await Promise.allSettled([
+          invoke("agent_accounts_remote_relay_cancel", { relayId: desktop.relayId }),
+          client.authRelayCancel(remoteStart.attemptId),
+        ]);
+        options.onProgress?.({ phase: "cancelled" });
+        return { status: "cancelled", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+      }
 
-    const poll = await invoke<DesktopRelayPoll>("agent_accounts_remote_relay_poll", {
-      relayId: desktop.relayId,
-    });
-    if (poll.status === "ready") {
-      options.onProgress?.({ phase: "relaying", attemptId: remoteStart.attemptId });
-      const relayed = await client.authRelayCallback(poll.callback);
-      if (relayed.phase === "failed") {
-        const message = "Paired machine rejected the relayed sign-in callback.";
-        options.onProgress?.({ phase: "failed", message });
-        throw new Error(message);
-      }
-      if (relayed.phase === "relaying") {
-        const finalStatus = await waitForRemoteRelayCompletion(client, remoteStart.attemptId, {
-          signal: options.signal,
-          pollMs,
-          sleep,
-        });
-        if (finalStatus === "cancelled") {
-          options.onProgress?.({ phase: "cancelled" });
-          return { status: "cancelled", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+      const poll = await invoke<DesktopRelayPoll>("agent_accounts_remote_relay_poll", {
+        relayId: desktop.relayId,
+      });
+      if (poll.status === "ready") {
+        options.onProgress?.({ phase: "relaying", attemptId: remoteStart.attemptId });
+        const relayed = await client.authRelayCallback(poll.callback);
+        if (relayed.phase === "failed") {
+          const message = "Paired machine rejected the relayed sign-in callback.";
+          await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
+          options.onProgress?.({ phase: "failed", message });
+          throw new Error(message);
         }
-        if (finalStatus === "expired") {
-          return { status: "expired", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+        if (relayed.phase === "relaying") {
+          const finalStatus = await waitForRemoteRelayCompletion(client, remoteStart.attemptId, {
+            signal: options.signal,
+            pollMs,
+            sleep,
+          });
+          if (finalStatus === "cancelled") {
+            options.onProgress?.({ phase: "cancelled" });
+            return { status: "cancelled", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+          }
+          if (finalStatus === "expired") {
+            await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
+            options.onProgress?.({ phase: "failed", message: "Remote sign-in expired." });
+            return { status: "expired", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+          }
         }
+        clearPairedMachineUnauthenticated(options.machineId, options.cli);
+        options.onProgress?.({ phase: "completed", attemptId: remoteStart.attemptId });
+        return { status: "completed", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
       }
-      clearPairedMachineUnauthenticated(options.machineId, options.cli);
-      options.onProgress?.({ phase: "completed", attemptId: remoteStart.attemptId });
-      return { status: "completed", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+      if (poll.status === "expired") {
+        await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
+        options.onProgress?.({ phase: "failed", message: "Remote sign-in expired." });
+        return { status: "expired", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+      }
+      if (poll.status === "cancelled") {
+        await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
+        options.onProgress?.({ phase: "cancelled" });
+        return { status: "cancelled", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+      }
+      if (poll.status === "failed") {
+        await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
+        options.onProgress?.({ phase: "failed", message: poll.message });
+        throw new Error(poll.message);
+      }
+      await sleepWithAbort(pollMs, options.signal, sleep);
     }
-    if (poll.status === "expired") {
-      await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
-      return { status: "expired", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
-    }
-    if (poll.status === "cancelled") {
-      await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
-      options.onProgress?.({ phase: "cancelled" });
-      return { status: "cancelled", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
-    }
-    if (poll.status === "failed") {
-      await client.authRelayCancel(remoteStart.attemptId).catch(() => undefined);
-      options.onProgress?.({ phase: "failed", message: poll.message });
-      throw new Error(poll.message);
-    }
-    await sleepWithAbort(pollMs, options.signal, sleep);
+  } catch (error) {
+    await Promise.allSettled([
+      invoke("agent_accounts_remote_relay_cancel", { relayId: desktop.relayId }),
+      client.authRelayCancel(remoteStart.attemptId),
+    ]);
+    const message = error instanceof Error ? error.message : String(error);
+    options.onProgress?.({ phase: "failed", message });
+    throw error;
   }
 }
 

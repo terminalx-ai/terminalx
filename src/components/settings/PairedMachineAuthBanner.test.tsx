@@ -190,10 +190,42 @@ describe("PairedMachineAuthBanner", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Lend temporary token" }));
     expect(client.authGrantKey).not.toHaveBeenCalled();
-    expect(screen.getByText(/Refresh tokens are stripped and never written to remote disk/)).toBeTruthy();
+    expect(
+      screen.getByText(/access token, ID token, and account ID.*Refresh tokens and permanent API keys are never sent/),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm temporary token" }));
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith("m-gpu-2"));
     expect(client.authGrantApply).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets busy state and restores retry/lend/dismiss controls when remote sign-in fails", async () => {
+    reportPairedMachineUnauthenticated({
+      machineId: "m-gpu-fail",
+      machineName: "fail-box",
+      cli: "claude",
+      reason: "Unauthorized (401)",
+    });
+    const client = {
+      hasCapability: vi.fn(() => true),
+      authRelayStart: vi.fn().mockRejectedValue(new Error("Remote runtime unreachable")),
+      authRelayCancel: vi.fn().mockResolvedValue({}),
+    } as unknown as WorkspaceRpcClient;
+
+    render(
+      <PairedMachineAuthBanner
+        harness="claude"
+        agentName="Claude Code"
+        resolveClient={() => client}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in from this computer" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Remote runtime unreachable");
+    });
+    expect(screen.getByRole("button", { name: "Sign in from this computer" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Lend temporary token" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
   });
 });

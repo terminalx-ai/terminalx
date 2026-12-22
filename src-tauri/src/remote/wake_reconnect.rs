@@ -152,9 +152,9 @@ struct CoordinatorInner {
 
 /// Coordinates pending RPC failure signaling and idempotent Swarm wake recovery across
 /// peer disconnects and post-sleep reconnects.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct WakeReconnectCoordinator {
-    inner: Mutex<CoordinatorInner>,
+    inner: std::sync::Arc<Mutex<CoordinatorInner>>,
 }
 
 impl Default for CoordinatorInner {

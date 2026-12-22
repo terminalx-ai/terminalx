@@ -281,8 +281,11 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
                     if cfg.has_api_key {
                         login_method = Some("API key".to_owned());
                         State::Ready
+                    } else if crate::agent_accounts::antigravity_login::has_saved_oauth_credentials("local") {
+                        login_method = Some("Google account".to_owned());
+                        State::Ready
                     } else {
-                        State::Unknown
+                        State::SignedOut
                     }
                 }
                 "opencode" => {

@@ -1525,10 +1525,10 @@ pub struct TabRuntime {
     /// Set once the 401/auth retry-loop breaker aborts a stuck retry loop
     /// during the current turn, so one turn is interrupted at most once (PRO-610).
     auth_retry_loop_aborted: bool,
-    /// True only when the most recent admitted turn on this tab was sent directly
-    /// by the local desktop owner without remote collaboration, mobile, or shared-session
-    /// participant authority. Auto-resume is strictly gated on this provenance.
-    last_turn_local_owner_only: bool,
+    /// Set to `Some(turn_generation)` ONLY after a pure local-owner prompt is accepted
+    /// (not rejected or merely queued) without remote collaboration, mobile, shared-session,
+    /// or bot authority. Auto-resume is strictly gated on matching this exact generation.
+    turn_local_owner_generation: Option<u64>,
     /// An unanswered provider error and the diagnostic fingerprints a late Stop may repeat.
     /// Resuming work clears the pending outcome. It cannot make a diagnostic an assistant reply.
     pending_api_error: Option<[u8; 32]>,
@@ -1955,6 +1955,9 @@ pub struct SessionManager {
     handoff_fences: Arc<crate::fleet::SessionFenceRegistry>,
     /// Automatic usage-limit / rate-limit recovery worker for sessions and Swarm workers.
     auto_resume: Arc<crate::session_recovery::AutoResumeWorker>,
+    /// True only on local desktop runtimes (`desktop` feature or `RuntimeKind::Local`
+    /// local runtime owned by the desktop app), keeping remote/headless servers disabled.
+    auto_resume_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -3104,7 +3107,9 @@ impl SessionManager {
         entry: &index::SessionEntry,
         tab: &TabEntry,
     ) -> StructuredLaunchSpec {
-        self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab).0
+        self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab)
+            .expect("prepare structured stdio launch")
+            .0
     }
 
     /// Like [`Self::prepare_structured_stdio_launch`], also returning any newly
@@ -3115,7 +3120,7 @@ impl SessionManager {
         rt_arc: &Arc<Mutex<TabRuntime>>,
         entry: &index::SessionEntry,
         tab: &TabEntry,
-    ) -> (StructuredLaunchSpec, Option<String>) {
+    ) -> Result<(StructuredLaunchSpec, Option<String>)> {
         use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
 
         let provider = ProviderKind::from_harness(&tab.harness);
@@ -3191,20 +3196,24 @@ impl SessionManager {
             extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
         }
         if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
-            match crate::harness::codex::home::prepare_native(tab_cwd, grant.codex_auth.clone())
+            let codex_home = if let (Some(isolated_home), Some(Some(auth_file))) =
+                (&grant.isolated_codex_home, &grant.codex_auth)
             {
-                Ok(codex_home) => {
-                    env.insert(
-                        "CODEX_HOME".to_string(),
-                        codex_home.to_string_lossy().into_owned(),
-                    );
-                }
-                Err(err) => {
-                    log::warn!(
-                        "prepare native Codex home with cloud grant for structured Codex launch: {err:#}"
-                    );
-                }
-            }
+                crate::harness::codex::home::prepare_native_isolated(
+                    isolated_home,
+                    auth_file,
+                    tab_cwd,
+                    &store::root()?,
+                )
+                .context("prepare isolated lent native Codex home for structured Codex launch")?
+            } else {
+                crate::harness::codex::home::prepare_native(tab_cwd, grant.codex_auth.clone())
+                    .context("prepare native Codex home with cloud grant for structured Codex launch")?
+            };
+            env.insert(
+                "CODEX_HOME".to_string(),
+                codex_home.to_string_lossy().into_owned(),
+            );
         }
         for (name, value) in &grant.env {
             match value {
@@ -3436,7 +3445,7 @@ impl SessionManager {
             system_prompt_append,
             mcp_servers,
         };
-        ((provider, session_key, config, on_event), minted_provider_session_id)
+        Ok(((provider, session_key, config, on_event), minted_provider_session_id))
     }
 
     /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
@@ -4010,7 +4019,13 @@ impl SessionManager {
                     .and_then(|s| s.tab(&tab.id).cloned())
                     .unwrap_or_else(|| tab.clone());
                 let ((provider, session_key, config, on_event), minted_provider_session_id) =
-                    mgr.prepare_structured_stdio_launch_with_minted(&rt_arc, &entry, &fresh_tab);
+                    match mgr.prepare_structured_stdio_launch_with_minted(&rt_arc, &entry, &fresh_tab) {
+                        Ok(prepared) => prepared,
+                        Err(err) => {
+                            log::warn!("pre-warm structured stdio launch failed closed: {err:#}");
+                            return;
+                        }
+                    };
                 match mgr.structured_chat.start_session(config, Some(on_event)) {
                     Ok(info) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
@@ -4096,7 +4111,17 @@ impl SessionManager {
             // and stdout callbacks never contend on this tab's lock.
             drop(rt);
             let ((provider, session_key, config, on_event), minted_provider_session_id) =
-                self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab);
+                match self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab) {
+                    Ok(prepared) => prepared,
+                    Err(err) => {
+                        if let Some(tx) = receipt {
+                            let _ = tx.send(Err(err.to_string()));
+                        }
+                        let mut rt = rt_arc.lock().unwrap();
+                        self.set_status(&mut rt, TabStatus::Idle);
+                        return Err(err);
+                    }
+                };
             let info = match self.structured_chat.start_session(config, Some(on_event)) {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
@@ -4412,6 +4437,7 @@ impl SessionManager {
             } else {
                 crate::session_recovery::AutoResumeWorker::open_default()
             },
+            auto_resume_enabled: Arc::new(std::sync::atomic::AtomicBool::new(cfg!(feature = "desktop"))),
         };
         {
             struct ManagerAutoResumeDispatcher(SessionManager);
@@ -5300,7 +5326,7 @@ impl SessionManager {
             turn_by_command: false,
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
-            last_turn_local_owner_only: false,
+            turn_local_owner_generation: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: Instant::now(),
@@ -7437,6 +7463,11 @@ impl SessionManager {
             prompt.append_agent_context(ctx);
         }
         prompt.append_agent_context(&crate::checkpoints::context(&notes));
+        let is_local_owner_prompt = prompt.collaboration.is_none()
+            && prompt.mobile.is_none()
+            && prompt.shared_connection.is_none()
+            && prompt.author.is_none()
+            && prompt.bot.is_none();
         // What the send found, before it changed anything.
         let found = self.runtime(session_id, tab_id).ok().map(|rt| { let rt = rt.lock().unwrap(); (rt.turn_open, rt.pending.len()) });
         let outcome = self.deliver_admitted(
@@ -7446,10 +7477,22 @@ impl SessionManager {
             prompt,
             images,
             receipt,
-            auto_resume_dispatch_id.is_some(),
+            auto_resume_dispatch_id,
         );
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
+        // Bind local-owner provenance ONLY after delivery actually accepted a turn
+        // (never on rejected or merely queued follow-ups over a remote/mobile turn).
+        if let Ok(rt_arc) = self.runtime(session_id, tab_id) {
+            let mut rt = rt_arc.lock().unwrap();
+            if !is_local_owner_prompt {
+                if !outcome.queued {
+                    rt.turn_local_owner_generation = None;
+                }
+            } else if !outcome.queued {
+                rt.turn_local_owner_generation = Some(rt.turn_generation);
+            }
+        }
         // A held follow-up has no user_message yet: it is not an answer, and
         // its revert notes stay pending until the held text is delivered.
         if let Some(event) = outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. })) {
@@ -7496,7 +7539,7 @@ impl SessionManager {
     #[allow(clippy::too_many_arguments)]
     fn deliver_admitted(&self, _admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, is_auto_resume: bool,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, auto_resume_dispatch_id: Option<&str>,
     ) -> Result<SendOutcome> {
         self.accepting_work()?;
         crate::issue_pipeline::admission::check(session_id, tab_id)?;
@@ -7509,25 +7552,24 @@ impl SessionManager {
             && !matches!(tab.harness.as_str(), "claude" | "codex") {
             bail!("This engine has no collaboration-v2 final writer");
         }
-        // Revalidate local-owner provenance for automatic continuations, and record provenance
-        // on every admitted turn so non-local-owner (collaborator/mobile/shared/bot) turns can
-        // never silently escalate to host authority via background auto-resume.
-        if is_auto_resume {
-            if !rt.last_turn_local_owner_only {
-                bail!("auto-resume requires a local-owner turn without remote/mobile/shared authority");
-            }
-        } else {
-            rt.last_turn_local_owner_only = prompt.collaboration.is_none()
-                && prompt.mobile.is_none()
-                && prompt.shared_connection.is_none()
-                && prompt.author.is_none()
-                && prompt.bot.is_none();
-        }
         // Shutdown may have fenced and cleared this runtime while the sender
         // was waiting for its lock. Do not refill a cleared follow-up queue.
         self.accepting_work()?;
         if rt.stopping { bail!("Stop has not confirmed local process exit. Retry Stop before resuming."); }
         if rt.restart_claim.is_some() { bail!("The agent is restarting to apply its settings. Try again shortly."); }
+        // Revalidate automatic continuation dispatch under the final tab runtime lock
+        // so concurrent Stop, account switch, agent failover, or non-local turn never race.
+        if let Some(dispatch_id) = auto_resume_dispatch_id {
+            if !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
+                bail!("auto-resume dispatch was cancelled or superseded before final delivery");
+            }
+            if rt.turn_local_owner_generation != Some(rt.turn_generation) {
+                bail!("auto-resume requires an active local-owner turn without remote/mobile/shared authority");
+            }
+            if self.is_failover_active_or_handed_off(session_id, tab_id) {
+                bail!("auto-resume suppressed because agent failover is active or completed for this tab");
+            }
+        }
         // The agent is moving off an organization route (PRO-310): what is
         // sent now waits for the next login, never reaching the old agent.
         // Held as the host's; a prompt with an authority of its own is not
@@ -7603,6 +7645,11 @@ impl SessionManager {
                 tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
             }
             rt = rt_arc.lock().unwrap();
+            if let Some(dispatch_id) = auto_resume_dispatch_id {
+                if rt.stopping || !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
+                    bail!("auto-resume dispatch was cancelled while checking fallback");
+                }
+            }
         }
         let (refs, wire_images) = Self::archive_images(session_id, &images)?;
 
@@ -8571,7 +8618,8 @@ impl SessionManager {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
                     let ((provider, session_key, config, on_event), minted_provider_session_id) =
-                        self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab);
+                        self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab)
+                            .map_err(|err| format!("{err:#}"))?;
                     match self.structured_chat.start_session(config, Some(on_event)) {
                         Ok(info) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
@@ -8882,6 +8930,17 @@ impl SessionManager {
         Arc::clone(&self.auto_resume)
     }
 
+    /// Enable automatic usage-limit recovery for local desktop runtimes (`RuntimeKind::Local`)
+    /// where the user has direct countdown, snooze, and cancel controls. Remote/headless
+    /// servers never call this and keep automatic arming/dispatch disabled.
+    pub fn enable_local_auto_resume(&self) {
+        self.auto_resume_enabled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if !cfg!(test) {
+            self.auto_resume.start_background_loop();
+        }
+    }
+
     fn auto_resume_observe(&self, rt: &TabRuntime, payload: &Payload) {
         match payload {
             Payload::UserMessage { queued: false, .. } => {
@@ -8895,45 +8954,65 @@ impl SessionManager {
             _ => {}
         }
         // Only arm automatic usage-limit recovery on local desktop tabs owned by the
-        // local user (where countdown/snooze/cancel UI controls are directly accessible)
-        // and never on headless remote servers or shared/collaborator/mobile turns.
-        if !cfg!(feature = "desktop") {
+        // local user (never on remote/headless runtimes or non-local-owner turns).
+        if !self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        if !rt.last_turn_local_owner_only {
+        if rt.turn_local_owner_generation != Some(rt.turn_generation) {
             return;
         }
-        if self
-            .sharing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .sessions
-            .contains_key(&rt.session_id)
-        {
+        // Skip arming if agent failover already handed this tab off to another agent.
+        if self.is_failover_handed_off(&rt.session_id, &rt.tab_id) {
             return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
         if let Some(reset) = crate::session_recovery::extract_rate_limit_reset(payload, now_ms) {
-            let swarm_member = self
-                .swarm_host
-                .get()
-                .and_then(|host| host.manager().lookup_member_by_tab(&rt.session_id, &rt.tab_id));
-            let (is_swarm_worker, swarm_id, worker_name) = match swarm_member {
-                Some((sid, name)) => (true, Some(sid), Some(name)),
-                None => (false, None, None),
-            };
-            let _ = self.auto_resume.arm_at(
-                crate::session_recovery::ArmAutoResumeRequest {
-                    session_id: rt.session_id.clone(),
-                    tab_id: rt.tab_id.clone(),
-                    resets_at_ms: reset.resets_at_ms,
-                    window: reset.window,
-                    is_swarm_worker,
-                    swarm_id,
-                    worker_name,
-                },
-                now_ms,
-            );
+            let session_id = rt.session_id.clone();
+            let tab_id = rt.tab_id.clone();
+            let observed_gen = rt.turn_generation;
+            let mgr = self.clone();
+            // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
+            // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
+            std::thread::spawn(move || {
+                if mgr
+                    .sharing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .sessions
+                    .contains_key(&session_id)
+                {
+                    return;
+                }
+                if mgr.is_failover_handed_off(&session_id, &tab_id) {
+                    return;
+                }
+                if let Ok(rt_arc) = mgr.runtime(&session_id, &tab_id) {
+                    let rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if rt.stopping || rt.turn_local_owner_generation != Some(observed_gen) {
+                        return;
+                    }
+                }
+                let swarm_member = mgr
+                    .swarm_host
+                    .get()
+                    .and_then(|host| host.manager().lookup_member_by_tab(&session_id, &tab_id));
+                let (is_swarm_worker, swarm_id, worker_name) = match swarm_member {
+                    Some((sid, name)) => (true, Some(sid), Some(name)),
+                    None => (false, None, None),
+                };
+                let _ = mgr.auto_resume.arm_at(
+                    crate::session_recovery::ArmAutoResumeRequest {
+                        session_id,
+                        tab_id,
+                        resets_at_ms: reset.resets_at_ms,
+                        window: reset.window,
+                        is_swarm_worker,
+                        swarm_id,
+                        worker_name,
+                    },
+                    now_ms,
+                );
+            });
         }
     }
 
@@ -10357,6 +10436,9 @@ impl SessionManager {
             if let Some(refusal) = Self::by_hand_refusal(&rt, "its account") { bail!(refusal); }
             anyhow::ensure!(!rt.turn_open, "Wait for the turn to end, or stop it, before switching accounts.");
         }
+        // Invalidate any pending/dispatching auto-resume BEFORE mutating the tab's account
+        // so an in-flight continuation can never race onto the newly selected account.
+        self.auto_resume.on_account_switched(session_id, tab_id);
         self.mobile.invalidate_tab(session_id, tab_id);
         index::update_tab(session_id, tab_id, |t| {
             crate::session_ops::set_tab_account(t, Some(&account));
@@ -11599,28 +11681,31 @@ impl SessionManager {
         // CODEX_HOME: built again here for whether its hooks are live.
         // Otherwise the default managed home, as before accounts.
         let tab_cwd = tab.effective_cwd(&entry.cwd);
-        let codex::home::Prepared { home, hooks_live } = match (&on.id, &on.home) {
-            (Some(id), Some(_)) => codex::home::prepare_account(tab_cwd, exe, &store::root()?, id).context("prepare the account's Codex home")?,
-            _ => {
-                let prepared = if let (Some(isolated_home), Some(Some(auth_file))) =
-                    (&grant.isolated_codex_home, &grant.codex_auth)
-                {
-                    codex::home::prepare_isolated(
-                        isolated_home,
-                        auth_file,
-                        tab_cwd,
-                        exe,
-                        &store::root()?,
-                    )
-                    .context("prepare the isolated lent Codex home")?
-                } else {
-                    codex::home::prepare(tab_cwd, exe, grant.codex_auth.clone())
-                        .context("prepare the Codex home")?
-                };
+        let codex::home::Prepared { home, hooks_live } =
+            if let (Some(isolated_home), Some(Some(auth_file))) =
+                (&grant.isolated_codex_home, &grant.codex_auth)
+            {
+                let prepared = codex::home::prepare_isolated(
+                    isolated_home,
+                    auth_file,
+                    tab_cwd,
+                    exe,
+                    &store::root()?,
+                )
+                .context("prepare the isolated lent Codex home")?;
                 env.push(("CODEX_HOME".to_string(), prepared.home.to_string_lossy().into_owned()));
                 prepared
-            }
-        };
+            } else {
+                match (&on.id, &on.home) {
+                    (Some(id), Some(_)) => codex::home::prepare_account(tab_cwd, exe, &store::root()?, id).context("prepare the account's Codex home")?,
+                    _ => {
+                        let prepared = codex::home::prepare(tab_cwd, exe, grant.codex_auth.clone())
+                            .context("prepare the Codex home")?;
+                        env.push(("CODEX_HOME".to_string(), prepared.home.to_string_lossy().into_owned()));
+                        prepared
+                    }
+                }
+            };
         if !hooks_live {
             // The hooks are what say a turn began, needs a decision, or ended.
             // Without them the chat is only the rollout, which never says the

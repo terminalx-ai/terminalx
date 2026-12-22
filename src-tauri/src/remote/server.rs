@@ -4974,7 +4974,7 @@ impl WorkspaceRpc {
             );
         }
 
-        let (delivered_workers, _deferred_or_failed) = host.pump_detailed(swarm_id);
+        let (delivered_workers, deferred_or_failed) = host.pump_detailed(swarm_id);
         for worker_name in &delivered_workers {
             let ack_seq = pending_seq_by_worker
                 .get(worker_name)
@@ -4982,6 +4982,32 @@ impl WorkspaceRpc {
                 .unwrap_or(message.seq);
             self.wake_reconnect
                 .ack_swarm_wake(swarm_id, worker_name, ack_seq);
+        }
+        // If the calling peer already disconnected (e.g. racing with a replacement peer's
+        // reconnect scan) and any pending workers were deferred or failed during initial pump,
+        // schedule a bounded follow-up re-pump so idle workers are never stranded.
+        if (peer_gone || peer.hung_up()) && !deferred_or_failed.is_empty() {
+            let retry_host = host.clone();
+            let retry_coord = self.wake_reconnect.clone();
+            let retry_swarm_id = swarm_id.to_string();
+            let retry_seqs = pending_seq_by_worker;
+            let fallback_seq = message.seq;
+            tokio::spawn(async move {
+                for delay_ms in [1000u64, 3000u64] {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    let (delivered, remaining) = retry_host.pump_detailed(&retry_swarm_id);
+                    for worker_name in &delivered {
+                        let ack_seq = retry_seqs
+                            .get(worker_name)
+                            .copied()
+                            .unwrap_or(fallback_seq);
+                        retry_coord.ack_swarm_wake(&retry_swarm_id, worker_name, ack_seq);
+                    }
+                    if remaining.is_empty() {
+                        break;
+                    }
+                }
+            });
         }
         Ok(json!({ "message": message }))
     }

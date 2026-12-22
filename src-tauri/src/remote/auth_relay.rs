@@ -1164,7 +1164,7 @@ impl EphemeralGrantStore {
     pub fn new(workspace_id: String, runtime_generation: u64, tmpfs_override: Option<PathBuf>) -> Self {
         let recipient_secret = StaticSecret::random_from_rng(OsRng);
         let recipient_public = PublicKey::from(&recipient_secret).to_bytes();
-        Self {
+        let store = Self {
             workspace_id,
             tmpfs_override: Mutex::new(tmpfs_override),
             disable_system_tmpfs: std::sync::atomic::AtomicBool::new(false),
@@ -1175,6 +1175,27 @@ impl EphemeralGrantStore {
                 highest_epoch: HashMap::new(),
                 active: HashMap::new(),
             })),
+        };
+        // Proactively sweep abandoned or expired grant namespaces left by prior
+        // crashed runtimes immediately at startup without waiting for a new grant.
+        store.reclaim_abandoned_on_startup();
+        store
+    }
+
+    fn reclaim_abandoned_on_startup(&self) {
+        let ws_ns = format!("ws-{}", sanitize_namespace_segment(&self.workspace_id));
+        let now_ms = current_unix_ms();
+        for (base, is_test_override) in self.tmpfs_candidates() {
+            if !base.is_dir() {
+                continue;
+            }
+            if !is_test_override && !is_verified_tmpfs(&base) {
+                continue;
+            }
+            let grants_root = base.join("lent-grants");
+            if grants_root.is_dir() {
+                reclaim_abandoned_namespaces(&grants_root, &ws_ns, now_ms);
+            }
         }
     }
 

@@ -191,12 +191,26 @@ pub async fn agent_accounts_remote_grant_prepare(
             anyhow::bail!("Target machine is not a verified paired machine.");
         };
         let ttl = request.ttl_seconds.unwrap_or(crate::remote::auth_relay::DEFAULT_LENT_GRANT_TTL_SECS);
+        let resolved_account = request
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(super::LOCAL)
+            .to_string();
+        let mut bound_request = request;
+        bound_request.account_id = Some(resolved_account.clone());
+        let credential_scope = if bound_request.provider.trim().eq_ignore_ascii_case("codex") {
+            "a short-lived Codex OAuth access token, ID token, and account ID (sealed to an isolated memory-only tmpfs home)"
+        } else {
+            "a short-lived Claude OAuth access token (kept strictly in memory with zero remote files)"
+        };
         let confirm_label = "Lend Temporary Token";
         let outcome = app
             .dialog()
             .message(format!(
-                "Lend a short-lived {} OAuth access token to paired machine \"{}\" for {} minutes?\n\nOnly a memory-only access token is sealed to this machine; refresh tokens and API keys are never sent.",
-                request.provider,
+                "Lend {credential_scope} from local account \"{}\" to paired machine \"{}\" for {} minutes?\n\nRefresh tokens and permanent API keys are never sent.",
+                resolved_account,
                 machine.name,
                 (ttl / 60).max(1),
             ))
@@ -209,7 +223,7 @@ pub async fn agent_accounts_remote_grant_prepare(
             .blocking_show_with_result();
         let native_confirmed = matches!(outcome, MessageDialogResult::Custom(ref label) if label == confirm_label)
             || matches!(outcome, MessageDialogResult::Ok);
-        remote_auth::prepare_ephemeral_grant_consent(request, true, native_confirmed)
+        remote_auth::prepare_ephemeral_grant_consent(bound_request, true, native_confirmed)
     })
     .await
 }
