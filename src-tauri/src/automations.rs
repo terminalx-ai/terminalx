@@ -1334,9 +1334,10 @@ fn start_run(
         crate::store::environment::prepare_unattended(&entry.cwd, None)?;
         let manager = app.sessions()?;
         let mut prompt = prompt;
-        if let Some(options) = automation.pipeline.as_ref().filter(|options| options.auto_merge || options.resolve_conflicts) {
+        if let Some(options) = automation.pipeline.as_ref().filter(|options| options.automates()) {
             let host = crate::issue_pipeline::host::LocalHost::new(app.sink(), manager.clone());
-            let pipeline = crate::issue_pipeline::engine::start(&host, &entry.id, &tab.id, Some(options.auto_merge), None)?;
+            let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
+                crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial }, None, &crate::issue_pipeline::SwitchActor::Person)?;
             crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts)?;
             prompt.push_str("\n\n");
             prompt.push_str(&crate::issue_pipeline::prompts::author_brief());
@@ -1972,7 +1973,7 @@ fn reconcile_deferred(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<(
 fn sessions_to_archive(automation: &Automation, runs: &[AutomationRun], finished: &AutomationRun) -> Vec<String> {
     // One long-lived session has nothing to archive. An issue pipeline goes on
     // in the author's session after its first turn (review, conflicts, merge).
-    let pipeline = automation.pipeline.as_ref().is_some_and(|options| options.auto_merge || options.resolve_conflicts);
+    let pipeline = automation.pipeline.as_ref().is_some_and(|options| options.automates());
     if !automation.archive_on_complete || automation.reuse_session || pipeline || finished.status != AutomationRunStatus::Completed {
         return Vec::new();
     }
