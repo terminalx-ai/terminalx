@@ -7220,7 +7220,9 @@ fn max_turn_silence_releases_cloud_compute_without_force_closing_open_turn() {
 
     // Once silence reaches `MAX_TURN_SILENCE` (60m), cloud compute accounting stops holding
     // the VM awake, while watch_tabs does not force-fail the open turn in chat.
-    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE - PATIENCE.stall);
+    // The silence counts from what the pane drew last, by the machine's clock, and
+    // a Windows console draws as it opens: a minute more is past that too.
+    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE - PATIENCE.stall + Duration::from_secs(60));
     rig.tick();
     assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget releases compute at MAX_TURN_SILENCE");
     assert!(rig.turn_open(), "silence alone must not force-close an open turn as failed");

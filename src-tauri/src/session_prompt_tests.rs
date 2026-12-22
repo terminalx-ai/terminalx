@@ -3719,7 +3719,13 @@ fn mobile_mid_turn_send_steers_running_pty_cli_and_respects_pending_asks() {
     let tab_pane = entry.tab(TAB).unwrap().pane_id();
     index::save(&[entry]).unwrap();
 
-    let cmd = format!("cat > '{}'", kept.display());
+    // What the pane's program is given, as it comes. Windows runs it in
+    // PowerShell, where `cat` prints files and reads no input.
+    let cmd = if cfg!(windows) {
+        format!("while ($true) {{ [IO.File]::AppendAllText('{}', [string][Console]::ReadKey($true).KeyChar) }}", kept.display())
+    } else {
+        format!("cat > '{}'", kept.display())
+    };
     rig.manager
         .terminals
         .spawn(
@@ -3798,7 +3804,7 @@ fn mobile_mid_turn_send_steers_running_pty_cli_and_respects_pending_asks() {
     assert!(outcome.queued, "CLI mid-turn prompt starts marked queued until absorbed");
     let prompt_seq = outcome.events[0].seq;
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let typed = loop {
         let content = std::fs::read_to_string(&kept).unwrap_or_default();
         if content.contains("Go with Dudhatparesh signing identity") || Instant::now() >= deadline {

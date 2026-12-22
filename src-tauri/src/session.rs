@@ -45,6 +45,10 @@ impl ActiveInstant {
             // out-pointer; available on all Windows 7+ systems.
             let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks_100ns) };
             debug_assert_ne!(ok, 0, "QueryUnbiasedInterruptTime failed");
+            // It counts from boot. A test puts a turn back by more than a build
+            // machine has been up, so theirs has been up for a day already.
+            #[cfg(test)]
+            let ticks_100ns = ticks_100ns + 24 * 60 * 60 * 10_000_000;
             Self { ticks_100ns }
         }
         #[cfg(not(windows))]
