@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -11,8 +11,10 @@ import {
   ShieldCheck,
   Trash2,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import {
   DEFAULT_EXTERNAL_MCP_PORT,
@@ -74,6 +76,19 @@ export function ExternalMcpSettings() {
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const syncStatus = useCallback((next: ExternalMcpStatusView) => {
     setStatus(next);
@@ -121,15 +136,25 @@ export function ExternalMcpSettings() {
     return () => window.clearInterval(id);
   }, [status?.activePin]);
 
-  const copyText = async (key: string, text: string, label: string) => {
+  const copyWithFeedback = async (key: string, text: string, label: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
+      if (!mountedRef.current) return;
+      setError(null);
       setCopiedKey(key);
       setNotice(`Copied ${label} to clipboard.`);
-      window.setTimeout(() => {
-        setCopiedKey((cur) => (cur === key ? null : cur));
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedKey((cur) => (cur === key ? null : cur));
+        }
       }, 2000);
     } catch (e: unknown) {
+      if (!mountedRef.current) return;
+      setNotice(null);
       setError(`Could not copy to clipboard: ${formatError(e)}`);
     }
   };
@@ -327,7 +352,7 @@ export function ExternalMcpSettings() {
         setError("Bearer token is unavailable.");
         return;
       }
-      await copyText("bearerToken", withToken.bearerToken, "static Bearer token");
+      await copyWithFeedback("bearerToken", withToken.bearerToken, "static Bearer token");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -376,7 +401,7 @@ export function ExternalMcpSettings() {
           disabled={busy || tunnelBusy}
           onClick={() => void refresh()}
         >
-          <RefreshCw aria-hidden className={cn("size-3.5", busy && "animate-spin")} />
+          {busy ? <ProcessingMark size={14} tone="current" decorative /> : <RefreshCw aria-hidden className="size-3.5" />}
           Refresh
         </Button>
       </div>
@@ -474,32 +499,36 @@ export function ExternalMcpSettings() {
         <div className="flex flex-col gap-3 border-t border-hairline pt-3">
           {/* Endpoint, Port & HTTPS Tunnel */}
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="font-medium text-foreground">Loopback port</span>
-              <input
-                type="number"
-                min={1024}
-                max={65535}
-                value={portDraft}
-                disabled={busy}
-                onChange={(e) => setPortDraft(e.target.value)}
-                className={inputClass}
-              />
-              {portError && <span className="text-destructive">{portError}</span>}
-            </label>
+            <RegisteredSetting setting="mcp.externalPort">
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-foreground">Loopback port</span>
+                <input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  value={portDraft}
+                  disabled={busy}
+                  onChange={(e) => setPortDraft(e.target.value)}
+                  className={inputClass}
+                />
+                {portError && <span className="text-destructive">{portError}</span>}
+              </label>
+            </RegisteredSetting>
 
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="font-medium text-foreground">Custom HTTPS public URL (optional)</span>
-              <input
-                type="url"
-                placeholder="https://mcp.example.com"
-                value={publicUrlDraft}
-                disabled={busy || Boolean(status?.tunnelRunning)}
-                onChange={(e) => setPublicUrlDraft(e.target.value)}
-                className={inputClass}
-              />
-              {publicUrlError && <span className="text-destructive">{publicUrlError}</span>}
-            </label>
+            <RegisteredSetting setting="mcp.externalPublicUrl">
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-foreground">Custom HTTPS public URL (optional)</span>
+                <input
+                  type="url"
+                  placeholder="https://mcp.example.com"
+                  value={publicUrlDraft}
+                  disabled={busy || Boolean(status?.tunnelRunning)}
+                  onChange={(e) => setPublicUrlDraft(e.target.value)}
+                  className={inputClass}
+                />
+                {publicUrlError && <span className="text-destructive">{publicUrlError}</span>}
+              </label>
+            </RegisteredSetting>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -557,7 +586,7 @@ export function ExternalMcpSettings() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => void copyText("mcpUrl", effectiveUrl, "MCP URL")}
+                onClick={() => void copyWithFeedback("mcpUrl", effectiveUrl, "MCP URL")}
               >
                 {copiedKey === "mcpUrl" ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
                 {copiedKey === "mcpUrl" ? "Copied" : "Copy URL"}
@@ -643,7 +672,7 @@ export function ExternalMcpSettings() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void copyText("stdioJson", snippets.stdioJson, "Stdio config")}
+                    onClick={() => void copyWithFeedback("stdioJson", snippets.stdioJson, "Stdio config")}
                   >
                     <Copy aria-hidden className="size-3" />
                     Copy
@@ -659,7 +688,7 @@ export function ExternalMcpSettings() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void copyText("httpJson", snippets.httpJson, "HTTP config")}
+                    onClick={() => void copyWithFeedback("httpJson", snippets.httpJson, "HTTP config")}
                   >
                     <Copy aria-hidden className="size-3" />
                     Copy
@@ -675,7 +704,7 @@ export function ExternalMcpSettings() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void copyText("responsesApiJson", snippets.responsesApiJson, "Groq / OpenAI API config")}
+                    onClick={() => void copyWithFeedback("responsesApiJson", snippets.responsesApiJson, "Groq / OpenAI API config")}
                   >
                     <Copy aria-hidden className="size-3" />
                     Copy

@@ -139,6 +139,8 @@ struct World {
     merge_error: Option<String>,
     /// Something that happens in the world while the pipeline is reading the diff.
     during_diff: Option<Hook>,
+    /// A commit something else makes in the checkout while the pipeline is reading the diff.
+    commit_during_diff: Option<String>,
     /// Reads of the pull request that still show the head from before the last push.
     stale_reads: u32,
     previous_head: Option<String>,
@@ -236,6 +238,7 @@ impl FakeHost {
             merge_answer: None,
             merge_error: None,
             during_diff: None,
+            commit_during_diff: None,
             stale_reads: 0,
             previous_head: None,
             pauses: 0,
@@ -492,7 +495,10 @@ impl Host for FakeHost {
         if let Some(hook) = hook {
             hook();
         }
-        let world = self.world();
+        let mut world = self.world();
+        if let Some(commit) = world.commit_during_diff.take() {
+            world.workspace.head = commit;
+        }
         Ok(world.diff_against.get(base).cloned().unwrap_or_else(|| world.diff.clone()))
     }
 
@@ -3845,6 +3851,288 @@ fn an_answered_turn_cut_short_or_lost_to_a_restart_is_a_persons_again() {
     assert!(matches!(&woke.reason, Some(StopReason::SessionStopped { role, detail }) if role == "author" && detail.contains("restarted")), "{:?}", woke.reason);
 }
 
+// ---- the author's fix for a failed check, asked for by a person ----------------
+
+/// Reviewed clean at C1, stopped on its failed `test` check, and a person has
+/// just sent the author the failure. What is pushed next passes its checks.
+fn fixing_ci(host: FakeHost) -> Run {
+    host.world().checks = vec![check("build", "success"), check("test", "failure")];
+    let run = Run::start_in(host, false);
+    let stopped = run.to_gate();
+    assert_eq!((stopped.stage, stopped.state, stopped.reason.clone()), (Stage::Merge, State::NeedsYou, Some(test_failed())));
+    run.host.world().checks = vec![check("build", "success"), check("test", "success")];
+    let working = run.answer();
+    assert_eq!((working.state, working.answered), (State::Working, Some(test_failed())));
+    run
+}
+
+fn test_failed() -> StopReason {
+    StopReason::ChecksFailed { names: vec!["test".into()] }
+}
+
+/// What the author's fix changed since the commit whose check failed.
+fn fix_changes(run: &Run, paths: &[&str]) {
+    run.host.world().diff_against.insert(C1.into(), Diff { paths: paths.iter().map(|path| path.to_string()).collect(), patch: String::new() });
+}
+
+fn ci_fix_refused(message: &str) -> StopReason {
+    StopReason::Failed { step: "Pushing the CI fix".into(), message: message.into() }
+}
+
+/// Only the first push, the one that opened the pull request, was made, and
+/// the pipeline is parked where an author's later "done" pushes nothing.
+fn nothing_pushed(run: &Run) {
+    assert_eq!(run.host.world().pushes, [C1]);
+    assert_eq!(run.pipeline().stage, Stage::Merge);
+    assert!(!run.kinds().contains(&"pushed".to_string()), "{:?}", run.kinds());
+}
+
+fn a_ci_fix_a_person_asked_for_is_pushed_once_and_its_head_reviewed() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    let reviewing = run.answered_turn(&done("Fixed the test."));
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+    assert_eq!((reviewing.stage, reviewing.state, reviewing.round, reviewing.review_commit.as_deref()), (Stage::Review, State::Working, 2, Some(C2)));
+    assert_eq!(reviewing.answered, None);
+    assert_eq!(run.kinds().iter().filter(|kind| *kind == "pushed").count(), 1);
+    let asked = run.host.prompts_to(&reviewing.reviewer.unwrap().session_id);
+    assert_eq!(asked.len(), 2);
+    assert!(asked[1].contains(&format!("Commit to review: {C2}")));
+    // Reviewed and green, it is a person's to merge, with nothing pushed again.
+    let ready = run.reviewer(&reviewed(C2, "merge", "[]"));
+    assert_eq!((ready.stage, ready.state), (Stage::Merge, State::ReadyToMerge));
+    run.poll();
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+}
+
+fn a_ci_fix_that_is_not_reported_done_or_changes_nothing_is_not_pushed() {
+    // Blocked, no status block, and local checks that failed: each with a commit made.
+    let failing = done("Fixed.").replace("\"checks\": \"passed\"", "\"checks\": \"failed\"");
+    for report in [not_done("Which fixture is right?"), "I changed the test.".to_string(), failing] {
+        let run = fixing_ci(FakeHost::new(&github_issue()));
+        run.host.commit(C2);
+        let stopped = run.answered_turn(&report);
+        assert_eq!((stopped.state, stopped.reason.clone()), (State::NeedsYou, Some(test_failed())), "{report}");
+        nothing_pushed(&run);
+        // Answered again and done with its checks passing, the fix goes out.
+        run.answer();
+        assert_eq!(run.answered_turn(&done("Fixed the test.")).stage, Stage::Review, "{report}");
+        assert_eq!(run.host.world().pushes, [C1, C2]);
+        drop(run);
+    }
+
+    // A failure reported on this very commit is not cleared by "nothing to run".
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.answered_turn(&done("Fixed.").replace("\"checks\": \"passed\"", "\"checks\": \"failed\""));
+    run.answer();
+    run.answered_turn(&done("Fixed.").replace("\"checks\": \"passed\"", "\"checks\": \"none\""));
+    nothing_pushed(&run);
+    drop(run);
+
+    // Done, and no new commit to push.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    assert_eq!(run.answered_turn(&done("It passes here.")).reason, Some(test_failed()));
+    nothing_pushed(&run);
+}
+
+fn an_author_turn_nobody_asked_for_at_the_merge_stage_pushes_nothing() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    assert_eq!(run.answered_turn(&not_done("Which fixture is right?")).reason, Some(test_failed()));
+    run.host.commit(C2);
+    assert_eq!(run.author(&done("Fixed the test.")).reason, Some(test_failed()));
+    nothing_pushed(&run);
+    drop(run);
+
+    // Answered out of another stop, its "done" is not a CI fix either.
+    let run = Run::start(&github_issue(), false);
+    run.to_review();
+    set_resolve_conflicts(&run.host, &run.id, false).unwrap();
+    conflict(&run);
+    assert_eq!(run.reviewer(&reviewed(C1, "merge", "[]")).reason, Some(StopReason::Conflicts));
+    run.answer();
+    run.host.commit(C2);
+    assert_eq!(run.answered_turn(&done("Merged main.")).reason, Some(StopReason::Conflicts));
+    nothing_pushed(&run);
+}
+
+fn a_ci_fix_that_edits_a_protected_path_is_never_pushed() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    fix_changes(&run, &["src/lib/format.ts", ".github/workflows/ci.yml"]);
+    let refused = ci_fix_refused("it changes .github/workflows/ci.yml. Review and push it yourself, or press Check again and ask the author for a different fix.");
+    let stopped = run.answered_turn(&done("Skipped the flaky job."));
+    assert_eq!((stopped.state, stopped.reason.clone()), (State::NeedsYou, Some(refused.clone())));
+    assert_eq!(stopped.note.as_deref(), Some("Pushing the CI fix did not work: it changes .github/workflows/ci.yml. Review and push it yourself, or press Check again and ask the author for a different fix."));
+    nothing_pushed(&run);
+    // The reason is still there when a person comes to look, and is said once.
+    let events = run.kinds().len();
+    assert_eq!(run.poll().reason, Some(refused.clone()));
+    // Opening the issue page looks too, and must not take away what it is opened to read.
+    for _ in 0..2 {
+        assert_eq!(act(&run.host, &run.id, Action::Refresh).unwrap().reason, Some(refused.clone()));
+    }
+    assert_eq!(run.kinds().len(), events);
+
+    // No later way round it: another "done", an agent's advance, a restart.
+    run.author(&done("Done again."));
+    nothing_pushed(&run);
+    // An agent may press Check again, but what follows meets the same guard,
+    // whether or not the author is then sent a message.
+    for answered in [false, true] {
+        engine::act_from_agent(&run.host, &run.id, Action::Advance).unwrap();
+        if answered { assert_eq!(run.answer().answered, Some(test_failed())); }
+        let after = run.answered_turn(&done("Done, as the agent asked."));
+        assert_eq!(after.reason, Some(if answered { refused.clone() } else { test_failed() }));
+        nothing_pushed(&run);
+    }
+    act(&run.host, &run.id, Action::Advance).unwrap();
+    assert_eq!(run.answer().answered, Some(test_failed()));
+    recover(&run.host);
+    run.author(&done("Still done."));
+    nothing_pushed(&run);
+    run.answer();
+    run.answered_turn(&done("Asked again, and unchanged."));
+    nothing_pushed(&run);
+
+    // Check again puts it back on the failed check. Sent that, the author
+    // takes the workflow edit out, and now it goes.
+    assert_eq!(act(&run.host, &run.id, Action::Advance).unwrap().reason, Some(test_failed()));
+    assert_eq!(run.answer().answered, Some(test_failed()));
+    run.host.commit(C3);
+    fix_changes(&run, &["src/lib/format.ts"]);
+    assert_eq!(run.answered_turn(&done("Fixed the code instead.")).stage, Stage::Review);
+    assert_eq!(run.host.world().pushes, [C1, C3]);
+}
+
+fn a_ci_fix_keeps_to_the_projects_protected_paths_and_workflows_are_always_protected() {
+    // With every category off, a workflow still runs as soon as it is pushed.
+    let host = FakeHost::new(&github_issue());
+    host.world().settings.protected = crate::store::projects::ProtectedCategories { migrations: false, deploy: false, security: false, paths: vec!["/billing/".into()] };
+    let run = fixing_ci(host);
+    run.host.commit(C2);
+    fix_changes(&run, &[".github/workflows/ci.yml", "billing/plans.ts", "src/lib/format.ts"]);
+    assert_eq!(run.answered_turn(&done("Fixed.")).reason, Some(ci_fix_refused("it changes .github/workflows/ci.yml, billing/plans.ts. Review and push it yourself, or press Check again and ask the author for a different fix.")));
+    nothing_pushed(&run);
+    drop(run);
+
+    // Settings that cannot be read may protect what the fix changed.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().settings_error = Some("projects.json is not readable".into());
+    let stopped = run.answered_turn(&done("Fixed."));
+    assert!(matches!(&stopped.reason, Some(StopReason::Failed { step, message }) if step == "Pushing the CI fix" && message.contains("projects.json is not readable")), "{:?}", stopped.reason);
+    nothing_pushed(&run);
+}
+
+fn a_ci_fix_the_author_pushed_itself_is_reviewed_and_not_pushed_again() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().pr.as_mut().unwrap().head_sha = C2.into();
+    let reviewing = run.answered_turn(&done("Fixed and pushed."));
+    assert_eq!((reviewing.stage, reviewing.state, reviewing.review_commit.as_deref()), (Stage::Review, State::Working, Some(C2)));
+    assert_eq!(run.host.world().pushes, [C1]);
+    drop(run);
+
+    // Someone else moved the pull request while the author fixed it: theirs to sort out.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().pr.as_mut().unwrap().head_sha = C3.into();
+    assert_eq!(run.answered_turn(&done("Fixed.")).reason, Some(StopReason::HeadMoved { reviewed: C1.into(), head: C3.into() }));
+    nothing_pushed(&run);
+}
+
+fn a_ci_fix_is_not_pushed_once_the_pipeline_or_its_pull_request_ended() {
+    // Stopped before the author's turn ended.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    act(&run.host, &run.id, Action::Stop).unwrap();
+    assert_eq!(run.answered_turn(&done("Fixed.")).state, State::Stopped);
+    nothing_pushed(&run);
+    drop(run);
+
+    // Stopped while the change was being read, just before the push.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    let id = run.id.clone();
+    run.host.world().during_diff = Some(Box::new(move || {
+        store::set_switches(&id, |pipeline| pipeline.stopped = true).unwrap();
+    }));
+    assert_eq!(run.answered_turn(&done("Fixed.")).state, State::Stopped);
+    nothing_pushed(&run);
+    drop(run);
+
+    // Merged or closed by someone meanwhile.
+    for (state, ended) in [("MERGED", State::Merged), ("CLOSED", State::NeedsYou)] {
+        let run = fixing_ci(FakeHost::new(&github_issue()));
+        run.host.commit(C2);
+        run.host.world().pr.as_mut().unwrap().state = state.into();
+        assert_eq!(run.answered_turn(&done("Fixed.")).state, ended);
+        nothing_pushed(&run);
+        drop(run);
+    }
+}
+
+fn a_ci_fix_is_pushed_only_from_the_pipelines_branch_with_everything_committed() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().workspace.branch = Some("someone/else".into());
+    assert_eq!(run.answered_turn(&done("Fixed.")).reason, Some(StopReason::WorkspaceMoved { expected: "raccoon/433-open-a-pull-request".into(), found: "someone/else".into() }));
+    nothing_pushed(&run);
+    drop(run);
+
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().workspace.dirty = vec!["src/lib/format.ts".into()];
+    assert_eq!(run.answered_turn(&done("Fixed.")).reason, Some(StopReason::UncommittedChanges { files: vec!["src/lib/format.ts".into()] }));
+    // Committed later without being asked: not a fix a person is waiting for any more.
+    run.host.world().workspace.dirty.clear();
+    run.author(&done("Committed it."));
+    nothing_pushed(&run);
+    drop(run);
+
+    // A commit made while the change was read was never looked at.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().commit_during_diff = Some(C3.into());
+    let stopped = run.answered_turn(&done("Fixed."));
+    assert!(matches!(&stopped.reason, Some(StopReason::Failed { step, .. }) if step == "Pushing the CI fix"), "{:?}", stopped.reason);
+    nothing_pushed(&run);
+}
+
+fn a_refused_ci_fix_push_says_so_and_is_never_forced_or_repeated_unasked() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().push_error = Some("rejected: non-fast-forward".into());
+    let refused = ci_fix_refused("rejected: non-fast-forward");
+    assert_eq!(run.answered_turn(&done("Rebased and fixed.")).reason, Some(refused.clone()));
+    nothing_pushed(&run);
+    assert_eq!(run.poll().reason, Some(refused));
+    run.author(&done("Done."));
+    nothing_pushed(&run);
+}
+
+fn a_ci_fix_past_the_review_limit_is_pushed_and_left_for_a_person_to_have_reviewed() {
+    let host = FakeHost::new(&github_issue());
+    host.world().settings.max_rounds = 1;
+    let run = fixing_ci(host);
+    run.host.commit(C2);
+    let stopped = run.answered_turn(&done("Fixed."));
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+    assert_eq!(stopped.state, State::NeedsYou);
+    assert!(matches!(&stopped.reason, Some(StopReason::MovedAfterFinalReview { reviewed, head, rounds: 1, .. }) if reviewed == C1 && head == C2), "{:?}", stopped.reason);
+    assert_eq!(stopped.round, 1);
+    // What the author does next, unasked, is not pushed on the back of that fix.
+    run.host.commit(C3);
+    run.author(&done("One more thing."));
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+    assert_eq!(run.pipeline().stage, Stage::Merge);
+    run.host.commit(C2);
+    // A person allows one more review, and it carries on from there.
+    let reviewing = act(&run.host, &run.id, Action::Review).unwrap();
+    assert_eq!((reviewing.stage, reviewing.round, reviewing.review_commit.as_deref()), (Stage::Review, 2, Some(C2)));
+}
+
 // ---- a conflict resolver's unfinished merge (#736) ---------------------------
 
 fn resolver_tab() -> SessionRef {
@@ -5268,6 +5556,20 @@ fn issue_pipeline_engine_batch_13() {
     resolver_retry_does_not_reclaim_a_changed_checkout_or_stopped_pipeline();
     a_phone_is_told_once_that_checks_failed_and_once_that_it_merged();
     a_pull_request_without_an_issue_is_named_by_its_session();
+}
+
+#[test]
+fn issue_pipeline_engine_batch_14() {
+    a_ci_fix_a_person_asked_for_is_pushed_once_and_its_head_reviewed();
+    a_ci_fix_that_is_not_reported_done_or_changes_nothing_is_not_pushed();
+    an_author_turn_nobody_asked_for_at_the_merge_stage_pushes_nothing();
+    a_ci_fix_that_edits_a_protected_path_is_never_pushed();
+    a_ci_fix_keeps_to_the_projects_protected_paths_and_workflows_are_always_protected();
+    a_ci_fix_the_author_pushed_itself_is_reviewed_and_not_pushed_again();
+    a_ci_fix_is_not_pushed_once_the_pipeline_or_its_pull_request_ended();
+    a_ci_fix_is_pushed_only_from_the_pipelines_branch_with_everything_committed();
+    a_refused_ci_fix_push_says_so_and_is_never_forced_or_repeated_unasked();
+    a_ci_fix_past_the_review_limit_is_pushed_and_left_for_a_person_to_have_reviewed();
 }
 
 /// A Jira issue's session gets no pipeline through any way one starts: a

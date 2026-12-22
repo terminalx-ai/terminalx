@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { GitSource } from "@/lib/gitSource";
 import type { ChangedFile } from "@/types/session";
@@ -94,6 +94,44 @@ export class CombinedContentsCache {
 function immutable(tree: string | null | undefined): boolean {
   // Symbolic refs (including HEAD) and a null worktree head can change in place.
   return !!tree && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(tree);
+}
+
+/** How long the review guide waits with no new text arriving before it runs on what has been read. */
+export const CONTENTS_STALL_MS = 10_000;
+
+/**
+ * True while text is still arriving. A read that never answers (a dropped connection, a hung disk) must not hold back
+ * the rest, so this ends once nothing has arrived for `CONTENTS_STALL_MS`. A status poll then reads the same files
+ * again: until they are back it is true again, so nobody works from less text than there was, but no longer than that.
+ */
+export function useContentsArriving(loading: boolean, read: number): boolean {
+  const [stalled, setStalled] = useState(false);
+  // The most files read so far in this load: a status poll starts reads over, and must not start the wait over too.
+  const most = useRef(0);
+  most.current = loading ? Math.max(most.current, read) : 0;
+  const progress = most.current;
+  useEffect(() => {
+    if (!loading) {
+      setStalled(false);
+      return;
+    }
+    const timer = setTimeout(() => setStalled(true), CONTENTS_STALL_MS);
+    return () => clearTimeout(timer);
+  }, [loading, progress]);
+  const [, settle] = useReducer((count: number) => count + 1, 0);
+  const now = useRef(read);
+  now.current = read;
+  const catchingUp = loading && stalled && read < progress;
+  useEffect(() => {
+    if (!catchingUp) return;
+    const timer = setTimeout(() => {
+      // What does not come back is counted as unread from here on.
+      most.current = now.current;
+      settle();
+    }, CONTENTS_STALL_MS);
+    return () => clearTimeout(timer);
+  }, [catchingUp]);
+  return loading && (!stalled || catchingUp);
 }
 
 export function useCombinedDiffContents(source: GitSource | undefined, files: readonly ChangedFile[] | undefined, base: string | undefined, head: string | null, enabled: boolean) {

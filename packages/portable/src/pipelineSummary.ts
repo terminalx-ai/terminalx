@@ -1,0 +1,94 @@
+/**
+ * What a session's Autopilot pipeline asks of a person, for every list that
+ * sorts sessions by it: the Overview's columns, the sidebar, the dock badge,
+ * notices and the phone's lanes. They all use `needsPerson` and
+ * `pipelineGroup`, so their counts agree.
+ *
+ * The app's Rust side has a twin of `needsPerson` for phone notices; both are
+ * checked against `pipelineNeedsPersonCases.json`, so the two cannot drift.
+ */
+
+/** The parts of a pipeline the rules read, by their wire names. A state this build does not know asks for nobody. */
+export interface PipelineFacts {
+  state: string;
+  stage?: string | null;
+  reason?: { kind: string } | null;
+  note?: string | null;
+  /** The stop a person answered the author out of; the author works on that answer. */
+  answered?: { kind: string } | null;
+}
+
+/** Closed without merging: an ending, not a request. */
+const endedUnmerged = (pipeline: PipelineFacts) => pipeline.state === "needsYou" && pipeline.reason?.kind === "pullRequestClosed";
+
+/** Whether the pipeline waits for a person: to merge it, or to settle what stopped it. */
+export function needsPerson(pipeline: PipelineFacts): boolean {
+  return pipeline.state === "readyToMerge" || (pipeline.state === "needsYou" && !endedUnmerged(pipeline));
+}
+
+/** Where a pipeline puts its session: waiting for a person, at work, or no say in it. */
+export type PipelineGroup = "needs" | "working" | null;
+
+export function pipelineGroup(pipeline: PipelineFacts): PipelineGroup {
+  if (needsPerson(pipeline)) return "needs";
+  return pipeline.state === "working" || pipeline.state === "waiting" ? "working" : null;
+}
+
+/** `failed`: a required check failed. */
+export type PipelineTone = "add" | "warning" | "info" | "merged" | "faint" | "failed";
+export interface PipelineHeadline { label: string; tone: PipelineTone }
+
+const WORKING: Record<string, string> = {
+  work: "Working",
+  pullRequest: "Opening pull request",
+  review: "In review",
+  address: "Addressing findings",
+  resolve: "Resolving conflicts",
+  merge: "Checking",
+};
+
+/** Where a pipeline stands, in the two or three words a chip can hold. */
+export function pipelineHeadline(pipeline: PipelineFacts): PipelineHeadline {
+  switch (pipeline.state) {
+    case "merged":
+      return { label: "Merged", tone: "merged" };
+    case "readyToMerge":
+      return { label: "Ready to merge", tone: "add" };
+    case "needsYou":
+      return { label: "Needs you", tone: "warning" };
+    case "stopped":
+      return { label: "Stopped", tone: "faint" };
+    case "waiting":
+      // Checks running, or not listed yet; otherwise it is GitHub itself: mergeability, a merge queue.
+      return { label: pipeline.note?.includes("checks") ? "Waiting for checks" : "Waiting for GitHub", tone: "info" };
+    default:
+      // Answered out of a stop, the author is at work on that, at whatever stage it stopped (#725).
+      if (pipeline.answered) return { label: "Working", tone: "info" };
+      return { label: pipeline.note === "Merging the pull request." ? "Merging" : WORKING[pipeline.stage ?? ""] ?? "Working", tone: "info" };
+  }
+}
+
+/** The headline in a list of sessions, where a closed pull request is not filed under Needs you and so does not say it. */
+export function pipelineListHeadline(pipeline: PipelineFacts): PipelineHeadline {
+  return endedUnmerged(pipeline) ? { label: "Pull request closed", tone: "faint" } : pipelineHeadline(pipeline);
+}
+
+/** How one part of the five-part stage bar is drawn. */
+export type StageMark = "done" | "current" | "attention" | "ready" | "failed" | "stopped" | "pending";
+export interface PipelineStagePart { label: string; mark: StageMark }
+
+/** A pipeline as a session's card and table row show it. */
+export interface PipelineSummary {
+  group: PipelineGroup;
+  headline: PipelineHeadline;
+  /** What it is doing, waiting for, or stopped on, in a sentence. */
+  note: string | null;
+  issue: { identifier: string; title: string; url: string } | null;
+  pr: { number: number; url: string; state: "open" | "merged" | "closed" } | null;
+  /** The required checks as last read; null when there are none to tell of. */
+  checks: { passed: number; total: number; failed: boolean } | null;
+  /** Always five: Work, Pull request, Review, Address, Merge. */
+  stages: PipelineStagePart[];
+  /** When a cloud workspace's runtime last said this, in ms; null for a pipeline on this computer. */
+  readAt: number | null;
+}

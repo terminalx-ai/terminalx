@@ -9,6 +9,7 @@ import { openExternalWebUrl } from "@/lib/externalUrl";
 import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
 import { copyShareLink } from "@/lib/localSharing";
 import { showPanelTab } from "@/lib/panelTab";
+import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
 import { isUnread } from "@/lib/dashboard";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { setSelectedAgent } from "@/lib/terminal";
@@ -1160,6 +1161,7 @@ export function CommandPalette({
         },
       });
       upsertSession(session);
+      prepareNewSessionOverview(session.id);
       selectSession(session.id);
       skipRestoreRef.current = true;
       setOpen(false);

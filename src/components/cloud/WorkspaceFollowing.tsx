@@ -10,6 +10,8 @@ import { loadRosterIn } from "@/lib/cloudPeople";
 import { useOrganizationRoster } from "@/lib/organizationRoster";
 import type { OrganizationMember } from "@/lib/organizationMembers";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/menu";
+import { showError } from "@/lib/errorToasts";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MemberProfile, memberName } from "@/components/people/MemberProfile";
 import { preferenceScope, showWorkspaceReassignReceipt } from "@/lib/workspaceFollowing";
@@ -72,10 +74,12 @@ export function preferenceError(error: unknown): string {
   };
   return messages[code] ?? (code ? `The server refused this request (${code}).` : "Could not update the workspace. Refresh and check your access.");
 }
-export function WorkspaceFollowButton({ item }: { item: CloudWorkspaceListItem }) {
+/**
+ * Following a workspace: null where it is not offered (the feature is off, the list is not live, or the account changed
+ * since this was drawn). The answer always comes from the list read again, never from the press.
+ */
+function useWorkspaceFollow(item: CloudWorkspaceListItem) {
   const available = useWorkspacePreferencesAvailable(item.workspace.orgId);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [mountedScope] = useState(preferenceScope);
   const catalog = useCloudCatalog();
   const org = catalog.orgs[item.workspace.orgId];
@@ -83,14 +87,41 @@ export function WorkspaceFollowButton({ item }: { item: CloudWorkspaceListItem }
   const scope = preferenceScope();
   if (!available || !scope || scope !== mountedScope || !current || typeof current.following !== "boolean") return null;
   const following = current.following;
+  return {
+    following,
+    title: following ? "Following on every device" : "Follow on every device",
+    /** Both callbacks are kept from an account that is no longer the one that pressed. */
+    toggle: (onError: (message: string) => void, onSettled?: () => void) => {
+      if (scope !== preferenceScope()) return false;
+      void workspacePreferences.follow(current, !following)
+        .catch((error) => { if (scope === preferenceScope()) onError(preferenceError(error)); })
+        .finally(() => { if (scope === preferenceScope()) onSettled?.(); });
+      return true;
+    },
+  };
+}
+
+export function WorkspaceFollowButton({ item }: { item: CloudWorkspaceListItem }) {
+  const follow = useWorkspaceFollow(item);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!follow) return null;
   return <span className="flex items-center gap-2">
-    <Button size="sm" variant="ghost" disabled={pending} aria-pressed={following} title={following ? "Following on every device" : "Follow on every device"} onClick={() => {
-      if (scope !== preferenceScope()) return;
-      setPending(true); setError(null);
-      void workspacePreferences.follow(current, !following).catch((error) => { if (scope === preferenceScope()) setError(preferenceError(error)); }).finally(() => { if (scope === preferenceScope()) setPending(false); });
-    }}><Eye />{following ? "Following" : "Follow"}</Button>
+    <Button size="sm" variant="ghost" disabled={pending} aria-pressed={follow.following} title={follow.title} onClick={() => {
+      if (follow.toggle(setError, () => setPending(false))) { setPending(true); setError(null); }
+    }}><Eye />{follow.following ? "Following" : "Follow"}</Button>
     {error && <span role="alert" className="max-w-64 text-xs text-destructive">{error}</span>}
   </span>;
+}
+
+/** The same control in a workspace's menu, for a workspace that opens on its chat. The menu closes on it, so a refusal is a toast. */
+export function WorkspaceFollowItem({ item }: { item: CloudWorkspaceListItem }) {
+  const follow = useWorkspaceFollow(item);
+  if (!follow) return null;
+  return <DropdownMenuItem title={follow.title} data-testid="cloud-follow"
+    onSelect={() => follow.toggle((message) => showError(message, undefined, { title: follow.following ? "Couldn't unfollow the workspace" : "Couldn't follow the workspace", key: `follow:${item.workspace.id}` }))}>
+    <Eye /> {follow.following ? "Following" : "Follow"}
+  </DropdownMenuItem>;
 }
 
 export function WorkspaceReassignDialog({ item, onClose }: { item: CloudWorkspaceListItem; onClose: () => void }) {

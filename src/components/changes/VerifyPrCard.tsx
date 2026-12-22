@@ -26,6 +26,7 @@ import {
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import {
@@ -573,9 +574,8 @@ export function VerifyPrCard({
         return;
       }
       if (!mountedRef.current) return;
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(markdown);
-      }
+      await copyText(markdown);
+      if (!mountedRef.current) return;
       setCopied(true);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {

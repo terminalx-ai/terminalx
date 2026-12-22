@@ -8,7 +8,7 @@ import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTi
 import { errorMessage } from "@/lib/api";
 import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, setShowArchived, startChat, useSessionStore } from "@/lib/sessions";
-import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
+import { legacyReviewerSessions, sessionPipelines, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
 import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
@@ -141,7 +141,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         slots.set(id, slots.size + 1);
       };
       const pushStatusGroups = (items: readonly SessionEntry[], scope: string) => {
-        for (const group of groupSessionsByStatus(items, liveRowFacts)) {
+        for (const group of groupSessionsByStatus(items, liveRowFacts, sessionPipelines(pipelines))) {
           if (!isFoldOpen(prefs.sidebarSections, `status:${scope}:${group.status}`, true)) continue;
           for (const s of group.sessions) push(s.id);
         }

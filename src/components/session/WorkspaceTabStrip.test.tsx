@@ -73,9 +73,9 @@ afterEach(() => {
 });
 
 describe("the tab strip", () => {
-  it("shows every tab of the open workspace, in the sidebar's order, each with its icon, a shortened title and its state", () => {
+  it("shows every tab of the open session, in the sidebar's order, each with its icon, a shortened title and its state", () => {
     render(<TabsHarness />);
-    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Docs", "Page page-feature", "Terminal 1"]);
+    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Page page-feature", "Terminal 1"]);
     for (const item of tabs()) {
       expect(item.querySelector("svg")).toBeTruthy();
       // The title is one line, cut with an ellipsis when it does not fit.
@@ -84,17 +84,17 @@ describe("the tab strip", () => {
     // Kind and state in words, for a screen reader as on the hover.
     expect(tab("Fix flaky test").getAttribute("aria-description")).toBe("Codex, working");
     expect(tab("Review").getAttribute("aria-description")).toBe("Claude Code, waiting for an answer");
-    expect(tab("Docs").getAttribute("aria-description")).toBe("Codex, unread reply");
     expect(tab("Terminal 1").getAttribute("aria-description")).toBe("Terminal");
-    // The one status glyph: a working tab turns, a waiting one holds amber, a finished one keeps its own icon.
+    // The one status glyph: a working tab turns, a waiting one holds amber, an idle one keeps its own icon.
     expect(tab("Fix flaky test").querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
     expect(tab("Review").querySelector('[data-status-pinwheel="needs-you"]')).toBeTruthy();
-    expect(tab("Docs").querySelector("[data-status-pinwheel]")).toBeNull();
+    expect(tab(LONG).querySelector("[data-status-pinwheel]")).toBeNull();
     for (const item of tabs()) expect(item.querySelector("[class*='animate-pulse']")).toBeNull();
-    // One row for the workspace: both sessions' tabs, and nothing of the other workspace.
+    // Nothing of the workspace's other session, nor of the other workspace.
+    expect(screen.queryByRole("tab", { name: "Docs" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "A tab of another workspace" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Page page-main" })).toBeNull();
-    // The sidebar lists each session's part of the same row.
+    // The sidebar lists each session with its own tabs.
     expect(rowNames("a")).toEqual([LONG, "Fix flaky test", "Review", "Page page-feature browser page", "Terminal 1"]);
     expect(rowNames("b")).toEqual(["Docs", "Page page-feature browser page"]);
   });
@@ -119,7 +119,7 @@ describe("the tab strip", () => {
     Object.assign(a2, { front: "terminal", terminalTitle: "Terminal 4" });
     await refreshSessions();
     render(<TabsHarness />);
-    expect(names()).toEqual([LONG, "Terminal 4", "Review", "Docs", "Page page-feature", "Terminal 1"]);
+    expect(names()).toEqual([LONG, "Terminal 4", "Review", "Page page-feature", "Terminal 1"]);
     expect(tab("Terminal 4").getAttribute("aria-description")).toBe("Terminal");
     // A terminal's icon, and nothing of the state its agent was last in.
     expect(tab("Terminal 4").querySelector("svg")?.getAttribute("class")).toBe(tab("Terminal 1").querySelector("svg")?.getAttribute("class"));
@@ -128,7 +128,7 @@ describe("the tab strip", () => {
     // An agent is started in it again: the same tab, where it was, as that agent's.
     Object.assign(a2, { front: "by_hand" });
     await act(async () => void (await refreshSessions()));
-    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Docs", "Page page-feature", "Terminal 1"]);
+    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Page page-feature", "Terminal 1"]);
     expect(tab("Fix flaky test").getAttribute("aria-description")).toBe("Codex, working");
     expect(tab("Fix flaky test").querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
   });
@@ -155,14 +155,13 @@ describe("the tab strip", () => {
     fireEvent.click(rows("a").find((row) => row.getAttribute("aria-label") === "Terminal 1")!);
     expect(shown()).toEqual(["Terminal 1"]);
 
-    // A tab of the workspace's other session: its session is opened with it.
-    fireEvent.click(tab("Docs"));
+    // The workspace's other session is opened from the sidebar, and the strip is then that session's.
+    fireEvent.click(rows("b").find((row) => row.getAttribute("aria-label") === "Docs")!);
     await flush();
     expect(getSessionStore().selectedSessionId).toBe("b");
     expect(shown()).toEqual(["Docs"]);
     expect(rows("b").find((row) => row.getAttribute("aria-selected") === "true")?.getAttribute("aria-label")).toBe("Docs");
-    // The row is the workspace's, so it is the same row.
-    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Docs", "Page page-feature", "Terminal 1"]);
+    expect(names()).toEqual(["Docs", "Page page-feature"]);
   });
 
   it("shows the full title, the agent and the state on keyboard focus and on hover", async () => {
@@ -171,8 +170,8 @@ describe("the tab strip", () => {
     const focused = await screen.findByRole("tooltip");
     expect(focused.textContent).toContain("Review");
     expect(focused.textContent).toContain("Claude Code · waiting for an answer");
-    // The workspace has two sessions: which one a tab belongs to is on its hover, and nowhere in the row.
-    expect(focused.textContent).toContain("Session: Session a");
+    // Every tab of the strip is the open session's, so its hover need not name one.
+    expect(focused.textContent).not.toContain("Session:");
     fireEvent.blur(tab("Review"));
 
     fireEvent.pointerMove(tab(LONG), { pointerType: "mouse" });
@@ -188,10 +187,10 @@ describe("the tab strip", () => {
     fireEvent(tab("Terminal 1").parentElement!, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
     await flush();
     expect(backend.callsOf("pty_kill")).toEqual([{ id: shell }]);
-    expect(names()).toEqual([LONG, "Review", "Docs", "Page page-feature"]);
+    expect(names()).toEqual([LONG, "Review", "Page page-feature"]);
     // Every close button says what it closes.
     const closers = [...strip().querySelectorAll("[data-tab-close]")];
-    expect(closers.map((button) => button.getAttribute("aria-label"))).toEqual([`Close ${LONG}`, "Close Review", "Close Docs", "Close Page page-feature"]);
+    expect(closers.map((button) => button.getAttribute("aria-label"))).toEqual([`Close ${LONG}`, "Close Review", "Close Page page-feature"]);
   });
 
   it("moves the focus along the row with the arrows, Home and End", () => {
@@ -275,9 +274,9 @@ describe("the tab strip", () => {
   it("still shows the tabs to someone who may not change them, with nothing to close or drag", () => {
     const rects = layOut();
     render(<TabsHarness readOnlyReason="View only: this session is shared with you to watch." />);
-    expect(names()).toHaveLength(6);
+    expect(names()).toHaveLength(5);
     expect(strip().querySelector("[data-tab-close]")).toBeNull();
-    fireEvent.pointerDown(tab("Terminal 1").parentElement!, { pointerType: "mouse", button: 0, clientX: 550 });
+    fireEvent.pointerDown(tab("Terminal 1").parentElement!, { pointerType: "mouse", button: 0, clientX: 450 });
     fireEvent.pointerMove(window, { clientX: 20 });
     fireEvent.pointerUp(window);
     expect(backend.callsOf("set_tab_layout")).toEqual([]);
@@ -294,19 +293,18 @@ describe("a crowded strip", () => {
       return this.getAttribute("role") === "tablist" ? 300 : 0;
     });
     render(<TabsHarness />);
-    const all = screen.getByRole("button", { name: "All tabs (6)" });
+    const all = screen.getByRole("button", { name: "All tabs (5)" });
     fireEvent.click(all);
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       `${LONG}Claude Code`,
       "Fix flaky testCodex · working",
       "ReviewClaude Code · waiting for an answer",
-      "DocsCodex · unread reply",
       "Page page-featureBrowser page",
       "Terminal 1Terminal",
     ]);
     expect(items[0].getAttribute("aria-current")).toBe("true");
-    fireEvent.click(items[5]);
+    fireEvent.click(items[4]);
     await flush();
     expect(shown()).toEqual(["Terminal 1"]);
     // The tab that is opened is scrolled into view.
@@ -353,30 +351,30 @@ describe("dragging a tab", () => {
     expect(shown()).toEqual([LONG]);
     await flush();
     expect(screen.queryByTestId("tab-drop-indicator")).toBeNull();
-    expect(names()).toEqual(["Review", LONG, "Fix flaky test", "Docs", "Page page-feature", "Terminal 1"]);
-    expect(savedOrder()).toEqual(["agent:a3", "agent:a1", "agent:a2", "agent:b1", "browser:page-feature", `terminal:${shell}`]);
+    expect(names()).toEqual(["Review", LONG, "Fix flaky test", "Page page-feature", "Terminal 1"]);
+    expect(savedOrder()).toEqual(["agent:a3", "agent:a1", "agent:a2", "browser:page-feature", `terminal:${shell}`]);
     expect(rowNames("a").slice(0, 3)).toEqual(["Review", LONG, "Fix flaky test"]);
     // The next click is an ordinary one.
     fireEvent.click(tab("Review"));
     expect(shown()).toEqual(["Review"]);
   });
 
-  it("moves a tab next to another session's without changing whose it is", async () => {
+  it("moves the workspace's page in this session's row, and leaves the other session's tabs to it", async () => {
     layOut();
     render(<TabsHarness />);
-    fireEvent.pointerDown(tab("Docs").parentElement!, { pointerType: "mouse", button: 0, clientX: 350 });
+    fireEvent.pointerDown(tab("Page page-feature").parentElement!, { pointerType: "mouse", button: 0, clientX: 350 });
     fireEvent.pointerMove(window, { clientX: 110 });
     fireEvent.pointerUp(window);
     await flush();
-    expect(names().slice(0, 3)).toEqual([LONG, "Docs", "Fix flaky test"]);
-    expect(rowNames("b")[0]).toBe("Docs");
+    expect(names().slice(0, 3)).toEqual([LONG, "Page page-feature", "Fix flaky test"]);
+    expect(rowNames("b")).toEqual(["Page page-feature browser page", "Docs"]);
     expect(getSessionStore().sessions.find((session) => session.id === "b")!.tabs.map((item) => item.id)).toEqual(["b1"]);
   });
 
   it("is put back by Escape, and Escape does nothing else while a tab is held", async () => {
     layOut();
     render(<TabsHarness />);
-    fireEvent.pointerDown(tab("Terminal 1").parentElement!, { pointerType: "mouse", button: 0, clientX: 550 });
+    fireEvent.pointerDown(tab("Terminal 1").parentElement!, { pointerType: "mouse", button: 0, clientX: 450 });
     fireEvent.pointerMove(window, { clientX: 30 });
     expect(screen.getByTestId("tab-drop-indicator")).toBeTruthy();
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
@@ -385,7 +383,7 @@ describe("dragging a tab", () => {
     expect(screen.queryByTestId("tab-drop-indicator")).toBeNull();
     fireEvent.pointerUp(window);
     await flush();
-    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Docs", "Page page-feature", "Terminal 1"]);
+    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Page page-feature", "Terminal 1"]);
     expect(backend.callsOf("set_tab_layout")).toEqual([]);
   });
 
@@ -426,7 +424,7 @@ describe("inline tab title rename (PRO-289)", () => {
     expect(screen.queryByTestId("inline-tab-rename-hint")).toBeNull();
     expect(names()[1]).toBe("Checkout flake");
     expect(shown()).toEqual([LONG]);
-    expect(names()).toHaveLength(6);
+    expect(names()).toHaveLength(5);
     expect(backend.callsOf("rename_tab")).toEqual([{ sessionId: "a", tabId: "a2", title: "Checkout flake" }]);
   });
 

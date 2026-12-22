@@ -6,6 +6,8 @@ import type { SessionEntry } from "@/types/session";
 import type { TerminalPane } from "@/lib/terminal";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { getPrefs, setPrefs } from "@/lib/prefs";
+import { clearNewSessionOverview, prepareNewSessionOverview } from "@/lib/newSessionOverview";
+import { registerReconciledSessionKey, resetOptimisticSessionsForTests } from "@/lib/optimisticSession";
 
 const mocks = vi.hoisted(() => ({
   showPanelTab: vi.fn(),
@@ -65,6 +67,14 @@ vi.mock("@/lib/agentEvents", () => ({
 }));
 vi.mock("@/lib/swarmCommand", () => ({
   useActiveSwarmId: () => null,
+  useSessionSwarmInfo: () => ({
+    swarmId: null,
+    coordinatorTabIds: new Set(),
+    workerTabIds: new Set(),
+    resolving: false,
+  }),
+  resolveEffectiveSwarmId: (active: string | null, _sid?: string, resolved?: string | null) =>
+    active ?? resolved ?? null,
 }));
 vi.mock("@/lib/swarmClient", () => ({
   getSwarmSnapshot: vi.fn(async () => null),
@@ -167,9 +177,14 @@ function renderMenu(props: Partial<React.ComponentProps<typeof SessionOverviewMe
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearNewSessionOverview();
+  resetOptimisticSessionsForTests();
+  setPrefs({ panelOpen: false });
 });
 
 afterEach(() => {
+  clearNewSessionOverview();
+  resetOptimisticSessionsForTests();
   cleanup();
 });
 
@@ -446,6 +461,72 @@ describe("SessionOverviewMenu", () => {
     expect(await screen.findByTestId("session-overview-menu")).toBeTruthy();
     fireEvent.pointerDown(screen.getByTestId("outside-area"), { pointerType: "mouse", button: 0 });
     await waitFor(() => expect(screen.queryByTestId("session-overview-menu")).toBeNull());
+  });
+
+  it("auto-opens in the clicked state for a newly started session, keeps right panel closed, notifies onOpenChange, and tolerates composer autofocus", async () => {
+    setPrefs({ panelOpen: true });
+    prepareNewSessionOverview("optimistic:new-1");
+    expect(getPrefs().panelOpen).toBe(false);
+
+    const onOpenChange = vi.fn();
+    const renderFor = (id: string) => (
+      <TooltipProvider>
+        <input data-testid="composer-input" />
+        <SessionOverviewMenu
+          session={makeSession({ id })}
+          isGit
+          local
+          onOpenChange={onOpenChange}
+          pullRequests={[]}
+          subagents={[]}
+          backgroundTasks={[]}
+          goals={[]}
+          artifacts={[]}
+          uploads={[]}
+        />
+      </TooltipProvider>
+    );
+
+    const { rerender } = render(renderFor("optimistic:new-1"));
+
+    const trigger = screen.getByTestId("session-overview-menu-button");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.className).toContain("bg-veil-strong");
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    expect(await screen.findByTestId("session-overview-menu")).toBeTruthy();
+
+    // Composer autofocusing outside the popover must not dismiss the auto-opened overview.
+    const composer = screen.getByTestId("composer-input");
+    composer.focus();
+    fireEvent.focusIn(composer);
+    expect(screen.getByTestId("session-overview-menu")).toBeTruthy();
+
+    // Reconciling optimistic -> real session keeps the overview open seamlessly.
+    registerReconciledSessionKey("real-new-1", "optimistic:new-1");
+    rerender(renderFor("real-new-1"));
+    expect(screen.getByTestId("session-overview-menu")).toBeTruthy();
+
+    // Switching to an unrelated existing session closes it and notifies onOpenChange.
+    rerender(renderFor("existing-session"));
+    await waitFor(() => expect(screen.queryByTestId("session-overview-menu")).toBeNull());
+    expect(screen.getByTestId("session-overview-menu-button").getAttribute("aria-expanded")).toBe("false");
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("closes the auto-opened menu when the right panel opens, without closing manually opened menus", async () => {
+    prepareNewSessionOverview("sess-panel-open");
+    renderMenu({ session: makeSession({ id: "sess-panel-open" }) });
+
+    expect(await screen.findByTestId("session-overview-menu")).toBeTruthy();
+    setPrefs({ panelOpen: true });
+    await waitFor(() => expect(screen.queryByTestId("session-overview-menu")).toBeNull());
+
+    // Manually opening Session Overview while panel is closed is not dismissed by panelOpen changes.
+    setPrefs({ panelOpen: false });
+    fireEvent.click(screen.getByTestId("session-overview-menu-button"));
+    expect(await screen.findByTestId("session-overview-menu")).toBeTruthy();
+    setPrefs({ panelOpen: true });
+    expect(screen.getByTestId("session-overview-menu")).toBeTruthy();
   });
 });
 

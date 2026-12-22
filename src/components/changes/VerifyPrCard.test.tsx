@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   renderReport: vi.fn<(runId: string) => Promise<string>>(),
   publishComment: vi.fn<(runId: string) => Promise<PrCommentPublication>>(),
   openExternalWebUrl: vi.fn<(url: string) => Promise<void>>(),
+  copyText: vi.fn<(text: string) => Promise<void>>(async () => {}),
 }));
 
 vi.mock("@/lib/verifyPr", async (importOriginal) => {
@@ -35,6 +36,10 @@ vi.mock("@/lib/verifyPr", async (importOriginal) => {
 
 vi.mock("@/lib/externalUrl", () => ({
   openExternalWebUrl: mocks.openExternalWebUrl,
+}));
+
+vi.mock("@/lib/clipboard", () => ({
+  copyText: mocks.copyText,
 }));
 
 const { VerifyPrCard, parseGithubPrTarget } = await import("./VerifyPrCard");
@@ -241,6 +246,8 @@ beforeEach(() => {
   mocks.renderReport.mockReset();
   mocks.publishComment.mockReset();
   mocks.openExternalWebUrl.mockReset();
+  mocks.copyText.mockReset();
+  mocks.copyText.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -499,12 +506,6 @@ describe("VerifyPrCard", () => {
   });
 
   it("copies rendered markdown report and surfaces preflight validation errors", async () => {
-    const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
-
     mocks.suggestPlan.mockResolvedValue(samplePlan("localHost"));
     const runWithoutMarkdown = { ...passedRunRecord(), markdownReport: null };
     mocks.start.mockResolvedValue(runWithoutMarkdown);
@@ -518,7 +519,7 @@ describe("VerifyPrCard", () => {
 
     fireEvent.click(screen.getByTestId("verify-copy-markdown-button"));
     await waitFor(() => expect(mocks.renderReport).toHaveBeenCalledWith("vpr-418"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("## Rendered Verify Report"));
+    await waitFor(() => expect(mocks.copyText).toHaveBeenCalledWith("## Rendered Verify Report"));
     expect(screen.getByTestId("verify-copy-markdown-button").textContent).toContain("Copied");
 
     // Preflight validation rejects invalid headSha before invoking verifyPr.start

@@ -32,7 +32,7 @@ vi.mock("@/lib/cloudWorkspaceDetails", async (original) => ({
   ...(await original<typeof import("@/lib/cloudWorkspaceDetails")>()),
   useWorkspaceDetailsAvailable: () => false,
 }));
-vi.mock("./WorkspaceFollowing", () => ({ useWorkspacePreferencesAvailable: () => false }));
+vi.mock("./WorkspaceFollowing", () => ({ WorkspaceFollowItem: () => null, useWorkspacePreferencesAvailable: () => false }));
 vi.mock("@/lib/cloudSchedules", () => ({ useSchedulesOffer: () => "held" }));
 vi.mock("@/components/cloud/CloudSchedulesDialog", () => ({ openSchedulesDialog: vi.fn() }));
 vi.mock("@/components/cloud/CloudShareDialog", () => ({ openShareDialog: vi.fn() }));

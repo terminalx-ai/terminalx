@@ -63,7 +63,8 @@ function LayoutProbe({ session, selectedTabId }: { session: SessionEntry; select
     <TooltipProvider>
       <div data-testid="show-strip">{String(layout.showStrip)}</div>
       <div data-testid="visible-keys">{layout.keys.join(",")}</div>
-      {layout.showStrip && (
+      {/* The window draws no strip (3-pane layout); this one shows which tabs the session's row holds. */}
+      {layout.keys.length > 1 && (
         <WorkspaceTabStrip
           session={session}
           selected={{ kind: "agent", id: selectedTabId }}
@@ -95,7 +96,7 @@ describe("swarm worker tabs stay out of the main session tab strip", () => {
     upsertSession(session);
     render(<LayoutProbe session={session} selectedTabId="w-4" />);
 
-    expect(screen.getByTestId("show-strip").textContent).toBe("true");
+    expect(screen.getByTestId("show-strip").textContent).toBe("false");
     expect(screen.getByTestId("visible-keys").textContent).toBe("agent:coord,agent:w-4");
     expect(screen.getByRole("tab", { name: "@worker-4" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "@worker-1" })).toBeNull();
@@ -124,7 +125,7 @@ describe("swarm worker tabs stay out of the main session tab strip", () => {
     // The reader goes back to the coordinator: the worker's tab is still there to come back to.
     await setActiveTab("swarm-sess-open", "coord");
     render(<LayoutProbe session={stored("swarm-sess-open")!} selectedTabId="coord" />);
-    expect(screen.getByTestId("show-strip").textContent).toBe("true");
+    expect(screen.getByTestId("show-strip").textContent).toBe("false");
     expect((screen.getByTestId("visible-keys").textContent ?? "").split(",").sort()).toEqual(["agent:coord", "agent:w-3"]);
     expect(screen.queryByRole("tab", { name: "@worker-1" })).toBeNull();
 
@@ -339,7 +340,7 @@ describe("swarm worker tabs stay out of the main session tab strip", () => {
 
     // Selecting an orphaned worker tab explicitly still shows it alongside the coordinator.
     view.rerender(<LayoutProbe session={session} selectedTabId="orphan-w-7" />);
-    expect(screen.getByTestId("show-strip").textContent).toBe("true");
+    expect(screen.getByTestId("show-strip").textContent).toBe("false");
     expect(screen.getByTestId("visible-keys").textContent).toBe("agent:orphan-coord,agent:orphan-w-7");
     expect(screen.getByRole("tab", { name: "@worker-7" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "@worker-4" })).toBeNull();

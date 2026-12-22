@@ -139,7 +139,7 @@ describe("an organization's settings pages (PRO-107, PRO-464)", () => {
       checks: [{ kind: "agent-credential", cloneUrl: null, agent, status: "failed", errorCode: "cloud_workspace_agent_credential_required", retryable: false }],
     }));
     render(<OrganizationSettings organization={{ ...beta, role: "member" }} page="agentLogins" onDeleted={vi.fn()} />);
-    await waitFor(() => expect(screen.getAllByTestId("agent-login-member-status")).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByTestId("agent-login-member-status").map((row) => row.dataset.agent)).toEqual(["claude", "codex", "antigravity", "cursor"]));
     expect(mocks.api.cloudWorkspacePreflight).toHaveBeenCalledWith([], "b", "codex");
     expect(screen.queryByRole("button", { name: /Connect|Log in|Disconnect|Replace/ })).toBeNull();
     cleanup();

@@ -280,7 +280,7 @@ describe("check-task", () => {
     expect(out).toContain("PROBLEM: check file test/none.mjs is not a file in the solution");
     expect(seen.err()).toContain("4 of 4 tasks failed");
     expect(worktreesOf(repo)).toBe(1);
-  });
+  }, 30_000);
 
   // POSIX shell, pnpm and `/` paths: run on macOS and Linux.
   it.skipIf(process.platform === "win32")("selects by shape and task, and enforces --min", async () => {

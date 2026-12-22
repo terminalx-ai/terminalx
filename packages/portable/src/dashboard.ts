@@ -1,3 +1,5 @@
+import type { PipelineSummary } from "./pipelineSummary";
+
 export type DashboardTabStatus = "idle" | "in_progress" | "completed" | "waiting";
 
 export interface DashboardTab {
@@ -29,6 +31,8 @@ export interface DashboardSession {
   archived: boolean;
   tabs: DashboardTab[];
   rowStatus?: { tabs: readonly { activity?: string | null }[] } | null;
+  /** The Autopilot pipeline this session is the author of. Absent: none, or not read yet. */
+  pipeline?: PipelineSummary | null;
 }
 
 export type ColumnId = "needs" | "working" | "done" | "not-started";
@@ -70,9 +74,18 @@ export function toggleFilter<T extends string>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
 }
 
-export type SessionActivityInput = Pick<DashboardSession, "tabs" | "hasMessages" | "lastMessageAt" | "rowStatus">;
+export type SessionActivityInput = Pick<DashboardSession, "tabs" | "hasMessages" | "lastMessageAt" | "rowStatus"> & {
+  pipeline?: Pick<PipelineSummary, "group"> | null;
+};
 
+/** The session's pipeline moves it between columns; without one, its tabs alone decide. */
 export function sessionColumn(session: SessionActivityInput): ColumnId {
+  if (session.tabs.some((tab) => tab.status === "waiting") || session.pipeline?.group === "needs") return "needs";
+  if (session.pipeline?.group === "working") return "working";
+  return tabsColumn(session);
+}
+
+function tabsColumn(session: SessionActivityInput): ColumnId {
   if (session.tabs.some((tab) => tab.status === "waiting")) return "needs";
   if (session.tabs.some((tab) => tab.status === "in_progress") || session.rowStatus?.tabs.some((tab) => tab.activity === "background")) return "working";
   // Opening, renaming or configuring a chat changes `modified`, but starts no turn.
@@ -92,9 +105,10 @@ function unreadCandidateTabs(tabs: readonly DashboardTab[]): readonly DashboardT
   return visible.length > 0 ? visible : tabs;
 }
 
+/** Whether an answer is waiting to be read: the tabs' own matter, wherever the session's pipeline stands. */
 export function isUnread(session: SessionActivityInput): boolean {
   const tabs = unreadCandidateTabs(session.tabs);
-  return tabs.some((tab) => tab.markedUnread) || (sessionColumn(session) === "done" && tabs.some((tab) => tab.status === "completed"));
+  return tabs.some((tab) => tab.markedUnread) || (tabsColumn(session) === "done" && tabs.some((tab) => tab.status === "completed"));
 }
 
 export function workspaceName(session: DashboardSession): string {
@@ -246,10 +260,15 @@ export function nextDashboardSort(current: DashboardSort, column: TableColumnId)
 }
 
 /** The status labels in the order the status column sorts: what needs the reader first, then work, then PRs. */
-const STATUS_ORDER = ["Needs approval", "Needs you", "Working", "Checks failing", "Draft PR", "In review", "Ready to merge", "Uncommitted", "Not started", "No changes", "Merged"];
+const STATUS_ORDER = ["Needs approval", "Needs you", "Working", "Opening pull request", "Addressing findings", "Resolving conflicts", "Checking", "Merging", "Waiting for checks", "Waiting for GitHub", "Checks failing", "Draft PR", "In review", "Ready to merge", "Uncommitted", "Not started", "No changes", "Stopped", "Pull request closed", "Merged"];
+const NEEDS_YOU_RANK = STATUS_ORDER.indexOf("Needs you");
 
 /** Values used for ordering are the same values rendered by the view. Unknowns sort last in either direction. */
-export type DashboardTableRow = { id: string } & Record<Exclude<TableColumnId, "where">, string | number | null> & { where?: string | null };
+export type DashboardTableRow = { id: string } & Record<Exclude<TableColumnId, "where">, string | number | null> & {
+  where?: string | null;
+  /** Its pipeline waits for a person: it sorts with Needs you, whatever its status says. */
+  needsPerson?: boolean;
+};
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 export function sortDashboardRows<T extends DashboardTableRow>(rows: readonly T[], sort: DashboardSort): T[] {
   const value = (row: T): string | number | null => {
@@ -262,6 +281,7 @@ export function sortDashboardRows<T extends DashboardTableRow>(rows: readonly T[
     if (sort.column === "status") {
       const label = String(raw).split(" · ")[0];
       const rank = STATUS_ORDER.indexOf(label);
+      if (row.needsPerson && rank !== 0) return NEEDS_YOU_RANK;
       return rank < 0 ? STATUS_ORDER.length : rank;
     }
     return raw;

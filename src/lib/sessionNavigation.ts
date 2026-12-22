@@ -3,6 +3,7 @@ import { setSelectedAgent } from "./terminal";
 import { compareMessageActivity, type MessageActivity } from "./messageActivity";
 import { getAccount } from "./account";
 import { attentionTab, isCloudDashboardSession, getCloudDashboard, openCloudSession } from "./cloudDashboard";
+import { getSessionPipelines, withPipelines } from "./issuePipeline";
 import { organizationVisibility } from "./organizationVisibility";
 import { getPrefs } from "./prefs";
 import { getSessionStore, selectSession } from "./sessions";
@@ -109,11 +110,11 @@ export function nextAttentionSession<T extends DashboardSession>(sessions: T[], 
 export function stepAttentionSession() {
   const store = getSessionStore();
   const { visibleIds } = organizationVisibility(getAccount().status, getPrefs(), store.selectedSessionId);
-  const next = nextAttentionSession<DashboardSession>([
+  const next = nextAttentionSession<DashboardSession>(withPipelines<DashboardSession>([
     ...store.sessions,
     ...getCloudDashboard().filter((session) => visibleIds.has(session.orgId)),
     ...getMachineDashboard(),
-  ], store.selectedSessionId);
+  ], getSessionPipelines()), store.selectedSessionId);
   if (!next) return;
   if (isCloudDashboardSession(next)) openCloudSession(next.key, attentionTab(next)?.tabId);
   else if (isMachineDashboardSession(next)) openMachineSession(next.key);

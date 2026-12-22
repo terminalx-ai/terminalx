@@ -51,6 +51,7 @@ import {
   type OptimisticRollback,
   type RollbackContext,
 } from "@/lib/optimisticSession";
+import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
@@ -86,6 +87,7 @@ import {
   notifySwarmLaunched,
   parseSwarmCommand,
   swarmCommandProblem,
+  toggleSwarmSlashPrefix,
   type ParsedSwarmCommand,
 } from "@/lib/swarmCommand";
 import {
@@ -94,7 +96,6 @@ import {
   promoteSessionStickyToNewSession,
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
-  setSwarmStickyConfig,
   useCachedOrchestratorSettings,
   useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
@@ -1429,6 +1430,7 @@ export function NewSessionView({
         startedAt: Date.now(),
         error: null,
       });
+      if (!compact) prepareNewSessionOverview(optId);
       optimisticHost.begin({
         id: optId,
         kind: quick ? "quick" : "project",
@@ -1558,6 +1560,7 @@ export function NewSessionView({
       setText("");
       attach.clear();
       setQuickCwd(null);
+      if (!compact) prepareNewSessionOverview(s.id);
       selectSession(s.id);
       if (files.length) onCreated?.(s.id, tabId, finalPrompt, images, files);
       else onCreated?.(s.id, tabId, finalPrompt, images);
@@ -1641,6 +1644,7 @@ export function NewSessionView({
         startedAt: Date.now(),
       };
       showFirstMessage(optId, optTabId, { ...preview, error: null });
+      if (!compact) prepareNewSessionOverview(optId);
       optimisticHost.begin({
         id: optId,
         kind: "project",
@@ -1844,6 +1848,7 @@ export function NewSessionView({
       setText("");
       setIssue(null);
       attach.clear();
+      if (!compact) prepareNewSessionOverview(s.id);
       selectSession(s.id);
       if (files.length) onCreated?.(s.id, s.tabs[0].id, prompt, images, files);
       else onCreated?.(s.id, s.tabs[0].id, prompt, images);
@@ -2536,32 +2541,38 @@ export function NewSessionView({
                         })}
                       </div>
 
-                      {swarmAllowed && (
-                        <>
-                          <div className="my-1.5 border-t border-hairline" />
-                          <div className="flex flex-col gap-0.5">
-                            <button
-                              type="button"
-                              role="menuitemcheckbox"
-                              aria-checked={effectiveSwarm.enabled}
-                              data-testid="new-session-option-swarm"
-                              onClick={() => {
-                                setPlusMenuOpen(false);
-                                setSwarmStickyConfig(
-                                  swarmScopeKey,
-                                  { enabled: !effectiveSwarm.enabled },
-                                  stickyRemoteTarget,
-                                );
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                            >
-                              <Network className={cn("size-3.5 shrink-0", effectiveSwarm.enabled ? "text-accent" : "text-muted-foreground")} aria-hidden />
-                              <span className="flex-1">Swarm mode</span>
-                              <Check className={effectiveSwarm.enabled ? "size-3.5 shrink-0 text-accent" : "size-3.5 shrink-0 invisible"} aria-hidden />
-                            </button>
-                          </div>
-                        </>
-                      )}
+                      {swarmAllowed && (() => {
+                        const swarmDraftActive = parseSwarmCommand(text) !== null;
+                        return (
+                          <>
+                            <div className="my-1.5 border-t border-hairline" />
+                            <div className="flex flex-col gap-0.5">
+                              <button
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={swarmDraftActive}
+                                data-testid="new-session-option-swarm"
+                                onClick={() => {
+                                  setPlusMenuOpen(false);
+                                  const next = toggleSwarmSlashPrefix(text);
+                                  updateText(next);
+                                  setSwarmError(null);
+                                  ref.current?.focus({ preventScroll: true });
+                                  requestAnimationFrame(() => {
+                                    ref.current?.setSelectionRange(next.length, next.length);
+                                    setCaret(next.length);
+                                  });
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                              >
+                                <Network className={cn("size-3.5 shrink-0", swarmDraftActive ? "text-accent" : "text-muted-foreground")} aria-hidden />
+                                <span className="flex-1">Swarm mode</span>
+                                <Check className={swarmDraftActive ? "size-3.5 shrink-0 text-accent" : "size-3.5 shrink-0 invisible"} aria-hidden />
+                              </button>
+                            </div>
+                          </>
+                        );
+                      })()}
 
                       {onOpenSettings && (
                         <>

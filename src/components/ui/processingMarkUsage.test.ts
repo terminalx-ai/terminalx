@@ -37,7 +37,9 @@ function sourceFiles(dir: string): string[] {
  */
 const PULSE_ALLOWLIST = new Map<string, string>([
   ["components/artifacts/LocalArtifactsTab.tsx", "skeleton cards"],
+  ["components/changes/BugCatcherPanel.tsx", "skeleton lines"],
   ["components/changes/CombinedDiffView.tsx", "skeleton lines"],
+  ["components/changes/SemanticReviewGuide.tsx", "skeleton lines"],
   ["components/layout/RightPanelNewTabHub.tsx", "skeleton lines"],
   ["components/session/ContinuationDialog.tsx", "skeleton blocks"],
   ["components/ui/SurfaceState.tsx", "skeleton rows"],

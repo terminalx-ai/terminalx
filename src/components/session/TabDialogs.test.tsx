@@ -71,14 +71,14 @@ describe("the question before several tabs are closed", () => {
   it("says how many tabs will close, and closes exactly those when agreed to", async () => {
     render(<TabsHarness />);
     await ask("right", "agent:a3");
-    expect(within(dialog()).getByRole("heading").textContent).toBe("Close 3 tabs?");
-    expect(screen.getByTestId("close-tabs-summary").textContent).toContain("“Close tabs to the right” closes 3 tabs of this workspace, across its sessions.");
+    expect(within(dialog()).getByRole("heading").textContent).toBe("Close 2 tabs?");
+    expect(screen.getByTestId("close-tabs-summary").textContent).toContain("“Close tabs to the right” closes 2 tabs of this workspace");
     expect(screen.getByTestId("close-tabs-summary").textContent).toContain("Conversations are kept and can be reopened");
     // Nothing is closed by asking.
     expect(closed()).toEqual([]);
-    fireEvent.click(within(dialog()).getByRole("button", { name: "Close 3 tabs" }));
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close 2 tabs" }));
     await flush();
-    expect(closed()).toEqual(["agent:b1", "browser:page-feature", `terminal:${shell}`].sort());
+    expect(closed()).toEqual(["browser:page-feature", `terminal:${shell}`].sort());
     expect(names()).toEqual([LONG, "Fix flaky test", "Review"]);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -86,31 +86,30 @@ describe("the question before several tabs are closed", () => {
   it("closes nothing when cancelled", async () => {
     render(<TabsHarness />);
     await ask("all", null);
-    expect(within(dialog()).getByRole("heading").textContent).toBe("Close 6 tabs?");
+    expect(within(dialog()).getByRole("heading").textContent).toBe("Close 5 tabs?");
     fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" }));
     await flush();
     expect(closed()).toEqual([]);
-    expect(names()).toHaveLength(6);
+    expect(names()).toHaveLength(5);
   });
 
   it("lists the tabs with something going on, and offers to close only the idle ones", async () => {
     backend.busy.add(shell);
-    setDraft("b1", "not sent yet");
+    setDraft("a3", "not sent yet");
     render(<TabsHarness />);
     await ask("others", "agent:a1");
-    expect(within(dialog()).getByRole("heading").textContent).toBe("Close 5 tabs?");
+    expect(within(dialog()).getByRole("heading").textContent).toBe("Close 4 tabs?");
     const busy = within(screen.getByTestId("close-tabs-busy")).getAllByRole("listitem").map((entry) => entry.textContent);
     expect(busy).toEqual([
-      "Fix flaky test · Session aworking",
-      "Review · Session awaiting for an answer",
-      "Docs · Session bunsent draft",
-      "Terminal 1 · Session arunning a command",
+      "Fix flaky testworking",
+      "Reviewwaiting for an answer, unsent draft",
+      "Terminal 1running a command",
     ]);
     fireEvent.click(within(dialog()).getByRole("button", { name: "Close idle ones only (1)" }));
     await flush();
     // Only the page had nothing going on.
     expect(closed()).toEqual(["browser:page-feature"]);
-    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Docs", "Terminal 1"]);
+    expect(names()).toEqual([LONG, "Fix flaky test", "Review", "Terminal 1"]);
   });
 
   it("closes them all the same when the reader says so", async () => {
@@ -118,18 +117,20 @@ describe("the question before several tabs are closed", () => {
     await ask("others", "agent:a1");
     // The agents working and waiting are named; the shell at its prompt is not.
     expect(within(screen.getByTestId("close-tabs-busy")).getAllByRole("listitem")).toHaveLength(2);
-    fireEvent.click(within(dialog()).getByRole("button", { name: "Close 5 tabs" }));
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close 4 tabs" }));
     await flush();
-    expect(closed()).toEqual(["agent:a2", "agent:a3", "agent:b1", "browser:page-feature", `terminal:${shell}`].sort());
+    expect(closed()).toEqual(["agent:a2", "agent:a3", "browser:page-feature", `terminal:${shell}`].sort());
     expect(names()).toEqual([LONG]);
   });
 
   it("leaves pinned tabs open unless the reader includes them", async () => {
-    setTabPinned(row(), row().tabs.find((tab) => tab.key === "agent:b1")!, true);
+    backend.sessions.find((session) => session.id === "a")!.tabs[1].status = "idle";
+    await refreshSessions();
+    setTabPinned(row(), row().tabs.find((tab) => tab.key === "agent:a2")!, true);
     backend.calls = [];
     render(<TabsHarness />);
     await ask("idle", "agent:a1");
-    // Idle: a1 and b1. The pinned one is left out.
+    // Idle: a1 and a2. The pinned one is left out.
     expect(within(dialog()).getByRole("heading").textContent).toBe("Close 1 tab?");
     const include = within(dialog()).getByRole("checkbox", { name: "Also close the pinned tab in range" });
     fireEvent.click(include);
@@ -138,7 +139,7 @@ describe("the question before several tabs are closed", () => {
     fireEvent.click(within(dialog()).getByRole("button", { name: "Close 1 tab" }));
     await flush();
     expect(closed()).toEqual(["agent:a1"]);
-    expect(names()).toContain("Docs");
+    expect(names()).toContain("Fix flaky test");
   });
 
   it("says so when only pinned tabs are in range", async () => {
@@ -149,16 +150,16 @@ describe("the question before several tabs are closed", () => {
     expect((within(dialog()).getByRole("button", { name: "Close 0 tabs" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("never reaches a tab of another workspace", async () => {
+  it("never reaches a tab of another session or workspace", async () => {
     render(<TabsHarness />);
     await ask("all", null);
-    fireEvent.click(within(dialog()).getByRole("button", { name: "Close 6 tabs" }));
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close 5 tabs" }));
     await flush();
-    expect(closed()).toEqual(["agent:a1", "agent:a2", "agent:a3", "agent:b1", "browser:page-feature", `terminal:${shell}`].sort());
+    expect(closed()).toEqual(["agent:a1", "agent:a2", "agent:a3", "browser:page-feature", `terminal:${shell}`].sort());
     const other = workspaceRow(getSessionStore().sessions.find((session) => session.id === "other")!);
     expect(other.tabs).toHaveLength(3);
-    // Both sessions are still there, with no tabs: nothing was archived or deleted.
-    expect(getSessionStore().sessions.filter((session) => ["a", "b"].includes(session.id)).map((session) => [session.archived, session.tabs.length])).toEqual([[false, 0], [false, 0]]);
+    // Both sessions are still there, the other with its tab: nothing was archived or deleted.
+    expect(getSessionStore().sessions.filter((session) => ["a", "b"].includes(session.id)).map((session) => [session.archived, session.tabs.length])).toEqual([[false, 0], [false, 1]]);
   });
 });
 

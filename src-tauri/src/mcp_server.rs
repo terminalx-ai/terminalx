@@ -696,7 +696,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "cwd": {
                         "type": "string",
-                        "description": "Optional for `add`: an existing worktree of the same repository for the worker to work in, instead of the coordinator's workspace (no need to tell it to cd)."
+                        "description": "Optional for `add`: an existing worktree of the same repository (for git swarms) or a child directory/repository inside the swarm's root (for non-git / multi-repo parent folders) for the worker to work in, instead of the coordinator's workspace (no need to tell it to cd)."
                     },
                     "base": {
                         "type": "string",

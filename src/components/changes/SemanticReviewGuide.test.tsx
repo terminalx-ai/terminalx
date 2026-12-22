@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invokeMock = vi.fn();
@@ -18,6 +18,7 @@ import type { ReviewFinding, SemanticReviewReport } from "@/lib/semanticReview";
 import { BugCatcherPanel } from "./BugCatcherPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { CombinedDiffView } from "./CombinedDiffView";
+import { CONTENTS_STALL_MS } from "./CombinedDiffContents";
 import { SemanticReviewGuide } from "./SemanticReviewGuide";
 
 function makeSampleFindings(): ReviewFinding[] {
@@ -981,6 +982,108 @@ describe("CombinedDiffView semantic review integration", () => {
     );
   });
 
+  it("analyzes the rest when one file cannot be read and another never answers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const report = makeSampleReport();
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === "semantic_review_analyze_diff") return report;
+        throw new Error(`unexpected ${cmd}`);
+      });
+      const analyses = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "semantic_review_analyze_diff");
+      const source = {
+        key: "local:/workspace/acme-stuck",
+        cloud: false,
+        fileContentsAt: vi.fn((path: string) => {
+          if (path === "src/refused.ts") return Promise.reject(new Error("connection lost"));
+          if (path === "src/hung.ts") return new Promise(() => {});
+          return Promise.resolve({ before: "a\n", after: "b\n" });
+        }),
+        errorMessage: String,
+      } as unknown as GitSource;
+      const changedFiles = ["src/policy/sessionScope.ts", "src/refused.ts", "src/hung.ts"].map((path) => ({ path, status: "modified" as const, additions: 1, deletions: 1 }));
+      render(
+        <CombinedDiffView
+          workspaceKey="ws-stuck"
+          source={source}
+          changedFiles={changedFiles}
+          base="merge-base"
+          head="feature"
+          reviewedStore={createReviewedFilesStore("ws-stuck")}
+          commentStore={createInlineDiffCommentStore()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(analyses()).toHaveLength(0);
+      expect(screen.getByText(/Analyzing semantic diff groups/)).toBeTruthy();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(CONTENTS_STALL_MS); });
+      expect(await screen.findByTestId("inline-finding-fnd-crit-1")).toBeTruthy();
+      expect(analyses()).toHaveLength(1);
+      // A local analysis reads the repository itself, so it did see them.
+      expect(screen.queryByTestId("analysis-gaps")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the files a cloud analysis did not see, in the guide and the Bug Catcher", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const empty = { ...makeSampleReport(), staticFindings: [] };
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === "semantic_review_analyze_diff") return empty;
+        throw new Error(`unexpected ${cmd}`);
+      });
+      const analyses = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "semantic_review_analyze_diff");
+      const source = (stuck: boolean) => ({
+        key: "cloud:org-1:ws-1",
+        cloud: true,
+        fileContentsAt: vi.fn((path: string) => {
+          if (stuck && path === "src/refused.ts") return Promise.reject(new Error("connection lost"));
+          if (stuck && path === "src/hung.ts") return new Promise(() => {});
+          return Promise.resolve({ before: "a\n", after: "b\n" });
+        }),
+        errorMessage: String,
+      }) as unknown as GitSource;
+      const files = () => ["src/policy/sessionScope.ts", "src/refused.ts", "src/hung.ts"].map((path) => ({ path, status: "modified" as const, additions: 1, deletions: 1 }));
+      const view = (key: string, from: GitSource, changedFiles = files()) => (
+        <CombinedDiffView key={key} workspaceKey={key} source={from} changedFiles={changedFiles} base="merge-base" head="feature"
+          reviewedStore={createReviewedFilesStore(key)} commentStore={createInlineDiffCommentStore()} />
+      );
+      const stuck = source(true);
+      const { rerender } = render(view("ws-stuck-cloud", stuck));
+      fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+      fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(CONTENTS_STALL_MS + 1_000); });
+      const nothing = (await screen.findByTestId("bug-catcher-empty")).textContent;
+      expect(nothing).toContain("No findings in the files analyzed");
+      expect(nothing).toContain("2 changed files were not checked.");
+      expect(nothing).not.toContain("No findings detected");
+      const notices = screen.getAllByTestId("analysis-gaps");
+      expect(notices).toHaveLength(2);
+      for (const notice of notices) {
+        expect(notice.textContent).toContain("2 files are not in this analysis");
+        expect([...notice.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["src/refused.ts (did not load)", "src/hung.ts (did not load)"]);
+      }
+      expect(JSON.stringify(analyses()[0])).not.toContain("src/hung.ts");
+      // A status poll lists the same files again: nothing is analyzed twice.
+      rerender(view("ws-stuck-cloud", stuck, files()));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(analyses()).toHaveLength(1);
+
+      // With every file read there is nothing to say.
+      rerender(view("ws-whole-cloud", source(false)));
+      fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await waitFor(() => expect(analyses()).toHaveLength(2));
+      expect(screen.queryByTestId("analysis-gaps")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("wires active PR metadata from ChangesPanel into CombinedDiffView so inline PR posting is reachable in production", async () => {
     const report = makeSampleReport();
     const headOid = "0123456789abcdef0123456789abcdef01234567";
@@ -1056,6 +1159,10 @@ describe("CombinedDiffView semantic review integration", () => {
       "inline-comment-pr-fnd-crit-1",
     )) as HTMLButtonElement;
     expect(commentBtn.disabled).toBe(false);
+    // Analyzed once, after the files' text was read: a second run would replace the guide under the reader.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(invokeMock.mock.calls.filter(([command]) => command === "semantic_review_analyze_diff")).toHaveLength(1);
+    expect(commentBtn.isConnected).toBe(true);
 
     fireEvent.click(commentBtn);
     fireEvent.click(screen.getByTestId("inline-pr-submit-fnd-crit-1"));

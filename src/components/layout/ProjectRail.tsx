@@ -25,6 +25,7 @@ import { shownOnAutomations } from "@/lib/botDuties";
 import { useBotStore } from "@/lib/bots";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { visibleDashboardSessions } from "@/lib/organizationSessions";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { SessionSidebar } from "./SessionSidebar";
@@ -33,7 +34,7 @@ import { ChatListSidebar } from "./ChatListSidebar";
 /**
  * Visibility switches for sidebar navigation entries, row density, and chrome.
  *
- * Features hidden from the default streamlined sidebar (Overview, Issues,
+ * Features hidden from the default streamlined sidebar (Issues,
  * top-level worker sessions, project-header overview navigation, row spinners/pills,
  * draft preview lines, legacy row extras, nav keycaps, pinned header card, and the
  * extra account footer bar) stay intact in code and can be re-enabled through this
@@ -58,7 +59,7 @@ export interface SidebarVisibilityConfig {
 }
 
 export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
-  showOverview: false,
+  showOverview: true,
   showIssues: false,
   showCloudVms: true,
   showBots: true,
@@ -194,9 +195,9 @@ export function useAutomationNavStatus(): { running: boolean; failures: number; 
 }
 
 /**
- * Top destinations in the left sidebar: New session (primary bordered pill), Bots (when
- * experimental Bots is enabled), Automations, and Customizations by default. Home & Search live
- * in the compact 38px SidebarTitlebar. Overview and Issues stay wired and hidden behind
+ * Top destinations in the left sidebar: New session (primary bordered pill), Overview,
+ * Bots (when experimental Bots is enabled), Automations, and Customizations by default. Home & Search live
+ * in the compact 38px SidebarTitlebar. Issues stays wired and hidden behind
  * `SidebarVisibilityConfig` so every underlying feature remains intact and restorable.
  */
 export function AppDestinations({
@@ -237,10 +238,11 @@ export function AppDestinations({
     return count;
   }, [cloudCatalog.orgs, cloud.visibleIds]);
   const localFacts = useSessionRowFacts(store.sessions);
+  const pipelines = useSessionPipelines();
   const dashboardBuckets = useMemo(() => bucketSessions([
-    ...store.sessions.map((session) => ({ ...session, rowStatus: localFacts[session.id] ?? session.rowStatus })),
-    ...visibleDashboardSessions(cloudSessions, cloud.visibleIds),
-  ]), [store.sessions, localFacts, cloudSessions, cloud.visibleIds]);
+    ...withPipelines(store.sessions.map((session) => ({ ...session, rowStatus: localFacts[session.id] ?? session.rowStatus })), pipelines),
+    ...visibleDashboardSessions(withPipelines(cloudSessions, pipelines), cloud.visibleIds),
+  ]), [store.sessions, localFacts, cloudSessions, cloud.visibleIds, pipelines]);
   const automationStatus = useAutomationNavStatus();
   // A destination looks active only while it is what the main slot shows: no session and no cloud workspace selected.
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;

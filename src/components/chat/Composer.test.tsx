@@ -2026,7 +2026,8 @@ describe("attachment previews (PRO-461)", () => {
       return found;
     });
     expect(text.dataset.kind).toBe("text");
-    await waitFor(() => expect(within(text).getByTestId("attachment-text").textContent).toBe("# Plan\n\nShip the previews."));
+    // Read as plain text: the heading's "#" is left out.
+    await waitFor(() => expect(within(text).getByTestId("attachment-text").textContent).toBe("Plan\n\nShip the previews."));
     expect(pdf.dataset.kind).toBe("file");
     expect(within(pdf).getByTestId("attachment-name").textContent).toBe("spec.pdf");
     expect(within(pdf).getByTestId("attachment-meta").textContent).toBe("2 KB · PDF");

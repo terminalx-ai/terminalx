@@ -29,6 +29,7 @@ import {
   type DashboardFilters,
   type DashboardSort,
 } from "@/lib/dashboard";
+import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
 import { sessionStatus, statusText } from "@terminalx/portable/sessionStatus";
 import { useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -37,6 +38,7 @@ import { cloudPresence, useCloudPresenceVersion } from "@/lib/cloudPresence";
 import { usePref } from "@/lib/prefs";
 import { DEFAULT_DASHBOARD_PREFERENCES } from "@terminalx/portable/dashboard";
 import { useDashboardPrs } from "@/lib/dashboardPrs";
+import { pipelineStatusText } from "./AutopilotCard";
 import { SessionTable, type SessionPlace, type SessionTableRow, type SessionTableHandle } from "./SessionTable";
 import { ActiveNow, PeopleChip, type OverviewPerson, DisplayMenu, FilterChip, InclusionChip, NewSessionButton, SearchField, SortChip } from "./OverviewToolbar";
 import { cn } from "@/lib/cn";
@@ -47,6 +49,7 @@ import { machineSectionKey } from "@/types/target";
 import type { SessionEntry } from "@/types/session";
 import { isQuickChat, QUICK_CHATS_LABEL } from "@/lib/quickChats";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { visibleDashboardSessions } from "@/lib/organizationSessions";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { teamArtifactOrg, useOpenTeamArtifact } from "@/lib/teamArtifacts";
@@ -54,7 +57,7 @@ import { TeamPanel } from "@/components/teamArtifacts/TeamPanel";
 import { ArtifactHistory, ArtifactViewer } from "@/components/teamArtifacts/ArtifactViewer";
 
 /** A card: a local session, a cloud one (PRO-23 CS-19) or one on a paired machine (PRO-346), in the same columns. */
-type CardSession = (SessionEntry | CloudDashboardSession | MachineDashboardSession) & { ownerId?: string | null };
+type CardSession = (SessionEntry | CloudDashboardSession | MachineDashboardSession) & { ownerId?: string | null; pipeline?: PipelineSummary | null };
 
 function openCard(session: CardSession) {
   // A cloud card opens its session on the tab that wants the reader, and only looks: nothing wakes it.
@@ -104,6 +107,7 @@ export function AgentDashboard() {
   const personName = usePeople(false);
 
   const cloud = useCloudDashboard(true);
+  const pipelines = useSessionPipelines();
   const { visibleIds, selectedOrganization } = useOrganizationVisibility();
   const readyOrgs = useMemo(() => new Set([...visibleIds].filter((org) => !privacy.enabled && phase2Ready(status, org, "presence"))), [visibleIds, status, privacy.enabled]);
   const hasReadyOrg = readyOrgs.size > 0;
@@ -112,7 +116,7 @@ export function AgentDashboard() {
   const teamOrg = selectedOrganization ?? null;
   const teamPresenceReady = teamOrg !== null && readyOrgs.has(teamOrg);
   const localOwner = catalog.viewerUserId ?? (showLegacyPeople ? userIdForEmail(status.identity?.email) : null) ?? "local";
-  const visibleCloud = useMemo(() => visibleDashboardSessions(cloud, visibleIds, query), [cloud, visibleIds, query]);
+  const visibleCloud = useMemo(() => visibleDashboardSessions(withPipelines(cloud, pipelines), visibleIds, query), [cloud, pipelines, visibleIds, query]);
   // Sessions on paired machines (PRO-346): none while no machine is paired.
   const machineSessions = useMachineDashboard(true);
   const { machines: pairedMachines, states: machineStates } = useMachineConnections();
@@ -122,10 +126,10 @@ export function AgentDashboard() {
   const place: Place = hasPairedMachines && (placeChoice === "all" || placeChoice === "local" || placeChoice === "cloud" || pairedMachines.some((m) => machineSectionKey(m.machineId) === placeChoice)) ? placeChoice : "all";
   const localFacts = useSessionRowFacts(store.sessions);
   const everywhere = useMemo<CardSession[]>(() => [
-    ...store.sessions.map((session) => ({ ...session, ownerId: localOwner, rowStatus: localFacts[session.id] ?? session.rowStatus })),
+    ...withPipelines(store.sessions.map((session) => ({ ...session, ownerId: localOwner, rowStatus: localFacts[session.id] ?? session.rowStatus })), pipelines),
     ...visibleCloud,
     ...(hasPairedMachines ? machineSessions : []),
-  ], [store.sessions, visibleCloud, hasPairedMachines, machineSessions, localOwner, localFacts]);
+  ], [store.sessions, visibleCloud, hasPairedMachines, machineSessions, localOwner, localFacts, pipelines]);
   const sessions = useMemo(() => (place === "all" ? everywhere : everywhere.filter((session) => placeOf(session) === place)), [everywhere, place]);
   // The menu's counts: sessions with an agent that are not archived, wherever the other filters stand.
   const placeCounts = useMemo(() => {
@@ -280,11 +284,15 @@ export function AgentDashboard() {
     const recorded = [...(prs.get(session.id) ?? [])].sort((a, b) => a.number - b.number || a.url.localeCompare(b.url));
     const additions = workspace ? workspace.branchAdditions ?? workspace.additions : null;
     const deletions = workspace ? workspace.branchDeletions ?? workspace.deletions : null;
+    // A tab that waits on the reader says so itself; else a pipeline's own state is the news.
+    const pipeline = session.tabs.some((tab) => tab.status === "waiting") ? null : session.pipeline ?? null;
     return {
       id: session.id,
       session,
+      pipeline,
+      needsPerson: pipeline?.group === "needs",
       // The session's own status, as its badge reads it ('Checks failing · PR #781'), not the board's bucket.
-      status: statusText(sessionStatus(session.rowStatus ?? session)),
+      status: pipeline ? pipelineStatusText(pipeline) : statusText(sessionStatus(session.rowStatus ?? session)),
       name: session.title,
       project: projectName(session.projectPath),
       ...(showWhere ? { where: isMachineDashboardSession(session) ? session.machineName : at.kind === "cloud" ? "Cloud" : ThisComputer, place: at } : {}),
@@ -371,7 +379,7 @@ export function AgentDashboard() {
   return (
     <TeamArtifactsFrame>
     <div className="@container flex min-h-0 flex-1 flex-col">
-      <header className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-hairline px-4 py-2.5 @min-[1100px]:flex-nowrap @min-[1100px]:gap-1.5">
+      <header className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-hairline px-4 py-2.5 @min-[1100px]:gap-1.5">
         <SearchField inputRef={searchRef} query={query} onQuery={setQuery} />
         <div className="order-3 flex w-full flex-wrap items-center gap-1.5 @min-[1100px]:order-none @min-[1100px]:w-auto @min-[1100px]:flex-nowrap">
         {showLegacyPeople && <PeopleChip people={people} selected={preferences.owners} onChange={(owners) => setPreferences({ ...preferences, owners })} />}
@@ -469,7 +477,8 @@ export function AgentDashboard() {
           )}
         </FilterChip>
         </div>
-        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 @min-[1100px]:shrink-0 @min-[1100px]:flex-nowrap">
+        {/* On one line this takes what it needs first, down to New session alone, and the search the rest; with no room for that much the line breaks. */}
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 @min-[1100px]:max-w-max @min-[1100px]:grow-[1000] @min-[1100px]:basis-[140px] @min-[1100px]:flex-nowrap @min-[1100px]:justify-end">
           {[...visibleIds].map((orgId) => <PresenceFaces key={orgId} orgId={orgId} />)}
           {showLegacyPeople && <ActiveNow people={people} />}
           <NewSessionButton onClick={() => openNewSession()} />

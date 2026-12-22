@@ -13,7 +13,6 @@ import {
   ExternalLink,
   Eye,
   Folder,
-  Loader2,
   MessageSquare,
   Monitor,
   Moon,
@@ -29,6 +28,7 @@ import {
   X,
   Zap,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { BOT_AVATARS, BotMascotAvatar, setBotAvatarId, useBotAvatarId } from "@/components/bots/BotMascotAvatar";
 import { accessLabel } from "@/components/bots/botLabels";
@@ -1228,7 +1228,7 @@ export function BotDetailSettings({
                     });
                   }}
                 >
-                  {busy === "look-now" ? <Loader2 className="size-3.5 animate-spin" /> : null} Look now
+                  {busy === "look-now" ? <ProcessingMark size={14} tone="current" decorative /> : null} Look now
                 </Button>
               </div>
             </>
@@ -1319,7 +1319,7 @@ export function BotDetailSettings({
                     });
                   }}
                 >
-                  {busy === "tidy-now" ? <Loader2 className="size-3.5 animate-spin" /> : null} Tidy now
+                  {busy === "tidy-now" ? <ProcessingMark size={14} tone="current" decorative /> : null} Tidy now
                 </Button>
               </div>
             </>
@@ -1404,7 +1404,7 @@ export function BotDetailSettings({
             disabled={!newAskerInput.trim() || busy === "whoCanAsk"}
             className="bg-foreground text-background hover:bg-foreground/90"
           >
-            {busy === "whoCanAsk" ? <Loader2 className="size-3.5 animate-spin" /> : <Plus />} Add
+            {busy === "whoCanAsk" ? <ProcessingMark size={14} tone="current" decorative /> : <Plus />} Add
           </Button>
         </form>
 
@@ -1592,7 +1592,7 @@ export function BotDetailSettings({
 
         {memoryLoading ? (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading standing instructions…
+            <ProcessingMark size={14} tone="current" decorative /> Loading standing instructions…
           </p>
         ) : (
           <div className="flex flex-col gap-3">
@@ -1620,7 +1620,7 @@ export function BotDetailSettings({
                   className="bg-foreground text-background hover:bg-foreground/90"
                   onClick={() => void handleSaveSoul()}
                 >
-                  {busy === "soul" ? <Loader2 className="size-3.5 animate-spin" /> : null} Save
+                  {busy === "soul" ? <ProcessingMark size={14} tone="current" decorative /> : null} Save
                 </Button>
               </div>
             </div>
@@ -1664,13 +1664,13 @@ export function BotDetailSettings({
             className="bg-foreground text-background hover:bg-foreground/90"
             onClick={() => void handleAddMemory()}
           >
-            {busy === "memory-add" ? <Loader2 className="size-3.5 animate-spin" /> : <Plus />} Add note
+            {busy === "memory-add" ? <ProcessingMark size={14} tone="current" decorative /> : <Plus />} Add note
           </Button>
         </div>
 
         {memoryLoading ? (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> Loading memory…
+            <ProcessingMark size={14} tone="current" decorative /> Loading memory…
           </p>
         ) : botLines.length === 0 ? (
           <div className="rounded-xl border border-hairline bg-card/55 px-4 py-6 text-center text-xs text-muted-foreground">
@@ -2127,7 +2127,7 @@ export function BotDetailSettings({
                 onClick={() => void handleDelete()}
                 data-testid="bot-delete-confirm"
               >
-                {busy === "delete" ? <Loader2 className="animate-spin" /> : <Trash2 />} Delete
+                {busy === "delete" ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} Delete
               </Button>
             </div>
           </div>

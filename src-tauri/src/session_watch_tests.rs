@@ -7296,4 +7296,69 @@ fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude()
         "Claude structured launch must pass STEP_GUIDANCE in --append-system-prompt: {:?}",
         claude_cfg.extra_args
     );
+    assert!(
+        agy_append.contains(SWARM_TOOL_GUIDANCE),
+        "Antigravity structured launch must direct swarms to TerminalX MCP manage_swarm: {agy_append}"
+    );
+    assert!(
+        claude_cfg.extra_args.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1].contains(SWARM_TOOL_GUIDANCE)),
+        "Claude structured launch must include SWARM_TOOL_GUIDANCE when agent_tools_mcp is on: {:?}",
+        claude_cfg.extra_args
+    );
+}
+
+#[test]
+fn row_status_keeps_completed_tab_running_while_subagents_or_swarm_workers_are_active() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Swarm & Subagent Status",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{
+            "id": TAB, "harness": "antigravity", "transport": "structuredStdio",
+            "status": "completed", "created": index::now()
+        }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    // Completed tab with neither subagents nor swarm workers has no background activity.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.status = TabStatus::Completed;
+        rt.structured_active_subagents.clear();
+    }
+    let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
+    assert_eq!(rows[SESSION]["tabs"][0]["activity"], Value::Null);
+
+    // Active provider subagent keeps the completed tab in "background" (Running, not Idle).
+    rig.rt.lock().unwrap().structured_active_subagents.insert("child-1".into());
+    let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
+    assert_eq!(rows[SESSION]["tabs"][0]["activity"], json!("background"));
+    assert!(rig.manager.background_work(SESSION, TAB).is_some());
+
+    rig.rt.lock().unwrap().structured_active_subagents.clear();
+    let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
+    assert_eq!(rows[SESSION]["tabs"][0]["activity"], Value::Null);
+
+    // Active swarm worker on this coordinator tab also keeps it in "background" (Running).
+    let swarm_mgr = Arc::new(crate::swarm_board::SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+    let host = Arc::new(crate::swarm_host::SwarmHost::new(swarm_mgr.clone(), Arc::new(rig.manager.clone())));
+    assert!(rig.manager.set_swarm_host(host));
+    let snap = swarm_mgr
+        .register_or_get_coordinator(SESSION, TAB, &cwd, "Swarm", "Goal", None)
+        .unwrap();
+    swarm_mgr
+        .add_worker(&snap.swarm_id, "worker-1", "Worker", "m", crate::swarm_board::SwarmWorkspaceMode::Inherit, "Do work", None)
+        .unwrap();
+
+    let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
+    assert_eq!(rows[SESSION]["tabs"][0]["activity"], json!("background"));
+    assert!(rig.manager.background_work(SESSION, TAB).is_some());
+
+    swarm_mgr.kill_worker(&snap.swarm_id, "worker-1").unwrap();
+    let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
+    assert_eq!(rows[SESSION]["tabs"][0]["activity"], Value::Null);
 }
