@@ -96,6 +96,30 @@ function immutable(tree: string | null | undefined): boolean {
   return !!tree && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(tree);
 }
 
+/** How long the review guide waits with no new text arriving before it runs on what has been read. */
+export const CONTENTS_STALL_MS = 10_000;
+
+/**
+ * True while text is still arriving. A read that never answers (a dropped connection, a hung disk) must not hold back
+ * the rest, so this ends once nothing has arrived for `CONTENTS_STALL_MS`, and stays ended until that load is over.
+ */
+export function useContentsArriving(loading: boolean, read: number): boolean {
+  const [stalled, setStalled] = useState(false);
+  // The most files read so far in this load: a status poll starts reads over, and must not start the wait over too.
+  const most = useRef(0);
+  most.current = loading ? Math.max(most.current, read) : 0;
+  const progress = most.current;
+  useEffect(() => {
+    if (!loading) {
+      setStalled(false);
+      return;
+    }
+    const timer = setTimeout(() => setStalled(true), CONTENTS_STALL_MS);
+    return () => clearTimeout(timer);
+  }, [loading, progress]);
+  return loading && !stalled;
+}
+
 export function useCombinedDiffContents(source: GitSource | undefined, files: readonly ChangedFile[] | undefined, base: string | undefined, head: string | null, enabled: boolean) {
   const sourceRevision = useRef(0);
   const { cache, owner } = useMemo(() => ({ cache: new CombinedContentsCache(), owner: ++sourceRevision.current }), [source]);

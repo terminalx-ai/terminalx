@@ -46,7 +46,7 @@ import {
 import { FileReviewedToggle, type ReviewedFilesFilter } from "./ReviewedFilesBar";
 import { DiffStats, formatSize, TooLargeState } from "./FileDiff";
 import { STATUS_LETTER } from "./FileList";
-import { useCombinedDiffContents } from "./CombinedDiffContents";
+import { useCombinedDiffContents, useContentsArriving } from "./CombinedDiffContents";
 import { useCombinedDiffModel } from "./CombinedDiffModel";
 import { CombinedDiffViewport, CombinedDiffWindow, CombinedDiffLines, COMBINED_FILE_WINDOW_THRESHOLD, COMBINED_LINE_WINDOW_THRESHOLD } from "./CombinedDiffWindow";
 import { BugCatcherPanel } from "./BugCatcherPanel";
@@ -270,6 +270,7 @@ export function CombinedDiffView({
   const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
   const [showFileJump, setShowFileJump] = useState(false);
   const { contents: loadedMap, loading: loadingContents } = useCombinedDiffContents(source, changedFiles, base, head, !preloadedFiles);
+  const contentsArriving = useContentsArriving(loadingContents, Object.keys(loadedMap).length);
   const viewportRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expandedGaps, setExpandedGaps] = useState<Record<string, GapExpansionState>>({});
@@ -329,14 +330,14 @@ export function CombinedDiffView({
 
   const semanticActivated = reviewViewMode === "guide" || bugCatcherOpen;
   const effectiveSemanticReport = externalSemanticReport ?? loadedSemanticReport;
-  const semanticPending = semanticLoading || (loadingContents && !effectiveSemanticReport);
+  const semanticPending = semanticLoading || (contentsArriving && !effectiveSemanticReport);
 
-  // Null until every file's text is read: the hashes change as each one arrives, and each change would analyze again.
+  // Null while the files' text is arriving: the hashes change as each one arrives, and each change would analyze again.
   const semanticFingerprint = useMemo(() => {
-    if (!semanticActivated || externalSemanticReport !== undefined || loadingContents) return null;
+    if (!semanticActivated || externalSemanticReport !== undefined || contentsArriving) return null;
     const filesKey = model.files.map((f) => `${f.path}:${f.contentHash}`).join(",");
     return `${localWorkspaceDir ?? ""}|${base ?? ""}|${head ?? ""}|${filesKey}|${semanticRetrySeq}`;
-  }, [semanticActivated, externalSemanticReport, loadingContents, model.files, localWorkspaceDir, base, head, semanticRetrySeq]);
+  }, [semanticActivated, externalSemanticReport, contentsArriving, model.files, localWorkspaceDir, base, head, semanticRetrySeq]);
 
   // Lazily invoke semantic diff analysis ONLY after the user switches to Guide View or opens Bug Catcher.
   useEffect(() => {

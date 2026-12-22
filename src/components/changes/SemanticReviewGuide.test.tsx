@@ -18,6 +18,7 @@ import type { ReviewFinding, SemanticReviewReport } from "@/lib/semanticReview";
 import { BugCatcherPanel } from "./BugCatcherPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { CombinedDiffView } from "./CombinedDiffView";
+import { CONTENTS_STALL_MS } from "./CombinedDiffContents";
 import { SemanticReviewGuide } from "./SemanticReviewGuide";
 
 function makeSampleFindings(): ReviewFinding[] {
@@ -979,6 +980,50 @@ describe("CombinedDiffView semantic review integration", () => {
     expect(screen.getByTestId("bug-catcher-pr-error-fnd-crit-1").textContent).toContain(
       "exceeds maximum size",
     );
+  });
+
+  it("analyzes the rest when one file cannot be read and another never answers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const report = makeSampleReport();
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === "semantic_review_analyze_diff") return report;
+        throw new Error(`unexpected ${cmd}`);
+      });
+      const analyses = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "semantic_review_analyze_diff");
+      const source = {
+        key: "local:/workspace/acme-stuck",
+        cloud: false,
+        fileContentsAt: vi.fn((path: string) => {
+          if (path === "src/refused.ts") return Promise.reject(new Error("connection lost"));
+          if (path === "src/hung.ts") return new Promise(() => {});
+          return Promise.resolve({ before: "a\n", after: "b\n" });
+        }),
+        errorMessage: String,
+      } as unknown as GitSource;
+      const changedFiles = ["src/policy/sessionScope.ts", "src/refused.ts", "src/hung.ts"].map((path) => ({ path, status: "modified" as const, additions: 1, deletions: 1 }));
+      render(
+        <CombinedDiffView
+          workspaceKey="ws-stuck"
+          source={source}
+          changedFiles={changedFiles}
+          base="merge-base"
+          head="feature"
+          reviewedStore={createReviewedFilesStore("ws-stuck")}
+          commentStore={createInlineDiffCommentStore()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(analyses()).toHaveLength(0);
+      expect(screen.getByText(/Analyzing semantic diff groups/)).toBeTruthy();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(CONTENTS_STALL_MS); });
+      expect(await screen.findByTestId("inline-finding-fnd-crit-1")).toBeTruthy();
+      expect(analyses()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("wires active PR metadata from ChangesPanel into CombinedDiffView so inline PR posting is reachable in production", async () => {
