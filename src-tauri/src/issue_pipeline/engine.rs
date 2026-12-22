@@ -2573,7 +2573,7 @@ fn is_agent(actor: &SwitchActor) -> bool {
     matches!(actor, SwitchActor::Cli { .. } | SwitchActor::SelfUi { .. })
 }
 
-const PERSON_TURNS_ON: &str = "Only a person can turn on automatic merge: in the project's Autopilot settings, or on the issue page in TerminalX.";
+pub const PERSON_TURNS_ON: &str = "Only a person can turn on automatic merge: in the project's Autopilot settings, or on the issue page in TerminalX.";
 const PERSON_MERGES: &str = "Automatic merge is off for this run, so only a person can merge it: on the issue page in TerminalX.";
 const PERSON_LEAVES: &str = "Only a person can leave Trial: on the issue page in TerminalX.";
 
