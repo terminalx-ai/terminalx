@@ -1,5 +1,6 @@
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 
 /**
@@ -20,7 +21,8 @@ const PRIVACY_SECTIONS: readonly { title: string; body: string }[] = [
 export default function PrivacyScreen() {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
-  return <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: palette.page }} contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 24 }]}>
+  const tabBarInset = useTabBarInset();
+  return <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: palette.page }} contentContainerStyle={[styles.page, { paddingBottom: Math.max(insets.bottom, tabBarInset) + 24 }]}>
     {PRIVACY_SECTIONS.map((section) => <View key={section.title} style={styles.section}>
       <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>{section.title}</Text>
       <Text style={[styles.body, { color: palette.muted }]}>{section.body}</Text>

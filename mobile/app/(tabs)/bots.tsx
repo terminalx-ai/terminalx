@@ -293,56 +293,63 @@ function BotsScreen() {
   const sheetBot = open ? bots.get(open.botId) : undefined;
   const managingBot = managingBotId ? bots.get(managingBotId) ?? null : null;
 
+  const resumeAllButton = canAuthor && pausedCount > 0 ? (
+    <Pressable
+      testID="resume-all-bots"
+      accessibilityRole="button"
+      accessibilityLabel="Resume all bots"
+      disabled={resuming || fleet.mutating || !connected}
+      onPress={() => void resumeAll()}
+      style={({ pressed }) => [
+        styles.headerPill,
+        {
+          backgroundColor: palette.raised,
+          borderColor: palette.border,
+          opacity: resuming || fleet.mutating || !connected ? 0.45 : pressed ? 0.72 : 1,
+        },
+      ]}
+    >
+      <Play size={14} color={palette.success} strokeWidth={2} />
+      <Text style={[styles.headerPillText, { color: palette.ink }]}>Resume all</Text>
+    </Pressable>
+  ) : null;
+
+  const pauseAllButton = team.length > 0 ? (
+    <GlassIconButton
+      label={everyPaused ? "Every bot is paused" : "Pause all bots"}
+      size={layout.isSplit ? 36 : 40}
+      disabled={everyPaused || pausing || !connected}
+      icon={<Pause size={layout.isSplit ? 16 : 18} color={palette.ink} strokeWidth={1.8} />}
+      onPress={pauseAll}
+    />
+  ) : null;
+
+  const hireBotButton = canAuthor ? (
+    <Pressable
+      testID="hire-bot-button"
+      accessibilityRole="button"
+      accessibilityLabel="Hire Bot"
+      disabled={!connected}
+      onPress={openHireBot}
+      style={({ pressed }) => [
+        styles.hirePill,
+        {
+          backgroundColor: palette.accent,
+          opacity: !connected ? 0.45 : pressed ? 0.72 : 1,
+        },
+      ]}
+    >
+      <Plus size={15} color={palette.accentInk} strokeWidth={2.2} />
+      <Text style={[styles.hirePillText, { color: palette.accentInk }]}>New</Text>
+    </Pressable>
+  ) : null;
+
   const titleActions =
     team.length > 0 || canAuthor ? (
       <View style={styles.headerActions}>
-        {canAuthor && pausedCount > 0 ? (
-          <Pressable
-            testID="resume-all-bots"
-            accessibilityRole="button"
-            accessibilityLabel="Resume all bots"
-            disabled={resuming || fleet.mutating || !connected}
-            onPress={() => void resumeAll()}
-            style={({ pressed }) => [
-              styles.headerPill,
-              {
-                backgroundColor: palette.raised,
-                borderColor: palette.border,
-                opacity: resuming || fleet.mutating || !connected ? 0.45 : pressed ? 0.72 : 1,
-              },
-            ]}
-          >
-            <Play size={14} color={palette.success} strokeWidth={2} />
-            <Text style={[styles.headerPillText, { color: palette.ink }]}>Resume all</Text>
-          </Pressable>
-        ) : null}
-        {team.length > 0 ? (
-          <GlassIconButton
-            label={everyPaused ? "Every bot is paused" : "Pause all bots"}
-            disabled={everyPaused || pausing || !connected}
-            icon={<Pause size={18} color={palette.ink} strokeWidth={1.8} />}
-            onPress={pauseAll}
-          />
-        ) : null}
-        {canAuthor ? (
-          <Pressable
-            testID="hire-bot-button"
-            accessibilityRole="button"
-            accessibilityLabel="Hire Bot"
-            disabled={!connected}
-            onPress={openHireBot}
-            style={({ pressed }) => [
-              styles.hirePill,
-              {
-                backgroundColor: palette.accent,
-                opacity: !connected ? 0.45 : pressed ? 0.72 : 1,
-              },
-            ]}
-          >
-            <Plus size={15} color={palette.accentInk} strokeWidth={2.2} />
-            <Text style={[styles.hirePillText, { color: palette.accentInk }]}>New</Text>
-          </Pressable>
-        ) : null}
+        {!layout.isSplit ? resumeAllButton : null}
+        {!layout.isSplit ? pauseAllButton : null}
+        {hireBotButton}
       </View>
     ) : undefined;
 
@@ -369,6 +376,13 @@ function BotsScreen() {
       ) : null}
       {!value && !overview.error ? (
         <EmptyState busy title="Loading bots" detail={`Reading the team from ${words.your}.`} />
+      ) : null}
+
+      {layout.isSplit && (resumeAllButton || pauseAllButton) ? (
+        <View testID="bots-split-actions-row" style={styles.splitHeaderActions}>
+          {resumeAllButton}
+          {pauseAllButton}
+        </View>
       ) : null}
 
       {value && team.length > 0 ? (
@@ -484,6 +498,7 @@ function BotsScreen() {
                     statusKind={statusKind}
                     sessions={sessions}
                     expanded={expanded}
+                    compact={layout.isSplit}
                     selected={layout.isSplit && activeBot?.botId === bot.id}
                     now={now}
                     canManage={canAuthor}
@@ -725,6 +740,7 @@ function ExpandableBotCard({
   statusKind,
   sessions,
   expanded,
+  compact = false,
   selected = false,
   now,
   canManage,
@@ -739,6 +755,7 @@ function ExpandableBotCard({
   statusKind: BotStatusKind;
   sessions: readonly BotSessionRowItem[];
   expanded: boolean;
+  compact?: boolean;
   selected?: boolean;
   now: number;
   canManage: boolean;
@@ -784,13 +801,15 @@ function ExpandableBotCard({
           onPress={onPressBot}
           style={({ pressed }) => [styles.team, pressed && { backgroundColor: palette.selected }]}
         >
-          <BotAvatar bot={bot} size={38} dot={avatarDot} />
+          <BotAvatar bot={bot} size={compact ? 32 : 38} dot={avatarDot} />
           <View style={styles.teamText}>
             <Text numberOfLines={1} style={[styles.teamName, { color: palette.ink }]}>
               {bot.name}
-              <Text style={[styles.teamRole, { color: palette.muted }]}>
-                {`  ${bot.roleTitle}`}
-              </Text>
+              {!compact && bot.roleTitle ? (
+                <Text style={[styles.teamRole, { color: palette.muted }]}>
+                  {`  ${bot.roleTitle}`}
+                </Text>
+              ) : null}
             </Text>
             <View style={styles.statusLineRow}>
               <BotStatusDot kind={statusKind} size={6} />
@@ -804,7 +823,7 @@ function ExpandableBotCard({
           ) : null}
         </Pressable>
 
-        <View style={styles.rowActions}>
+        <View style={[styles.rowActions, compact && styles.rowActionsCompact]}>
           <Pressable
             testID={`bot-new-session-${bot.id}`}
             accessibilityRole="button"
@@ -813,10 +832,11 @@ function ExpandableBotCard({
             hitSlop={6}
             style={({ pressed }) => [
               styles.manageBtn,
+              compact && styles.manageBtnCompact,
               { backgroundColor: palette.raised, opacity: pressed ? 0.72 : 1 },
             ]}
           >
-            <Plus size={15} color={palette.ink} strokeWidth={2} />
+            <Plus size={compact ? 14 : 15} color={palette.ink} strokeWidth={2} />
           </Pressable>
           {canManage ? (
             <Pressable
@@ -827,10 +847,11 @@ function ExpandableBotCard({
               hitSlop={6}
               style={({ pressed }) => [
                 styles.manageBtn,
+                compact && styles.manageBtnCompact,
                 { backgroundColor: palette.raised, opacity: pressed ? 0.72 : 1 },
               ]}
             >
-              <Ellipsis size={16} color={palette.muted} />
+              <Ellipsis size={compact ? 14 : 16} color={palette.muted} />
             </Pressable>
           ) : null}
         </View>
@@ -920,6 +941,7 @@ function StatusSessionGroup({
 
 const styles = StyleSheet.create({
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  splitHeaderActions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
   headerPill: {
     flexDirection: "row",
     alignItems: "center",
@@ -977,12 +999,18 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   rowActions: { flexDirection: "row", alignItems: "center", gap: 6 },
+  rowActionsCompact: { gap: 4 },
   manageBtn: {
     width: 32,
     height: 32,
     borderRadius: 9,
     alignItems: "center",
     justifyContent: "center",
+  },
+  manageBtnCompact: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
   },
   teamText: { flex: 1, gap: 3 },
   teamName: { fontSize: 15, fontWeight: "600" },

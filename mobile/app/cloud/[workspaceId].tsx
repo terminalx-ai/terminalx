@@ -52,6 +52,7 @@ import { WorkspaceActionsButton } from "@mobile/ui/WorkspaceActionsButton";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
 import { useLargeText } from "@mobile/ui/text-size";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 import { CompactingLine, PermissionCard, QuestionCard, ReaderBubble, TurnCard } from "@mobile/ui/transcript";
 import { ComposerStepsPanel, latestTurnSteps } from "@mobile/ui/RunningStepsBox";
@@ -358,66 +359,68 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   useEffect(() => { void catalog.people.roster(orgId).catch(() => undefined); }, [catalog, orgId]);
   const presence = presenceLine(snapshot.collab.participants, snapshot.collab.userId, (id) => snapshot.tabs.find((entry) => entry.tabId === id)?.title ?? null, nameOf);
 
+  const viewSwitcher = canToggleTerminal || canToggleDesktop ? (
+    <View
+      testID="cloud-view-toggle"
+      accessibilityRole="tablist"
+      accessibilityLabel="Workspace view"
+      style={[styles.viewToggle, { backgroundColor: palette.raised, borderColor: palette.border }]}
+    >
+      <Pressable
+        testID="cloud-view-chat"
+        accessibilityRole="tab"
+        accessibilityLabel="Chat"
+        accessibilityState={{ selected: view === "chat" }}
+        onPress={() => setView("chat")}
+        style={[styles.viewToggleTab, view === "chat" ? { backgroundColor: palette.ink } : null]}
+      >
+        <MessageSquare size={14} color={view === "chat" ? palette.page : palette.muted} strokeWidth={2} />
+        <Text style={[styles.viewToggleText, { color: view === "chat" ? palette.page : palette.muted, fontWeight: view === "chat" ? "600" : "500" }]}>
+          Chat
+        </Text>
+      </Pressable>
+      {canToggleTerminal ? (
+        <Pressable
+          testID="cloud-view-terminal"
+          accessibilityRole="tab"
+          accessibilityLabel="Terminal"
+          accessibilityState={{ selected: view === "terminal" }}
+          onPress={() => setView("terminal")}
+          style={[styles.viewToggleTab, view === "terminal" ? { backgroundColor: palette.ink } : null]}
+        >
+          <SquareTerminal size={14} color={view === "terminal" ? palette.page : palette.muted} strokeWidth={2} />
+          <Text style={[styles.viewToggleText, { color: view === "terminal" ? palette.page : palette.muted, fontWeight: view === "terminal" ? "600" : "500" }]}>
+            {isEmbedded ? "Terminal" : "Term"}
+          </Text>
+        </Pressable>
+      ) : null}
+      {canToggleDesktop ? (
+        <Pressable
+          testID="cloud-view-desktop"
+          accessibilityRole="tab"
+          accessibilityLabel="Desktop"
+          accessibilityState={{ selected: view === "desktop" }}
+          onPress={() => setView("desktop")}
+          style={[styles.viewToggleTab, view === "desktop" ? { backgroundColor: palette.ink } : null]}
+        >
+          <Monitor size={14} color={view === "desktop" ? palette.page : palette.muted} strokeWidth={2} />
+          {isEmbedded || !canToggleTerminal ? (
+            <Text style={[styles.viewToggleText, { color: view === "desktop" ? palette.page : palette.muted, fontWeight: view === "desktop" ? "600" : "500" }]}>
+              Desktop
+            </Text>
+          ) : null}
+        </Pressable>
+      ) : null}
+    </View>
+  ) : null;
+
   return <>
     {/* The bar a session has (22.06, 32.02): back, the title over its state and the person's role as plain words, Chat <-> Terminal, Changes, Sharing, Actions. */}
     {isEmbedded ? null : <Stack.Screen options={{ title, headerShown: false }} />}
     <ScreenHeader title={title} onBack={() => router.back()}
       subtitle={<HeaderLine testID="workspace-state-line" text={subtitle} label={[line.tone === "live" ? line.text : line.short, role].filter(Boolean).join(", ")} />}
       trailing={<>
-        {canToggleTerminal || canToggleDesktop ? (
-          <View
-            testID="cloud-view-toggle"
-            accessibilityRole="tablist"
-            accessibilityLabel="Workspace view"
-            style={[styles.viewToggle, { backgroundColor: palette.raised, borderColor: palette.border }]}
-          >
-            <Pressable
-              testID="cloud-view-chat"
-              accessibilityRole="tab"
-              accessibilityLabel="Chat"
-              accessibilityState={{ selected: view === "chat" }}
-              onPress={() => setView("chat")}
-              style={[styles.viewToggleTab, view === "chat" ? { backgroundColor: palette.ink } : null]}
-            >
-              <MessageSquare size={14} color={view === "chat" ? palette.page : palette.muted} strokeWidth={2} />
-              <Text style={[styles.viewToggleText, { color: view === "chat" ? palette.page : palette.muted, fontWeight: view === "chat" ? "600" : "500" }]}>
-                Chat
-              </Text>
-            </Pressable>
-            {canToggleTerminal ? (
-              <Pressable
-                testID="cloud-view-terminal"
-                accessibilityRole="tab"
-                accessibilityLabel="Terminal"
-                accessibilityState={{ selected: view === "terminal" }}
-                onPress={() => setView("terminal")}
-                style={[styles.viewToggleTab, view === "terminal" ? { backgroundColor: palette.ink } : null]}
-              >
-                <SquareTerminal size={14} color={view === "terminal" ? palette.page : palette.muted} strokeWidth={2} />
-                <Text style={[styles.viewToggleText, { color: view === "terminal" ? palette.page : palette.muted, fontWeight: view === "terminal" ? "600" : "500" }]}>
-                  Term
-                </Text>
-              </Pressable>
-            ) : null}
-            {canToggleDesktop ? (
-              <Pressable
-                testID="cloud-view-desktop"
-                accessibilityRole="tab"
-                accessibilityLabel="Desktop"
-                accessibilityState={{ selected: view === "desktop" }}
-                onPress={() => setView("desktop")}
-                style={[styles.viewToggleTab, view === "desktop" ? { backgroundColor: palette.ink } : null]}
-              >
-                <Monitor size={14} color={view === "desktop" ? palette.page : palette.muted} strokeWidth={2} />
-                {!canToggleTerminal ? (
-                  <Text style={[styles.viewToggleText, { color: view === "desktop" ? palette.page : palette.muted, fontWeight: view === "desktop" ? "600" : "500" }]}>
-                    Desktop
-                  </Text>
-                ) : null}
-              </Pressable>
-            ) : null}
-          </View>
-        ) : stopped && !unshared && (manager || roleNow === "driver") ? (
+        {!isEmbedded && viewSwitcher ? viewSwitcher : !viewSwitcher && stopped && !unshared && (manager || roleNow === "driver") ? (
           <GlassIconButton
             testID="cloud-stopped-terminal-button"
             label="Terminal"
@@ -430,6 +433,11 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
         {sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}
         <WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} />
       </>} />
+    {isEmbedded && viewSwitcher ? (
+      <View testID="cloud-embedded-view-bar" style={[styles.embeddedViewBar, { borderBottomColor: palette.border }]}>
+        {viewSwitcher}
+      </View>
+    ) : null}
     {canInspectChanges ? <SessionChangesModal visible={changesOpen} title={title} client={session.client} initialTab={hasGit ? "changes" : "files"} onClose={() => setChangesOpen(false)} /> : null}
     {/* A warning says more than fits under the title, here, with what can be done about it. */}
     {line.tone === "warn" ? <View accessibilityRole="summary" style={[styles.banner, { backgroundColor: `${palette.warning}18` }]}>
@@ -551,6 +559,8 @@ function StartBar({ catalog, orgId, workspaceId, role, creatorId, starting }: { 
   const { palette } = useTheme();
   const large = useLargeText();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
+  const bottomInset = Math.max(insets.bottom, tabBarInset);
   const nameOf = useNames(catalog);
   const [asking, setAsking] = useState(false);
   // One request at a time, also between a tap and the render that disables the button.
@@ -584,7 +594,7 @@ function StartBar({ catalog, orgId, workspaceId, role, creatorId, starting }: { 
     });
   };
   // The machine is gone (#1581), as the server says since #1589: nothing to retry. Delete the workspace, or launch a new one in its organization.
-  if (needsAttention && machineGone(operation, listedWorkspace)) return <View testID="machine-gone-bar" style={[styles.startBar, styles.goneBar, { backgroundColor: palette.card, borderColor: palette.border, marginBottom: insets.bottom + 8 }]}>
+  if (needsAttention && machineGone(operation, listedWorkspace)) return <View testID="machine-gone-bar" style={[styles.startBar, styles.goneBar, { backgroundColor: palette.card, borderColor: palette.border, marginBottom: bottomInset + 8 }]}>
     <Text style={[styles.startTitle, { color: palette.ink }]}>{MACHINE_GONE_TITLE}</Text>
     <Text style={[styles.startDetail, { color: palette.muted }]}>{MACHINE_GONE_TEXT} {MACHINE_GONE_KEPT}</Text>
     {mayStart
@@ -594,7 +604,7 @@ function StartBar({ catalog, orgId, workspaceId, role, creatorId, starting }: { 
       </View>
       : <Text style={[styles.startDetail, { color: palette.muted }]}>{creatorId ? `${nameOf(creatorId)}, its creator, or an organization owner or admin` : "Its creator or an organization owner or admin"} can delete it.</Text>}
   </View>;
-  if (stop) return <View testID="stop-bar" style={[styles.startBar, large && styles.goneBar, { backgroundColor: palette.card, borderColor: palette.border, marginBottom: insets.bottom + 8 }]}>
+  if (stop) return <View testID="stop-bar" style={[styles.startBar, large && styles.goneBar, { backgroundColor: palette.card, borderColor: palette.border, marginBottom: bottomInset + 8 }]}>
     <View style={styles.flex}>
       <Text style={[styles.startTitle, { color: palette.ink }]}>{stop === "stopping" ? "Stopping the workspace…" : "It did not stop"}</Text>
       <Text style={[styles.startDetail, { color: palette.muted }]}>{stop === "stopping" ? "Saving the workspace, then suspending the machine." : `${failureCause({ errorCode: operation?.errorCode ?? undefined })} It may still be running, and billing.`}</Text>
@@ -621,7 +631,7 @@ function StartBar({ catalog, orgId, workspaceId, role, creatorId, starting }: { 
     : mayStart ? "Start it to send a message." : whoCanStart(creatorId ? nameOf(creatorId) : null);
   const label = changing ? "Starting…" : retryResume ? "Retry resume" : failure?.retry ? "Try again" : "Start";
   // In the composer's place, as a card like it (22.06).
-  return <View testID="start-bar" style={[styles.startBar, large && styles.goneBar, { backgroundColor: palette.card, borderColor: palette.border, marginBottom: insets.bottom + 8 }]}>
+  return <View testID="start-bar" style={[styles.startBar, large && styles.goneBar, { backgroundColor: palette.card, borderColor: palette.border, marginBottom: bottomInset + 8 }]}>
     <View style={styles.flex}>
       <Text style={[styles.startTitle, { color: palette.ink }]}>{changing ? "Starting the workspace…" : needsAttention ? "This workspace needs attention" : failure ? "The workspace did not start" : "This workspace is stopped"}</Text>
       <Text style={[styles.startDetail, { color: palette.muted }]}>{detail}</Text>
@@ -640,8 +650,9 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
   const { palette } = useTheme();
   // Docked at the bottom: clear of the home indicator and the screen's rounded corners, as the session screen's composer is.
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
   const keyboardShown = useKeyboardShown();
-  const dockBottom = { paddingBottom: (keyboardShown ? 0 : insets.bottom) + 12 };
+  const dockBottom = { paddingBottom: (keyboardShown ? 0 : Math.max(insets.bottom, tabBarInset)) + 12 };
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const tab = snapshot.tabs.find((entry) => entry.tabId === tabId);
   const [draft, setDraft] = useConversationState(`cloud:${scope}:${tabId}:draft`, "");
@@ -1232,6 +1243,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
+  },
+  embeddedViewBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   viewToggleTab: {
     minHeight: 30,

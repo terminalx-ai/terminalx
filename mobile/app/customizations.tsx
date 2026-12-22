@@ -32,6 +32,7 @@ import { useApp } from "@mobile/state/AppProvider";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { Notice } from "@mobile/ui/Notice";
 import { Card, EmptyState } from "@mobile/ui/primitives";
 import { withTextSizePage } from "@mobile/ui/text-size";
@@ -54,6 +55,7 @@ function CustomizationsScreen() {
   const app = useApp();
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
 
   const connected = app.connectionStage === "connected" && Boolean(app.activeHost);
   const hostName = app.activeHost ? hostDisplayName(app.activeHost) : "Connected machine";
@@ -270,7 +272,7 @@ function CustomizationsScreen() {
         style={styles.flex}
         contentContainerStyle={[
           styles.content,
-          { paddingBottom: Math.max(insets.bottom, 16) + 24 },
+          { paddingBottom: Math.max(insets.bottom, tabBarInset, 16) + 24 },
         ]}
         refreshControl={
           <RefreshControl
