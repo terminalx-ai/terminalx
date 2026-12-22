@@ -198,7 +198,7 @@ for (const colorScheme of ["light", "dark"]) {
   await header.locator('[data-testid="machine-chip"]').waitFor();
   await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
   await header.locator('[data-testid="session-overview-menu-button"]').waitFor();
-  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
   await page.locator("aside[data-right-panel]").waitFor();
   await showLegacyBottomDock(page);
   await page.waitForTimeout(250);

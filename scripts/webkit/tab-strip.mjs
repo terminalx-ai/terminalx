@@ -236,7 +236,7 @@ const measure = (page) =>
 function fits(layout, { sidebarHidden = false } = {}) {
   const lastTab = layout.tabs.at(-1);
   const sessionActions = layout.actionButtons.find((button) => button.name === "Session actions");
-  const togglePanel = layout.actionButtons.find((button) => button.name === "Toggle panel");
+  const togglePanel = layout.actionButtons.find((button) => /^(Show|Hide) panel$/.test(button.name));
   return {
     "the header does not overflow the window": !layout.headerOverflows && layout.actions.right <= layout.window + SLACK,
     "the terminal handoff switch is hidden by default (PRO-606)": !layout.terminalIcon,
@@ -521,7 +521,7 @@ for (const group of narrowGroups) {
     await page.setViewportSize(viewport);
     const hasPanel = (await page.locator("main aside").count()) > 0;
     if (hasPanel !== wantPanel) {
-      await page.getByRole("button", { name: "Toggle panel" }).click();
+      await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
       if (wantPanel) await page.locator('main [data-testid="panel-presence"][data-side="right"][data-state="open"]').waitFor();
       else await page.locator('main [data-testid="panel-presence"][data-side="right"]').waitFor({ state: "detached" });
     }

@@ -353,7 +353,7 @@ try {
       const strip = page.locator('main [data-testid="machine-tab-strip"]');
       await strip.waitFor();
       await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
-      if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+      if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
       await openRightPanelTab(page, "changes");
       await showLegacyBottomDock(page);
       await strip.getByRole("button", { name: "New tab" }).click();

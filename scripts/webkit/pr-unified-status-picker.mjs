@@ -707,8 +707,8 @@ try {
       });
       check(facts.busy?.working >= 1 && facts.busy.spin === 0, `running row shows the working mark: ${JSON.stringify(facts.busy)}`);
       check(facts.bg?.working >= 1, `background-task row shows the working mark (P10): ${JSON.stringify(facts.bg)}`);
-      check(facts.unread?.unread === "true" && facts.unread.weight >= 600, `unread title is bold (M3): ${JSON.stringify(facts.unread)}`);
-      check(facts.unread?.dots === 0, `unread row has no dot (M3): ${facts.unread?.dots}`);
+      check(facts.unread?.unread === "true" && facts.unread.weight < 600, `unread title keeps its weight: ${JSON.stringify(facts.unread)}`);
+      check(facts.unread?.dots === 1, `unread row has one dot: ${facts.unread?.dots}`);
       const marker = page.getByTestId("sidebar-cleanup-line");
       if (await need(marker, "clean-up marker", 8_000)) {
         check(facts.cleanup?.text === "Clean up 1 merged workspace", `clean-up line counts the kept workspace: ${JSON.stringify(facts.cleanup)}`);

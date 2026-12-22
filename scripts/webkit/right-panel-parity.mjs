@@ -599,7 +599,7 @@ try {
       const toggleBtn = hdr?.querySelector('[data-testid="toggle-agent-edits-rail"]');
       return {
         sidebarToggleCount: sidebarToggleButtons.length,
-        togglePressedBeforeOpen: toggleBtn?.getAttribute("aria-pressed"),
+        toggleStateBeforeOpen: toggleBtn?.getAttribute("data-state"),
         railHiddenBeforeOpen: !document.querySelector('[data-testid="agent-edits-rail"]'),
         promptWidthAt300: Math.round(promptSpan?.getBoundingClientRect().width ?? 0),
         sheetOverflowAt300: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
@@ -616,7 +616,7 @@ try {
       const sBox = sheet?.getBoundingClientRect();
       const rBox = rail?.getBoundingClientRect();
       return {
-        togglePressedWhenOpen: toggleBtn?.getAttribute("aria-pressed"),
+        toggleStateWhenOpen: toggleBtn?.getAttribute("data-state"),
         hasBackdrop: !!backdrop,
         sheetOverflowWithRail: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
         railInsideSheet: !!sBox && !!rBox && rBox.left >= sBox.left - 1 && rBox.right <= sBox.right + 1 && rBox.width > 0,
@@ -625,7 +625,7 @@ try {
     await page.keyboard.press("Escape");
     await page.getByTestId("agent-edits-rail").waitFor({ state: "detached" });
     const railDismissedByEscape =
-      (await page.getByTestId("toggle-agent-edits-rail").getAttribute("aria-pressed")) === "false";
+      (await page.getByTestId("toggle-agent-edits-rail").getAttribute("data-state")) === "closed";
     await page.getByTestId("turn-review-clear").click();
     await page.evaluate(() => {
       document.documentElement.style.setProperty("--panel-w", "420px");
@@ -673,11 +673,11 @@ try {
         dockHiddenAfterClick,
       "Turn-scoped Review has single Agent Edits toggle, readable 300px prompt & 1-click dismissible overlay rail":
         turnReviewMetrics.sidebarToggleCount === 1 &&
-        turnReviewMetrics.togglePressedBeforeOpen === "false" &&
+        turnReviewMetrics.toggleStateBeforeOpen === "closed" &&
         turnReviewMetrics.railHiddenBeforeOpen &&
         turnReviewMetrics.promptWidthAt300 >= 24 &&
         !turnReviewMetrics.sheetOverflowAt300 &&
-        railAt300.togglePressedWhenOpen === "true" &&
+        railAt300.toggleStateWhenOpen === "open" &&
         railAt300.hasBackdrop &&
         !railAt300.sheetOverflowWithRail &&
         railAt300.railInsideSheet &&

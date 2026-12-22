@@ -89,7 +89,7 @@ try {
     const page = await open(browser, server.url, { cloud: false, localProjects: 3 }, { width: 1440, height: 960 }, { extra, colorScheme: scheme, reducedMotion: "reduce" });
     await openSession(page, "hero", /.*/).catch(() => {});
     await page.getByTestId("turn-fold").filter({ hasText: /^Working/ }).last().waitFor();
-    await page.getByRole("button", { name: "Toggle panel" }).first().click();
+    await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).first().click();
     await page.waitForTimeout(2000);
     await mkdir(dirname(out), { recursive: true });
     await page.screenshot({ path: out });

@@ -214,7 +214,7 @@ async function check(browser, url, colorScheme) {
   }
   await page.keyboard.press("Escape");
   // Moving into a closed panel must acquire the new host without recreating xterm.
-  await page.getByRole("button", { name: "Toggle panel", exact: true }).click();
+  await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
   await dock.waitFor({ state: "detached" });
   // The header's controls are ordinary buttons in the tab order.
   await full.getByRole("button", { name: "Move to dock" }).focus();
