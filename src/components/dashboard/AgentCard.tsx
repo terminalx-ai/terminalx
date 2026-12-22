@@ -3,8 +3,9 @@ import { thisComputer } from "@/lib/platform";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { StatusBadge, SessionStatus } from "@/components/ui/SessionStatus";
 import { useEffect, useRef, type ReactNode } from "react";
-import { Archive, CircleDot, Cloud, FolderGit2, FolderOpen, GitBranch, MessageCircle, MessageSquare, PanelsTopLeft, Square } from "@/icons";
-import { openExternalWebUrl } from "@/lib/externalUrl";
+import { Archive, Cloud, FolderGit2, FolderOpen, GitBranch, MessageCircle, MessageSquare, PanelsTopLeft, Square } from "@/icons";
+import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
+import { askingFor, IssuePill, PipelineChecks, PipelineLines } from "./AutopilotCard";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -41,7 +42,7 @@ export function AgentCard({
   focusSignal = 0,
   onFocus,
 }: {
-  session: SessionEntry;
+  session: SessionEntry & { pipeline?: PipelineSummary | null };
   summary?: SessionSummary;
   column: DashboardState;
   project?: Project;
@@ -56,6 +57,9 @@ export function AgentCard({
   const quick = isQuickChat(session);
   const wsLabel = quick ? "" : workspaceName(session);
   const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
+  const { pipeline } = session;
+  const issue = session.issue ?? pipeline?.issue;
+  const asking = pipeline ? askingFor(session) : null;
   const stoppable = session.tabs.filter((t) => t.status === "in_progress" || t.status === "waiting");
 
   // The keyboard cursor lives in the dashboard; the card follows it into view and takes DOM focus on keyboard nav.
@@ -124,8 +128,8 @@ export function AgentCard({
           </DropdownMenuTrigger>
         </div>
 
-        {(quick || wsLabel || session.issue) && (
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
+        {(quick || wsLabel || issue) && (
+          <div className={cn("flex min-w-0 items-center gap-1", !pipeline && "flex-wrap")}>
             {quick ? (
               // No branch or worktree to name: where it runs instead.
               <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd}>
@@ -138,36 +142,30 @@ export function AgentCard({
                 <span className="truncate font-mono">{wsLabel}</span>
               </span>
             ) : null}
-            {session.issue && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void openExternalWebUrl(session.issue!.url);
-                }}
-                title={session.issue.title}
-                className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <CircleDot className="size-2.5" />
-                <span className="font-mono">{session.issue.identifier}</span>
-              </button>
-            )}
+            {issue && <IssuePill issue={issue} />}
           </div>
         )}
 
-        {/* A session's card is its detail view: it names the state behind the label too. */}
-        <SessionStatus session={session} detail />
-        <Snippet who="You" text={summary?.lastPrompt} icon={<MessageSquare className="size-3" />} />
-        {column === "needs" ? (
-          <Snippet who={agentName} text={summary?.waitingOn ?? summary?.lastReply} tone="warning" />
+        {pipeline ? (
+          <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: summary?.waitingOn ?? summary?.lastReply } : null} />
         ) : (
-          <Snippet who={agentName} text={summary?.lastReply} />
+          <>
+            {/* A session's card is its detail view: it names the state behind the label too. */}
+            <SessionStatus session={session} detail />
+            <Snippet who="You" text={summary?.lastPrompt} icon={<MessageSquare className="size-3" />} />
+            {column === "needs" ? (
+              <Snippet who={agentName} text={summary?.waitingOn ?? summary?.lastReply} tone="warning" />
+            ) : (
+              <Snippet who={agentName} text={summary?.lastReply} />
+            )}
+          </>
         )}
 
         <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
           {project ? <ProjectGlyph project={project} size={12} /> : quick ? <MessageCircle className="size-3" /> : <FolderOpen className="size-3" />}
           <span className="min-w-0 truncate">{sessionProjectName(session, project)}</span>
           {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
+          {pipeline && <PipelineChecks checks={pipeline.checks} />}
         </div>
       </article>
 
@@ -218,6 +216,8 @@ export function CloudAgentCard({
   const ref = useRef<HTMLButtonElement>(null);
   const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
   const waiting = session.tabs.find((t) => t.status === "waiting");
+  const { pipeline } = session;
+  const asking = pipeline ? askingFor(session) : null;
   useEffect(() => {
     if (!focused) return;
     cardRef.current?.scrollIntoView({ block: "nearest" });
@@ -281,28 +281,46 @@ export function CloudAgentCard({
           </DropdownMenuTrigger>
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
+        <div className={cn("flex min-w-0 items-center gap-1", !pipeline && "flex-wrap")}>
           {(session.worktreeName || session.branch) && (
             <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
               <GitBranch className="size-2.5 shrink-0" />
               <span className="truncate font-mono">{workspaceName(session)}</span>
             </span>
           )}
-          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={`Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer`}>
-            <Cloud className="size-2.5 shrink-0" />
-            <span className="truncate">{session.workspaceName}</span>
-          </span>
+          {pipeline ? pipeline.issue && <IssuePill issue={pipeline.issue} /> : (
+            <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={`Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer`}>
+              <Cloud className="size-2.5 shrink-0" />
+              <span className="truncate">{session.workspaceName}</span>
+            </span>
+          )}
         </div>
 
-        <StatusBadge status={detailedStatus(session.rowStatus ?? session)} detail />
-        {column === "needs" && <Snippet who={agentName} text={state} tone="warning" />}
-        {session.stopped && <Snippet who={agentName} text="Workspace stopped" />}
+        {pipeline ? (
+          <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: state } : null} />
+        ) : (
+          <>
+            <StatusBadge status={detailedStatus(session.rowStatus ?? session)} detail />
+            {column === "needs" && <Snippet who={agentName} text={state} tone="warning" />}
+            {session.stopped && <Snippet who={agentName} text="Workspace stopped" />}
+          </>
+        )}
 
         <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
-          <FolderGit2 className="size-3 shrink-0" />
-          <span className="min-w-0 truncate">{session.projectName}</span>
-          <span className="shrink-0">· {session.orgName}</span>
+          {pipeline ? (
+            <>
+              <Cloud className="size-3 shrink-0" />
+              <span className="min-w-0 truncate" title={cloudPlace(session, pipeline)}>{session.projectName}{session.stopped && " · Asleep"}</span>
+            </>
+          ) : (
+            <>
+              <FolderGit2 className="size-3 shrink-0" />
+              <span className="min-w-0 truncate">{session.projectName}</span>
+              <span className="shrink-0">· {session.orgName}</span>
+            </>
+          )}
           {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
+          {pipeline && <PipelineChecks checks={pipeline.checks} />}
         </div>
       </article>
 
@@ -313,6 +331,12 @@ export function CloudAgentCard({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** Where a cloud run is, and how old what the card says is while its workspace sleeps: looking never wakes it. */
+function cloudPlace(session: CloudDashboardSession, pipeline: PipelineSummary): string {
+  const place = `Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer.`;
+  return session.stopped && pipeline.readAt ? `${place} Last read ${new Date(pipeline.readAt).toLocaleString()}.` : place;
 }
 
 /**
@@ -348,6 +372,8 @@ export function MachineAgentCard({
     cardRef.current?.scrollIntoView({ block: "nearest" });
     if (focusSignal > 0) ref.current?.focus({ preventScroll: true });
   }, [focused, focusSignal]);
+  const { pipeline } = session;
+  const asking = pipeline ? askingFor(session) : null;
   const state = column === "needs" ? "Waiting for your decision" : null;
 
   return (
@@ -417,14 +443,21 @@ export function MachineAgentCard({
           </span>
         </div>
 
-        <StatusBadge status={detailedStatus(session.rowStatus ?? session)} detail />
-        {state && <Snippet who={agentName} text={state} tone="warning" />}
+        {pipeline ? (
+          <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: state } : null} />
+        ) : (
+          <>
+            <StatusBadge status={detailedStatus(session.rowStatus ?? session)} detail />
+            {state && <Snippet who={agentName} text={state} tone="warning" />}
+          </>
+        )}
         {!session.connected && <Snippet who={session.machineName} text="Not connected · last known state" />}
 
         <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
           <FolderGit2 className="size-3 shrink-0" />
           <span className="min-w-0 truncate">{session.projectName}</span>
           {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
+          {pipeline && <PipelineChecks checks={pipeline.checks} />}
         </div>
       </article>
 

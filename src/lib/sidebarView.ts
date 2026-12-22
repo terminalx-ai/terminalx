@@ -1,4 +1,5 @@
 import type { AgentActivity, SessionStatusInput } from "@terminalx/portable/sessionStatus";
+import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
 import { isUnread, type DashboardTabStatus } from "@/lib/dashboard";
 import { compareMessageActivity } from "@/lib/messageActivity";
 import type { Project, SessionEntry, Workspace } from "@/types/session";
@@ -94,8 +95,12 @@ export interface SidebarStatusTab {
   harness?: string;
 }
 
+type SessionPipeline = Pick<PipelineSummary, "group">;
+
 export interface SidebarStatusSession {
   id?: string;
+  /** A cloud or machine row's key, where it has no `id`. */
+  key?: string;
   tabs?: readonly SidebarStatusTab[];
   rowStatus?: SessionStatusInput | null;
   hasMessages?: boolean;
@@ -114,16 +119,19 @@ const ACTIVITY_STATUS_GROUP: Record<AgentActivity, "needs_attention" | "running"
 
 /**
  * Classify a session into its live runtime status group:
- * Needs attention → Running → Unread → Idle.
+ * Needs attention → Running → Unread → Idle. Its Autopilot pipeline moves it
+ * between them as it moves its card on the Overview (`sessionColumn`).
  */
 export function sidebarStatusOf(
   session: SidebarStatusSession,
   liveRowStatus?: SessionStatusInput | null,
+  pipeline?: SessionPipeline | null,
 ): SidebarStatusGroup {
+  if (pipeline?.group === "needs") return "needs_attention";
   const tabs = session.tabs ?? [];
   const effectiveRowStatus = liveRowStatus ?? session.rowStatus ?? null;
   const statusTabs = effectiveRowStatus?.tabs ?? [];
-  let running = false;
+  let running = pipeline?.group === "working";
 
   for (const tab of tabs) {
     const activityGroup = tab.activity ? ACTIVITY_STATUS_GROUP[tab.activity] : null;
@@ -180,6 +188,7 @@ export function sidebarStatusOf(
 export function groupSessionsByStatus<T extends SidebarStatusSession>(
   sessions: readonly T[],
   liveRowFacts?: Readonly<Record<string, SessionStatusInput>>,
+  pipelines?: ReadonlyMap<string, SessionPipeline>,
 ): { status: SidebarStatusGroup; sessions: T[] }[] {
   const buckets: Record<SidebarStatusGroup, T[]> = {
     needs_attention: [],
@@ -189,7 +198,8 @@ export function groupSessionsByStatus<T extends SidebarStatusSession>(
   };
   for (const session of sessions) {
     const live = session.id ? liveRowFacts?.[session.id] : undefined;
-    buckets[sidebarStatusOf(session, live)].push(session);
+    const id = session.id ?? session.key;
+    buckets[sidebarStatusOf(session, live, id ? pipelines?.get(id) : null)].push(session);
   }
   return SIDEBAR_STATUS_GROUPS
     .map((status) => ({ status, sessions: buckets[status] }))
