@@ -1,10 +1,20 @@
-//! Authenticated desktop -> owner -> engine -> actual SSH push. Successful
-//! push is followed by privacy activation before PR lookup; no provider or
-//! reviewer launch substitutes for, or follows, the transfer under test.
+//! Authenticated desktop -> owner -> engine -> PR lookup -> actual SSH push.
+//! Privacy is activated after the lookup, during the push, and after a
+//! successful push before the pull request is opened; no provider or reviewer
+//! launch substitutes for, or follows, the transfer under test.
 use super::*;
 use serde_json::{json, Value};
 use crate::local_runtime::{client::Client, sessions::Sessions};
 use crate::github_process::tests::transport::{acknowledge, control, service};
+
+/// Run `act` once a push has reached the remote, after the command that did
+/// it: other commands, the lookup before it for one, are let by.
+fn after_push(transfers: PathBuf, before: usize, act: Box<dyn FnOnce() + Send>) {
+    *crate::github_process::AFTER_OUTPUT.lock().unwrap() = Some(Box::new(move || {
+        if std::fs::read_to_string(&transfers).unwrap_or_default().lines().count() > before { act(); }
+        else { after_push(transfers, before, act); }
+    }));
+}
 
 pub(super) fn run(root: &Path, managed: bool) {
     let _environment = Environment::new(root);
@@ -86,6 +96,15 @@ pub(super) fn run(root: &Path, managed: bool) {
     });
     assert_eq!(f.transfers(), before);
     client = Client::connect(root).unwrap();
+    // The branch has no pull request yet, which the engine asks before it pushes.
+    std::fs::write(root.join("create-pr"), "").unwrap();
+    let looked_up = || std::fs::read_to_string(root.join("launches")).unwrap_or_default().lines().filter(|line| line.contains("pr list --head privacy-pipeline")).count();
+    let lookups = looked_up();
+    let endpoint_copy = endpoint.clone();
+    *crate::github_process::AFTER_OUTPUT.lock().unwrap() = Some(Box::new(move || acknowledge(&endpoint_copy, true, managed)));
+    refused(act(&client));
+    assert_eq!((looked_up(), f.transfers()), (lookups + 1, before), "activation after the lookup must stop the push");
+    acknowledge(&endpoint, false, managed); client.refresh_data_privacy().unwrap();
     std::fs::write(&f.hold, "").unwrap();
     std::thread::scope(|scope| {
         let worker = scope.spawn(crate::github_process::queued(|| act(&client)));
@@ -104,13 +123,16 @@ pub(super) fn run(root: &Path, managed: bool) {
     assert!(!raw(&f.origin, &["rev-parse", "--verify", "refs/heads/privacy-pipeline"]).status.success());
     std::fs::remove_file(&f.hold).unwrap();
     acknowledge(&endpoint, false, managed); client.refresh_data_privacy().unwrap();
+    let before = f.transfers();
     let endpoint_copy = endpoint.clone();
-    *crate::github_process::AFTER_OUTPUT.lock().unwrap() = Some(Box::new(move || acknowledge(&endpoint_copy, true, managed)));
+    after_push(f.transfers.clone(), before, Box::new(move || acknowledge(&endpoint_copy, true, managed)));
     refused(act(&client));
     assert_eq!(git(&f.origin, &["rev-parse", "refs/heads/privacy-pipeline"]), expected, "fresh restored request must physically push");
     assert!(f.transfers() > before);
     let pipeline = crate::issue_pipeline::store::get("privacy-pipeline").unwrap();
     assert!(serde_json::to_value(pipeline.reason).unwrap().to_string().contains("Opening the pull request"), "the restored push completed before the next admission was refused");
+    assert!(!root.join("created-pr").exists(), "no pull request is opened once privacy is on");
     acknowledge(&endpoint, false, managed); client.refresh_data_privacy().unwrap();
+    std::fs::remove_file(root.join("create-pr")).unwrap();
     drop(bridge);
 }
