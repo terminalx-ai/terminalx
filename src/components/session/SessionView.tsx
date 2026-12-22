@@ -1797,26 +1797,6 @@ export const SessionView = memo(function SessionView({
                 className={cn(calmHeader ? cn(HEADER_ICON_BUTTON, "px-0") : "size-7 px-0", (cloud || calmHeader) && HEADER_SPLIT_YIELDS)}
               />
             )}
-            {!compact && (
-              <SessionOverviewMenu
-                session={session}
-                activeTabId={panelTab?.id ?? activeTab?.id ?? session.activeTab ?? session.tabs[0]?.id ?? null}
-                logSessionId={cloud ? cloud.backend.logSessionId : session.id}
-                gitSource={cloud ? cloud.gitSource : undefined}
-                isGit={cloud ? !!cloud.gitSource : isGit}
-                local={local}
-                cloud={!!cloud}
-                calmHeader={calmHeader}
-                hasBrowser={local && !cloud}
-                hasArtifacts={local && !cloud}
-                hasComputer={(local && !cloud) || !!desktopScope}
-                hasPorts={!!cloud?.ports.offered}
-                cloudTerminals={cloudTerminals}
-                onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
-                // In a tight cloud header it gives way to the title: the open side panel has the same overview.
-                className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT, calmLocalHeader && prefs.panelOpen && HEADER_NARROWEST_YIELDS)}
-              />
-            )}
             {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
             {hasTerminalDrawer && (
               <WithTooltip label="Terminal" shortcut="session.toggleTerminalDrawer">
@@ -1848,6 +1828,27 @@ export const SessionView = memo(function SessionView({
               </WithTooltip>
             )}
             {chrome?.trailing}
+            {/* Immediately left of the rightmost panel toggle so the Overview popover hugs the right edge rather than covering chat text. */}
+            {!compact && (
+              <SessionOverviewMenu
+                session={session}
+                activeTabId={panelTab?.id ?? activeTab?.id ?? session.activeTab ?? session.tabs[0]?.id ?? null}
+                logSessionId={cloud ? cloud.backend.logSessionId : session.id}
+                gitSource={cloud ? cloud.gitSource : undefined}
+                isGit={cloud ? !!cloud.gitSource : isGit}
+                local={local}
+                cloud={!!cloud}
+                calmHeader={calmHeader}
+                hasBrowser={local && !cloud}
+                hasArtifacts={local && !cloud}
+                hasComputer={(local && !cloud) || !!desktopScope}
+                hasPorts={!!cloud?.ports.offered}
+                cloudTerminals={cloudTerminals}
+                onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
+                // In a tight cloud header it gives way to the title: the open side panel has the same overview.
+                className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT, calmLocalHeader && prefs.panelOpen && HEADER_NARROWEST_YIELDS)}
+              />
+            )}
             {/* Last, and only while the panel is closed: an open panel's own header ends with Hide panel. */}
             {!compact && <HeaderPanelToggle panelOpen={prefs.panelOpen} legacy={!calmHeader} onToggle={() => setPrefs({ panelOpen: !prefs.panelOpen })} />}
           </div>
