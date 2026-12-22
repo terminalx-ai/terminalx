@@ -1831,7 +1831,7 @@ it("does not show a proactive long-session warning banner above the composer at 
   const baseProps = {
     tab,
     busy: false,
-    draft: "keep me",
+    draft: "",
     onDraftChange: vi.fn(),
     onSend: vi.fn(),
     onStop: vi.fn(),
@@ -1840,12 +1840,14 @@ it("does not show a proactive long-session warning banner above the composer at 
     onSetMode: vi.fn(),
   };
   const view = render(<Composer {...baseProps} contextUsed={347_000} contextMax={1_000_000} />);
-  expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
-  expect(screen.queryByText(/avoid provider 400 errors/i)).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Continue in new chat" })).toBeNull();
 
   view.rerender(<Composer {...baseProps} contextUsed={90_000} contextMax={100_000} />);
-  expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
-  expect(screen.queryByText(/Long session/i)).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Continue in new chat" })).toBeNull();
 });
 
 describe("attaching any file (PRO-290)", () => {
