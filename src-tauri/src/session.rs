@@ -8156,30 +8156,17 @@ impl SessionManager {
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, from: impl Into<CameFrom<'a>>,
     ) -> Result<SendOutcome> {
         let from: CameFrom<'_> = from.into();
-        self.note_sent(session_id, tab_id, &prompt.agent, from)?;
-        let outcome = self.send_noted(admission, session_id, tab_id, prompt, images, receipt, from);
-        if let Ok(rt) = self.runtime(session_id, tab_id) {
-            let given = outcome.as_ref().ok().and_then(|outcome| outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. }))).map(|event| event.seq);
-            let mut rt = rt.lock().unwrap();
-            if let Some(at) = rt.asker.sent.iter().rposition(|sent| sent.seq.is_none()) {
-                // Refused or held: no turn will begin with it.
-                match given {
-                    Some(seq) => rt.asker.sent[at].seq = Some(seq),
-                    None => {
-                        let removed = rt.asker.sent.remove(at);
-                        if removed.pipeline.is_some() { rt.asker.pipeline = None; }
-                    }
-                }
-            }
-        }
-        outcome
+        self.send_noted(admission, session_id, tab_id, prompt, images, receipt, from)
     }
 
-    /// Whose message is being sent, noted before anything is typed: the CLI
-    /// may report the prompt submitted at once.
-    fn note_sent(&self, session_id: &str, tab_id: &str, text: &str, from: CameFrom<'_>) -> Result<()> {
+    /// Whose message is being sent, noted right before delivery (after any
+    /// attached files or context are appended) because the CLI may report the
+    /// prompt submitted at once. Returns the previous `asker.pipeline` so a
+    /// refused/held send does not wipe an active pipeline turn's attribution.
+    fn note_sent(&self, session_id: &str, tab_id: &str, text: &str, from: CameFrom<'_>) -> Result<Option<String>> {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
+        let prev_pipeline = rt.asker.pipeline.clone();
         let idle = !rt.turn_open_for_prompts();
         if idle { settle_asker(&mut rt); }
         let pipeline = from.pipeline.map(str::to_owned);
@@ -8193,7 +8180,7 @@ impl SessionManager {
         } else {
             rt.asker.pipeline = None;
         }
-        Ok(())
+        Ok(prev_pipeline)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8246,6 +8233,7 @@ impl SessionManager {
         });
         let found = found_and_rev.map(|(open, pending, _)| (open, pending));
         let non_local_rev_before = found_and_rev.map(|(_, _, rev)| rev);
+        let prev_pipeline = self.note_sent(session_id, tab_id, &prompt.agent, from)?;
         let outcome = self.deliver_admitted(
             admission,
             session_id,
@@ -8255,6 +8243,20 @@ impl SessionManager {
             receipt,
             from,
         );
+        if let Ok(rt) = self.runtime(session_id, tab_id) {
+            let given = outcome.as_ref().ok().and_then(|outcome| outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. }))).map(|event| event.seq);
+            let mut rt = rt.lock().unwrap();
+            if let Some(at) = rt.asker.sent.iter().rposition(|sent| sent.seq.is_none()) {
+                // Refused or held: no turn will begin with it.
+                match given {
+                    Some(seq) => rt.asker.sent[at].seq = Some(seq),
+                    None => {
+                        let removed = rt.asker.sent.remove(at);
+                        rt.asker.pipeline = if removed.pipeline.is_some() { None } else { prev_pipeline };
+                    }
+                }
+            }
+        }
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
         // Bind local-owner provenance ONLY when opening a genuinely new turn AND no

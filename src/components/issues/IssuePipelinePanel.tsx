@@ -291,7 +291,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           if (answer !== "action") return;
         }
         const updated = await actOnPipeline(pipeline.id, action, commit);
-        if (commit) return !ciFixStop(updated) && updated.stage === "review" ? `Commit ${commit.slice(0, 7)} was pushed and is being reviewed.` : undefined;
+        if (commit) return !ciFixStop(updated) && updated.stage === "review" && updated.state === "working" ? `Commit ${commit.slice(0, 7)} was pushed and is being reviewed.` : undefined;
         return "One more CI fix is allowed. It starts as soon as the author session is free.";
       })}>
       {busy === action && <ProcessingMark size="icon" tone="current" decorative />}
