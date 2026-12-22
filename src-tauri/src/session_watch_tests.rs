@@ -7372,3 +7372,219 @@ fn row_status_keeps_completed_tab_running_while_subagents_or_swarm_workers_are_a
     let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
     assert_eq!(rows[SESSION]["tabs"][0]["activity"], Value::Null);
 }
+
+impl Rig {
+    /// A chat the index knows, whose Claude agent is alive (a stand-in process) and idle.
+    fn chatting(model: &str) -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        use crate::structured_chat::{provider::ProviderKind, TabStructuredState};
+        let rig = Self::on(CliKind::Claude, model, Some("high"));
+        let engine = rig.manager.structured_chat().clone();
+        let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
+        agent.tab_id = TAB.into();
+        agent.model = Some(model.into());
+        agent.effort = Some("high".into());
+        engine.start_session(agent, None).unwrap();
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+        rt.child = None;
+        rt.turn_open = false;
+        rt.status = TabStatus::Idle;
+        drop(rt);
+        (rig, engine)
+    }
+
+    fn tab(&self) -> TabEntry {
+        index::get(SESSION).unwrap().tab(TAB).unwrap().clone()
+    }
+}
+
+#[test]
+fn a_chats_live_agent_is_running_between_its_turns_and_gone_once_stopped() {
+    let (rig, engine) = Rig::chatting("opus");
+    let manager = &rig.manager;
+    assert!(manager.is_running(SESSION, TAB));
+    assert!(manager.running_tabs().iter().any(|tab| tab.tab_id == TAB));
+    // It has no pane or child whose environment could be asked about.
+    assert!(!manager.runs_in_own_process(SESSION, TAB));
+    let ops = crate::cloud_agents::ManagerOps { manager: manager.clone(), root: Some(rig._dir.path().to_string_lossy().into_owned()) };
+    let process = || crate::cloud_agents::AgentOps::tabs(&ops).into_iter().find(|tab| tab.tab_id == TAB).map(|tab| tab.process);
+    assert_eq!(process(), Some("running"));
+    assert!(!crate::cloud_agents::AgentOps::busy(&ops, SESSION, TAB), "idle: a prompt goes straight in");
+
+    // Idle, it does not keep its folder from being removed; in a turn it does.
+    assert!(!manager.holds_checkout(SESSION, TAB));
+    rig.rt.lock().unwrap().open_turn();
+    assert!(manager.holds_checkout(SESSION, TAB));
+    assert!(crate::cloud_agents::AgentOps::busy(&ops, SESSION, TAB));
+    rig.rt.lock().unwrap().turn_open = false;
+
+    engine.stop_session(SESSION, TAB).unwrap();
+    assert!(!manager.is_running(SESSION, TAB));
+    assert!(!manager.holds_checkout(SESSION, TAB));
+    assert_ne!(process(), Some("running"));
+}
+
+#[test]
+fn a_model_or_effort_picked_for_an_idle_claude_chat_replaces_its_agent_before_the_next_message() {
+    let (rig, engine) = Rig::chatting("opus");
+    assert!(!engine.settings_outdated(SESSION, TAB));
+    rig.manager.set_model(SESSION, TAB, "haiku").unwrap();
+    // Nothing runs, so it is what the next message uses, and says so at once.
+    assert_eq!((rig.tab().model.as_str(), rig.tab().requested_model), ("haiku", None));
+    assert!(engine.settings_outdated(SESSION, TAB), "the live agent still runs the old model");
+    // Picked back: the agent there is runs it already.
+    rig.manager.set_model(SESSION, TAB, "opus").unwrap();
+    assert!(!engine.settings_outdated(SESSION, TAB));
+
+    rig.manager.set_effort(SESSION, TAB, Some("low")).unwrap();
+    assert_eq!(rig.tab().effort.as_deref(), Some("low"));
+    assert!(matches!(rig.rt.lock().unwrap().engine, Engine::StructuredStdio(_)), "its conversation is kept");
+    assert!(engine.retire_outdated(SESSION, TAB));
+    assert!(!engine.is_alive(SESSION, TAB), "the next message starts one on the new effort");
+    assert!(!engine.retire_outdated(SESSION, TAB));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn a_model_picked_during_a_claude_chats_turn_waits_for_it_and_for_its_background_work() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let (rig, engine) = Rig::chatting("opus");
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let hear = |event: StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &Mutex::new(String::new()));
+    let task = |running: bool| StructuredEvent::BackgroundTask { task_id: "b1".into(), tool_use_id: None, running, label: Some("dev server".into()), output_file: None };
+    rig.manager.set_model(SESSION, TAB, "haiku").unwrap();
+    rig.manager.set_effort(SESSION, TAB, None).unwrap();
+    let waiting = |tab: &TabEntry| (tab.model.clone(), tab.requested_model.clone(), tab.effort.clone(), tab.requested_effort.clone());
+    let asked = ("opus".to_string(), Some("haiku".to_string()), Some("high".to_string()), Some(String::new()));
+    assert_eq!(waiting(&rig.tab()), asked, "what runs is still what is shown as running");
+    assert!(!engine.settings_outdated(SESSION, TAB));
+
+    // The turn ends with a background task left running, which ending the agent would kill.
+    hear(task(true));
+    hear(StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() });
+    assert_eq!(waiting(&rig.tab()), asked);
+    hear(task(false));
+    assert_eq!(waiting(&rig.tab()), ("haiku".to_string(), None, None, None));
+    assert!(engine.settings_outdated(SESSION, TAB));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn what_a_chats_agent_had_said_is_kept_when_it_dies_mid_answer() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let (rig, engine) = Rig::chatting("opus");
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let streamed = Mutex::new(String::new());
+    let hear = |event: StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+    for text in ["Half of ", "an answer"] {
+        hear(StructuredEvent::TokenDelta { text: text.into(), block_id: Some("m1".into()) });
+    }
+    hear(StructuredEvent::ProviderExited { code: Some(137), stderr: String::new() });
+    let events = rig.events();
+    let said = events.iter().position(|e| matches!(&e.payload, Payload::AssistantText { text, .. } if text == "Half of an answer"));
+    let ended = events.iter().position(|e| matches!(e.payload, Payload::TurnCompleted { status: TurnStatus::Error, .. }));
+    assert!(said.is_some() && said < ended, "said {said:?}, ended {ended:?}");
+    assert_eq!(events.iter().filter(|e| matches!(e.payload, Payload::AssistantText { .. })).count(), 1);
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn a_claude_chat_resumes_only_a_conversation_that_was_written_down() {
+    let (rig, engine) = Rig::chatting("opus");
+    index::update_tab(SESSION, TAB, |tab| { tab.provider_session_id = Some("conv-1".into()); Ok(()) }).unwrap();
+    let resumed = || {
+        let entry = index::get(SESSION).unwrap();
+        let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+        config.provider_session_id
+    };
+    // Named by an agent started ahead of the first message, which it never got.
+    assert_eq!(resumed(), None);
+
+    let entry = index::get(SESSION).unwrap();
+    let projects = crate::agent_data::claude_projects_root().unwrap();
+    let file = crate::harness::claude::transcript::transcript_in(&projects, entry.tab(TAB).unwrap().effective_cwd(&entry.cwd), "conv-1");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}\n").unwrap();
+    assert_eq!(resumed().as_deref(), Some("conv-1"));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn a_chat_with_a_background_task_is_neither_idle_nor_done_with_its_folder() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let (rig, engine) = Rig::chatting("opus");
+    let later = || Instant::now() + Duration::from_secs(3600);
+    let hear = |running: bool| {
+        let event = StructuredEvent::BackgroundTask { task_id: "b1".into(), tool_use_id: None, running, label: Some("dev server".into()), output_file: None };
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &Mutex::new(String::new()));
+    };
+    assert!(rig.manager.idle_for(SESSION, TAB, later()).is_some());
+    hear(true);
+    assert_eq!(rig.manager.idle_for(SESSION, TAB, later()), None);
+    assert!(rig.manager.holds_checkout(SESSION, TAB));
+    assert_eq!(rig.manager.stop_if_idle(SESSION, TAB, "idle", Duration::ZERO).unwrap(), AgentStop::Busy);
+    assert!(engine.is_alive(SESSION, TAB));
+    hear(false);
+    assert!(rig.manager.idle_for(SESSION, TAB, later()).is_some());
+    assert!(!rig.manager.holds_checkout(SESSION, TAB));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn listing_the_tabs_never_waits_for_one_that_is_being_launched() {
+    let (rig, engine) = Rig::chatting("opus");
+    let ops = crate::cloud_agents::ManagerOps { manager: rig.manager.clone(), root: Some(rig._dir.path().to_string_lossy().into_owned()) };
+    let launching = rig.rt.lock().unwrap();
+    let (listed, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The list, and what it says of each tab's lease.
+        let tabs: Vec<_> = crate::cloud_agents::AgentOps::tabs(&ops).into_iter().map(|tab| (tab.tab_id, tab.process)).collect();
+        let _ = listed.send((tabs, crate::cloud_agents::AgentOps::busy_now(&ops, SESSION, TAB)));
+    });
+    let answered = answer.recv_timeout(Duration::from_secs(10));
+    drop(launching);
+    let (tabs, busy) = answered.expect("the list waited for the tab");
+    assert!(tabs.contains(&(TAB.to_string(), "running")));
+    assert!(busy);
+    assert!(!rig.manager.busy_now(SESSION, TAB), "idle once it is free");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn stopping_a_chat_settles_the_model_it_was_waiting_to_change_to() {
+    let (rig, _engine) = Rig::chatting("opus");
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    rig.manager.set_model(SESSION, TAB, "haiku").unwrap();
+    assert_eq!(rig.tab().requested_model.as_deref(), Some("haiku"));
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!((rig.tab().model.as_str(), rig.tab().requested_model), ("haiku", None));
+}
+
+#[test]
+fn ending_an_idle_chats_process_leaves_its_reply_unread() {
+    let (rig, engine) = Rig::chatting("opus");
+    rig.rt.lock().unwrap().status = TabStatus::Completed;
+    rig.manager.end_idle_chat(SESSION, TAB).unwrap();
+    assert!(!engine.is_alive(SESSION, TAB));
+    assert_eq!(rig.rt.lock().unwrap().status, TabStatus::Completed);
+}
+
+#[test]
+fn the_default_model_written_another_way_is_no_change() {
+    let (rig, engine) = Rig::chatting("default");
+    rig.manager.set_model(SESSION, TAB, "").unwrap();
+    assert!(!engine.settings_outdated(SESSION, TAB));
+    let _ = engine.stop_session(SESSION, TAB);
+}

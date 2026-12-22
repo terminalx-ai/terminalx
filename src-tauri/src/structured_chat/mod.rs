@@ -136,6 +136,10 @@ pub type SidekickEventCallback =
 struct StructuredSessionEntry {
     config: Mutex<StructuredSessionConfig>,
     driver: Mutex<Option<Arc<dyn StructuredProvider>>>,
+    /// The model and effort the driver's process was started with. `config`
+    /// moves on with the tab's settings; a process that only reads them at
+    /// startup does not.
+    started_with: Mutex<Option<(Option<String>, Option<String>)>>,
     spool: Arc<ProviderRelaySpool>,
     callback: Mutex<Option<EventCallback>>,
     last_activity: Mutex<Instant>,
@@ -1508,6 +1512,7 @@ impl StructuredChatEngine {
             let fresh = Arc::new(StructuredSessionEntry {
                 config: Mutex::new(config.clone()),
                 driver: Mutex::new(None),
+                started_with: Mutex::new(None),
                 spool: preserved_spool.unwrap_or_else(|| Arc::new(ProviderRelaySpool::default())),
                 callback: Mutex::new(on_event.clone()),
                 last_activity: Mutex::new(Instant::now()),
@@ -1606,6 +1611,8 @@ impl StructuredChatEngine {
                     "Temporary lent credential was revoked or expired during session start."
                 );
             }
+            *entry.started_with.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((config.model.clone(), config.effort.clone()));
             driver_guard.replace(driver)
         };
         if let Some(prev) = replaced {
@@ -2446,6 +2453,71 @@ impl StructuredChatEngine {
         Ok(false)
     }
 
+    /// Whether the tab's live agent was started with another model or effort
+    /// than the tab has now, and cannot take the change while it runs: Claude
+    /// Code reads both when it starts. The others name them on every turn or
+    /// take them live, or could not pick their conversation up again (Pi).
+    pub fn settings_outdated(&self, session_id: &str, tab_id: &str) -> bool {
+        self.entry_of(session_id, tab_id).is_some_and(|entry| {
+            let driver = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+            driver.as_ref().is_some_and(|driver| Self::is_outdated(&entry, driver))
+        })
+    }
+
+    fn entry_of(&self, session_id: &str, tab_id: &str) -> Option<Arc<StructuredSessionEntry>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tab_key(session_id, tab_id))
+            .cloned()
+    }
+
+    /// Asked with `entry.driver` locked, so `driver` is the one `started_with`
+    /// is about: both are set under it.
+    fn is_outdated(entry: &StructuredSessionEntry, driver: &Arc<dyn StructuredProvider>) -> bool {
+        if driver.kind() != ProviderKind::Claude || !driver.is_alive() {
+            return false;
+        }
+        let Some(started_with) = entry.started_with.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+        let wanted = {
+            let config = entry.config.lock().unwrap_or_else(|e| e.into_inner());
+            (config.model.clone(), config.effort.clone())
+        };
+        // A launch and a change write "the default" differently.
+        let same = |(model, effort): (Option<String>, Option<String>)| {
+            let named = |value: Option<String>| value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != "default");
+            (named(model), named(effort))
+        };
+        same(started_with) != same(wanted)
+    }
+
+    /// The process of the tab's own live agent. A pooled Codex server is
+    /// shared by several tabs and so is nobody's own.
+    pub fn own_child_pid(&self, session_id: &str, tab_id: &str) -> Option<u32> {
+        let entry = self.entry_of(session_id, tab_id)?;
+        let driver = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        (driver.kind() != ProviderKind::Codex && driver.is_alive()).then(|| driver.child_pid()).flatten()
+    }
+
+    /// End an idle agent [`Self::settings_outdated`] speaks of, so the next
+    /// start resumes its conversation on the settings the tab has now. Waits
+    /// for the process: the conversation is its own until it is gone. The
+    /// caller makes sure nothing runs in it. True when one was ended.
+    pub fn retire_outdated(&self, session_id: &str, tab_id: &str) -> bool {
+        let Some(entry) = self.entry_of(session_id, tab_id) else { return false };
+        // Judged and taken under one lock: an agent started meanwhile is on
+        // the settings the tab has now, and stays.
+        let outdated = {
+            let mut driver = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+            if driver.as_ref().is_some_and(|driver| Self::is_outdated(&entry, driver)) { driver.take() } else { None }
+        };
+        let Some(driver) = outdated else { return false };
+        if let Err(error) = driver.close_sync(Duration::from_secs(2)) {
+            log::warn!("end the agent of tab {tab_id} to change its settings: {error:#}");
+        }
+        true
+    }
+
     /// Update the active reasoning effort / thinking level live for a structured
     /// session (updating both its saved launch config and any currently running
     /// provider driver without restarting the tab).
@@ -3198,6 +3270,7 @@ impl StructuredChatEngine {
                     let entry = Arc::new(StructuredSessionEntry {
                         config: Mutex::new(session_cfg.clone()),
                         driver: Mutex::new(None),
+                        started_with: Mutex::new(Some((session_cfg.model.clone(), session_cfg.effort.clone()))),
                         spool,
                         callback: Mutex::new(callback),
                         last_activity: Mutex::new(Instant::now()),

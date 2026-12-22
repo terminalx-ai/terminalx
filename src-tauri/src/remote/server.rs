@@ -4022,8 +4022,11 @@ impl WorkspaceRpc {
             .filter(|tab| !tab.pending_permissions.is_empty() || matches!(tab.status, index::TabStatus::InProgress | index::TabStatus::Waiting))
             .map(|tab| (tab.session_id.clone(), tab.tab_id.clone()))
             .collect();
-        let busy: HashSet<(String, String)> = tabs.iter().filter(|tab| tab.process == "running").map(|tab| (tab.session_id.clone(), tab.tab_id.clone())).chain(turns.iter().cloned()).collect();
-        let running = |session: &str, tab: &str| busy.contains(&(session.to_string(), tab.to_string())) || self.sessions.as_ref().is_some_and(|manager| manager.is_running(session, tab));
+        // A chat agent's process stays up between turns: the manager says
+        // whether it holds the folder; without one the report is all there is.
+        let holds = |session: &str, tab: &str| self.sessions.as_ref().map(|manager| manager.holds_checkout(session, tab));
+        let busy: HashSet<(String, String)> = tabs.iter().filter(|tab| tab.process == "running" && holds(&tab.session_id, &tab.tab_id) != Some(false)).map(|tab| (tab.session_id.clone(), tab.tab_id.clone())).chain(turns.iter().cloned()).collect();
+        let running = |session: &str, tab: &str| busy.contains(&(session.to_string(), tab.to_string())) || holds(session, tab) == Some(true);
         let live = |sessions: &[SessionEntry]| crate::worktree_cleanup::Live { turns: turns.clone(), ..crate::worktree_cleanup::Live::observe(&self.terminals, sessions, &running) };
         let stop_agents = |entry: &SessionEntry| match self.sessions.as_ref() {
             Some(manager) => manager.stop_agents_confirmed(entry).map_err(|error| format!("{error:#}")),
@@ -6420,8 +6423,11 @@ impl WorkspaceRpc {
                 // would post "Session closed" into its log and read an
                 // unread reply. A running one, or one whose earlier stop is
                 // still unconfirmed (#467), is stopped and must confirm.
-                if manager.is_running(&session.id, tab_id) || manager.stop_unconfirmed(&session.id, tab_id) {
+                if manager.runs_in_own_process(&session.id, tab_id) || manager.holds_checkout(&session.id, tab_id) || manager.stop_unconfirmed(&session.id, tab_id) {
                     manager.stop(&session.id, tab_id).map_err(RpcError::internal)?;
+                } else if manager.is_running(&session.id, tab_id) {
+                    // A chat between turns: only its waiting process ends.
+                    manager.end_idle_chat(&session.id, tab_id).map_err(RpcError::internal)?;
                 }
             }
         }

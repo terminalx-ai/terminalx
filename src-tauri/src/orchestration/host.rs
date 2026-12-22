@@ -424,7 +424,7 @@ impl Host for ManagerHost {
         if session.worktree_removed { return Ok(()); }
         let fence = {
             let _admission = admission::lock();
-            anyhow::ensure!(!session.tabs.iter().any(|tab| self.manager.is_running(&session.id, &tab.id)), "Worker is still running");
+            anyhow::ensure!(!session.tabs.iter().any(|tab| self.manager.holds_checkout(&session.id, &tab.id)), "Worker is still running");
             admission::fence(Kind::Refuse(admission::RUN_MERGING), [Scope::working_tree(Path::new(&session.cwd))])
         };
         // Recheck the saved receipt under the prompt fence, without another full fetch.
@@ -958,7 +958,7 @@ impl Checkouts for ManagerHost {
         if !path.is_dir() || !crate::git::is_own_worktree(&path) || !crate::git::is_worktree_of(Path::new(&session.project_path), &path) || crate::worktree_control::same_folder(&session.cwd, &session.project_path) {
             return None;
         }
-        let busy = session.tabs.iter().any(|tab| !tab.is_terminal() && self.manager.is_running(&session.id, &tab.id));
+        let busy = session.tabs.iter().any(|tab| !tab.is_terminal() && self.manager.holds_checkout(&session.id, &tab.id));
         Some(Worktree { path, busy })
     }
 
