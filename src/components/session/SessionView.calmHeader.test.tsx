@@ -58,7 +58,7 @@ function snapshot(): BranchSnapshot {
     actions: ["commitPush"], pr: null, behindUpstream: false } as BranchSnapshot;
 }
 
-async function show(props: { showLegacyHeaderActions?: boolean } = {}) {
+async function show(props: { showLegacyHeaderActions?: boolean; chrome?: { compact?: boolean } } = {}) {
   backend.sessions = [sessionEntry("calm", FEATURE, [tab("t1", 1)], { title: "Fix login", branch: "raccoon/Quiet-Fox", worktreeName: "Quiet-Fox" })];
   await bootSessions();
   await act(async () => { await refreshEverything(); });
@@ -165,7 +165,7 @@ describe("the calm local header", () => {
     expect(at("header-terminal-drawer-toggle")).toBe(at("session-overview-menu-button") + 1);
     expect(at("Zen mode")).toBe(at("header-terminal-drawer-toggle") + 1);
     expect(actions.lastElementChild).toBe(screen.getByTestId("header-panel-toggle-slot"));
-    expect(screen.getAllByRole("button", { name: "Toggle panel" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Show panel" })).toHaveLength(1);
   });
 
   it("names ⋮ More actions in its tooltip and opens its menu at its end edge", async () => {
@@ -183,13 +183,13 @@ describe("the calm local header", () => {
     try {
       await show();
       const slot = screen.getByTestId("header-panel-toggle-slot");
-      const toggle = screen.getByRole("button", { name: "Toggle panel" });
-      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      const toggle = screen.getByRole("button", { name: "Show panel" });
+      expect(toggle.hasAttribute("aria-pressed")).toBe(false);
       expect(slot.className).toContain("w-7");
       fireEvent.click(toggle);
       await flush();
       // Folding: out of reach at once, and its width and opacity ease to nothing.
-      expect(screen.queryByRole("button", { name: "Toggle panel" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Show panel" })).toBeNull();
       expect(slot.getAttribute("data-state")).toBe("folded");
       expect(slot.className).toContain("w-0");
       expect(slot.className).toContain("opacity-0");
@@ -199,7 +199,7 @@ describe("the calm local header", () => {
       expect(screen.queryByTestId("header-panel-toggle")).toBeNull();
       act(() => setPrefs({ panelOpen: false }));
       await flush();
-      expect(screen.getByRole("button", { name: "Toggle panel" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Show panel" })).toBeTruthy();
       expect(slot.getAttribute("data-state")).toBe("shown");
     } finally {
       vi.useRealTimers();
@@ -217,6 +217,32 @@ describe("the calm local header", () => {
     expect(getPrefs().terminalDrawerOpen).toBe(true);
     await flush();
     expect(terminal.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("gives a compact window no drawer, no terminal toggle and no live Ctrl+` that would start a shell", async () => {
+    const { getPrefs } = await import("@/lib/prefs");
+    setPrefs({ terminalDrawerOpen: false });
+    await show({ chrome: { compact: true } });
+    expect(screen.queryByTestId("terminal-drawer")).toBeNull();
+    expect(screen.queryByTestId("header-terminal-drawer-toggle")).toBeNull();
+    act(() => runShortcut("session.toggleTerminalDrawer"));
+    expect(getPrefs().terminalDrawerOpen).toBe(false);
+  });
+
+  it("opens the drawer, never the right panel, for the latest shell and the overview's Terminal", async () => {
+    const { getPrefs } = await import("@/lib/prefs");
+    setPrefs({ terminalDrawerOpen: false, panelOpen: false });
+    await show();
+    expect(screen.getByTestId("terminal-drawer")).toBeTruthy();
+    act(() => runShortcut("session.latestShell"));
+    expect(getPrefs().terminalDrawerOpen).toBe(true);
+    expect(getPrefs().panelOpen).toBe(false);
+
+    act(() => setPrefs({ terminalDrawerOpen: false }));
+    fireEvent.click(screen.getByTestId("session-overview-menu-button"));
+    fireEvent.click(within(await screen.findByTestId("session-overview-menu")).getByTestId("overview-action-terminal"));
+    expect(getPrefs().terminalDrawerOpen).toBe(true);
+    expect(getPrefs().panelOpen).toBe(false);
   });
 
   it("keeps the last button's focus ring inside the legacy header", async () => {
@@ -247,7 +273,7 @@ describe("the calm local header", () => {
   it("offers Zen mode right before the Show panel toggle, sized like it, and turns zen mode on", async () => {
     const { getPrefs } = await import("@/lib/prefs");
     await show();
-    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    const toggle = screen.getByRole("button", { name: "Show panel" });
     const zen = screen.getByRole("button", { name: "Zen mode" });
     expect(zen.nextElementSibling).toBe(screen.getByTestId("header-panel-toggle-slot"));
     expect(zen.getAttribute("aria-pressed")).toBe("false");
@@ -328,7 +354,7 @@ describe("the calm local header", () => {
     expect(screen.getByTestId("machine-chip")).toBeTruthy();
     expect(screen.getByTestId("session-title").textContent).toBe("Remote task");
     expect(screen.getByTestId("session-overview-menu-button")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Toggle panel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show panel" })).toBeTruthy();
     expect(screen.queryByTestId("header-tab-actions")).toBeNull();
     expect(screen.getByTestId("port-forward-chip")).toBeTruthy();
     // Redundant legacy chrome and single-tab strips stay hidden in calm mode.

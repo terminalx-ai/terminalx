@@ -338,7 +338,6 @@ function CloudPanelPlaceholder({
             size="icon-sm"
             data-testid="right-panel-close"
             aria-label="Hide panel"
-            aria-pressed
             className={HEADER_ICON_BUTTON}
             onClick={() => setPrefs({ panelOpen: false })}
           >
@@ -918,6 +917,9 @@ export const SessionView = memo(function SessionView({
   const pipelineRole = pipelineForSession(useIssuePipelines(), session.id);
   // Orchestration runs (PRO-274), behind Settings → Experimental: a session of a git project on this computer can lead one.
   const canLead = local && !cloud && !compact && !quick && !optimistic;
+  // One rule for the bottom terminal drawer, its header toggle and its Ctrl+`: a local session in a full window.
+  // A compact window (a floating one, a bot's chat) and a cloud or machine session have none.
+  const hasTerminalDrawer = local && !cloud && !compact;
   const runOffered = useExperimentalSettings(canLead)?.orchestratorRuns === true && canLead && isGit;
   const run = useRun(session.id, runOffered);
   const runShown = useRunViewShown(session.id) && runOffered;
@@ -1162,8 +1164,8 @@ export const SessionView = memo(function SessionView({
   }, [presenceKey, presenceTarget]);
 
   useShortcut("session.latestShell", () => {
-    if (local) {
-      setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+    if (hasTerminalDrawer) {
+      setPrefs({ terminalDrawerOpen: true });
     } else if (cloud && cloudTerminals.some((terminal) => !terminal.run)) {
       selectCloudTerminal(cloud.workspaceKey, cloudTerminals.filter((terminal) => !terminal.run).at(-1)!.id);
       setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
@@ -1731,11 +1733,12 @@ export const SessionView = memo(function SessionView({
                 hasComputer={(local && !cloud) || !!desktopScope}
                 hasPorts={!!cloud?.ports.offered}
                 cloudTerminals={cloudTerminals}
+                onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
                 className={cn(calmHeader && HEADER_ICON_BUTTON, !calmHeader && cloud && HEADER_TIGHT)}
               />
             )}
             {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
-            {local && !cloud && !compact && (
+            {hasTerminalDrawer && (
               <WithTooltip label="Terminal" shortcut="session.toggleTerminalDrawer">
                 <Button
                   variant="ghost"
@@ -1940,7 +1943,7 @@ export const SessionView = memo(function SessionView({
             {!start && hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active selectedTab={selected} /></Suspense>}
           </div>
           {/* The session's terminals, in a drawer under the chat and its composer (Ctrl+`). */}
-          {!cloud && <TerminalDrawer sessionId={session.id} cwd={session.cwd} />}
+          {hasTerminalDrawer && <TerminalDrawer sessionId={session.id} cwd={session.cwd} />}
         </section>
       </div>
       {/* The Run view's open piece, full height beside the title bar (18.01–18.04); empty, it takes no room. */}

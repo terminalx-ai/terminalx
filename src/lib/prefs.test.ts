@@ -559,10 +559,10 @@ describe("bottom terminal drawer preferences", () => {
     expect((await import("./prefs")).getPrefs()).toMatchObject({ terminalDrawerOpen: true, terminalDrawerHeight: 340 });
   });
 
-  it("carries over the right panel dock's saved open state and height", async () => {
+  it("carries over the right panel dock's saved height, but starts closed as the old dock started folded", async () => {
     localStorage.setItem("raccoon.prefs", JSON.stringify({ panelTerminalOpen: true, panelTerminalHeight: 310 }));
     const prefs = await import("./prefs");
-    expect(prefs.getPrefs()).toMatchObject({ terminalDrawerOpen: true, terminalDrawerHeight: 310 });
+    expect(prefs.getPrefs()).toMatchObject({ terminalDrawerOpen: false, terminalDrawerHeight: 310 });
   });
 
   it("ignores malformed saved values", async () => {
@@ -571,11 +571,11 @@ describe("bottom terminal drawer preferences", () => {
     expect(prefs.getPrefs()).toMatchObject({ terminalDrawerOpen: false, terminalDrawerHeight: 260 });
   });
 
-  it("opens the drawer when anything asks the old dock to unfold, and only then", async () => {
+  it("keeps the drawer apart from a cloud or machine dock unfolding", async () => {
     const prefs = await import("./prefs");
     prefs.setPrefs({ panelTerminalOpen: true });
-    expect(prefs.getPrefs().terminalDrawerOpen).toBe(true);
-    // Folding the old dock (cold-boot normalization, a cloud dock) leaves the drawer as it is.
+    expect(prefs.getPrefs().terminalDrawerOpen).toBe(false);
+    prefs.setPrefs({ terminalDrawerOpen: true });
     prefs.setPrefs({ panelTerminalOpen: false });
     expect(prefs.getPrefs().terminalDrawerOpen).toBe(true);
   });

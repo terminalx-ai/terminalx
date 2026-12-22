@@ -440,7 +440,7 @@ describe("BotView panel toggles", () => {
     expect(sidebarToggles()).toHaveLength(1);
     const show = screen.getByRole("button", { name: "Show sidebar" });
     expect(icon(show)).toBe("panel-left");
-    expect(show.getAttribute("aria-pressed")).toBe("false");
+    expect(show.hasAttribute("aria-pressed")).toBe(false);
 
     rendered.rerender(<BotView botId="b1" chatId={null} sidebarOpen onToggleSidebar={() => {}} titlebarInset={0} />);
     expect(sidebarToggles()).toHaveLength(0);

@@ -19,7 +19,7 @@ const {
 } = vi.hoisted(() => ({
   tauriInvoke: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => []),
   tauriListen: vi.fn(async () => () => {}),
-  prefsState: { panelWidth: 360 } as Record<string, unknown>,
+  prefsState: { panelWidth: 360, animations: true } as Record<string, unknown>,
   workStatus: vi.fn(),
   ptySpawn: vi.fn(async () => {}),
   ptyKill: vi.fn(async () => {}),
@@ -183,6 +183,7 @@ afterEach(() => {
   resetPanelTabs();
   for (const key of Object.keys(prefsState)) delete prefsState[key];
   prefsState.panelWidth = 360;
+  prefsState.animations = true;
 });
 
 it("defaults to the + New Tab Hub with zero auto-opened tabs and inactive background views", () => {
@@ -1349,7 +1350,8 @@ it("maximizes to the viewport minus the sidebar with no split caps, and follows 
     expect(aside.className).not.toContain("border-l");
     expect(screen.getByTestId("right-panel-header").className).toContain("min-w-(--panel-w)");
     expect(document.querySelector("[data-right-panel-sheet]")!.className).toContain("min-w-(--panel-w)");
-    expect(max.getAttribute("aria-pressed")).toBe("true");
+    // Its label says the state; aria-pressed as well would read "Restore split view, pressed".
+    expect(max.hasAttribute("aria-pressed")).toBe(false);
     expect(max.getAttribute("aria-label")).toBe("Restore split view");
 
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1100 });
@@ -1366,6 +1368,99 @@ it("maximizes to the viewport minus the sidebar with no split caps, and follows 
     sidebar.remove();
     document.documentElement.style.removeProperty("--sidebar-w");
   }
+});
+
+it("follows the sidebar while maximized: showing, hiding and resizing it re-sizes the panel", async () => {
+  const observers: { cb: ResizeObserverCallback; targets: Set<Element> }[] = [];
+  const NativeRO = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    entry: { cb: ResizeObserverCallback; targets: Set<Element> };
+    constructor(cb: ResizeObserverCallback) { this.entry = { cb, targets: new Set() }; observers.push(this.entry); }
+    observe(target: Element) { this.entry.targets.add(target); }
+    unobserve(target: Element) { this.entry.targets.delete(target); }
+    disconnect() { this.entry.targets.clear(); }
+  } as unknown as typeof ResizeObserver;
+  const fire = (target: Element) => act(() => {
+    for (const o of observers) if (o.targets.has(target)) o.cb([], {} as ResizeObserver);
+  });
+  const shell = document.createElement("div");
+  shell.setAttribute("data-workspace-shell", "");
+  document.body.appendChild(shell);
+  const innerWidth = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+  const panelW = () => document.documentElement.style.getPropertyValue("--panel-w");
+  try {
+    render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-max-sidebar" />);
+    fireEvent.click(screen.getByTestId("right-panel-maximize"));
+    expect(panelW()).toBe("1600px");
+
+    // The sidebar comes back: the panel gives it its room rather than pushing Restore and Hide panel off-screen.
+    document.documentElement.style.setProperty("--sidebar-w", "248px");
+    const presence = document.createElement("div");
+    presence.setAttribute("data-side", "left");
+    const sidebar = document.createElement("aside");
+    sidebar.setAttribute("data-sidebar", "");
+    presence.appendChild(sidebar);
+    await act(async () => { shell.appendChild(presence); });
+    await waitFor(() => expect(panelW()).toBe("1352px"));
+
+    // Dragging the sidebar wider.
+    document.documentElement.style.setProperty("--sidebar-w", "300px");
+    fire(presence);
+    expect(panelW()).toBe("1300px");
+
+    // Hiding it gives the room back.
+    await act(async () => { presence.remove(); });
+    await waitFor(() => expect(panelW()).toBe("1600px"));
+  } finally {
+    globalThis.ResizeObserver = NativeRO;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
+    shell.remove();
+    document.documentElement.style.removeProperty("--sidebar-w");
+  }
+});
+
+it("restores on the first Escape even while Restore's tooltip is open and claims it", () => {
+  // A Radix tooltip closes on Escape from a document capture listener, marking the event handled.
+  const tooltip = (e: KeyboardEvent) => { if (e.key === "Escape") e.preventDefault(); };
+  document.addEventListener("keydown", tooltip, { capture: true });
+  try {
+    render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-esc-tip" />);
+    const aside = document.querySelector("[data-right-panel]")!;
+    const max = screen.getByTestId("right-panel-maximize");
+    fireEvent.click(max);
+    max.focus();
+    fireEvent.keyDown(max, { key: "Escape" });
+    expect(aside.getAttribute("data-maximized")).toBe("false");
+  } finally {
+    document.removeEventListener("keydown", tooltip, { capture: true });
+  }
+});
+
+it("animates Maximize only when both the animations preference and the system allow motion", () => {
+  prefsState.animations = false;
+  const view = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-motion" />);
+  fireEvent.click(screen.getByTestId("right-panel-maximize"));
+  const aside = () => document.querySelector<HTMLElement>("[data-right-panel]")!;
+  expect(aside().className).not.toContain("duration-(--duration-panel)");
+  view.unmount();
+  prefsState.animations = true;
+  const matchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+  try {
+    render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-motion-2" />);
+    fireEvent.click(screen.getByTestId("right-panel-maximize"));
+    expect(aside().className).not.toContain("duration-(--duration-panel)");
+  } finally {
+    window.matchMedia = matchMedia;
+  }
+});
+
+it("offers Show bottom terminal dock only when a remote dock exists", async () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-local-dock" />);
+  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+  await screen.findByTestId("hub-menu-refresh");
+  expect(screen.queryByTestId("hub-toggle-legacy-dock")).toBeNull();
 });
 
 it("restores the split on Escape only while focus is inside the panel header", () => {

@@ -66,6 +66,13 @@ export function TerminalDrawer({ sessionId, cwd }: { sessionId: string; cwd: str
     return () => observer.disconnect();
   }, []);
 
+  // Closing from inside the terminal hands focus to the composer, rather than letting it fall to the page.
+  useLayoutEffect(() => {
+    if (open || !root.current?.contains(document.activeElement)) return;
+    const composers = [...document.querySelectorAll<HTMLElement>("[data-composer]")];
+    (composers.find((el) => el.getClientRects().length) ?? composers[0])?.focus({ preventScroll: true });
+  }, [open]);
+
   const max = drawerMaxHeight(column);
   const shown = maximized ? max : clampDrawerHeight(height, column);
 

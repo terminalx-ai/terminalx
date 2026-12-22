@@ -13,7 +13,8 @@ import { WorkspaceSetupPane } from "./WorkspaceSetupPane";
 
 export function showSetupLog(sessionId: string) {
   selectSession(sessionId);
-  setPrefs({ panelOpen: true, panelTerminalOpen: true });
+  // A local workspace's setup runs in the drawer under the chat.
+  setPrefs({ terminalDrawerOpen: true });
   revealSetup(sessionId);
 }
 

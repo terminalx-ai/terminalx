@@ -83,6 +83,11 @@ export function SessionCardBody({ title, facts, notes = [] }: { title: string; f
   </>;
 }
 
+/** Rendered only while the card is open, so a row's render never reads its facts. */
+function OpenCardBody({ title, facts, notes }: { title: string; facts: () => SessionCardFact[]; notes?: string[] }) {
+  return <SessionCardBody title={title} facts={facts()} notes={notes} />;
+}
+
 /**
  * Hovering a session row: a card beside the sidebar with what the one-line row leaves out. Built as the folded
  * lead's card is: it opens after a short delay, sits outside the sidebar level with the row, and is opaque.
@@ -95,7 +100,7 @@ export function SessionHoverCard({ title, facts, notes, children }: { title: str
     <Tooltip delayDuration={450} onOpenChange={(open) => { if (open) setOffset(besideSidebar(trigger.current)); }}>
       <TooltipTrigger asChild ref={trigger as Ref<HTMLButtonElement>}>{children}</TooltipTrigger>
       <TooltipContent side="right" align="start" sideOffset={offset.side} alignOffset={offset.align} className="block w-[280px] p-0 text-xs" data-testid="session-hover">
-        <SessionCardBody title={title} facts={facts()} notes={notes} />
+        <OpenCardBody title={title} facts={facts} notes={notes} />
       </TooltipContent>
     </Tooltip>
   );

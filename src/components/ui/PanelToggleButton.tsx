@@ -53,8 +53,8 @@ export const PanelToggleButton = forwardRef<HTMLButtonElement, PanelToggleButton
         ref={ref}
         variant="ghost"
         size="icon-sm"
+        // The label says the state ("Show …" / "Hide …"), so it is not also a pressed toggle.
         aria-label={text}
-        aria-pressed={open}
         data-state={open ? "open" : "closed"}
         data-panel-toggle={side}
         className={cn(

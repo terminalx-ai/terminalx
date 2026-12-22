@@ -34,6 +34,7 @@ import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
 import { keycaps, type ShortcutId } from "@/lib/shortcuts";
 import { setPrefs, usePrefs } from "@/lib/prefs";
+import { useReducedMotion } from "@/lib/reducedMotion";
 import { ChangesPanel } from "@/components/changes/ChangesPanel";
 import type { InlineDiffComment } from "@/lib/diffReview";
 import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
@@ -152,9 +153,15 @@ export function resetRightPanelDockInit(): void {
   persistedActiveAuxTabBySession.clear();
 }
 
-function readSidebarWidth(): number {
-  if (typeof document === "undefined") return 0;
+/** The room the left sidebar takes: its presence wrapper, whose width eases as the sidebar comes and goes. */
+function sidebarSpace(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
   const sidebar = document.querySelector<HTMLElement>("[data-sidebar]");
+  return sidebar?.parentElement?.closest<HTMLElement>('[data-side="left"]') ?? sidebar;
+}
+
+function readSidebarWidth(): number {
+  const sidebar = sidebarSpace();
   if (!sidebar) return 0;
   const rectWidth = sidebar.getBoundingClientRect().width;
   if (rectWidth > 0) return Math.round(rectWidth);
@@ -1275,6 +1282,8 @@ export const RightPanel = memo(function RightPanel({
   const [viewportTick, setViewportTick] = useState(0);
   // True only while Maximize/Restore animates the width; drags and window resizes stay instant.
   const [widthMotion, setWidthMotion] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const animateWidth = widthMotion && prefs.animations && !reducedMotion;
   const toggleMaximized = useCallback(() => {
     setWidthMotion(true);
     setMaximized((prev) => !prev);
@@ -1287,7 +1296,9 @@ export const RightPanel = memo(function RightPanel({
   }, [widthMotion, maximized]);
   const onHeaderKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key !== "Escape" || !maximized || e.defaultPrevented) return;
+      // Only from the header itself, not from a menu portalled out of it. A tooltip's own Escape handling (the
+      // Restore tooltip advertises Esc) marks the event handled, so that is not a reason to ignore it.
+      if (e.key !== "Escape" || !maximized || !e.currentTarget.contains(e.target as Node)) return;
       e.preventDefault();
       e.stopPropagation();
       toggleMaximized();
@@ -1633,15 +1644,47 @@ export const RightPanel = memo(function RightPanel({
   );
 
   useEffect(() => {
+    const style = document.documentElement.style;
+    const apply = () => {
+      const targetW = `${maximized ? maximizedPanelWidth() : clampPanelWidth(prefs.panelWidth)}px`;
+      if (style.getPropertyValue("--panel-w") === targetW) return false;
+      style.setProperty("--panel-w", targetW);
+      return true;
+    };
     const sync = () => {
-      const targetW = maximized ? maximizedPanelWidth() : clampPanelWidth(prefs.panelWidth);
-      document.documentElement.style.setProperty("--panel-w", `${targetW}px`);
+      apply();
       setViewportTick((n) => n + 1);
     };
-    const targetW = maximized ? maximizedPanelWidth() : clampPanelWidth(prefs.panelWidth);
-    document.documentElement.style.setProperty("--panel-w", `${targetW}px`);
+    apply();
     window.addEventListener("resize", sync);
-    return () => window.removeEventListener("resize", sync);
+    const cleanups = [() => window.removeEventListener("resize", sync)];
+    // Maximized, the panel fills the room beside the sidebar, so it follows the sidebar too: shown, hidden or
+    // resized (frame by frame as it slides), Restore and Hide panel never leave the window nor a chat strip return.
+    if (maximized) {
+      const follow = () => {
+        if (apply()) setViewportTick((n) => n + 1);
+      };
+      const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(follow);
+      let watched: HTMLElement | null = null;
+      const watch = () => {
+        const next = sidebarSpace();
+        if (next !== watched) {
+          if (watched) resize?.unobserve(watched);
+          if (next) resize?.observe(next);
+          watched = next;
+        }
+        follow();
+      };
+      watch();
+      const shell = document.querySelector("[data-workspace-shell]");
+      if (shell && typeof MutationObserver !== "undefined") {
+        const mounts = new MutationObserver(watch);
+        mounts.observe(shell, { childList: true });
+        cleanups.push(() => mounts.disconnect());
+      }
+      cleanups.push(() => resize?.disconnect());
+    }
+    return () => cleanups.forEach((cleanup) => cleanup());
   }, [prefs.panelWidth, maximized]);
 
   const openTabCount =
@@ -1664,7 +1707,7 @@ export const RightPanel = memo(function RightPanel({
         // The divider is an inset shadow on an overlay, so it never adds a pixel of layout and paints above the sheets.
         "relative flex h-full w-(--panel-w) shrink-0 flex-col bg-background",
         "after:pointer-events-none after:absolute after:inset-y-0 after:left-0 after:z-10 after:w-px after:shadow-[inset_1px_0_0_var(--hairline)]",
-        widthMotion &&
+        animateWidth &&
           "overflow-x-clip transition-[width] duration-(--duration-panel) ease-(--ease-out-soft) motion-reduce:transition-none",
       )}
     >
@@ -2248,7 +2291,6 @@ export const RightPanel = memo(function RightPanel({
               size="icon-sm"
               data-testid="right-panel-maximize"
               aria-label={maximized ? "Restore split view" : "Maximize panel"}
-              aria-pressed={maximized}
               className={cn(
                 "text-muted-foreground hover:text-foreground",
                 maximized && "bg-veil-strong text-foreground",
@@ -2331,7 +2373,8 @@ export const RightPanel = memo(function RightPanel({
               hasTerminals={Boolean(terminals || dock || renderDock)}
               canOpenLocalShell={canOpenLocalShell || Boolean(onOpenExternalTerminal)}
               showLegacyBottomDock={showBottomDock}
-              onToggleLegacyBottomDock={() => {
+              // Only a cloud or machine session has this dock; a local session's terminals are in the drawer.
+              onToggleLegacyBottomDock={renderDock || dock ? () => {
                 if (showBottomDock) {
                   handleHideBottomDock();
                 } else {
@@ -2339,7 +2382,7 @@ export const RightPanel = memo(function RightPanel({
                   setDockUnfoldedInSession(true);
                   setPrefs({ panelTerminalDock: true, panelTerminalOpen: true });
                 }
-              }}
+              } : undefined}
               onRefresh={() => setRefreshTick((t) => t + 1)}
               openFiles={openCodeFiles}
               modifiedFiles={modifiedFiles}

@@ -13,8 +13,8 @@ export function TerminalMoveButton({ id, docked }: { id: string; docked: boolean
     setPending(true);
     setError(null);
     try {
-      // Make the destination host available before changing placement.
-      if (!docked) setPrefs({ panelOpen: true, panelTerminalOpen: true });
+      // Make the destination host available before changing placement: a local shell's dock is the drawer.
+      if (!docked) setPrefs({ terminalDrawerOpen: true });
       await moveTerminal(id, !docked);
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));

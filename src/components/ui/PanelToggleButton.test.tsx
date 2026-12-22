@@ -19,18 +19,18 @@ function renderToggle(props: Partial<React.ComponentProps<typeof PanelToggleButt
 const icon = (button: HTMLElement) => button.querySelector("svg")?.getAttribute("data-icon");
 
 describe("PanelToggleButton", () => {
-  it("closed: the panel icon, Show …, not pressed", () => {
+  it("closed: the panel icon and Show …, its label alone saying the state (no aria-pressed)", () => {
     renderToggle();
     const button = screen.getByRole("button", { name: "Show panel" });
-    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(button.hasAttribute("aria-pressed")).toBe(false);
     expect(button.getAttribute("data-state")).toBe("closed");
     expect(icon(button)).toBe("panel-right");
   });
 
-  it("open: the panel-close icon, Hide …, pressed", () => {
+  it("open: the panel-close icon and Hide …, never read as \"Hide panel, pressed\"", () => {
     renderToggle({ open: true });
     const button = screen.getByRole("button", { name: "Hide panel" });
-    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(button.hasAttribute("aria-pressed")).toBe(false);
     expect(button.getAttribute("data-state")).toBe("open");
     expect(icon(button)).toBe("panel-right-close");
   });

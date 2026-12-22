@@ -99,12 +99,66 @@ describe("the bottom terminal drawer", () => {
     expect(pty.spawn).toHaveBeenCalledTimes(1);
   });
 
-  it("closes from its own × and follows the legacy unfold requests", () => {
+  it("closes from its own ×, and a remote dock unfolding leaves it alone", () => {
     renderDrawer();
     act(() => setPrefs({ panelTerminalOpen: true }));
-    expect(getPrefs().terminalDrawerOpen).toBe(true);
+    expect(getPrefs().terminalDrawerOpen).toBe(false);
+    act(() => setPrefs({ terminalDrawerOpen: true }));
     fireEvent.click(screen.getByRole("button", { name: "Close terminal drawer" }));
     expect(getPrefs().terminalDrawerOpen).toBe(false);
+  });
+
+  it("hands focus to the composer when it closes from inside the terminal", async () => {
+    setPrefs({ terminalDrawerOpen: true });
+    const composer = document.createElement("textarea");
+    composer.setAttribute("data-composer", "");
+    document.body.appendChild(composer);
+    try {
+      renderDrawer();
+      const close = screen.getByRole("button", { name: "Close terminal drawer" });
+      close.focus();
+      expect(document.activeElement).toBe(close);
+      await act(async () => pressToggle());
+      expect(getPrefs().terminalDrawerOpen).toBe(false);
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      composer.remove();
+    }
+  });
+
+  it("leaves focus where it is when it closes from outside", async () => {
+    setPrefs({ terminalDrawerOpen: true });
+    const composer = document.createElement("textarea");
+    composer.setAttribute("data-composer", "");
+    const other = document.createElement("button");
+    document.body.append(composer, other);
+    try {
+      renderDrawer();
+      other.focus();
+      await act(async () => pressToggle());
+      expect(document.activeElement).toBe(other);
+    } finally {
+      composer.remove();
+      other.remove();
+    }
+  });
+
+  it("slides only when both the animations preference and the system allow motion", () => {
+    setPrefs({ terminalDrawerOpen: true, animations: true });
+    const view = renderDrawer();
+    expect(drawer().className).toContain("duration-(--duration-panel)");
+    act(() => setPrefs({ animations: false }));
+    expect(drawer().className).not.toContain("duration-(--duration-panel)");
+    view.unmount();
+    setPrefs({ animations: true });
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    try {
+      renderDrawer();
+      expect(drawer().className).not.toContain("duration-(--duration-panel)");
+    } finally {
+      window.matchMedia = matchMedia;
+    }
   });
 
   it("maximizes to 75% of the column and restores, without saving the maximized height", () => {

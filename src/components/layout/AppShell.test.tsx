@@ -437,7 +437,7 @@ describe("new-session right panel", () => {
 
     expect(screen.getByTestId("new-session")).toBeTruthy();
     expect(screen.queryByTestId("right-panel")).toBeNull();
-    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    const toggle = screen.getByRole("button", { name: "Show panel" });
     expect(toggle.getAttribute("data-tooltip")).toBe("Show panel");
     expect(getPrefs().panelOpen).toBe(true);
   });
@@ -446,7 +446,7 @@ describe("new-session right panel", () => {
     setPrefs({ panelOpen: true });
     render(<AppShell />);
 
-    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    const toggle = screen.getByRole("button", { name: "Show panel" });
     expect(screen.queryByTestId("right-panel")).toBeNull();
     expect(toggle.getAttribute("data-tooltip")).toBe("Show panel");
 
@@ -455,14 +455,14 @@ describe("new-session right panel", () => {
     expect(panel.getAttribute("data-cwd")).toBe("/outside/feature");
     expect(panel.getAttribute("data-branch")).toBe("feature/panel");
     // The open panel's own header has the toggle now: the header's folds away rather than show a second one.
-    expect(screen.queryByRole("button", { name: "Toggle panel" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show panel" })).toBeNull();
     expect(screen.getByTestId("header-panel-toggle-slot").getAttribute("data-state")).toBe("folded");
     expect(getPrefs().panelOpen).toBe(true);
 
     // Closing via the panel's own close button closes the New Session panel without changing prefs.panelOpen.
     fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
     await waitFor(() => expect(screen.queryByTestId("right-panel")).toBeNull());
-    expect(screen.getByRole("button", { name: "Toggle panel" }).getAttribute("data-tooltip")).toBe("Show panel");
+    expect(screen.getByRole("button", { name: "Show panel" }).getAttribute("data-tooltip")).toBe("Show panel");
     expect(getPrefs().panelOpen).toBe(true);
 
     // The keyboard shortcut also toggles the local New Session panel state without touching prefs.panelOpen.
@@ -484,7 +484,7 @@ describe("new-session right panel", () => {
       expect(screen.queryByTestId("right-panel")).toBeNull();
 
       // Explicitly open the panel on New session.
-      fireEvent.click(screen.getByRole("button", { name: "Toggle panel" }));
+      fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
       await screen.findByTestId("right-panel");
       expect(getPrefs().panelOpen).toBe(true);
 
@@ -500,7 +500,7 @@ describe("new-session right panel", () => {
       rerender(<AppShell />);
       expect(screen.getByTestId("new-session")).toBeTruthy();
       expect(screen.queryByTestId("right-panel")).toBeNull();
-      expect(screen.getByRole("button", { name: "Toggle panel" }).getAttribute("data-tooltip")).toBe("Show panel");
+      expect(screen.getByRole("button", { name: "Show panel" }).getAttribute("data-tooltip")).toBe("Show panel");
       expect(getPrefs().panelOpen).toBe(true);
     } finally {
       sessionStore.sessions = [];
@@ -517,22 +517,22 @@ describe("new-session right panel", () => {
     const panel = await screen.findByTestId("right-panel");
     expect(panel.getAttribute("data-cwd")).toBe("/repo");
     // Open, the panel's own header holds the toggle; the header's is gone.
-    expect(screen.queryByRole("button", { name: "Toggle panel" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show panel" })).toBeNull();
 
     act(() => shortcuts.get("app.togglePanel")!());
     await waitFor(() => expect(screen.queryByTestId("right-panel")).toBeNull());
     expect(getPrefs().panelOpen).toBe(false);
-    expect(screen.getByRole("button", { name: "Toggle panel" }).getAttribute("data-tooltip")).toBe("Show panel");
+    expect(screen.getByRole("button", { name: "Show panel" }).getAttribute("data-tooltip")).toBe("Show panel");
   });
 
   it("ends the new-session header with Show panel, the same 28px button as a session header's, padded like one", () => {
     render(<AppShell />);
-    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    const toggle = screen.getByRole("button", { name: "Show panel" });
     const header = toggle.closest("header")!;
     const slot = screen.getByTestId("header-panel-toggle-slot");
     expect(toggle.className).toContain("size-7");
     expect(toggle.className).toContain("rounded-md");
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.hasAttribute("aria-pressed")).toBe(false);
     // Last in the strip, but for the window's own buttons.
     const after = [...header.children].slice([...header.children].indexOf(slot) + 1);
     expect(after.every((child) => child.getAttribute("data-testid") === "window-controls")).toBe(true);
@@ -552,14 +552,14 @@ describe("new-session right panel", () => {
 
     render(<AppShell />);
 
-    expect(screen.queryByRole("button", { name: "Toggle panel" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show panel" })).toBeNull();
     expect(screen.queryByTestId("right-panel")).toBeNull();
   });
 
   it("shows files opened from a pre-session workspace in the editor pane", async () => {
     render(<AppShell />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Toggle panel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
     await screen.findByTestId("right-panel");
     act(() => openFile("checkout:/outside/feature", "/outside/feature", "README.md"));
 

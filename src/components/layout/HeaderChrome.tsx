@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HEADER_ICON_BUTTON, PanelToggleButton } from "@/components/ui/PanelToggleButton";
 import { cn } from "@/lib/cn";
+import { usePrefs } from "@/lib/prefs";
 import { useReducedMotion } from "@/lib/reducedMotion";
 
 /** One look for every icon button in a title strip; it lives beside the panel toggle that is built on it. */
@@ -22,21 +23,38 @@ export function HeaderPanelToggle({ panelOpen, onToggle, legacy = false, classNa
   className?: string;
 }) {
   const reduced = useReducedMotion();
+  const motion = usePrefs().animations && !reduced;
+  const slot = useRef<HTMLSpanElement>(null);
   const [rendered, setRendered] = useState(!panelOpen);
+  // Opened from here, focus would fall to the page as this folds away: hand it to the panel's own Hide panel.
+  useLayoutEffect(() => {
+    if (!panelOpen || !slot.current?.contains(document.activeElement)) return;
+    let frame = 0;
+    let tries = 0;
+    const focusHide = () => {
+      const hide = document.querySelector<HTMLElement>("[data-testid='right-panel-close']");
+      if (hide) return hide.focus({ preventScroll: true });
+      // The panel may still be loading; give it a moment, then leave focus be.
+      if (++tries < 60) frame = requestAnimationFrame(focusHide);
+    };
+    focusHide();
+    return () => cancelAnimationFrame(frame);
+  }, [panelOpen]);
   useEffect(() => {
     if (!panelOpen) {
       setRendered(true);
       return;
     }
-    if (reduced) {
+    if (!motion) {
       setRendered(false);
       return;
     }
     const timer = window.setTimeout(() => setRendered(false), PANEL_MOTION_MS);
     return () => window.clearTimeout(timer);
-  }, [panelOpen, reduced]);
+  }, [panelOpen, motion]);
   return (
     <span
+      ref={slot}
       data-testid="header-panel-toggle-slot"
       data-state={panelOpen ? "folded" : "shown"}
       aria-hidden={panelOpen || undefined}
@@ -45,7 +63,7 @@ export function HeaderPanelToggle({ panelOpen, onToggle, legacy = false, classNa
         "inline-flex shrink-0 justify-end overflow-hidden",
         // Folded, it also gives back the group's 2px gap, so the button before it ends where this one did.
         panelOpen ? "-ml-0.5 w-0 opacity-0" : cn("ml-0 opacity-100", legacy ? "w-10 self-stretch" : "w-7"),
-        !reduced && "transition-[width,opacity,margin] duration-(--duration-panel) ease-(--ease-out-soft)",
+        motion && "transition-[width,opacity,margin] duration-(--duration-panel) ease-(--ease-out-soft)",
         className,
       )}
     >
@@ -56,8 +74,6 @@ export function HeaderPanelToggle({ panelOpen, onToggle, legacy = false, classNa
           open={false}
           label="panel"
           shortcut="app.togglePanel"
-          aria-label="Toggle panel"
-          aria-pressed={panelOpen}
           tabIndex={panelOpen ? -1 : undefined}
           data-testid="header-panel-toggle"
           onToggle={onToggle}

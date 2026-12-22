@@ -109,4 +109,26 @@ describe("SessionHoverCard", () => {
       vi.useRealTimers();
     }
   });
+  it("reads its facts only when the card opens, never on a row's render", async () => {
+    vi.useFakeTimers();
+    try {
+      const facts = vi.fn(() => [{ key: "branch" as const, label: "Branch", value: "fix-login" }]);
+      const row = () => (
+        <TooltipProvider>
+          <SessionHoverCard title="Fix login" facts={facts}>
+            <button type="button">Fix login</button>
+          </SessionHoverCard>
+        </TooltipProvider>
+      );
+      const view = render(row());
+      view.rerender(row());
+      expect(facts).not.toHaveBeenCalled();
+      fireEvent.pointerMove(screen.getByRole("button", { name: "Fix login" }));
+      act(() => void vi.advanceTimersByTime(600));
+      expect(document.querySelector("[data-testid='session-hover']")).toBeTruthy();
+      expect(facts).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
