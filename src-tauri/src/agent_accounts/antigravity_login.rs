@@ -245,11 +245,30 @@ pub fn cli_available() -> bool {
     resolve_provider_binary(&ProviderKind::Antigravity, None).is_some()
 }
 
-/// Whether an isolated profile slot already holds saved `agy` OAuth credentials
-/// on disk (written by `agy acp --login` with `AGY_ACP_FORCE_FILE_STORAGE=1`).
+/// Whether the Antigravity profile slot already holds saved `agy` OAuth credentials
+/// on disk. For `"local"`, inspects BOTH the host `~/.gemini` / `$GEMINI_HOME`
+/// credential location used by `agy acp --login` AND the isolated profile slot so
+/// local OAuth login, launch, and readiness all read the exact same credential source.
 pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
-    let profile_dir = default_antigravity_profile_dir(normalized_key(account_key));
-    has_oauth_credentials_in_dir(&profile_dir)
+    let key = normalized_key(account_key);
+    let profile_dir = default_antigravity_profile_dir(key);
+    if has_oauth_credentials_in_dir(&profile_dir) {
+        return true;
+    }
+    if key == "local" {
+        if let Ok(gemini_home) = std::env::var("GEMINI_HOME") {
+            let trimmed = gemini_home.trim();
+            if !trimmed.is_empty() && has_oauth_credentials_in_dir(std::path::Path::new(trimmed)) {
+                return true;
+            }
+        }
+        if let Some(home) = dirs::home_dir() {
+            if has_oauth_credentials_in_dir(&home.join(".gemini")) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path) -> bool {

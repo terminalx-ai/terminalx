@@ -732,12 +732,13 @@ impl SessionManager {
             }
         }
         // In a workspace or lent-grant launch, Codex signs in with the isolated
-        // credential in a hook-free home of its own; on a Mac, the reader's home.
-        let uses_isolated_lent_home = if let (Some(isolated_home), Some(Some(auth_file))) =
+        // credential in a hook-free native home of its own; on a Mac, the reader's home.
+        let uses_isolated_lent_home = if let (Some(isolated_root), Some(Some(auth_file))) =
             (&grant.isolated_codex_home, &grant.codex_auth)
         {
+            let native_home = isolated_root.join("native");
             let home = codex::home::prepare_native_isolated(
-                isolated_home,
+                &native_home,
                 auth_file,
                 cwd,
                 &store::root()?,
@@ -773,6 +774,7 @@ impl SessionManager {
         current()?;
         {
             let mut rt = rt_arc.lock().unwrap();
+            rt.lent_grant_id = grant.lent_grant_id.clone();
             if let Some(text) = native.notice { self.publish(&mut rt, Payload::Status { text, handoff: None }, None); }
             if let (Some(model), Engine::CodexStdio(engine)) = (native.model, &mut rt.engine) { engine.route_model(model); }
         }

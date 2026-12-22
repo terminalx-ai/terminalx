@@ -2247,9 +2247,14 @@ pub struct LaunchGrant {
     /// Codex in a cloud workspace: the auth file the managed home links, or
     /// `Some(None)` for none at all. `None` elsewhere: the reader's own.
     pub codex_auth: Option<Option<PathBuf>>,
-    /// An isolated managed `CODEX_HOME` directory for ephemeral borrowed grants,
-    /// keeping the default managed Codex home completely untouched.
+    /// An isolated managed `CODEX_HOME` root directory for ephemeral borrowed grants
+    /// (PTY uses `<root>/pty`, native/structured uses `<root>/native`), keeping the
+    /// default managed Codex home completely untouched.
     pub isolated_codex_home: Option<PathBuf>,
+    /// Present when this launch uses an ephemeral lent grant (`auth-relay/1`) so
+    /// revocation, replacement, or expiration can immediately retire running processes
+    /// and invalidate cached launch configurations.
+    pub lent_grant_id: Option<String>,
     launched: Option<Launched>,
     /// The agent account this Mac's launch resolved to (#980,
     /// `agent_accounts`): `local`, the saved key, or an added account.

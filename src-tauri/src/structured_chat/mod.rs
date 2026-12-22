@@ -155,6 +155,10 @@ pub struct StructuredChatEngine {
     sidekick_settings_override: Mutex<Option<sidekick::DualModelLoadoutSettings>>,
     sidekick_options_override: Mutex<Option<sidekick::SidekickExecutionOptions>>,
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
+    /// Tracks structured sessions launched with an ephemeral lent grant `(provider, grant_id)`
+    /// so revocation, replacement, or expiration immediately retires both the running child
+    /// and its cached launch configuration.
+    lent_grants: Mutex<HashMap<String, (String, String)>>,
     /// Per-tab in-flight start gates so background pre-warming and foreground
     /// prompt sends coalesce instead of spawning duplicate child processes.
     starting: Mutex<HashMap<String, StartGate>>,
@@ -196,6 +200,7 @@ impl StructuredChatEngine {
             sidekick_settings_override: Mutex::new(None),
             sidekick_options_override: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
+            lent_grants: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
             #[cfg(unix)]
             draining: Mutex::new(Vec::new()),
@@ -207,6 +212,45 @@ impl StructuredChatEngine {
 
     pub fn secret_handles(&self) -> &Arc<ApprovedSecretHandleStore> {
         &self.secret_handles
+    }
+
+    /// Bind `(session_id, tab_id)` to an ephemeral lent grant `(provider, grant_id)`
+    /// (or clear it when launching with a regular non-lent credential).
+    pub fn set_lent_grant(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        provider: &str,
+        grant_id: Option<String>,
+    ) {
+        let key = tab_key(session_id, tab_id);
+        let mut map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
+        match grant_id {
+            Some(gid) => {
+                map.insert(key, (provider.to_string(), gid));
+            }
+            None => {
+                map.remove(&key);
+            }
+        }
+    }
+
+    /// Immediately stop and remove every structured session bound to `(provider, grant_id)`
+    /// so neither live processes nor cached launch configs can reuse a revoked/expired token.
+    pub fn retire_lent_grant(&self, provider: &str, grant_id: &str) {
+        let doomed: Vec<(String, String)> = {
+            let map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
+            map.iter()
+                .filter(|(_, (p, gid))| p == provider && gid == grant_id)
+                .filter_map(|(k, _)| {
+                    k.split_once("::")
+                        .map(|(s, t)| (s.to_string(), t.to_string()))
+                })
+                .collect()
+        };
+        for (sid, tid) in doomed {
+            let _ = self.stop_session(&sid, &tid);
+        }
     }
 
     pub fn sidekick(&self) -> &Arc<sidekick::SidekickCoordinator> {
@@ -1598,6 +1642,22 @@ impl StructuredChatEngine {
         images: &[PromptImage],
     ) -> anyhow::Result<()> {
         let key = tab_key(session_id, tab_id);
+        // Fail closed before sending or respawning if this session was launched with
+        // an ephemeral lent grant that has since been revoked, replaced, or expired.
+        let lent_binding = self
+            .lent_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some((provider, grant_id)) = lent_binding {
+            if !crate::remote::auth_relay::is_lent_grant_active(&provider, &grant_id) {
+                let _ = self.stop_session(session_id, tab_id);
+                anyhow::bail!(
+                    "Temporary lent credential for {provider} has expired or been revoked. Sign in again to continue."
+                );
+            }
+        }
         let entry = self
             .sessions
             .lock()
@@ -1837,6 +1897,10 @@ impl StructuredChatEngine {
     /// Stop and remove a structured session cleanly.
     pub fn stop_session(&self, session_id: &str, tab_id: &str) -> anyhow::Result<()> {
         let key = tab_key(session_id, tab_id);
+        self.lent_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let _ = self
             .requests

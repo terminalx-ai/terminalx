@@ -354,6 +354,10 @@ struct WorkerState {
     /// Set when a cancellation or clear failed durable disk write so the worker retries
     /// durable persistence and refuses all future dispatches until storage recovers.
     dirty_persist: bool,
+    /// Per-tab monotonic invalidation counter incremented on Stop, account switch,
+    /// manual send, and turn completion EVEN when no timer exists yet, fencing any
+    /// racing asynchronous arming thread from installing a stale timer.
+    tab_invalidation_rev: HashMap<String, u64>,
 }
 
 impl WorkerState {
@@ -365,7 +369,13 @@ impl WorkerState {
             self_dispatching: HashMap::new(),
             revision: 0,
             dirty_persist: false,
+            tab_invalidation_rev: HashMap::new(),
         }
+    }
+
+    fn bump_tab_rev(&mut self, key: &str) {
+        let rev = self.tab_invalidation_rev.entry(key.to_string()).or_insert(0);
+        *rev = rev.saturating_add(1);
     }
 
     fn record_dispatched_id(&mut self, dispatch_id: &str) {
@@ -589,9 +599,35 @@ impl AutoResumeWorker {
         }
     }
 
+    /// Read the current per-tab invalidation revision (incremented on Stop, account
+    /// switch, manual send, and clean completion) so async arming can fence against
+    /// cancellations that occurred before a timer existed.
+    pub fn tab_revision(&self, session_id: &str, tab_id: &str) -> u64 {
+        let key = entry_key(session_id, tab_id);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tab_invalidation_rev
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Arm an automatic resume timer for `(session_id, tab_id)` at `resets_at_ms`.
     pub fn arm(&self, req: ArmAutoResumeRequest) -> Result<AutoResumeEntry, String> {
         self.arm_at(req, now_epoch_ms())
+    }
+
+    /// Conditional arm used by off-lock observers: silently skips arming (`Ok(None)`)
+    /// if a concurrent Stop, account switch, or manual send advanced the tab's
+    /// invalidation revision past `expected_rev`.
+    pub fn arm_if_revision(
+        &self,
+        req: ArmAutoResumeRequest,
+        expected_rev: u64,
+        now_ms: i64,
+    ) -> Result<Option<AutoResumeEntry>, String> {
+        self.arm_at_inner(req, Some(expected_rev), now_ms)
     }
 
     /// Deterministic clock variant of [`Self::arm`] used by unit tests and runtime callers.
@@ -600,6 +636,16 @@ impl AutoResumeWorker {
         req: ArmAutoResumeRequest,
         now_ms: i64,
     ) -> Result<AutoResumeEntry, String> {
+        self.arm_at_inner(req, None, now_ms)?
+            .ok_or_else(|| "auto-resume arming superseded".to_string())
+    }
+
+    fn arm_at_inner(
+        &self,
+        req: ArmAutoResumeRequest,
+        expected_rev: Option<u64>,
+        now_ms: i64,
+    ) -> Result<Option<AutoResumeEntry>, String> {
         if req.session_id.trim().is_empty() || req.tab_id.trim().is_empty() {
             return Err("session_id and tab_id are required".to_string());
         }
@@ -613,6 +659,12 @@ impl AutoResumeWorker {
         let key = entry_key(&req.session_id, &req.tab_id);
         let (previous, entry, action, snapshot_rev, snapshot) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(want_rev) = expected_rev {
+                let current_rev = state.tab_invalidation_rev.get(&key).copied().unwrap_or(0);
+                if current_rev != want_rev {
+                    return Ok(None);
+                }
+            }
             let mut prior_attempts = 0u32;
             let previous = state.entries.get(&key).cloned();
 
@@ -623,7 +675,7 @@ impl AutoResumeWorker {
                 if existing.status.is_pending()
                     && (existing.resets_at_ms - resets_at_ms).abs() <= SAME_WINDOW_TOLERANCE_MS
                 {
-                    return Ok(existing.clone());
+                    return Ok(Some(existing.clone()));
                 }
             }
 
@@ -711,7 +763,7 @@ impl AutoResumeWorker {
             entry.max_attempts,
             entry.is_swarm_worker,
         );
-        Ok(entry)
+        Ok(Some(entry))
     }
 
     /// Snooze a pending auto-resume timer by `snooze_ms` (default 15m, clamped 1m..=24h).
@@ -797,6 +849,9 @@ impl AutoResumeWorker {
         let key = entry_key(session_id, tab_id);
         let cancelled = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            // Always advance the tab invalidation revision EVEN when no timer exists yet,
+            // fencing any in-flight async arming observer from installing a stale timer.
+            state.bump_tab_rev(&key);
             let Some(existing) = state.entries.get_mut(&key) else {
                 return Ok(None);
             };
@@ -874,6 +929,7 @@ impl AutoResumeWorker {
         let key = entry_key(session_id, tab_id);
         let cleared = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.bump_tab_rev(&key);
             let Some(mut removed) = state.entries.remove(&key) else {
                 return;
             };

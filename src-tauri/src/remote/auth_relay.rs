@@ -1042,6 +1042,33 @@ fn pid_is_dead(_pid: u32) -> bool {
     false
 }
 
+#[cfg(unix)]
+fn spawn_independent_expiry_cleanup(ttl_secs: u64, file_path: &Path, home_path: &Path) {
+    // Detached, zero-secret OS deadline guard that survives abrupt SIGKILL of the
+    // runtime so borrowed tmpfs Codex files never remain readable beyond the lending TTL.
+    let bounded_secs = ttl_secs.clamp(1, MAX_LENT_GRANT_TTL_SECS);
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", r#"sleep "$1" && rm -rf -- "$2" "$3""#, "tx-grant-ttl"])
+        .arg(bounded_secs.to_string())
+        .arg(file_path)
+        .arg(home_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Detach into its own session so killing the runtime process group does not cancel expiry.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            let _ = libc::setsid();
+            Ok(())
+        });
+    }
+    let _ = cmd.spawn();
+}
+
+#[cfg(not(unix))]
+fn spawn_independent_expiry_cleanup(_ttl_secs: u64, _file_path: &Path, _home_path: &Path) {}
+
 /// Reclaim abandoned grant namespace directories left behind by crashed or
 /// expired runtimes so borrowed tmpfs credentials never linger beyond expiry.
 fn reclaim_abandoned_namespaces(grants_root: &Path, current_ws_ns: &str, now_ms: u64) {
@@ -1202,17 +1229,26 @@ impl EphemeralGrantStore {
     /// Rotate the recipient X25519 keypair and drop/wipe all active lent grants
     /// whenever the workspace runtime generation advances.
     pub fn set_generation(&self, new_generation: u64) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if new_generation <= guard.runtime_generation {
-            return;
+        let retired: Vec<(RelayCli, String)> = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if new_generation <= guard.runtime_generation {
+                return;
+            }
+            guard.runtime_generation = new_generation;
+            let next_secret = StaticSecret::random_from_rng(OsRng);
+            let next_public = PublicKey::from(&next_secret).to_bytes();
+            guard.recipient_secret = next_secret;
+            guard.recipient_public = next_public;
+            guard.highest_epoch.clear();
+            guard
+                .active
+                .drain()
+                .map(|(cli, g)| (cli, g.grant_id.clone()))
+                .collect()
+        };
+        for (cli, gid) in retired {
+            notify_lent_grant_retired(cli.id(), &gid);
         }
-        guard.runtime_generation = new_generation;
-        let next_secret = StaticSecret::random_from_rng(OsRng);
-        let next_public = PublicKey::from(&next_secret).to_bytes();
-        guard.recipient_secret = next_secret;
-        guard.recipient_public = next_public;
-        guard.active.clear();
-        guard.highest_epoch.clear();
     }
 
     #[cfg(test)]
@@ -1304,16 +1340,20 @@ impl EphemeralGrantStore {
         out
     }
 
-    fn prune_expired_locked(guard: &mut GrantStoreState, now_ms: u64) {
+    fn prune_expired_locked(guard: &mut GrantStoreState, now_ms: u64) -> Vec<(RelayCli, String)> {
         let expired: Vec<RelayCli> = guard
             .active
             .iter()
             .filter(|(_, grant)| now_ms >= grant.expires_at)
             .map(|(cli, _)| *cli)
             .collect();
+        let mut retired = Vec::with_capacity(expired.len());
         for cli in expired {
-            guard.active.remove(&cli);
+            if let Some(old) = guard.active.remove(&cli) {
+                retired.push((cli, old.grant_id.clone()));
+            }
         }
+        retired
     }
 
     pub fn apply_sealed_grant(&self, sealed: &SealedGrant, now_ms: u64) -> std::result::Result<AppliedGrantSummary, RpcError> {
@@ -1395,12 +1435,20 @@ impl EphemeralGrantStore {
         };
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::prune_expired_locked(&mut guard, now_ms);
+        let expired_retired = Self::prune_expired_locked(&mut guard, now_ms);
         if header.runtime_generation != guard.runtime_generation {
+            drop(guard);
+            for (cli, gid) in expired_retired {
+                notify_lent_grant_retired(cli.id(), &gid);
+            }
             return Err(RpcError::new("conflict", "grant runtime generation advanced during apply"));
         }
         if let Some(&highest) = guard.highest_epoch.get(&provider) {
             if header.epoch <= highest {
+                drop(guard);
+                for (cli, gid) in expired_retired {
+                    notify_lent_grant_retired(cli.id(), &gid);
+                }
                 return Err(RpcError::new("conflict", "ephemeral grant anti-rollback epoch rejected"));
             }
         }
@@ -1439,6 +1487,11 @@ impl EphemeralGrantStore {
                 if let Some(ws_dir) = dir.parent() {
                     let _ = std::fs::write(ws_dir.join(".expires_at"), header.expires_at.to_string());
                 }
+                // Spawn independent detached OS deadline cleanup surviving SIGKILL/crash.
+                if !cfg!(test) {
+                    let ttl_secs = header.expires_at.saturating_sub(now_ms).div_ceil(1000);
+                    spawn_independent_expiry_cleanup(ttl_secs, &file_path, &home_path);
+                }
                 (bytes, Some(file_path), Some(home_path), true)
             }
             RelayCli::Claude => {
@@ -1462,11 +1515,17 @@ impl EphemeralGrantStore {
             isolated_codex_home,
         };
         // Replacing an older grant drops its unique immutable files via ActiveLentGrant::drop
-        // without touching the newly created grant's files.
-        let _replaced = guard.active.insert(provider, active);
+        // without touching the newly created grant's files, and retires running agents using it.
+        let replaced = guard.active.insert(provider, active);
         let expires_at_abs = header.expires_at;
         let grant_id_for_reaper = header.grant_id.clone();
         drop(guard);
+        for (cli, gid) in expired_retired {
+            notify_lent_grant_retired(cli.id(), &gid);
+        }
+        if let Some(old) = replaced {
+            notify_lent_grant_retired(provider.id(), &old.grant_id);
+        }
 
         // Schedule proactive wall-clock expiration removal so idle or suspended runtimes
         // never leave expired credential files readable on tmpfs past TTL; fail closed if
@@ -1496,13 +1555,20 @@ impl EphemeralGrantStore {
                     }
                 }
                 if let Some(state_arc) = weak_state.upgrade() {
-                    let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard
-                        .active
-                        .get(&provider)
-                        .is_some_and(|g| g.grant_id == grant_id_for_reaper)
-                    {
-                        guard.active.remove(&provider);
+                    let removed_gid = {
+                        let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard
+                            .active
+                            .get(&provider)
+                            .is_some_and(|g| g.grant_id == grant_id_for_reaper)
+                        {
+                            guard.active.remove(&provider).map(|g| g.grant_id.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(gid) = removed_gid {
+                        notify_lent_grant_retired(provider.id(), &gid);
                     }
                 }
             })
@@ -1531,12 +1597,34 @@ impl EphemeralGrantStore {
     }
 
     pub fn revoke(&self, provider: RelayCli) -> RevokedGrantSummary {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let revoked = guard.active.remove(&provider).is_some();
+        let removed = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active.remove(&provider)
+        };
+        let revoked = removed.is_some();
+        if let Some(old) = removed {
+            notify_lent_grant_retired(provider.id(), &old.grant_id);
+        }
         RevokedGrantSummary {
             provider: provider.id().to_string(),
             revoked,
         }
+    }
+
+    pub fn is_grant_active(&self, provider: RelayCli, grant_id: &str, now_ms: u64) -> bool {
+        let (active, retired) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let retired = Self::prune_expired_locked(&mut guard, now_ms);
+            let active = guard
+                .active
+                .get(&provider)
+                .is_some_and(|g| g.grant_id == grant_id && now_ms < g.expires_at);
+            (active, retired)
+        };
+        for (cli, gid) in retired {
+            notify_lent_grant_retired(cli.id(), &gid);
+        }
+        active
     }
 
     /// Build a production `LaunchGrant` for an active, unexpired lent ephemeral grant
@@ -1555,40 +1643,48 @@ impl EphemeralGrantStore {
         if requested_account.is_some_and(|s| !s.trim().is_empty()) {
             return None;
         }
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::prune_expired_locked(&mut guard, now_ms);
-        let grant = guard.active.get(&provider)?;
-        match provider {
-            RelayCli::Claude => {
-                let mut lg = crate::cloud_grants::LaunchGrant::local(
-                    vec![
-                        ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), Some(grant.access_token.to_string())),
-                        ("ANTHROPIC_API_KEY".to_string(), None),
-                        ("ANTHROPIC_AUTH_TOKEN".to_string(), None),
-                    ],
-                    None,
-                );
-                lg.account = Some(grant.credential_id.clone());
-                Some(lg)
-            }
-            RelayCli::Codex => {
-                let mut lg = crate::cloud_grants::LaunchGrant::local(
-                    vec![("OPENAI_API_KEY".to_string(), None), ("CODEX_API_KEY".to_string(), None)],
-                    None,
-                );
-                lg.codex_auth = Some(grant.tmpfs_file.clone());
-                lg.isolated_codex_home = grant.isolated_codex_home.clone();
-                if let Some(ref isolated_home) = grant.isolated_codex_home {
-                    lg.after_profile.push((
-                        "CODEX_HOME".to_string(),
-                        isolated_home.to_string_lossy().into_owned(),
-                    ));
+        let (result, retired) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let retired = Self::prune_expired_locked(&mut guard, now_ms);
+            let lg = guard.active.get(&provider).and_then(|grant| match provider {
+                RelayCli::Claude => {
+                    let mut lg = crate::cloud_grants::LaunchGrant::local(
+                        vec![
+                            ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), Some(grant.access_token.to_string())),
+                            ("ANTHROPIC_API_KEY".to_string(), None),
+                            ("ANTHROPIC_AUTH_TOKEN".to_string(), None),
+                        ],
+                        None,
+                    );
+                    lg.account = Some(grant.credential_id.clone());
+                    lg.lent_grant_id = Some(grant.grant_id.clone());
+                    Some(lg)
                 }
-                lg.account = Some(grant.credential_id.clone());
-                Some(lg)
-            }
-            _ => None,
+                RelayCli::Codex => {
+                    let mut lg = crate::cloud_grants::LaunchGrant::local(
+                        vec![("OPENAI_API_KEY".to_string(), None), ("CODEX_API_KEY".to_string(), None)],
+                        None,
+                    );
+                    lg.codex_auth = Some(grant.tmpfs_file.clone());
+                    lg.isolated_codex_home = grant.isolated_codex_home.clone();
+                    if let Some(ref isolated_home) = grant.isolated_codex_home {
+                        lg.after_profile.push((
+                            "CODEX_HOME".to_string(),
+                            isolated_home.join("pty").to_string_lossy().into_owned(),
+                        ));
+                    }
+                    lg.account = Some(grant.credential_id.clone());
+                    lg.lent_grant_id = Some(grant.grant_id.clone());
+                    Some(lg)
+                }
+                _ => None,
+            });
+            (lg, retired)
+        };
+        for (cli, gid) in retired {
+            notify_lent_grant_retired(cli.id(), &gid);
         }
+        result
     }
 
     /// Inspect the tmpfs path of an active unexpired lent grant (for tests/diagnostics).
@@ -1648,6 +1744,55 @@ pub fn active_lent_launch_grant(
     service
         .grant_store()
         .launch_grant_for(harness, requested_account, current_unix_ms())
+}
+
+type LentGrantRetireHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+fn lent_grant_retire_hooks() -> &'static Mutex<Vec<LentGrantRetireHook>> {
+    static HOOKS: std::sync::OnceLock<Mutex<Vec<LentGrantRetireHook>>> = std::sync::OnceLock::new();
+    HOOKS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Register a runtime callback invoked whenever an ephemeral lent grant is
+/// revoked, replaced, or expired so dependent live agent processes and cached
+/// launch configurations are retired immediately.
+pub fn register_lent_grant_retire_hook(hook: LentGrantRetireHook) {
+    lent_grant_retire_hooks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(hook);
+}
+
+fn notify_lent_grant_retired(provider: &str, grant_id: &str) {
+    let hooks: Vec<LentGrantRetireHook> = lent_grant_retire_hooks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for hook in hooks {
+        hook(provider, grant_id);
+    }
+}
+
+/// Verify whether `grant_id` is still active and unexpired on the active
+/// `AuthRelayService`. Returns `false` if revoked, replaced, expired, or unmounted.
+pub fn is_lent_grant_active(harness: &str, grant_id: &str) -> bool {
+    let Some(provider) = RelayCli::parse(harness) else {
+        return false;
+    };
+    let Some(slot) = INSTALLED_AUTH_RELAY.get() else {
+        return false;
+    };
+    let Some(service) = slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|w| w.upgrade())
+    else {
+        return false;
+    };
+    service
+        .grant_store()
+        .is_grant_active(provider, grant_id, current_unix_ms())
 }
 
 fn current_unix_ms() -> u64 {

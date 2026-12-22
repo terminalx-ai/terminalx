@@ -1529,6 +1529,9 @@ pub struct TabRuntime {
     /// (not rejected or merely queued) without remote collaboration, mobile, shared-session,
     /// or bot authority. Auto-resume is strictly gated on matching this exact generation.
     turn_local_owner_generation: Option<u64>,
+    /// Ephemeral lent grant ID (`auth-relay/1`) bound to this tab's running agent so
+    /// revocation, replacement, or expiry retires live processes and blocks further prompts.
+    lent_grant_id: Option<String>,
     /// An unanswered provider error and the diagnostic fingerprints a late Stop may repeat.
     /// Resuming work clears the pending outcome. It cannot make a diagnostic an assistant reply.
     pending_api_error: Option<[u8; 32]>,
@@ -3196,11 +3199,12 @@ impl SessionManager {
             extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
         }
         if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
-            let codex_home = if let (Some(isolated_home), Some(Some(auth_file))) =
+            let codex_home = if let (Some(isolated_root), Some(Some(auth_file))) =
                 (&grant.isolated_codex_home, &grant.codex_auth)
             {
+                let native_home = isolated_root.join("native");
                 crate::harness::codex::home::prepare_native_isolated(
-                    isolated_home,
+                    &native_home,
                     auth_file,
                     tab_cwd,
                     &store::root()?,
@@ -3215,6 +3219,13 @@ impl SessionManager {
                 codex_home.to_string_lossy().into_owned(),
             );
         }
+        // Bind or clear ephemeral lent grant tracking on both TabRuntime and StructuredChatEngine
+        // so revocation/replacement/expiry immediately retires live processes & cached launch configs.
+        if let Ok(mut rt) = rt_arc.lock() {
+            rt.lent_grant_id = grant.lent_grant_id.clone();
+        }
+        self.structured_chat
+            .set_lent_grant(&session_id, &tab_id, &tab.harness, grant.lent_grant_id.clone());
         for (name, value) in &grant.env {
             match value {
                 Some(v) => {
@@ -3850,6 +3861,7 @@ impl SessionManager {
                 let refused = matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
                 let worked = matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
                 self.agent_failover_observe(&rt, &payload);
+                self.auto_resume_observe(&rt, &payload);
                 self.publish(&mut rt, payload, None);
                 // As on the terminal path: a refused sign-in is reported so a fresh
                 // credential is fetched and the tab is told to sign in; a turn that
@@ -4464,6 +4476,60 @@ impl SessionManager {
             );
             if cfg!(feature = "desktop") && !cfg!(test) {
                 manager.auto_resume.start_background_loop();
+            }
+            // Register a weak revocation/expiry hook so retiring a lent grant immediately
+            // stops affected structured, native, and PTY tabs without creating a ref cycle.
+            if !cfg!(test) {
+                let weak_sc = Arc::downgrade(&manager.structured_chat);
+                let weak_tabs = Arc::downgrade(&manager.tabs);
+                let weak_terms = Arc::downgrade(&manager.terminals);
+                let weak_host = Arc::downgrade(&manager.host);
+                crate::remote::auth_relay::register_lent_grant_retire_hook(Arc::new(
+                    move |provider: &str, grant_id: &str| {
+                        if let Some(sc) = weak_sc.upgrade() {
+                            sc.retire_lent_grant(provider, grant_id);
+                        }
+                        if let Some(tabs) = weak_tabs.upgrade() {
+                            let matched: Vec<Arc<Mutex<TabRuntime>>> = tabs
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .values()
+                                .cloned()
+                                .collect();
+                            for rt_arc in matched {
+                                let retire_target = {
+                                    let mut rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+                                    if rt.harness == provider
+                                        && rt.lent_grant_id.as_deref() == Some(grant_id)
+                                    {
+                                        rt.lent_grant_id = None;
+                                        let pane = match &rt.engine {
+                                            Engine::Cli(p) => Some(p.pane_id.clone()),
+                                            _ => None,
+                                        };
+                                        let had_child = rt.child.take().is_some();
+                                        let host_key = key_of(&rt.session_id, &rt.tab_id);
+                                        Some((pane, had_child, host_key))
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some((pane_opt, had_child, host_key)) = retire_target {
+                                    if let Some(pane_id) = pane_opt {
+                                        if let Some(terms) = weak_terms.upgrade() {
+                                            let _ = terms.kill(&pane_id);
+                                        }
+                                    }
+                                    if had_child {
+                                        if let Some(host) = weak_host.upgrade() {
+                                            host.kill(&host_key);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ));
             }
         }
         let mut watcher = manager.clone();
@@ -5327,6 +5393,7 @@ impl SessionManager {
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
+            lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: Instant::now(),
@@ -7481,14 +7548,14 @@ impl SessionManager {
         );
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
-        // Bind local-owner provenance ONLY after delivery actually accepted a turn
-        // (never on rejected or merely queued follow-ups over a remote/mobile turn).
+        // Bind local-owner provenance ONLY after delivery actually accepted a turn.
+        // Any accepted non-local prompt (including queued/steered mobile or shared input)
+        // immediately invalidates local-only ownership so unattended local auto-resume
+        // can never inherit work directed by a remote/mobile sender.
         if let Ok(rt_arc) = self.runtime(session_id, tab_id) {
             let mut rt = rt_arc.lock().unwrap();
             if !is_local_owner_prompt {
-                if !outcome.queued {
-                    rt.turn_local_owner_generation = None;
-                }
+                rt.turn_local_owner_generation = None;
             } else if !outcome.queued {
                 rt.turn_local_owner_generation = Some(rt.turn_generation);
             }
@@ -7557,6 +7624,27 @@ impl SessionManager {
         self.accepting_work()?;
         if rt.stopping { bail!("Stop has not confirmed local process exit. Retry Stop before resuming."); }
         if rt.restart_claim.is_some() { bail!("The agent is restarting to apply its settings. Try again shortly."); }
+        // If this running tab was launched with an ephemeral lent grant that has been
+        // revoked, replaced, or expired, retire it immediately and refuse further input.
+        if let Some(ref lent_gid) = rt.lent_grant_id {
+            if !crate::remote::auth_relay::is_lent_grant_active(&tab.harness, lent_gid) {
+                let pane_id = match &rt.engine {
+                    Engine::Cli(p) => Some(p.pane_id.clone()),
+                    _ => None,
+                };
+                let had_child = rt.child.take().is_some();
+                rt.lent_grant_id = None;
+                drop(rt);
+                let _ = self.structured_chat.stop_session(session_id, tab_id);
+                if let Some(pid) = pane_id {
+                    let _ = self.terminals.kill(&pid);
+                }
+                if had_child {
+                    self.host.kill(&key_of(session_id, tab_id));
+                }
+                bail!("Temporary lent credential has expired or been revoked. Sign in again to continue.");
+            }
+        }
         // Revalidate automatic continuation dispatch under the final tab runtime lock
         // so concurrent Stop, account switch, agent failover, or non-local turn never race.
         if let Some(dispatch_id) = auto_resume_dispatch_id {
@@ -8970,6 +9058,10 @@ impl SessionManager {
             let session_id = rt.session_id.clone();
             let tab_id = rt.tab_id.clone();
             let observed_gen = rt.turn_generation;
+            // Capture the tab's invalidation revision synchronously BEFORE leaving the
+            // runtime lock so any concurrent Stop, account switch, or manual send fences
+            // this async observer even when no timer exists yet.
+            let expected_rev = self.auto_resume.tab_revision(&session_id, &tab_id);
             let mgr = self.clone();
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
@@ -9000,7 +9092,7 @@ impl SessionManager {
                     Some((sid, name)) => (true, Some(sid), Some(name)),
                     None => (false, None, None),
                 };
-                let _ = mgr.auto_resume.arm_at(
+                let _ = mgr.auto_resume.arm_if_revision(
                     crate::session_recovery::ArmAutoResumeRequest {
                         session_id,
                         tab_id,
@@ -9010,6 +9102,7 @@ impl SessionManager {
                         swarm_id,
                         worker_name,
                     },
+                    expected_rev,
                     now_ms,
                 );
             });
@@ -11237,6 +11330,7 @@ impl SessionManager {
             self.publish(rt, Payload::Status { text, handoff: None }, None);
         }
         let grant = crate::agent_keys::launch_grant_on(&tab.harness, Path::new(tab_cwd), crate::agent_keys::Choice { account: asked.as_deref(), project: crate::session_ops::project_key(entry) })?;
+        rt.lent_grant_id = grant.lent_grant_id.clone();
         if let Some(text) = grant.route.as_ref().and_then(|route| route.notice.clone()) {
             self.publish(rt, Payload::Status { text, handoff: None }, None);
         }
@@ -11682,17 +11776,18 @@ impl SessionManager {
         // Otherwise the default managed home, as before accounts.
         let tab_cwd = tab.effective_cwd(&entry.cwd);
         let codex::home::Prepared { home, hooks_live } =
-            if let (Some(isolated_home), Some(Some(auth_file))) =
+            if let (Some(isolated_root), Some(Some(auth_file))) =
                 (&grant.isolated_codex_home, &grant.codex_auth)
             {
+                let pty_home = isolated_root.join("pty");
                 let prepared = codex::home::prepare_isolated(
-                    isolated_home,
+                    &pty_home,
                     auth_file,
                     tab_cwd,
                     exe,
                     &store::root()?,
                 )
-                .context("prepare the isolated lent Codex home")?;
+                .context("prepare the isolated lent PTY Codex home")?;
                 env.push(("CODEX_HOME".to_string(), prepared.home.to_string_lossy().into_owned()));
                 prepared
             } else {
