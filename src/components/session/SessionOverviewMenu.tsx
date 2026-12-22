@@ -63,6 +63,23 @@ import type { Run } from "@/types/orchestration";
 import type { ChangedFile, SessionEntry } from "@/types/session";
 
 const INITIAL_VISIBLE_COUNT = 4;
+const POPOVER_EDGE_INSET_PX = 8;
+
+/**
+ * Compute the Radix Popover `alignOffset` (for `side="bottom"` and `align="end"`)
+ * that shifts the Overview menu rightward so its right edge hugs the conversation
+ * column's right edge with a subtle inset instead of stopping left of the panel
+ * toggle (or window controls) and covering chat messages.
+ */
+export function computeOverviewAlignOffset(
+  triggerRight: number,
+  containerRight: number,
+  edgeInsetPx = POPOVER_EDGE_INSET_PX,
+): number {
+  if (!Number.isFinite(triggerRight) || !Number.isFinite(containerRight)) return 0;
+  const shiftRight = Math.max(0, Math.round(containerRight - edgeInsetPx - triggerRight));
+  return shiftRight > 0 ? -shiftRight : 0;
+}
 
 export interface OverviewPullRequest {
   number: number;
@@ -493,7 +510,7 @@ function OverviewSection({
         data-testid={`overview-section-toggle-${sectionKey}`}
         aria-expanded={expanded}
         onClick={onToggle}
-        className="group/sec flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-veil-card/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+        className="group/sec flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-veil-card/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
         <span className="text-xs font-medium text-muted-foreground group-hover/sec:text-foreground">
           {label}
@@ -512,19 +529,19 @@ function OverviewSection({
           )}
         </span>
       </button>
-      <FoldBody open={expanded} className="flex flex-col gap-0.5 px-2 pb-2.5">{children}</FoldBody>
+      <FoldBody open={expanded} className="flex flex-col gap-0.5 px-1.5 pb-2">{children}</FoldBody>
     </section>
   );
 }
 
 const ACTION_ROW_CLASS =
-  "flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left text-sm font-normal text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
+  "flex h-8 w-full items-center gap-2 rounded-lg px-1.5 text-left text-sm font-normal text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
 
 const ITEM_ROW_CLASS =
-  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-xs text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
+  "flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-xs text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
 
 const SEE_ALL_CLASS =
-  "mt-0.5 self-start rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+  "mt-0.5 self-start rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 /**
  * Right-side Session Overview popover menu anchored in the top-right session header
@@ -666,6 +683,50 @@ export function SessionOverviewMenu({
       setOpen(false);
     }
   }, [prefs.panelOpen, open, setOpen]);
+
+  // Shift the popover right to hug the conversation column's right edge (aligned
+  // with the rightmost header icon) so it clears user messages in the chat column,
+  // while keeping collisionBoundary scoped to the conversation column so it never
+  // overlaps an open right panel.
+  const [alignOffset, setAlignOffset] = useState(0);
+  const [collisionBoundary, setCollisionBoundary] = useState<HTMLElement | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!open) {
+      setCollisionBoundary(undefined);
+      return;
+    }
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const column = trigger.closest<HTMLElement>("[data-conversation-column]");
+    const edgeContainer = column ?? trigger.closest<HTMLElement>("header");
+    setCollisionBoundary(column ?? undefined);
+    if (!edgeContainer) {
+      setAlignOffset(0);
+      return;
+    }
+    const updatePosition = () => {
+      const trigRect = trigger.getBoundingClientRect();
+      const containerRect = edgeContainer.getBoundingClientRect();
+      if (trigRect.width === 0 || containerRect.width === 0) {
+        setAlignOffset(0);
+        return;
+      }
+      setAlignOffset(computeOverviewAlignOffset(trigRect.right, containerRect.right));
+    };
+    updatePosition();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updatePosition) : null;
+    ro?.observe(edgeContainer);
+    ro?.observe(trigger);
+    const actionsRow = trigger.parentElement;
+    if (actionsRow && actionsRow !== edgeContainer) ro?.observe(actionsRow);
+    actionsRow?.addEventListener("transitionend", updatePosition);
+    window.addEventListener("resize", updatePosition);
+    return () => {
+      ro?.disconnect();
+      actionsRow?.removeEventListener("transitionend", updatePosition);
+      window.removeEventListener("resize", updatePosition);
+    };
+  }, [open, prefs.panelOpen, calmHeader]);
   const optimistic = isOptimisticSessionId(session.id);
   const effectiveTabId = activeTabId ?? session.activeTab ?? session.tabs[0]?.id ?? "";
   const log = useTabLogEvents(logSessionId ?? session.id, effectiveTabId);
@@ -1205,16 +1266,18 @@ export function SessionOverviewMenu({
           }}
           ref={contentRef}
           align="end"
+          alignOffset={alignOffset}
           side="bottom"
           sideOffset={8}
-          collisionPadding={12}
+          collisionBoundary={collisionBoundary}
+          collisionPadding={POPOVER_EDGE_INSET_PX}
           sticky="always"
           aria-labelledby={titleId}
           data-testid="session-overview-menu"
-          className="z-(--z-menu) max-h-[min(calc(100vh-88px),var(--radix-popover-content-available-height))] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-2xl border border-border/80 bg-popover text-popover-foreground shadow-2xl outline-none scrollbar-thin motion-safe:data-[state=open]:animate-menu-in"
+          className="z-(--z-menu) max-h-[min(calc(100vh-88px),var(--radix-popover-content-available-height))] w-[204px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-2xl border border-border/80 bg-popover text-popover-foreground shadow-2xl outline-none scrollbar-thin motion-safe:data-[state=open]:animate-menu-in"
         >
           {/* Sticky card header */}
-          <div className="sticky top-0 z-10 flex items-center justify-between bg-popover/95 px-3.5 py-2.5 backdrop-blur-sm">
+          <div className="sticky top-0 z-10 flex items-center justify-between bg-popover/95 px-3 py-2 backdrop-blur-sm">
             <h2 id={titleId} className="text-xs font-medium text-muted-foreground">
               Overview
             </h2>
@@ -1237,7 +1300,7 @@ export function SessionOverviewMenu({
           {moreMenuOpen && (
             <div
               data-testid="session-overview-more-menu"
-              className="mx-2 mb-2 flex flex-col gap-0.5 rounded-xl border border-hairline bg-card/90 p-1"
+              className="mx-1.5 mb-1.5 flex flex-col gap-0.5 rounded-xl border border-hairline bg-card/90 p-1"
             >
               {hasAnySection && (
                 <>
@@ -1283,7 +1346,7 @@ export function SessionOverviewMenu({
           )}
 
           {/* Quick actions */}
-          <nav aria-label="Session quick actions" className="flex flex-col gap-0.5 px-2 pb-2">
+          <nav aria-label="Session quick actions" className="flex flex-col gap-0.5 px-1.5 pb-1.5">
             <button
               type="button"
               data-testid="overview-action-review"
@@ -1384,7 +1447,7 @@ export function SessionOverviewMenu({
                     onClick={() => handleSelectPr(pr)}
                     title={`#${pr.number} ${pr.title}`}
                     className={cn(
-                      "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                      "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                       pr.url && "pr-8",
                     )}
                   >
