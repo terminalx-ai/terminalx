@@ -426,7 +426,15 @@ impl Step<'_> {
                 return self.wait_in(ci_fix::READING, "the logs of the failed checks", reading_note(names, &pr.head_sha));
             }
             match self.host.failed_logs(&pr.url, &failures.logged) {
-                Ok(text) => log = Some(text),
+                Ok(logs) => {
+                    let fix = self.fix();
+                    // A log GitHub holds back now it may give at the next look.
+                    if !logs.missing.is_empty() && !fix.allowed && fix.unread + 1 < ci_fix::LOG_TRIES {
+                        fix.unread += 1;
+                        return self.wait_in(ci_fix::READING, "the logs of the failed checks", reading_note(names, &pr.head_sha));
+                    }
+                    log = Some(logs);
+                }
                 Err(error) => {
                     let fix = self.fix();
                     fix.unread += 1;
@@ -442,7 +450,7 @@ impl Step<'_> {
         // A log nobody could read, once a person allowed it: described as the others are.
         let mut without_log = failures.without_log();
         if log.is_none() { without_log.extend(&failures.logged); }
-        let told: Vec<&str> = log.as_deref().into_iter().chain(without_log.iter().filter_map(|check| check.summary.as_deref())).collect();
+        let told: Vec<&str> = log.as_ref().map(|logs| logs.text.as_str()).into_iter().chain(without_log.iter().filter_map(|check| check.summary.as_deref())).collect();
         let fingerprint = ci_fix::fingerprint(names, &told.join("\n"));
         let fix = self.fix();
         if !fix.allowed && fix.round > 0 && fix.fingerprint.as_deref() == Some(fingerprint.as_str()) {
@@ -450,7 +458,7 @@ impl Step<'_> {
             fix.ended(ci_fix::FAILED);
             return self.stop_fixing("repeated", text, None);
         }
-        let path = log.as_deref().map(|log| self.host.save_check_log(&self.p.author.session_id, log)).transpose()?;
+        let path = log.as_ref().map(|logs| self.host.save_check_log(&self.p.author.session_id, &logs.text)).transpose()?;
         let instructions = self.host.fix_instructions(&self.p.project_path);
 
         // Reading took a while: whatever was true before it is asked again.
@@ -467,7 +475,7 @@ impl Step<'_> {
         fix.leave();
         fix.enter(ci_fix::FIXING, at);
         let (round, max_rounds) = (fix.round, fix.max_rounds);
-        let prompt = ci_fix_prompt::fix(&FixRequest { pr_url: &pr.url, commit: short(&pr.head_sha), round, max_rounds, log: path.as_deref(), without_log: &without_log, instructions: instructions.as_deref() });
+        let prompt = ci_fix_prompt::fix(&FixRequest { pr_url: &pr.url, commit: short(&pr.head_sha), round, max_rounds, log: path.as_deref(), logs: log.as_ref(), without_log: &without_log, instructions: instructions.as_deref() });
         self.p.reminded = false;
         self.fixing(format!("CI fix {round} of {max_rounds}: the author session is fixing {} on {}.", list(names), short(&pr.head_sha)));
         let author = self.p.author.clone();

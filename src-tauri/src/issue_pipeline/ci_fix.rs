@@ -307,6 +307,11 @@ static NOISE: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r#"(?:/private)?(?:/tmp|/var/folders|/var/tmp|/home/runner/work/_temp|[A-Za-z]:\\[^\s"']*?\\Temp)[/\\][^\s"':)]*"#, "<temp>"),
         (r"(?i)\b\d+(?:\.\d+)?\s?(?:ns|µs|us|ms|s|secs?|seconds?|m|mins?|minutes?)\b", "<took>"),
         (r"\b0x[0-9a-fA-F]+\b", "<id>"),
+        // How far a runner was, `(12/340)`, and the thread, process, port and run it was in.
+        (r"\(\s*\d+/\d+\)", "<count>"),
+        (r"(thread '[^']*'|\bnode:|\bpid[:=]?) ?\(?\d+\)?", "$1 <id>"),
+        (r"\b(127\.0\.0\.1|localhost|\[::1\]):\d+", "$1:<port>"),
+        (r"/actions/runs/\d+(?:/job/\d+)?", "/actions/runs/<id>"),
     ]
     .into_iter()
     .map(|(pattern, with)| (Regex::new(pattern).expect("noise pattern"), with))
@@ -456,6 +461,11 @@ mod tests {
         // With no line that says what went wrong, the end of the log counts.
         assert_ne!(fingerprint(&names, "building\nexit code 2"), fingerprint(&names, "building\nexit code 3"));
         assert_eq!(fingerprint(&names, "took 3s\nexit code 2"), fingerprint(&names, "took 41s\nexit code 2"));
+        // As runners print it: how far they were, and the thread, port and run it was in.
+        let runner = "FAIL [ 60.441s] (1436/1540) app server::resizes\n thread 'server::resizes' (86891) panicked at src/server.rs:271:94: refused 127.0.0.1:63189\nhttps://github.com/acme/errors/actions/runs/51/job/61\n";
+        let later = "FAIL [ 59.020s] (1201/1540) app server::resizes\n thread 'server::resizes' (4410) panicked at src/server.rs:271:94: refused 127.0.0.1:50122\nhttps://github.com/acme/errors/actions/runs/52/job/98\n";
+        assert_eq!(fingerprint(&names, runner), fingerprint(&names, later));
+        assert_ne!(fingerprint(&names, runner), fingerprint(&names, &later.replace("271:94", "280:9")));
         // Words and plain numbers that look like hex stay: they can be what differs.
         assert_ne!(fingerprint(&names, "error: port 12345678 in use"), fingerprint(&names, "error: port 87654321 in use"));
         assert_ne!(fingerprint(&names, "error: defaced"), fingerprint(&names, "error: effaced"));

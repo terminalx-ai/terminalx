@@ -553,7 +553,7 @@ impl Host for LocalHost {
         crate::github::checks::rerun(Path::new("."), pr_url, check_url, true)
     }
 
-    fn failed_logs(&self, pr_url: &str, checks: &[crate::github::PrCheck]) -> Result<String> {
+    fn failed_logs(&self, pr_url: &str, checks: &[crate::github::PrCheck]) -> Result<crate::github::checks::FailedLogs> {
         crate::github::checks::logs_of(pr_url, checks)
     }
 

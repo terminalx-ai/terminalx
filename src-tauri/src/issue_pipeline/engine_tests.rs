@@ -369,12 +369,12 @@ impl Host for FakeHost {
         Ok(())
     }
 
-    fn failed_logs(&self, _pr_url: &str, _checks: &[PrCheck]) -> Result<String> {
+    fn failed_logs(&self, _pr_url: &str, _checks: &[PrCheck]) -> Result<crate::github::checks::FailedLogs> {
         let hook = self.world().ci.during_log.take();
         if let Some(hook) = hook { hook(); }
         let world = self.world();
         if let Some(error) = &world.ci.log_error { bail!("{error}"); }
-        Ok(world.ci.log.clone())
+        Ok(crate::github::checks::FailedLogs { text: world.ci.log.clone(), missing: world.ci.missing.clone(), ..Default::default() })
     }
 
     fn save_check_log(&self, _session_id: &str, log: &str) -> Result<std::path::PathBuf> {

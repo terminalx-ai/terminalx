@@ -1,0 +1,34 @@
+linux-rust-tests (3)	UNKNOWN STEP	﻿2026-12-22T10:24:27.5025593Z Current runner version: '2.338.2'
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:24:27.5055113Z ##[group]Runner Image Provisioner
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:24:27.5056110Z Hosted Compute Agent
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6954995Z [31;1m        FAIL[0m [  60.441s] (1436/1540) [35;1mraccoon[0m [36mremote::server::tests[0m[36m::[0m[34;1msilent_resizes_and_returning_viewers_receive_ordered_size_completions[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6955553Z [31;1m [0m [31;1mstdout[0m [31;1m───[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6955721Z 
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6955807Z     running 1 test
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6956228Z     test remote::server::tests::silent_resizes_and_returning_viewers_receive_ordered_size_completions has been running for over 60 seconds
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6956840Z     test remote::server::tests::silent_resizes_and_returning_viewers_receive_ordered_size_completions ... FAILED
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6957147Z 
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6957228Z     failures:
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6957326Z 
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6957403Z     failures:
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6957713Z         remote::server::tests::silent_resizes_and_returning_viewers_receive_ordered_size_completions
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6958000Z 
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6958215Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6183 filtered out; finished in 60.39s
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6958599Z     [0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6958822Z [31;1m [0m [31;1mstderr[0m [31;1m───[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6959120Z     supervisor thread evidence phase=entry pid=87138 threads=1
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6959632Z     supervisor thread evidence phase=fork pid=87138 threads=1
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6959830Z 
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6960349Z     [0m[31;1mthread 'remote::server::tests::silent_resizes_and_returning_viewers_receive_ordered_size_completions' (86891) panicked at src/remote/server_tests.rs:271:94:[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6960918Z     [31;1mno pty.resize-complete[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.6983427Z 
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7016241Z [31;1merror[0m: test run failed
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7053627Z ##[error]Process completed with exit code 100.
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7119953Z ##[group]Run {
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7120223Z [36;1m{[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7120436Z [36;1m  echo "### Flaky and leaky tests, part 3"[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7120697Z [36;1m  echo '```'[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7121040Z [36;1m  grep -aE '^[[:space:]]*(FLAKY|LEAK)[[:space:]]' "$RUNNER_TEMP/nextest.log" | sort -u || echo "none"[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7121438Z [36;1m  echo '```'[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7121639Z [36;1m} >> "$GITHUB_STEP_SUMMARY"[0m
+linux-rust-tests (3)	UNKNOWN STEP	2026-12-22T10:29:23.7153396Z shell: /usr/bin/bash -e {0}

@@ -18,6 +18,7 @@ pub(super) struct CiWorld {
     pub rerun_error: Option<String>,
     pub log: String,
     pub log_error: Option<String>,
+    pub missing: Vec<(String, String)>,
     pub during_log: Option<Hook>,
     pub saved: Vec<String>,
     pub deleted: Vec<String>,
@@ -25,7 +26,7 @@ pub(super) struct CiWorld {
 
 impl Default for CiWorld {
     fn default() -> Self {
-        Self { turn_for: None, defers: false, deferred: 0, attempt: (1, true), reruns: Vec::new(), rerun_error: None, log: "FAIL format.test.ts\nexpected '7' to be '07'".into(), log_error: None, during_log: None, saved: Vec::new(), deleted: Vec::new() }
+        Self { turn_for: None, defers: false, deferred: 0, attempt: (1, true), reruns: Vec::new(), rerun_error: None, log: "FAIL format.test.ts\nexpected '7' to be '07'".into(), log_error: None, missing: Vec::new(), during_log: None, saved: Vec::new(), deleted: Vec::new() }
     }
 }
 
@@ -559,6 +560,26 @@ fn what_cannot_be_read_or_helped_is_not_sent() {
     run.host.world().ci.log_error = None;
     act(&run.host, &run.id, Action::Advance).unwrap();
     assert!(run.fix().is("fixing"));
+    drop(run);
+    // One of several: looked for twice more, then sent without it, and said so.
+    let host = failing();
+    host.world().ci.missing = vec![("e2e".into(), "HTTP 429: API rate limit exceeded".into())];
+    let run = Run::start_with(host, None, None);
+    run.to_gate();
+    run.poll();
+    assert_eq!((run.fix().phase.as_deref(), run.fix().round, run.sent_to_author()), (Some("reading"), 0, 0));
+    run.poll();
+    assert!(run.fix().is("fixing"));
+    assert!(run.host.prompts_to("author").pop().unwrap().contains("log could not be read: e2e (HTTP 429: API rate limit exceeded)"));
+    drop(run);
+    // Back in time: sent whole.
+    let host = failing();
+    host.world().ci.missing = vec![("e2e".into(), "log expired".into())];
+    let run = Run::start_with(host, None, None);
+    run.to_gate();
+    run.host.world().ci.missing.clear();
+    run.poll();
+    assert!(run.fix().is("fixing") && !run.host.prompts_to("author").pop().unwrap().contains("could not be read"));
     drop(run);
     // Cancelled: nothing to fix, until the same check really fails.
     let host = failing();
