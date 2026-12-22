@@ -1,0 +1,657 @@
+//! Fixing failed checks by itself: the steps. The run stays at the merge
+//! stage all along. A build that does not know `ciFix` only reads GitHub
+//! again there, or pushes behind the guard for protected files, where at the
+//! address stage the author's next "done" would push whatever it is.
+
+use super::super::ci_fix::{self, Assessment, CiFix, Failures, Stop};
+use super::super::ci_fix_prompt::{self, FixRequest};
+use super::*;
+
+const PERSON_ALLOWS: &str = "Only a person can allow another CI fix: on the issue page in TerminalX.";
+const PERSON_PUSHES: &str = "Only a person can push this commit: on the issue page in TerminalX.";
+const PERSON_TURNS_FIXING_ON: &str = "Only a person can turn on fixing failed checks: in the project's Autopilot settings, or on the issue page in TerminalX.";
+const NOT_IN_CLOUD: &str = "A cloud workspace does not fix failed checks yet.";
+
+/// What only a person may do with a run's CI fixing, for one who is none.
+pub(super) fn refused(action: Action) -> Option<(&'static str, &'static str)> {
+    match action {
+        Action::AllowCiFix => Some(("Another CI fix", PERSON_ALLOWS)),
+        Action::ApproveCiFix | Action::PushCiFix => Some(("A push of the author's commit", PERSON_PUSHES)),
+        _ => None,
+    }
+}
+
+/// What an action on CI fixing needs before it may touch anything.
+pub(super) fn refuse(pipeline: &Pipeline, action: Action, commit: Option<&str>) -> Result<()> {
+    let label = pipeline.label();
+    if pipeline.cloud { bail!(NOT_IN_CLOUD); }
+    if action == Action::StopCiFix {
+        if !pipeline.fix_checks && !pipeline.ci_fix.as_ref().is_some_and(|fix| fix.allowed || fix.phase.is_some()) { bail!("{label} is not fixing failed checks."); }
+        return Ok(());
+    }
+    if pipeline.stopped { bail!("{label} is stopped. Resume it first."); }
+    let Some(fix) = &pipeline.ci_fix else { bail!("{label} has no CI fix that stopped.") };
+    let Some(stop) = fix.stop.as_ref().filter(|_| !fix.allowed) else { bail!("{label} has no CI fix that stopped.") };
+    if action == Action::AllowCiFix { return Ok(()); }
+    if (action == Action::ApproveCiFix) != (stop.kind == "protected") { bail!("That is not what this CI fix stopped for. Look at it again."); }
+    match (commit, stop.commit.as_deref()) {
+        (Some(commit), Some(left)) if same_commit(commit, left) => Ok(()),
+        (Some(_), Some(left)) => bail!("The author's commit is {} now. Look at the change again before you push it.", short(left)),
+        (None, _) => bail!("Say which commit to push."),
+        (_, None) => bail!("{label} has no commit that was not pushed."),
+    }
+}
+
+/// How many fixes a run's pull request has had. `None` when its record was
+/// lost, as a build that does not know it leaves it, and its history no
+/// longer goes back to the start.
+fn count(pipeline: &Pipeline) -> Option<u32> {
+    let told = pipeline.events.iter().filter(|event| event.kind == "ciFixRequested").count() as u32;
+    match &pipeline.ci_fix {
+        Some(fix) => Some(fix.round.max(told)),
+        None if pipeline.events.len() >= super::super::EVENT_LIMIT => None,
+        None => Some(told),
+    }
+}
+
+/// The CI fixes a pull request had in an earlier run, for the one that takes
+/// it over: a second session gets no fresh count.
+pub(super) fn earlier(url: &str, own: &str, max_rounds: u32) -> Option<CiFix> {
+    let key = pull_request_key(url);
+    let had = store::list().ok()?.into_iter().filter(|other| other.id != own && other.pr.as_ref().is_some_and(|link| pull_request_key(&link.url) == key));
+    had.filter_map(|other| {
+        let round = count(&other).filter(|round| *round > 0)?;
+        let mut fix = other.ci_fix.unwrap_or_default();
+        fix.round = round;
+        Some(fix.inherited(max_rounds))
+    }).max_by_key(|fix| fix.round)
+}
+
+/// The pull requests whose failed checks their run sees to itself, so that
+/// nothing else should start on them.
+pub fn pull_requests_being_fixed() -> std::collections::BTreeSet<String> {
+    let going = |run: &Pipeline| run.fix_checks && !run.stopped && !run.cloud && ending_of(run).is_none() && run.ci_fix.as_ref().is_none_or(|fix| fix.stop.is_none() || fix.allowed);
+    store::list().unwrap_or_default().iter().filter(|run| going(run)).filter_map(|run| run.pr.as_ref().map(|link| pull_request_key(&link.url))).collect()
+}
+
+/// Read a failure off the poller's thread: twenty logs take a while, and
+/// other runs wait for their look.
+pub fn fix_checks_now(host: &dyn Host, id: &str) {
+    if let Err(error) = run(host, id, false, OnError::Report, |step| if step.p.stage == Stage::Merge { step.evaluate(Merger::Pipeline) } else { Ok(()) }) {
+        log::warn!("issue pipeline {id}: read failed checks: {error:#}");
+    }
+}
+
+pub fn set_fix_checks_by(host: &dyn Host, id: &str, value: bool, actor: SwitchActor) -> Result<Pipeline> {
+    let stored = store::get(id)?;
+    if value && (stored.cloud || host.cloud()) { bail!(NOT_IN_CLOUD); }
+    if value && !stored.fix_checks && is_agent(&actor) && !host.settings(&stored.project_path).is_ok_and(|settings| settings.fix_checks().enabled) {
+        return Err(refuse_and_note(host, &stored, "Fixing failed checks", PERSON_TURNS_FIXING_ON, &actor));
+    }
+    if !value { return stop_ci_fix(host, id, &actor); }
+    let mut changed = false;
+    let switched = store::set_switches(id, |pipeline| {
+        if !pipeline.fix_checks {
+            changed = true;
+            pipeline.fix_checks = true;
+            record_switch(host, pipeline, "fixChecks", "Fixing failed checks", true, actor);
+        }
+    })?;
+    if !changed { return Ok(switched); }
+    host.changed(&switched);
+    run(host, id, true, OnError::NeedsYou, |step| {
+        // Turned off and on again, with nothing left over to decide about.
+        if let Some(fix) = step.p.ci_fix.as_mut() {
+            if fix.stop.as_ref().is_some_and(|stop| stop.kind == "stopped" && stop.commit.is_none()) { fix.stop = None; }
+        }
+        let failed = step.p.stage == Stage::Merge && step.p.state == State::NeedsYou && !step.p.stopped;
+        if failed { step.evaluate(Merger::Pipeline) } else { Ok(()) }
+    })
+}
+
+/// No further fix starts, at once, also against a step that is about to send
+/// one. The author's turn goes on, and nothing it does then is pushed.
+pub(super) fn stop_ci_fix(host: &dyn Host, id: &str, actor: &SwitchActor) -> Result<Pipeline> {
+    let switched = store::set_switches(id, |pipeline| {
+        if pipeline.fix_checks {
+            pipeline.fix_checks = false;
+            record_switch(host, pipeline, "fixChecks", "Fixing failed checks", false, actor.clone());
+        }
+    })?;
+    host.changed(&switched);
+    run(host, id, true, OnError::NeedsYou, |step| {
+        let Some(fix) = step.p.ci_fix.as_mut() else { return Ok(()) };
+        // One already pushed is reviewed and waited for as any other commit.
+        if fix.is(ci_fix::WAITING) || (fix.phase.is_none() && !fix.allowed) { return Ok(()); }
+        step.stop_fixing("stopped", "Fixing CI was stopped.".into(), None)
+    })
+}
+
+/// A person's say on a CI fix that stopped.
+pub(super) fn decide(host: &dyn Host, id: &str, action: Action, commit: Option<&str>) -> Result<Pipeline> {
+    if action == Action::AllowCiFix {
+        let switched = store::set_switches(id, |pipeline| pipeline.fix_checks = true)?;
+        host.changed(&switched);
+        return run(host, id, false, OnError::NeedsYou, |step| {
+            if refuse(&step.p, action, None).is_err() { return Ok(()); }
+            let Some(fix) = step.p.ci_fix.as_mut() else { return Ok(()) };
+            // Room for one more, and no more than one.
+            fix.max_rounds = fix.max_rounds.max(fix.round + 1);
+            fix.allowed = true;
+            fix.unread = 0;
+            fix.leave();
+            step.record("ciFixAllowed", "A person allowed one more CI fix.").actor = Some(SwitchActor::Person);
+            step.evaluate(Merger::Pipeline)
+        });
+    }
+    run(host, id, false, OnError::Report, |step| {
+        refuse(&step.p, action, commit)?;
+        let head = step.host.workspace(&step.cwd)?.head;
+        if !commit.is_some_and(|commit| same_commit(commit, &head)) {
+            bail!("The author's checkout is at {} now. Look at the change again before you push it.", short(&head));
+        }
+        step.record("ciFixApproved", format!("A person had {} pushed.", short(&head))).actor = Some(SwitchActor::Person);
+        step.push_fix(None, true, action == Action::ApproveCiFix)
+    })
+}
+
+impl Step<'_> {
+    fn fix(&mut self) -> &mut CiFix {
+        self.p.ci_fix.get_or_insert_default()
+    }
+
+    /// The switch as stored this instant.
+    fn fixing_on(&self) -> bool {
+        store::get(&self.p.id).map_or(self.p.fix_checks, |stored| stored.fix_checks) && !self.p.cloud && !self.host.cloud()
+    }
+
+    /// A commit of the author's that is only in its checkout.
+    fn left_commit(&self) -> Option<String> {
+        let failed = &self.p.ci_fix.as_ref()?.commit;
+        let workspace = self.host.workspace(&self.cwd).ok()?;
+        (workspace.branch.as_deref() == Some(self.p.branch.as_str()) && !same_commit(&workspace.head, failed) && self.host.unpushed(&self.cwd, &workspace.head)).then_some(workspace.head)
+    }
+
+    /// CI fixing is over until a person acts. The run says why and stays at
+    /// the merge stage, stopped for the checks that still fail.
+    pub(super) fn stop_fixing(&mut self, kind: &str, text: String, commit: Option<String>) -> Result<()> {
+        let commit = commit.or_else(|| self.left_commit());
+        let text = match &commit {
+            Some(commit) if !text.contains(short(commit)) && kind != "blocked" => format!("{text} Commit {} was not pushed.", short(commit)),
+            _ => text,
+        };
+        let at = self.stamp();
+        let fix = self.fix();
+        fix.stop = Some(Stop::new(kind, text.clone(), at, commit));
+        fix.allowed = false;
+        fix.ended(ci_fix::NOT_PUSHED);
+        fix.leave();
+        let names = fix.checks.clone();
+        self.record("ciFixStopped", text.clone());
+        self.settle(State::NeedsYou, Some(StopReason::ChecksFailed { names }), text);
+        Ok(())
+    }
+
+    /// Say the stop again. A look at GitHub, a message or a turn of the
+    /// author changes nothing about it but the commit it names.
+    fn keep_stop(&mut self) {
+        let left = self.left_commit();
+        let fix = self.fix();
+        let names = fix.checks.clone();
+        let Some(stop) = fix.stop.as_mut() else { return };
+        if let Some(left) = left.filter(|left| !stop.commit.as_deref().is_some_and(|known| same_commit(known, left))) {
+            let old = stop.text.split(" Commit ").next().unwrap_or_default().to_string();
+            stop.text = format!("{old} Commit {} was not pushed.", short(&left));
+            stop.name_commit(left);
+        }
+        let text = stop.text.clone();
+        self.settle(State::NeedsYou, Some(StopReason::ChecksFailed { names }), text);
+    }
+
+    /// Wait in a phase, for an hour at most from when it began.
+    fn wait_in(&mut self, phase: &str, what: &str, note: String) -> Result<()> {
+        let at = self.stamp();
+        let fix = self.fix();
+        fix.enter(phase, at);
+        let since = fix.phase_since.clone();
+        if since.and_then(|since| self.seconds_since(&since)).is_some_and(|waited| waited >= ci_fix::WAIT_MINUTES * 60) {
+            return self.stop_fixing("timedOut", format!("Fixing CI stopped after waiting {} minutes for {what}.", ci_fix::WAIT_MINUTES), None);
+        }
+        self.settle(State::Waiting, None, note);
+        Ok(())
+    }
+
+    /// The gate stopped on failed checks. `true` when CI fixing has taken it
+    /// from there, or said why it does not.
+    pub(super) fn fix_failed_checks(&mut self, pr: &PrSnapshot) -> Result<bool> {
+        if self.p.cloud || self.host.cloud() { return Ok(false); }
+        let on = self.fixing_on();
+        let assessment = ci_fix::assess(pr, &self.settings.ignored_checks);
+        // Two stops wait for GitHub and not for a person's word: checks that
+        // did not fail on the code, until they do, and logs that could not be
+        // read, once somebody asks for another look.
+        let looking = self.looking;
+        if let Some(fix) = self.p.ci_fix.as_mut().filter(|_| on) {
+            let over = match fix.stop.as_ref().map(|stop| stop.kind.as_str()) {
+                Some("notCode") => !matches!(assessment, Assessment::NotCode { .. }),
+                Some("unreadable") => !looking,
+                _ => false,
+            };
+            if over {
+                fix.stop = None;
+                fix.unread = 0;
+            }
+        }
+        if self.p.ci_fix.as_ref().is_some_and(|fix| fix.stop.is_some() && !fix.allowed) {
+            self.keep_stop();
+            return Ok(true);
+        }
+        if !on || self.p.stopped { return Ok(false); }
+        let Some(known) = count(&self.p) else {
+            self.stop_fixing("unknownCount", ci_fix::UNKNOWN_COUNT.into(), None)?;
+            return Ok(true);
+        };
+        let policy = self.settings.fix_checks();
+        let max_rounds = policy.max_rounds;
+        let fix = self.fix();
+        fix.round = known;
+        if fix.max_rounds == 0 { fix.max_rounds = max_rounds; }
+
+        // Somebody looks while the author is still at it: its turn's end decides.
+        if fix.is(ci_fix::FIXING) && self.host.agent_busy(&self.p.author) { return Ok(true); }
+        let fix = self.fix();
+        // A fix was asked for at this very commit and has not come back.
+        let asked = fix.open().is_some_and(|round| round.pushed.is_none() && same_commit(&round.commit, &pr.head_sha));
+        if asked && !fix.allowed {
+            if self.host.holds_message(&self.p.author) {
+                // A person answers the terminal and sends it: `note` says so.
+                if self.p.state != State::NeedsYou {
+                    self.message_held(Role::Author, "Its terminal is waiting for an answer");
+                }
+                return Ok(true);
+            }
+            let why = match &self.p.reason {
+                Some(StopReason::SessionStopped { detail, .. }) => sentence(detail),
+                _ => "The author session's report on this fix never came.".into(),
+            };
+            self.stop_fixing("stopped", format!("Fixing CI was stopped. {why}"), None)?;
+            return Ok(true);
+        }
+
+        let failures = match assessment {
+            Assessment::Passing => return Ok(false),
+            Assessment::Unfinished { failed, pending } => {
+                self.failed_at(pr, &failed);
+                let rerun = self.fix().is(ci_fix::RERUN);
+                let (phase, note) = if rerun { (ci_fix::RERUN, rerun_note(&failed, &pr.head_sha)) } else {
+                    (ci_fix::SETTLING, format!("{} failed on {}. Waiting for the other checks to finish before fixing.", list(&failed), short(&pr.head_sha)))
+                };
+                self.wait_in(phase, &list(&pending), note)?;
+                return Ok(true);
+            }
+            Assessment::NotCode { names } => {
+                self.failed_at(pr, &names);
+                let text = format!("{} did not fail on the code: {}.", list(&names), if names.len() == 1 { "it was cancelled, is out of date, or waits for an approval on GitHub" } else { "they were cancelled, are out of date, or wait for an approval on GitHub" });
+                self.stop_fixing("notCode", text, None)?;
+                return Ok(true);
+            }
+            Assessment::Fix(failures) => failures,
+        };
+        let names = failures.names();
+        self.failed_at(pr, &names);
+        if !self.fix().allowed {
+            if policy.rerun_first && self.run_again(pr, &failures)? { return Ok(true); }
+            if !failures.explained() {
+                let why = if names.len() == 1 { "failed without saying why" } else { "failed without saying why they did" };
+                self.stop_fixing("external", format!("{} {why}, and there is no log to read. Nothing was sent to the author session.", list(&names)), None)?;
+                return Ok(true);
+            }
+            let fix = self.fix();
+            if fix.round >= fix.max_rounds {
+                let text = format!("Still failing after {} CI {}: {}.", fix.round, if fix.round == 1 { "fix" } else { "fixes" }, list(&names));
+                fix.ended(ci_fix::FAILED);
+                self.stop_fixing("limit", text, None)?;
+                return Ok(true);
+            }
+        }
+        if !self.author_free(pr, &names)? { return Ok(true); }
+        self.send_fix(pr, &failures, &names)?;
+        Ok(true)
+    }
+
+    /// The failure in hand. One at another commit is a new one.
+    fn failed_at(&mut self, pr: &PrSnapshot, names: &[String]) {
+        let fix = self.fix();
+        if !same_commit(&fix.commit, &pr.head_sha) {
+            fix.commit = pr.head_sha.clone();
+            fix.unread = 0;
+            fix.leave();
+        }
+        fix.checks = names.to_vec();
+    }
+
+    /// Give the failed Actions jobs one more try on this commit. `true` while
+    /// that is under way. A try GitHub refuses is noted, and the fix goes on.
+    fn run_again(&mut self, pr: &PrSnapshot, failures: &Failures) -> Result<bool> {
+        let runs: std::collections::BTreeMap<u64, &PrCheck> = failures.logged.iter().filter_map(|check| check.actions.as_ref().map(|actions| (actions.run_id, check))).collect();
+        if runs.is_empty() { return Ok(false); }
+        let names = failures.names();
+        let asked: Vec<ci_fix::Rerun> = self.fix().reruns.iter().filter(|rerun| same_commit(&rerun.commit, &pr.head_sha)).cloned().collect();
+        self.doing = "Running the failed checks again";
+        if !asked.is_empty() {
+            if !self.fix().is(ci_fix::RERUN) { return Ok(false); }
+            let ids: Vec<u64> = asked.iter().map(|rerun| rerun.run_id).collect();
+            let now = self.host.run_attempts(&pr.url, &ids)?;
+            let done = asked.iter().all(|rerun| now.iter().any(|run| run.run_id == rerun.run_id && run.attempt > rerun.attempt && run.finished));
+            if done {
+                // `pr` was read before that was known, and may still show the old try.
+                self.wait_in(ci_fix::READING, "the logs of the failed checks", reading_note(&names, &pr.head_sha))?;
+            } else {
+                self.wait_in(ci_fix::RERUN, "the failed checks to run again", rerun_note(&names, &pr.head_sha))?;
+            }
+            return Ok(true);
+        }
+        let ids: Vec<u64> = runs.keys().copied().collect();
+        // Known before it is asked for: an old try's failure says nothing later.
+        let before = match self.host.run_attempts(&pr.url, &ids) {
+            Ok(before) if before.len() == ids.len() => before,
+            Ok(_) => { self.not_run_again("GitHub did not name every run."); return Ok(false); }
+            Err(error) => { self.not_run_again(&format!("{error:#}")); return Ok(false); }
+        };
+        if self.halted() || !self.fixing_on() { return Ok(true); }
+        let commit = pr.head_sha.clone();
+        self.fix().reruns.extend(before.iter().map(|run| ci_fix::Rerun { commit: commit.clone(), run_id: run.run_id, attempt: run.attempt }));
+        self.save()?;
+        let mut refused = Vec::new();
+        for (id, check) in &runs {
+            let Some(url) = check.url.as_deref() else { continue };
+            if let Err(error) = self.host.rerun_failed(&pr.url, url) {
+                refused.push(format!("{error:#}"));
+                let id = *id;
+                self.fix().reruns.retain(|rerun| rerun.run_id != id || !same_commit(&rerun.commit, &commit));
+            }
+        }
+        if refused.len() == runs.len() {
+            // Kept as asked for, or each look would ask again.
+            self.fix().reruns.extend(before.iter().map(|run| ci_fix::Rerun { commit: commit.clone(), run_id: run.run_id, attempt: run.attempt }));
+            self.not_run_again(&refused[0]);
+            return Ok(false);
+        }
+        self.record("ciRerun", format!("Running {} again on {}: the same commit gets one more try before a fix.", list(&names), short(&commit))).commit = Some(commit.clone());
+        self.wait_in(ci_fix::RERUN, "the failed checks to run again", rerun_note(&names, &commit))?;
+        Ok(true)
+    }
+
+    fn not_run_again(&mut self, why: &str) {
+        self.record("ciRerun", format!("The failed checks could not be run again, so they are taken as they are: {}", sentence(why)));
+    }
+
+    /// Whether the author can be given work now. A person at work in the
+    /// session goes first: their message, and changes nobody committed.
+    fn author_free(&mut self, pr: &PrSnapshot, names: &[String]) -> Result<bool> {
+        self.doing = "Reading the workspace";
+        let Some(session) = self.author_session() else { return Ok(false) };
+        if session.tab(&self.p.author.tab_id).is_none() {
+            self.needs_you(StopReason::SessionStopped { role: Role::Author.label().into(), detail: "Its tab is no longer in the session.".into() });
+            return Ok(false);
+        }
+        let names = list(names);
+        let author = self.p.author.clone();
+        let workspace = self.host.workspace(&self.cwd)?;
+        if workspace.branch.as_deref() != Some(self.p.branch.as_str()) {
+            self.needs_you(StopReason::WorkspaceMoved { expected: self.p.branch.clone(), found: workspace.branch.unwrap_or_else(|| "no branch".into()) });
+            return Ok(false);
+        }
+        let (what, note) = if self.host.holds_message(&author) {
+            ("your message to the author session to be sent", format!("The failed checks are sent to the author session after your message: {names}."))
+        } else if self.host.agent_busy(&author) || !self.host.workspace_idle(&self.p, &self.cwd)? {
+            ("the author session to be free", format!("The failed checks are sent to the author session once it is free: {names}."))
+        } else if !workspace.dirty.is_empty() || !workspace.merging.is_empty() {
+            ("the workspace to have no uncommitted changes", format!("The failed checks are sent to the author session once the workspace has no uncommitted changes: {names}."))
+        } else if !same_commit(&workspace.head, &pr.head_sha) {
+            ("the workspace to be at the pull request's commit", format!("The failed checks are sent to the author session once the workspace is at {}, as the pull request is: {names}.", short(&pr.head_sha)))
+        } else {
+            return Ok(true);
+        };
+        self.wait_in(ci_fix::AUTHOR_BUSY, what, note)?;
+        Ok(false)
+    }
+
+    /// Read what failed, and send it, unless it is what the last fix was for.
+    fn send_fix(&mut self, pr: &PrSnapshot, failures: &Failures, names: &[String]) -> Result<()> {
+        self.doing = "Reading the failed checks";
+        let mut log = None;
+        if !failures.logged.is_empty() {
+            if self.background && self.host.defer_ci_fix(&self.p.id) {
+                return self.wait_in(ci_fix::READING, "the logs of the failed checks", reading_note(names, &pr.head_sha));
+            }
+            match self.host.failed_logs(&pr.url, &failures.logged) {
+                Ok(text) => log = Some(text),
+                Err(error) => {
+                    let fix = self.fix();
+                    fix.unread += 1;
+                    if !fix.allowed && fix.unread >= ci_fix::LOG_TRIES {
+                        return self.stop_fixing("unreadable", format!("The logs of {} could not be read, so nothing was sent to the author session: {}", list(names), sentence(&format!("{error:#}"))), None);
+                    }
+                    if !fix.allowed {
+                        return self.wait_in(ci_fix::READING, "the logs of the failed checks", reading_note(names, &pr.head_sha));
+                    }
+                }
+            }
+        }
+        // A log nobody could read, once a person allowed it: described as the others are.
+        let mut without_log = failures.without_log();
+        if log.is_none() { without_log.extend(&failures.logged); }
+        let told: Vec<&str> = log.as_deref().into_iter().chain(without_log.iter().filter_map(|check| check.summary.as_deref())).collect();
+        let fingerprint = ci_fix::fingerprint(names, &told.join("\n"));
+        let fix = self.fix();
+        if !fix.allowed && fix.round > 0 && fix.fingerprint.as_deref() == Some(fingerprint.as_str()) {
+            let text = format!("The same failure came back after CI fix {}: {}. No further fix was tried.", fix.round, list(names));
+            fix.ended(ci_fix::FAILED);
+            return self.stop_fixing("repeated", text, None);
+        }
+        let path = log.as_deref().map(|log| self.host.save_check_log(&self.p.author.session_id, log)).transpose()?;
+        let instructions = self.host.fix_instructions(&self.p.project_path);
+
+        // Reading took a while: whatever was true before it is asked again.
+        if self.halted() { return Ok(()); }
+        if !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), None); }
+        if !self.author_free(pr, names)? { return Ok(()); }
+        let before = self.p.ci_fix.clone();
+        let at = self.stamp();
+        let fix = self.fix();
+        fix.begin();
+        fix.fingerprint = Some(fingerprint);
+        fix.stop = None;
+        fix.allowed = false;
+        fix.leave();
+        fix.enter(ci_fix::FIXING, at);
+        let (round, max_rounds) = (fix.round, fix.max_rounds);
+        let prompt = ci_fix_prompt::fix(&FixRequest { pr_url: &pr.url, commit: short(&pr.head_sha), round, max_rounds, log: path.as_deref(), without_log: &without_log, instructions: instructions.as_deref() });
+        self.p.reminded = false;
+        self.fixing(format!("CI fix {round} of {max_rounds}: the author session is fixing {} on {}.", list(names), short(&pr.head_sha)));
+        let author = self.p.author.clone();
+        let model = self.author.as_ref().and_then(|session| session.tab(&author.tab_id)).map(|tab| tab.model.clone()).filter(|model| !model.is_empty());
+        let event = self.record("ciFixRequested", format!("CI fix {round} of {max_rounds}: asked the author session{} to fix {}.", model.map(|model| format!(" ({model})")).unwrap_or_default(), list(names)));
+        event.session_id = Some(author.session_id.clone());
+        event.commit = Some(pr.head_sha.clone());
+        // Counted before it is sent: a restart in between asks no second time.
+        self.save()?;
+        if let Err(error) = self.host.send_fix(&author, &prompt, &self.p.id) {
+            self.p.ci_fix = before;
+            self.p.events.retain(|event| event.kind != "ciFixRequested" || event.commit.as_deref() != Some(pr.head_sha.as_str()) || !event.message.starts_with(&format!("CI fix {round} of")));
+            return self.stop_fixing("failed", format!("The failed checks could not be sent to the author session: {}", sentence(&format!("{error:#}"))), None);
+        }
+        Ok(())
+    }
+
+    /// The author is at work on a fix the run asked for. `answered` holds the
+    /// stop it works on, as for a person's message, so that a build without
+    /// `ciFix` pushes it only behind the guard.
+    fn fixing(&mut self, note: String) {
+        let names = self.fix().checks.clone();
+        self.settle(State::Working, None, note);
+        self.p.answered = Some(StopReason::ChecksFailed { names });
+    }
+
+    /// The author's turn ended while a fix was asked of it.
+    pub(super) fn fix_turn_ended(&mut self, report: AuthorReport) -> Result<()> {
+        if !self.host.turn_for(&self.p.author, &self.p.id) {
+            // Somebody else's message began or joined it, or this runtime started since.
+            return self.stop_fixing("stopped", "Fixing CI was stopped: the author session's turn was not for this fix alone.".into(), None);
+        }
+        let names = list(&self.fix().checks.clone());
+        match report {
+            AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.stop_fixing("blocked", format!("The author session could not fix {names}: it reports that the project's checks did not pass."), None),
+            AuthorReport::Done { summary, .. } => {
+                if !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), None); }
+                self.push_fix(summary.as_deref(), false, false)
+            }
+            AuthorReport::NotDone { reason } => {
+                let words = ci_fix::summary(reason.as_deref()).unwrap_or_else(|| "it did not say why".into());
+                self.stop_fixing("blocked", format!("The author session could not fix {names}: {}", sentence(&words)), None)
+            }
+            AuthorReport::Missing if !self.p.reminded => {
+                self.p.reminded = true;
+                let round = self.fix().round;
+                self.fixing(format!("CI fix {round}: asked the author session again for its report."));
+                self.save()?;
+                let author = self.p.author.clone();
+                self.host.send_fix(&author, &prompts::author_reminder(), &self.p.id)
+            }
+            AuthorReport::Missing => self.stop_fixing("blocked", format!("The author session could not fix {names}: it ended its turn without saying whether the work is done."), None),
+        }
+    }
+
+    /// Push the author's fix and have it reviewed. Whatever is in doubt stops
+    /// with nothing pushed. `approved` is a person's word for exactly the
+    /// commit the checkout is at, protected files included.
+    fn push_fix(&mut self, summary: Option<&str>, by_person: bool, approved: bool) -> Result<()> {
+        let link = self.p.pr.clone().context("There is no pull request yet.")?;
+        let (failed, round) = { let fix = self.fix(); (fix.commit.clone(), fix.round) };
+        self.doing = "Reading the pull request";
+        let pr = self.host.pull_request(&self.cwd, link.number)?;
+        if pr.state != "OPEN" || !same_commit(&pr.head_sha, &failed) {
+            // It ended meanwhile, or somebody pushed: theirs stands.
+            let fix = self.fix();
+            fix.ended(ci_fix::NOT_PUSHED);
+            fix.stop = None;
+            fix.leave();
+            return self.evaluate_snapshot(pr, Merger::Pipeline);
+        }
+        let workspace = self.host.workspace(&self.cwd)?;
+        if !workspace.dirty.is_empty() {
+            return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: the workspace has changes nobody committed: {}.", gate::some(&workspace.dirty)), None);
+        }
+        let Some(workspace) = self.clean_workspace()? else { return Ok(()) };
+        let head = workspace.head;
+        if same_commit(&head, &failed) {
+            return self.stop_fixing("noChange", format!("The author session ended CI fix {round} without changing anything."), None);
+        }
+        if self.local_checks_failed(&head) {
+            let names = list(&self.fix().checks.clone());
+            return self.stop_fixing("blocked", format!("The author session could not fix {names}: it reports that the project's checks did not pass on {}.", short(&head)), Some(head));
+        }
+        self.doing = PUSHING_CI_FIX;
+        if let Some(error) = self.settings_error.clone() {
+            return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: what this project protects could not be read. {}", sentence(&error)), Some(head));
+        }
+        // A pushed workflow runs at once, so the merge gate would be too late to ask.
+        let diff = self.host.diff(&self.cwd, &failed, &head)?;
+        let protected = categories::unpushable(&self.settings.protected, &diff.paths);
+        if !approved && !protected.is_empty() {
+            return self.stop_fixing("protected", format!("CI fix {round} changes {}, which this project leaves to a person. Commit {} was not pushed.", gate::some(&protected), short(&head)), Some(head));
+        }
+        // Git says which tests are gone, not the agent.
+        let removed: Vec<String> = self.host.deleted(&self.cwd, &failed, &head)?.into_iter().filter(|path| ci_fix::is_test(path)).collect();
+        // The push sends whatever the checkout is at: only what was just read.
+        let Some(workspace) = self.clean_workspace()? else { return Ok(()) };
+        self.doing = PUSHING_CI_FIX;
+        if !same_commit(&workspace.head, &head) {
+            return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: the checkout moved to {} while it was being read.", short(&workspace.head)), Some(workspace.head));
+        }
+        if self.halted() { return Ok(()); }
+        if !by_person && !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), Some(head)); }
+        if let Err(error) = self.host.push(&self.cwd) {
+            return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: {}", sentence(&format!("{error:#}"))), Some(head));
+        }
+        let at = self.stamp();
+        let summary = ci_fix::summary(summary);
+        let fix = self.fix();
+        fix.stop = None;
+        if let Some(last) = fix.history.last_mut() {
+            last.pushed = Some(head.clone());
+            last.outcome = None;
+            last.summary = summary.or(last.summary.take());
+        }
+        fix.tests_removed.extend(removed);
+        fix.tests_removed.sort();
+        fix.tests_removed.dedup();
+        fix.leave();
+        fix.enter(ci_fix::WAITING, at);
+        let pushed = format!("CI fix {round} was pushed as {}.", short(&head));
+        self.record("ciFixPushed", pushed).commit = Some(head);
+        self.p.answered = None;
+        self.save()?;
+        self.request_review(false)
+    }
+
+    /// The checks on this reviewed head passed: the failure is over. The count
+    /// is the pull request's and stays.
+    pub(super) fn checks_passed(&mut self, head: &str) {
+        let Some(fix) = self.p.ci_fix.as_mut() else { return };
+        let again = fix.is(ci_fix::RERUN) || (fix.is(ci_fix::READING) && fix.reruns.iter().any(|rerun| same_commit(&rerun.commit, head)));
+        let settled = fix.stop.is_some() || fix.phase.is_some() || fix.open().is_some();
+        fix.stop = None;
+        fix.allowed = false;
+        fix.fingerprint = None;
+        fix.ended(ci_fix::PASSED);
+        fix.leave();
+        if settled && again { self.record("ciRerun", format!("The failed checks passed on a second try of {}. No fix was needed.", short(head))).commit = Some(head.to_string()); }
+    }
+
+    /// What a run waiting on its checks says beside "waiting for checks", when a fix is behind it.
+    pub(super) fn waiting_note(&mut self, head: &str, names: &[String]) -> Option<String> {
+        let fix = self.p.ci_fix.as_ref()?;
+        if fix.is(ci_fix::RERUN) && same_commit(&fix.commit, head) { return Some(rerun_note(&fix.checks, head)); }
+        let round = fix.pushed(head).filter(|_| fix.is(ci_fix::WAITING))?;
+        Some(format!("CI fix {} of {} was pushed as {}. Waiting for checks: {}.", round.round, fix.max_rounds, short(head), list(names)))
+    }
+
+    /// Tests a fix deleted, as something only a person merges.
+    pub(super) fn tests_removed(&self) -> Option<super::super::gate::ProtectedHit> {
+        let removed = &self.p.ci_fix.as_ref()?.tests_removed;
+        (!removed.is_empty()).then(|| super::super::gate::ProtectedHit { category: gate::TESTS_REMOVED.into(), evidence: removed.clone() })
+    }
+
+    /// The fix a run asked for was held at the author's terminal, and a person
+    /// sent it on: it is theirs from then, in the round already counted.
+    pub(super) fn sent_on_by_person(&mut self) -> bool {
+        let Some(fix) = self.p.ci_fix.as_mut().filter(|fix| fix.stop.is_none()) else { return false };
+        let commit = fix.commit.clone();
+        fix.open().is_some_and(|round| round.pushed.is_none() && same_commit(&round.commit, &commit))
+    }
+
+    pub(super) fn push_sent_on(&mut self, summary: Option<&str>) -> Result<()> {
+        self.push_fix(summary, true, false)
+    }
+
+    /// A person's own turn with the author does not end a stop.
+    pub(super) fn fixing_stopped(&self) -> bool {
+        self.p.ci_fix.as_ref().is_some_and(|fix| fix.stop.is_some())
+    }
+}
+
+fn rerun_note(names: &[String], head: &str) -> String {
+    format!("Running the failed checks again on {}: {}. The same commit gets one more try before a fix.", short(head), list(names))
+}
+
+fn reading_note(names: &[String], head: &str) -> String {
+    format!("Reading why these checks failed on {}: {}.", short(head), list(names))
+}
+
+/// Somebody else's words, ended as a sentence.
+fn sentence(words: &str) -> String {
+    let words = words.trim();
+    if words.ends_with(['.', '!', '?', '…']) { words.to_string() } else { format!("{words}.") }
+}

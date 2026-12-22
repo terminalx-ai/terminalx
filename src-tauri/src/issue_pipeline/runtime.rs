@@ -180,6 +180,8 @@ mod tests {
             resolve_conflicts: false,
             auto_merge: false,
             trial: None,
+            fix_checks: false,
+            ci_fix: None,
             cloud: true,
             issue_body: None,
             stopped: false,

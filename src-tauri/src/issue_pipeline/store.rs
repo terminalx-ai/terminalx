@@ -110,12 +110,18 @@ fn finished(pipeline: &Pipeline) -> bool {
     pipeline.stopped || pipeline.state == State::Merged
 }
 
+/// A stopped run whose pull request may still be open and has had CI fixes:
+/// dropping it would start their count again.
+fn counts(pipeline: &Pipeline) -> bool {
+    pipeline.state != State::Merged && pipeline.reason != Some(super::StopReason::PullRequestClosed) && pipeline.ci_fix.as_ref().is_some_and(|fix| fix.round > 0)
+}
+
 pub fn insert(pipeline: &Pipeline) -> Result<()> {
     update(|pipelines| {
         pipelines.push(pipeline.clone());
         let mut over = pipelines.iter().filter(|pipeline| finished(pipeline)).count().saturating_sub(RETENTION);
         pipelines.retain(|pipeline| {
-            let drop = over > 0 && finished(pipeline);
+            let drop = over > 0 && finished(pipeline) && !counts(pipeline);
             over -= usize::from(drop);
             !drop
         });
@@ -132,6 +138,7 @@ pub fn commit(working: &mut Pipeline) -> Result<bool> {
     let stored = pipelines.iter_mut().find(|pipeline| pipeline.id == working.id).ok_or_else(|| anyhow!("Autopilot run {} not found", working.id))?;
     working.auto_merge = stored.auto_merge;
     working.resolve_conflicts = stored.resolve_conflicts;
+    working.fix_checks = stored.fix_checks;
     working.stopped = stored.stopped;
     working.trial = super::trial::Trial::merge(stored, working.trial.take());
     // Switches and their attribution are written immediately, while a stage

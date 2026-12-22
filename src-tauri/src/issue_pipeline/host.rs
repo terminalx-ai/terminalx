@@ -367,6 +367,16 @@ fn unpushed(cwd: &Path, commit: &str) -> bool {
     crate::git::run(cwd, &["branch", "--remotes", "--contains", commit]).is_ok_and(|branches| branches.trim().is_empty())
 }
 
+impl LocalHost {
+    /// Nobody is there to approve an environment for a message TerminalX sends itself.
+    fn prepare_send(&self, to: &SessionRef) -> Result<()> {
+        let running = self.manager.runs_in_own_process(&to.session_id, &to.tab_id)
+            .then(|| self.manager.environment_changed(&SessionManager::pane_id(&to.tab_id))).transpose()?;
+        crate::store::environment::prepare_unattended(&index::get(&to.session_id)?.cwd, running)?;
+        Ok(())
+    }
+}
+
 impl Host for LocalHost {
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
@@ -389,9 +399,7 @@ impl Host for LocalHost {
     }
 
     fn send(&self, to: &SessionRef, prompt: &str) -> Result<()> {
-        let running = self.manager.runs_in_own_process(&to.session_id, &to.tab_id)
-            .then(|| self.manager.environment_changed(&SessionManager::pane_id(&to.tab_id))).transpose()?;
-        crate::store::environment::prepare_unattended(&index::get(&to.session_id)?.cwd, running)?;
+        self.prepare_send(to)?;
         self.manager.send(&to.session_id, &to.tab_id, prompt.to_string(), Vec::new())?;
         Ok(())
     }
@@ -519,6 +527,49 @@ impl Host for LocalHost {
 
     fn abort_merge(&self, cwd: &Path, head: &str, merge_head: &str) -> Result<()> {
         crate::unfinished_merge::abort(cwd, head, merge_head)
+    }
+
+    fn defer_ci_fix(&self, pipeline_id: &str) -> bool {
+        let host = self.clone();
+        let id = pipeline_id.to_string();
+        std::thread::Builder::new().name("pipeline-ci-fix".into()).spawn(crate::github_process::queued(move || super::engine::fix_checks_now(&host, &id))).is_ok()
+    }
+
+    fn send_fix(&self, to: &SessionRef, prompt: &str, pipeline_id: &str) -> Result<()> {
+        self.prepare_send(to)?;
+        self.manager.send_from_pipeline(&to.session_id, &to.tab_id, prompt.to_string(), pipeline_id)?;
+        Ok(())
+    }
+
+    fn turn_for(&self, who: &SessionRef, pipeline_id: &str) -> bool {
+        self.manager.turn_by_pipeline(&who.session_id, &who.tab_id, pipeline_id)
+    }
+
+    fn run_attempts(&self, pr_url: &str, runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> {
+        crate::github::checks::attempts(pr_url, runs)
+    }
+
+    fn rerun_failed(&self, pr_url: &str, check_url: &str) -> Result<()> {
+        crate::github::checks::rerun(Path::new("."), pr_url, check_url, true)
+    }
+
+    fn failed_logs(&self, pr_url: &str, checks: &[crate::github::PrCheck]) -> Result<String> {
+        crate::github::checks::logs_of(pr_url, checks)
+    }
+
+    fn save_check_log(&self, session_id: &str, log: &str) -> Result<std::path::PathBuf> {
+        let path = crate::store::attachments_dir(session_id)?.join(format!("check-failures-{}.log", uuid::Uuid::now_v7()));
+        crate::store::write_atomic(&path, log.as_bytes())?;
+        Ok(path)
+    }
+
+    fn fix_instructions(&self, project_path: &str) -> Option<String> {
+        crate::store::projects::repository_prompts(Path::new(project_path)).fix_checks
+    }
+
+    fn deleted(&self, cwd: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+        let names = crate::git::run(cwd, &["-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=D", "--find-renames", from, to, "--"])?;
+        Ok(names.lines().filter(|line| !line.is_empty()).map(String::from).collect())
     }
 
     fn defer_local_check(&self, pipeline_id: &str) -> bool {

@@ -160,6 +160,7 @@ pub(super) fn pipeline_summary(pipeline: &crate::issue_pipeline::Pipeline, cwd: 
     let mut summary = json!({ "state": pipeline.state, "stage": pipeline.stage });
     if let Some(reason) = &pipeline.reason { summary["reason"] = kind(reason); }
     if let Some(answered) = &pipeline.answered { summary["answered"] = kind(answered); }
+    if let Some(fix) = &pipeline.ci_fix { summary["ciFix"] = json!({ "round": fix.round, "maxRounds": fix.max_rounds, "phase": fix.phase }); }
     if let Some(pr) = &pipeline.pr { summary["pr"] = json!({ "number": pr.number, "url": pr.url }); }
     if let Some(note) = pipeline.note.as_deref().map(str::trim).filter(|note| !note.is_empty()) {
         let home = dirs::home_dir().map(|home| home.to_string_lossy().into_owned());
@@ -758,7 +759,7 @@ pub(super) fn pipeline_status(connection: &MobileConnection, params: Value) -> R
     let project_path = resolve_project_path(connection, p.project_id.as_deref(), p.session_id.as_deref())?;
     let settings = project_path
         .as_deref()
-        .and_then(|path| projects::issue_pipeline_settings(path.to_str()?).ok());
+        .and_then(|path| projects::issue_pipeline_settings(path.to_str()?).ok().map(projects::shown_settings));
 
     if let Some(id) = p.pipeline_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let pipeline = crate::issue_pipeline::store::get(id)
@@ -944,7 +945,7 @@ pub(super) fn pipeline_configure(connection: &MobileConnection, params: Value) -
         )
         // Said as it reads: the project is in Trial, and a person leaves it on the computer.
         .map_err(|e| rpc_err(if e.is::<crate::issue_pipeline::engine::Refused>() { RpcError::new("conflict", e.to_string()) } else { RpcError::internal(e) }))?;
-        updated_settings = serde_json::to_value(saved.issue_pipeline.unwrap_or_default())?;
+        updated_settings = serde_json::to_value(projects::shown_settings(saved.issue_pipeline.unwrap_or_default()))?;
     }
 
     Ok(json!({

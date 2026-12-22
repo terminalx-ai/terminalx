@@ -26,6 +26,10 @@ use super::carry::{BaseMerges, Carry};
 use super::verdict::{self, AuthorReport, Decision, LocalChecks, ReviewChecks, ReviewError, SecurityPass, Verdict};
 use super::{categories, in_trial, prompts, store, trial, HeadWait, MergeRecord, MergeRequest, MergedBy, Pipeline, PipelineChecks, PrLink, Role, SessionRef, Stage, State, SwitchActor, Switches};
 
+#[path = "ci_fix_steps.rs"]
+mod ci_fix_steps;
+pub use ci_fix_steps::{fix_checks_now, pull_requests_being_fixed, set_fix_checks_by};
+
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
 
@@ -180,6 +184,25 @@ pub trait Host: Send + Sync {
     /// progress is of `merge_head` alone.
     fn abort_merge(&self, _cwd: &Path, _head: &str, _merge_head: &str) -> Result<()> { bail!("Aborting a merge is not available on this host") }
     fn defer_local_check(&self, _pipeline_id: &str) -> bool { false }
+    /// Read the failed checks on a thread of their own ([`fix_checks_now`]).
+    fn defer_ci_fix(&self, _pipeline_id: &str) -> bool { false }
+    /// Type a request of the run itself into its author's tab.
+    fn send_fix(&self, to: &SessionRef, prompt: &str, _pipeline_id: &str) -> Result<()> { self.send(to, prompt) }
+    /// Whether the turn a conversation is in, or was in last, began with that
+    /// request and nothing else.
+    fn turn_for(&self, _who: &SessionRef, _pipeline_id: &str) -> bool { false }
+    /// The latest try of each Actions run.
+    fn run_attempts(&self, _pr_url: &str, _runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> { bail!("Actions runs cannot be read on this host") }
+    /// Run the failed jobs of a check's Actions run again.
+    fn rerun_failed(&self, _pr_url: &str, _check_url: &str) -> Result<()> { bail!("Actions runs cannot be run again on this host") }
+    /// The logs of failed Actions checks. An error when any of them says nothing.
+    fn failed_logs(&self, _pr_url: &str, _checks: &[PrCheck]) -> Result<String> { bail!("Check logs cannot be read on this host") }
+    /// Keep a log where the session's agent can open it.
+    fn save_check_log(&self, _session_id: &str, _log: &str) -> Result<PathBuf> { bail!("Check logs cannot be kept on this host") }
+    /// The project's own instructions for fixing checks.
+    fn fix_instructions(&self, _project_path: &str) -> Option<String> { None }
+    /// The files deleted between two commits. A file that was moved is not one.
+    fn deleted(&self, _cwd: &Path, _from: &str, _to: &str) -> Result<Vec<String>> { bail!("Deleted files cannot be read on this host") }
     /// Independent host evidence, even when the tab/PR metadata is unchanged.
     fn startup_blocker(&self, _pipeline: &Pipeline, _new_validation: bool) -> Result<Option<String>> { Ok(None) }
     fn validation_pending(&self, _pipeline: &Pipeline) -> Result<bool> { Ok(false) }
@@ -319,7 +342,7 @@ fn pull_request_lock(url: &str) -> Arc<Mutex<()>> {
 }
 
 /// A pull request by its repository and number, however its address is written.
-fn pull_request_key(url: &str) -> String {
+pub(crate) fn pull_request_key(url: &str) -> String {
     crate::pr_associations::identity(url).unwrap_or_else(|_| url.trim().trim_end_matches('/').to_ascii_lowercase())
 }
 
@@ -653,6 +676,9 @@ impl Step<'_> {
         if matches!(state, State::NeedsYou | State::ReadyToMerge | State::Merged) {
             self.p.head_wait = None;
         }
+        if matches!(state, State::NeedsYou | State::ReadyToMerge | State::Merged | State::Stopped) {
+            if let Some(fix) = self.p.ci_fix.as_mut() { fix.leave(); }
+        }
         self.p.state = state;
         self.p.reason = reason;
         self.p.note = Some(note);
@@ -786,10 +812,15 @@ impl Step<'_> {
             }
         }
         if self.p.stage == Stage::Merge && self.p.state != State::Merged {
+            if self.p.ci_fix.as_ref().is_some_and(|fix| fix.is(super::ci_fix::FIXING)) { return self.fix_turn_ended(report); }
             // A person sent the author the failed checks, and it says they are
             // fixed: the fix is still only in the checkout, since the author
             // is told not to push. Any other turn here only looks again.
             let fixed = matches!(self.p.answered, Some(StopReason::ChecksFailed { .. })) && matches!(&report, AuthorReport::Done { checks, .. } if *checks != LocalChecks::Failed);
+            if fixed && self.sent_on_by_person() {
+                let summary = match &report { AuthorReport::Done { summary, .. } => summary.clone(), _ => None };
+                return self.push_sent_on(summary.as_deref());
+            }
             return if fixed { self.push_ci_fix() } else { self.evaluate(Merger::Pipeline) };
         }
 
@@ -868,7 +899,8 @@ impl Step<'_> {
     /// not when that turn ends (#725). Nothing else changes: the turn's end
     /// is still what decides, as it would have for the stop.
     fn take_answer(&mut self) {
-        if self.p.state != State::NeedsYou || !answerable(&self.p) || !self.host.agent_busy(&self.p.author) || !self.host.asked_by_person(&self.p.author) {
+        // What CI fixing stopped on, a message to the author does not settle.
+        if self.p.state != State::NeedsYou || self.fixing_stopped() || !answerable(&self.p) || !self.host.agent_busy(&self.p.author) || !self.host.asked_by_person(&self.p.author) {
             return;
         }
         let Some(reason) = self.p.reason.clone() else { return };
@@ -907,6 +939,10 @@ impl Step<'_> {
     /// head the gate left as it was): stopped for the same reason again.
     fn answer_unsettled(&mut self) {
         if self.p.state != State::Working {
+            return;
+        }
+        // Asked again for its report on a CI fix: its next turn settles it.
+        if self.p.ci_fix.as_ref().is_some_and(|fix| fix.is(super::ci_fix::FIXING)) {
             return;
         }
         if let Some(reason) = self.p.answered.take() {
@@ -1756,6 +1792,7 @@ impl Step<'_> {
         };
         self.host.associate_pull_request(&self.p.author.session_id, &self.cwd, &pr)?;
         self.p.pr = Some(PrLink { number: pr.number, url: pr.url.clone(), base: pr.base.clone() });
+        if self.p.ci_fix.is_none() { self.p.ci_fix = ci_fix_steps::earlier(&pr.url, &self.p.id, self.settings.fix_checks().max_rounds); }
         // The pull request exists whatever happens to the rest of this step.
         self.save()?;
         drop(_taking);
@@ -1848,9 +1885,12 @@ impl Step<'_> {
                 }
             }
         };
+        // The commit a CI fix was pushed as: its review is not a round either,
+        // since fixes have a limit of their own.
+        let ci_fix = self.p.ci_fix.as_ref().and_then(|fix| fix.pushed(&pr.head_sha).map(|round| (round.round, round.checks.clone())));
         // The light check is not a round, so the limit does not refuse it,
         // and neither does the round a moving branch took away.
-        if merge_check.is_none() && !again && self.p.round >= self.p.max_rounds {
+        if merge_check.is_none() && !again && ci_fix.is_none() && self.p.round >= self.p.max_rounds {
             if !by_person {
                 let reason = match self.p.verdict.as_ref() {
                     // It passed: the review the head needs is what is missing, not a fix.
@@ -1906,9 +1946,13 @@ impl Step<'_> {
             },
         };
 
+        let prompt = match &ci_fix {
+            Some((_, checks)) => format!("{prompt}\n\n{}", super::ci_fix_prompt::reviewer_note(checks)),
+            None => prompt,
+        };
         let before = (self.p.round, self.p.review_commit.clone(), self.p.review_requested_at.clone(), self.p.merge_check.clone(), self.p.head_wait.clone(), self.p.moved_reviews);
         self.p.reviewer = Some(reviewer.clone());
-        if checked.is_none() && !again {
+        if checked.is_none() && !again && ci_fix.is_none() {
             self.p.round += 1;
         }
         if !again {
@@ -1933,6 +1977,7 @@ impl Step<'_> {
                 short(&pr.head_sha),
             ),
             None if again => format!("Review {} of {} again: the reviewer conversation is reading {}. This is the same round.", self.p.round, self.p.max_rounds, short(&pr.head_sha)),
+            None if ci_fix.is_some() => format!("The reviewer conversation is reading CI fix {} at {}. This is not a review round.", ci_fix.as_ref().map_or(0, |(round, _)| *round), short(&pr.head_sha)),
             None => format!("Review {} of {}: the reviewer conversation is reading {}.", self.p.round, self.p.max_rounds, short(&pr.head_sha)),
         };
         self.enter(Stage::Review, note.clone());
@@ -2319,7 +2364,9 @@ impl Step<'_> {
             self.doing = "Reading the change";
             let base = self.host.base_ref(&self.cwd, &pr.base);
             let diff = self.host.diff(&self.cwd, &base, &pr.head_sha)?;
-            categories::protected_hits(&self.settings.protected, &diff.paths, verdict.as_ref())
+            let mut hits = categories::protected_hits(&self.settings.protected, &diff.paths, verdict.as_ref());
+            hits.extend(self.tests_removed());
+            hits
         } else {
             Vec::new()
         };
@@ -2348,6 +2395,7 @@ impl Step<'_> {
             self.p.waiting_since = None;
         }
         let passes = matches!(decision, Gate::Merge { .. } | Gate::ReadyToMerge(_));
+        if passes && reviewed_head { self.checks_passed(&pr.head_sha); }
         // A merge GitHub took for this head and has not made yet (a merge
         // queue) is waited for: not asked for again, and not reported as
         // "ready, automatic merge is off" when the switch was turned off
@@ -2397,7 +2445,8 @@ impl Step<'_> {
                     }
                     Wait::Checks(names) => {
                         self.note_checks(&pr, previous_checks, Some(since), true);
-                        self.settle(State::Waiting, None, format!("Waiting for checks on {}: {}.", short(&pr.head_sha), list(&names)));
+                        let note = self.waiting_note(&pr.head_sha, &names).unwrap_or_else(|| format!("Waiting for checks on {}: {}.", short(&pr.head_sha), list(&names)));
+                        self.settle(State::Waiting, None, note);
                     }
                     Wait::Mergeability if waited >= i64::from(CHECKS_WAIT_MINUTES) => {
                         self.needs_you(StopReason::Failed { step: "Reading the pull request".into(), message: "GitHub has not said whether the branch can be merged.".into() });
@@ -2427,6 +2476,7 @@ impl Step<'_> {
                     if self.looking && matches!(&self.p.reason, Some(StopReason::Failed { step, .. }) if step == PUSHING_CI_FIX) {
                         return Ok(());
                     }
+                    if merger == Merger::Pipeline && self.fix_failed_checks(&pr)? { return Ok(()); }
                 }
                 if let Some(note) = self.unpushed_note(&reason) {
                     self.settle(State::NeedsYou, Some(reason), note);
@@ -2734,17 +2784,19 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
         let revoked = store::set_switches(&existing.id, |pipeline| {
             if !options.auto_merge { pipeline.auto_merge = false; }
             if !options.resolve_conflicts { pipeline.resolve_conflicts = false; }
+            if options.fix_checks == Some(false) { pipeline.fix_checks = false; }
         })?;
         host.changed(&revoked);
     } else if !options.automates() {
         return Ok(None);
     }
-    let switches = Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial };
+    let switches = Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks };
     let pipeline = start_with_switches(host, session_id, tab_id, switches, None, &SwitchActor::Person)?;
     let pipeline = store::set_switches(&pipeline.id, |pipeline| {
         if options.trial == Some(true) { enter_trial(host, pipeline, &SwitchActor::Person); }
         pipeline.auto_merge = options.auto_merge && !pipeline.cloud && !host.cloud();
         pipeline.resolve_conflicts = options.resolve_conflicts;
+        if let Some(fix) = options.fix_checks { pipeline.fix_checks = fix && !pipeline.cloud && !host.cloud(); }
     })?;
     host.changed(&pipeline);
     Ok(Some(pipeline))
@@ -2896,6 +2948,8 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         reviewer: None,
         auto_merge,
         trial: starts_in_trial.then(trial::Trial::default),
+        fix_checks: !cloud && switches.fix_checks.unwrap_or(settings.fix_checks().enabled),
+        ci_fix: None,
         resolve_conflicts: switches.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(from_issue)),
         resolutions: 0,
         resolver: None,
@@ -2962,7 +3016,7 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
     if let Some(found) = existing.as_ref().filter(|found| found.author.session_id == session_id && auto_merge == Some(true) && is_agent(&actor)) {
         may_turn_on(host, found, &actor)?;
     }
-    let switches = Switches { auto_merge, resolve_conflicts, trial: None };
+    let switches = Switches { auto_merge, resolve_conflicts, ..Default::default() };
     if let Some(found) = existing.as_ref().filter(|found| found.author.session_id == session_id) {
         // Its author tab is gone, or TerminalX chose the author when it went:
         // this tab takes the pipeline over, with its pull request, record and
@@ -3091,6 +3145,7 @@ fn record_attachment(pipeline: &mut Pipeline, now: &str, actor: &super::SwitchAc
 fn initialize_adoption(pipeline: &mut Pipeline, now: &str, pr: &PrSnapshot, actor: &super::SwitchActor) {
     let note = "Existing pull request adopted. Independent review starts when the author is idle.";
     pipeline.pr = Some(PrLink { number: pr.number, url: pr.url.clone(), base: pr.base.clone() });
+    if pipeline.ci_fix.is_none() { pipeline.ci_fix = ci_fix_steps::earlier(&pr.url, &pipeline.id, 0); }
     pipeline.stage = Stage::Merge;
     if pipeline.state != State::Waiting || pipeline.reason.is_some() {
         pipeline.record(now, "waiting", note);
@@ -3434,11 +3489,20 @@ pub enum Action {
     RestartResolve,
     /// Take the run out of Trial, with automatic merge off. For a person only.
     LeaveTrial,
+    /// One more fix for the failed checks. For a person only, as the next two.
+    AllowCiFix,
+    /// Push exactly this commit of the author's, protected files included.
+    ApproveCiFix,
+    /// Push exactly this commit of the author's, and have it reviewed.
+    PushCiFix,
+    /// No further fix, at once.
+    StopCiFix,
 }
 
 /// What an action needs before it may touch anything. Asking for something
 /// the pipeline is not in a position to do is refused and changes nothing.
-fn refuse(pipeline: &Pipeline, action: Action) -> Result<()> {
+fn refuse(pipeline: &Pipeline, action: Action, commit: Option<&str>) -> Result<()> {
+    if matches!(action, Action::AllowCiFix | Action::ApproveCiFix | Action::PushCiFix | Action::StopCiFix) { return ci_fix_steps::refuse(pipeline, action, commit); }
     let reviewing = pipeline.stage == Stage::Review && pipeline.state == State::Working;
     match action {
         Action::LeaveTrial if !in_trial(pipeline) => bail!("{} is not in Trial.", pipeline.label()),
@@ -3456,10 +3520,15 @@ fn refuse(pipeline: &Pipeline, action: Action) -> Result<()> {
 }
 
 pub fn act(host: &dyn Host, id: &str, action: Action) -> Result<Pipeline> {
-    act_with_authority(host, id, action, &SwitchActor::Person)
+    act_with_authority(host, id, action, None, &SwitchActor::Person)
 }
 
-fn act_with_authority(host: &dyn Host, id: &str, action: Action, actor: &SwitchActor) -> Result<Pipeline> {
+/// [`act`], on the commit the person saw.
+pub fn act_on(host: &dyn Host, id: &str, action: Action, commit: Option<&str>) -> Result<Pipeline> {
+    act_with_authority(host, id, action, commit, &SwitchActor::Person)
+}
+
+fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     let person = !is_agent(actor);
     if !person {
         let stored = store::get(id)?;
@@ -3467,15 +3536,15 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, actor: &SwitchA
             Action::LeaveTrial => Some(("Leaving Trial", PERSON_LEAVES)),
             Action::Merge if in_trial(&stored) => Some(("A merge", trial::RUN_HELD)),
             Action::Merge if !stored.auto_merge => Some(("A merge", PERSON_MERGES)),
-            _ => None,
+            other => ci_fix_steps::refused(other),
         };
         if let Some((asked, why)) = refused { return Err(refuse_and_note(host, &stored, asked, why, actor)); }
     }
     // Refused here for the caller's sake, and again under the pipeline's lock:
     // a step that was running while this waited may have changed the answer,
     // and then the action is quietly dropped.
-    refuse(&store::get(id)?, action)?;
-    let still = move |step: &Step<'_>| refuse(&step.p, action).is_ok();
+    refuse(&store::get(id)?, action, commit)?;
+    let still = move |step: &Step<'_>| refuse(&step.p, action, None).is_ok();
     match action {
         Action::Stop => {
             let stopped = store::set_switches(id, |pipeline| pipeline.stopped = true)?;
@@ -3522,6 +3591,8 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, actor: &SwitchA
             host.changed(&left);
             Ok(left)
         }
+        Action::StopCiFix => ci_fix_steps::stop_ci_fix(host, id, actor),
+        Action::AllowCiFix | Action::ApproveCiFix | Action::PushCiFix => ci_fix_steps::decide(host, id, action, commit),
         Action::RestartResolve => {
             go_on(host, id)?;
             run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.restart_resolution(person) } else { Ok(()) })
@@ -3555,7 +3626,7 @@ fn go_on(host: &dyn Host, id: &str) -> Result<()> {
 /// never the end of a Trial. `actor` is who asked, for the record.
 pub fn act_from_agent(host: &dyn Host, id: &str, action: Action, actor: &SwitchActor) -> Result<Pipeline> {
     debug_assert!(is_agent(actor));
-    act_with_authority(host, id, action, actor)
+    act_with_authority(host, id, action, None, actor)
 }
 
 /// A person merged a cloud workspace's pull request from their computer, with

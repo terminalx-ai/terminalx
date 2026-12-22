@@ -1337,7 +1337,7 @@ fn start_run(
         if let Some(options) = automation.pipeline.as_ref().filter(|options| options.automates()) {
             let host = crate::issue_pipeline::host::LocalHost::new(app.sink(), manager.clone());
             let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial }, None, &crate::issue_pipeline::SwitchActor::Person)?;
+                crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks }, None, &crate::issue_pipeline::SwitchActor::Person)?;
             crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts)?;
             prompt.push_str("\n\n");
             prompt.push_str(&crate::issue_pipeline::prompts::author_brief());

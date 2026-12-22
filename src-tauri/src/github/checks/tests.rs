@@ -215,3 +215,45 @@ fn all_failed_runs_share_one_attachment_budget_and_each_run_is_loaded_once() {
     pr.checks.clear();
     assert!(collect_failed_logs(&pr, |_| unreachable!()).is_err());
 }
+
+fn failed_check(name: &str, url: &str) -> crate::github::PrCheck {
+    serde_json::from_value(json!({ "name": name, "state": "failure", "url": url })).unwrap()
+}
+
+#[test]
+fn a_runs_try_is_read_from_that_run_alone() {
+    let answer = |run: Value| attempts_with(PR, &[42294938164], |args| {
+        assert_eq!(args, ["run", "view", "42294938164", "--repo", "github.com/terminalx-ai/terminalx", "--json", "databaseId,attempt,status"]);
+        Ok(run.to_string())
+    });
+    let read = |attempt, finished| vec![RunAttempt { run_id: 42294938164, attempt, finished }];
+    assert_eq!(answer(json!({ "databaseId": 42294938164_u64, "attempt": 2, "status": "completed" })).unwrap(), read(2, true));
+    assert_eq!(answer(json!({ "databaseId": 42294938164_u64, "attempt": 1, "status": "in_progress" })).unwrap(), read(1, false));
+    // What GitHub leaves out is an error, never a first try.
+    for run in [json!({ "databaseId": 7, "attempt": 1, "status": "completed" }), json!({ "databaseId": 42294938164_u64, "status": "completed" }), json!({ "databaseId": 42294938164_u64, "attempt": 0 })] {
+        assert!(answer(run.clone()).is_err(), "{run}");
+    }
+}
+
+#[test]
+fn logs_for_a_fix_are_of_the_named_checks_and_never_a_sentence_in_their_place() {
+    let other = "https://github.com/terminalx-ai/terminalx/actions/runs/7/job/1";
+    let checks = [failed_check("lint", &format!("{RUN}/job/1")), failed_check("test", &format!("{RUN}/job/2")), failed_check("docs", other)];
+    let mut loaded = Vec::new();
+    let text = logs_of_with(PR, &checks, |run| {
+        loaded.push((run.run_id, run.job_id));
+        Ok(CheckLog { text: if run.run_id == 7 { "docs broke".into() } else { RECORDED_LOG.into() }, truncated: false })
+    }).unwrap();
+    assert_eq!(loaded, [(7, None), (42294938164, None)], "each run once");
+    assert!(text.contains("docs broke") && text.contains("=== Actions run 42294938164 ===") && text.len() <= LOG_LIMIT);
+
+    let error = |checks: &[crate::github::PrCheck], log: Result<CheckLog>| {
+        let mut log = Some(log);
+        format!("{:#}", logs_of_with(PR, checks, |_| log.take().unwrap()).unwrap_err())
+    };
+    let empty = || Ok(CheckLog { text: " \n".into(), truncated: false });
+    assert!(error(&checks[..2], empty()).contains("lint, test"), "says whose log is empty");
+    assert!(error(&checks[..1], Err(anyhow::anyhow!("log expired"))).contains("log expired"));
+    assert!(error(&[failed_check("jenkins", "https://ci.example.com/1")], empty()).contains("jenkins"));
+    assert!(logs_of_with(PR, &[], |_| unreachable!()).is_err());
+}
