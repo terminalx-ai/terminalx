@@ -564,16 +564,22 @@ impl AutoResumeWorker {
 
     /// Check after async PTY writer handoff that `dispatch_id` has NOT been cancelled
     /// or superseded. Accepts both `Dispatching` (in-flight) and `Dispatched` (accepted
-    /// by scheduler while the async PTY writer finishes typing/submitting Enter).
+    /// by scheduler while the async PTY writer finishes typing/submitting Enter), AND
+    /// enforces `expected_tab_rev` so manual cancellations racing after `Dispatched`
+    /// always withdraw Enter submission and retries.
     pub fn confirm_dispatch_not_cancelled(
         &self,
         session_id: &str,
         tab_id: &str,
         dispatch_id: &str,
+        expected_tab_rev: u64,
     ) -> bool {
         let key = entry_key(session_id, tab_id);
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.dirty_persist {
+            return false;
+        }
+        if state.tab_invalidation_rev.get(&key).copied().unwrap_or(0) != expected_tab_rev {
             return false;
         }
         state.entries.get(&key).is_some_and(|current| {

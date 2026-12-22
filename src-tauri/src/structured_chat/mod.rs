@@ -295,7 +295,6 @@ impl StructuredChatEngine {
             let _ = self
                 .requests
                 .cancel_session(&key, "session_stopped", now_ms);
-            self.secret_handles.revoke_for_tab(session_id, tab_id);
             self.sidekick.reset_session(&key);
             if let Some(cancel_flag) = entry
                 .active_sidekick_cancel
@@ -313,7 +312,20 @@ impl StructuredChatEngine {
             if let Some(driver) = driver {
                 let _ = driver.close();
             }
+            self.secret_handles.revoke_for_tab(session_id, tab_id);
         }
+    }
+
+    /// Whether `request_id` is still `Pending` in [`RuntimeRequestStore`].
+    /// Used by late structured event callbacks so a request cancelled by grant
+    /// retirement or Stop is never reinserted into `TabRuntime.pending`.
+    pub fn is_request_open(&self, request_id: &str) -> bool {
+        self.requests.get(request_id).is_some_and(|r| {
+            matches!(
+                r.status,
+                crate::structured_chat::runtime_request::RuntimeRequestStatus::Pending
+            )
+        })
     }
 
     /// Return the monotonic entry instance ID of the currently registered live
@@ -366,7 +378,6 @@ impl StructuredChatEngine {
             let _ = self
                 .requests
                 .cancel_session(&key, "lent_grant_retired", now_ms);
-            self.secret_handles.revoke_for_tab(session_id, tab_id);
             self.sidekick.reset_session(&key);
             if let Some(cancel_flag) = entry
                 .active_sidekick_cancel
@@ -384,6 +395,7 @@ impl StructuredChatEngine {
             if let Some(driver) = driver {
                 let _ = driver.close();
             }
+            self.secret_handles.revoke_for_tab(session_id, tab_id);
         }
     }
 
@@ -1232,16 +1244,9 @@ impl StructuredChatEngine {
                         if on_event.is_some() {
                             *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
                         }
-                        if let Some(mode) = config.permission_mode.as_deref() {
-                            if let Some(driver) = entry
-                                .driver
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .clone()
-                            {
-                                let _ = driver.set_permission_mode(mode);
-                            }
-                        }
+                        // Never mutate an already-live driver's permission mode on the
+                        // fast reuse path (a stale/cancelled dispatcher carrying older
+                        // settings must not overwrite a replacement's restrictive mode).
                         return Ok(Some(info));
                     }
                 }

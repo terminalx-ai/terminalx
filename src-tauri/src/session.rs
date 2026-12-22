@@ -1573,10 +1573,10 @@ pub struct TabRuntime {
     collaboration_stance: Option<(Arc<tui::Tail>, settings::Stance)>,
     collaboration_raw: Option<Arc<tui::Tail>>,
     collaboration_prompts: HashMap<u64, CollaborationPermit>,
-    /// Automatic continuation fencing metadata `(dispatch_id, expected_non_local_rev)`
+    /// Automatic continuation fencing metadata `(dispatch_id, expected_non_local_rev, expected_tab_rev)`
     /// keyed by composer prompt `seq` so `enter_again()` retries never submit Enter
-    /// after mobile or non-local input modifies the composer.
-    auto_resume_prompts: HashMap<u64, (String, u64)>,
+    /// after mobile/non-local input modifies the composer or manual cancellation runs.
+    auto_resume_prompts: HashMap<u64, (String, u64, u64)>,
     collaboration_settings: HashMap<String, CollaborationPermit>,
     /// A mode the provider reported that a shared session may not be in, not
     /// stored yet: whether the session is shared is asked under the sharing
@@ -2176,9 +2176,10 @@ struct PromptDelivery {
     /// Display text and archived attachments to preserve if waiting on an
     /// occupied CLI input box times out and moves the prompt to `held_queue`.
     held_fallback: Option<(String, Vec<ImageRef>, Vec<FileRef>)>,
-    /// Optional automatic-continuation fencing tuple `(session_id, tab_id, dispatch_id, expected_non_local_rev)`
+    /// Optional automatic-continuation fencing tuple
+    /// `(session_id, tab_id, dispatch_id, expected_non_local_rev, expected_tab_rev)`
     /// checked under `TabRuntime` lock before typing and right before submitting Enter.
-    auto_resume: Option<(String, String, String, u64)>,
+    auto_resume: Option<(String, String, String, u64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3846,22 +3847,28 @@ impl SessionManager {
                 }
             }
             if let StructuredEvent::RuntimeRequest { request } = event {
-                rt.pending.insert(
-                    request.request_id.clone(),
-                    PendingAsk {
-                        tool_use_id: request
-                            .tool_use_id
-                            .clone()
-                            .unwrap_or_else(|| request.request_id.clone()),
-                        tool_name: request
-                            .tool_name
-                            .clone()
-                            .unwrap_or_else(|| "Tool".to_string()),
-                        input: request.input.clone(),
-                        suggestions: Vec::new(),
-                    },
-                );
-                self.set_status(&mut rt, TabStatus::Waiting);
+                // Ignore late callbacks whose request was already cancelled by grant
+                // retirement or Stop so cancelled questions can never be recreated.
+                if matches!(rt.engine, Engine::StructuredStdio(_))
+                    && self.structured_chat.is_request_open(&request.request_id)
+                {
+                    rt.pending.insert(
+                        request.request_id.clone(),
+                        PendingAsk {
+                            tool_use_id: request
+                                .tool_use_id
+                                .clone()
+                                .unwrap_or_else(|| request.request_id.clone()),
+                            tool_name: request
+                                .tool_name
+                                .clone()
+                                .unwrap_or_else(|| "Tool".to_string()),
+                            input: request.input.clone(),
+                            suggestions: Vec::new(),
+                        },
+                    );
+                    self.set_status(&mut rt, TabStatus::Waiting);
+                }
             }
             if let StructuredEvent::RuntimeRequestResolved { request_id, reason } = event {
                 rt.pending.remove(request_id);
@@ -4181,7 +4188,14 @@ impl SessionManager {
                                 provider,
                                 provider_session_id,
                             });
-                        } else if info.created_fresh {
+                        } else if info.created_fresh
+                            && (rt.stopping
+                                || rt.stop_rev != prewarm_stop_rev
+                                || mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            // Only tear down the prewarmed driver on Stop/shutdown;
+                            // if foreground delivery already adopted it (`Engine::StructuredStdio`),
+                            // leave the active foreground session running untouched.
                             drop(rt);
                             mgr.structured_chat.stop_session_if_instance(
                                 &entry.id,
@@ -5338,12 +5352,15 @@ impl SessionManager {
         }
         // Never retry Enter for an automatic continuation after mobile/non-local input
         // modified the composer or cancelled the auto-resume dispatch.
-        if let Some((dispatch_id, expected_non_local_rev)) = rt.auto_resume_prompts.get(&seq) {
+        if let Some((dispatch_id, expected_non_local_rev, expected_tab_rev)) =
+            rt.auto_resume_prompts.get(&seq)
+        {
             if rt.non_local_input_rev != *expected_non_local_rev
                 || !self.auto_resume.confirm_dispatch_not_cancelled(
                     &rt.session_id,
                     &rt.tab_id,
                     dispatch_id,
+                    *expected_tab_rev,
                 )
             {
                 return Nudged::Written(false);
@@ -9034,8 +9051,36 @@ impl SessionManager {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
                     let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
-                        self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab)
-                            .map_err(|err| format!("{err:#}"))?;
+                        match self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab) {
+                            Ok(prepared) => prepared,
+                            Err(err) => {
+                                let message = format!("{err:#}");
+                                let mut rt = rt_arc.lock().unwrap();
+                                if rt.stopping
+                                    || rt.stop_rev != expected_stop_rev
+                                    || !rt.turn_open
+                                    || rt.turn_generation != expected_turn_gen
+                                {
+                                    return Ok(());
+                                }
+                                self.publish(
+                                    &mut rt,
+                                    Payload::TurnCompleted {
+                                        status: TurnStatus::Error,
+                                        final_text: Some(message.clone()),
+                                        detail: None,
+                                        duration_ms: None,
+                                        usage: None,
+                                        auth_failed: false,
+                                        head: None,
+                                    },
+                                    None,
+                                );
+                                rt.turn_open = false;
+                                self.set_status(&mut rt, TabStatus::Completed);
+                                return Err(message);
+                            }
+                        };
                     // Re-check before spawning so a Stop during launch prep never starts a driver.
                     {
                         let rt = rt_arc.lock().unwrap();
@@ -9047,11 +9092,14 @@ impl SessionManager {
                             return Ok(());
                         }
                     }
+                    // Use non-evicting start (`prewarm_session_with_lent_grant`) so a stale
+                    // queued dispatcher can NEVER close a newer replacement driver (even with a
+                    // different grant binding) or mutate its permission mode.
                     match self
                         .structured_chat
-                        .start_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
+                        .prewarm_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
                     {
-                        Ok(info) => {
+                        Ok(Some(info)) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
                                 let _ = index::update_tab(session_id, tab_id, |t| {
                                     if t.provider_session_id.is_none() {
@@ -9092,6 +9140,12 @@ impl SessionManager {
                                 provider,
                                 provider_session_id,
                             });
+                        }
+                        Ok(None) => {
+                            // A live driver already exists; re-check generation below (will exit
+                            // cleanly if a Stop/replacement occurred, or reuse if same instance).
+                            target_instance_id = target_instance_id
+                                .or_else(|| self.structured_chat.current_instance_id(session_id, tab_id));
                         }
                         Err(err) => {
                             let message = err.to_string();
@@ -9515,8 +9569,11 @@ impl SessionManager {
     /// Kill the agent but keep resume state, so the next prompt resumes.
     pub fn stop(&self, session_id: &str, tab_id: &str) -> Result<()> {
         self.auto_resume.on_session_stopped(session_id, tab_id);
+        // Stop the agent and detach transcript tails BEFORE revoking tab secret
+        // handles so in-flight transcript readers still scrub lent OAuth tokens.
+        let res = self.stop_with(session_id, tab_id, false);
         self.secret_handles.revoke_for_tab(session_id, tab_id);
-        self.stop_with(session_id, tab_id, false)?;
+        res?;
         self.observer.automation_cancelled(session_id, tab_id, "The automation agent was stopped.");
         Ok(())
     }
@@ -9822,12 +9879,13 @@ impl SessionManager {
             return self.stop_by_hand(&rt_arc);
         }
         let own_pane = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(TabEntry::pane_id)).unwrap_or_else(|| Self::pane_id(tab_id));
-        let (panes, pid) = {
+        let (panes, pid, had_structured) = {
             let mut rt = rt_arc.lock().unwrap();
             if rt.stop_in_flight { bail!("Stop is already in progress."); }
             rt.stop_rev = rt.stop_rev.wrapping_add(1);
             rt.stop_in_flight = true;
             rt.stopping = true;
+            let had_structured = matches!(rt.engine, Engine::StructuredStdio(_));
             rt.queued.clear();
             self.with_provider_state(&rt, |state| state.queue.clear());
             // Only an agent's own process: the shell of a tab that is a
@@ -9868,8 +9926,11 @@ impl SessionManager {
             if !(keep_unread && rt.status == TabStatus::Completed) {
                 self.set_stopped_status(&mut rt);
             }
-            (panes, pid)
+            (panes, pid, had_structured)
         };
+        if had_structured || self.structured_chat.is_alive(session_id, tab_id) {
+            let _ = self.structured_chat.stop_session(session_id, tab_id);
+        }
         let signalled = Instant::now();
         if let Some(panes) = &panes {
             if !pty::StoppingPane::wait_all(panes, RESTART_WAIT) {
@@ -9903,6 +9964,7 @@ impl SessionManager {
             self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::Connection);
             bail!("Another PTY launch still needs exit confirmation. Retry Stop before resuming.");
         }
+        rt.stop_rev = rt.stop_rev.wrapping_add(1);
         rt.stopping = false;
         rt.stopping_pid = None;
         self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
@@ -10419,12 +10481,21 @@ impl SessionManager {
                 tx.send(Decision::Answers(input)).map_err(|_| anyhow!("the agent stopped waiting for that question"))?;
             }
             Engine::StructuredStdio(_) => {
-                self.structured_chat.respond_request(
+                if let Err(err) = self.structured_chat.respond_request(
                     session_id,
                     tab_id,
                     request_id,
                     crate::structured_chat::provider::StructuredDecision::Answers { answers },
-                )?;
+                ) {
+                    if !self.structured_chat.is_request_open(request_id) {
+                        rt.pending.remove(request_id);
+                        if rt.pending.is_empty() && rt.status == TabStatus::Waiting {
+                            let next = if rt.turn_open { TabStatus::InProgress } else { TabStatus::Idle };
+                            self.set_status(&mut rt, next);
+                        }
+                    }
+                    return Err(err);
+                }
             }
             _ => bail!("that agent does not ask questions this way"),
         }
@@ -13447,11 +13518,13 @@ impl SessionManager {
             _ => bail!("the agent is not running"),
         };
         let auto_resume_fence = auto_resume_dispatch_id.map(|did| {
+            let tab_rev = self.auto_resume.tab_revision(&entry.id, &tab.id);
             (
                 entry.id.clone(),
                 tab.id.clone(),
                 did.to_string(),
                 rt.non_local_input_rev,
+                tab_rev,
             )
         });
         let paths: Vec<String> = images.iter().map(|i| i.url.clone()).collect();
@@ -13474,8 +13547,9 @@ impl SessionManager {
             rt.collaboration_prompts.retain(|seq, _| pending.contains(seq));
             rt.auto_resume_prompts.retain(|seq, _| pending.contains(seq));
         }
-        if let Some((_, _, ref did, expected_rev)) = auto_resume_fence {
-            rt.auto_resume_prompts.insert(ev.seq, (did.clone(), expected_rev));
+        if let Some((_, _, ref did, expected_rev, expected_tab_rev)) = auto_resume_fence {
+            rt.auto_resume_prompts
+                .insert(ev.seq, (did.clone(), expected_rev, expected_tab_rev));
         }
         if let Some(permit) = &prompt.collaboration { rt.collaboration_prompts.insert(ev.seq, permit.clone()); }
         self.type_prompt(rt_arc, &pane, agent, paths, PromptDelivery {
@@ -13622,12 +13696,13 @@ impl SessionManager {
                 let user_stopped =
                     seq.is_some() && matches!(&rt.engine, Engine::Cli(p) if p.input.stops != stops);
                 let auto_resume_superseded = auto_resume.as_ref().is_some_and(
-                    |(sid, tid, dispatch_id, expected_non_local_rev)| {
+                    |(sid, tid, dispatch_id, expected_non_local_rev, expected_tab_rev)| {
                         rt.non_local_input_rev != *expected_non_local_rev
                             || !manager.auto_resume.confirm_dispatch_not_cancelled(
                                 sid,
                                 tid,
                                 dispatch_id,
+                                *expected_tab_rev,
                             )
                     },
                 );
