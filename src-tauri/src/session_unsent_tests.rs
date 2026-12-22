@@ -60,6 +60,10 @@ fn claude_tab(continuation: Option<u64>) -> Value {
 
 impl Rig {
     fn new(tab: Value, stand_in: &str) -> Self {
+        Self::observed(tab, stand_in, Arc::new(crate::sink::NoObserver))
+    }
+
+    fn observed(tab: Value, stand_in: &str, observer: Arc<dyn SessionObserver>) -> Self {
         let home = store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("claude");
@@ -72,7 +76,7 @@ impl Rig {
         let claude = claude::pty::claude_program_for_tests(program.clone());
         let manager = SessionManager::new(
             Arc::new(crate::sink::BroadcastSink::new(1024)),
-            Arc::new(crate::sink::NoObserver),
+            observer,
             Arc::new(Host::new()),
             Arc::new(pty::Terminals::new()),
             Arc::new(Default::default()),
@@ -355,3 +359,6 @@ mod cloud_browser_tests;
 
 #[path = "session_attachments_tests.rs"]
 mod attachments_tests;
+
+#[path = "session_asker_tests.rs"]
+mod asker_tests;

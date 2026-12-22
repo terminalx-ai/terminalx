@@ -511,6 +511,30 @@ pub(crate) struct ScreenPromptState {
     candidate: Option<tui::ScreenPrompt>,
 }
 
+/// Who the tab's turn is for, which an issue pipeline stopped on a person asks
+/// (#725): a message another session's agent sent is no person's answer. Kept
+/// while the runtime lives and never stored.
+#[derive(Debug, Default)]
+struct Asker {
+    /// The send now being admitted is an agent's; taken by it.
+    sending: bool,
+    /// The turn the tab is in, or was in last, began with an agent's message.
+    turn: bool,
+    /// Agents' messages the CLI has not reported submitted yet.
+    messages: Vec<String>,
+}
+
+impl Asker {
+    /// The CLI reports `prompt` submitted, which begins a turn: whether it is
+    /// one an agent sent. The CLI may have joined several into one (#722).
+    fn submitted(&mut self, prompt: &str) -> bool {
+        let before = self.messages.len();
+        self.messages.retain(|sent| !prompt.contains(sent.as_str()));
+        self.turn = self.messages.len() != before;
+        self.turn
+    }
+}
+
 type ScreenPromptScan = (Option<Instant>, Option<tui::ScreenPrompt>, tui::Composer);
 
 /// How the wait for a pane's CLI to listen ended.
@@ -1597,6 +1621,8 @@ pub struct TabRuntime {
     /// admitted (#727): `git add -A` walks the whole checkout, which must not
     /// happen with admission or this tab held. Taken by that prompt only.
     prepared_baseline: Option<PreparedBaseline>,
+    /// Whether a person or an agent asked for the tab's turn.
+    asker: Asker,
     pub log_path: std::path::PathBuf,
     /// Back-reference so work finished off-thread (an HTTP reply) can re-enter.
     pub me: std::sync::Weak<Mutex<TabRuntime>>,
@@ -2270,6 +2296,20 @@ fn pending_memory() -> std::time::Duration {
         }
     }
     PENDING_MEMORY
+}
+
+/// What a terminal shows in place of an empty input box, for a person who has
+/// to deal with it: the question it asks, where that can be read.
+fn held_by_terminal(rt: &TabRuntime, choice: bool) -> String {
+    let asked = match &rt.engine {
+        Engine::Cli(p) => p.input.prompt.shown.as_ref().map(|prompt| prompt.title.trim()).filter(|title| !title.is_empty()),
+        _ => None,
+    };
+    match (choice, asked) {
+        (true, Some(title)) => format!("Its terminal asks \"{title}\""),
+        (true, None) => "Its terminal waits for an answer".into(),
+        (false, _) => "Its terminal's input box holds other text".into(),
+    }
 }
 
 #[cfg(test)]
@@ -5288,6 +5328,7 @@ impl SessionManager {
             structured_task_calls: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
+            asker: Asker::default(),
             log_path,
             me: std::sync::Weak::new(),
         }));
@@ -6951,8 +6992,21 @@ impl SessionManager {
     ) -> Result<SendOutcome> {
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None)
+            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None, false)
         })
+    }
+
+    /// [`Self::send`] for another session's agent, through the CLI or MCP. The
+    /// message arrives as any other, but it is no person's answer to an issue
+    /// pipeline, nor does it restart an interrupted conflict resolver.
+    pub(crate) fn send_from_agent(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
+        self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, true)
+    }
+
+    /// Whether the turn a tab is in began with an agent's message.
+    pub(crate) fn turn_by_agent(&self, session_id: &str, tab_id: &str) -> bool {
+        let rt = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        rt.is_some_and(|rt| rt.lock().unwrap().asker.turn)
     }
 
     /// A cloud workspace member's message from the mailbox (PRO-141): sent as
@@ -6963,12 +7017,12 @@ impl SessionManager {
         let author = crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author))
+            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author), false)
         })
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>) -> Result<SendOutcome> {
+    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>, by_agent: bool) -> Result<SendOutcome> {
         let files = crate::attachments::admit_refs(session_id, &files, images.len())?;
         if !files.is_empty() && tui::is_slash_command(&text) {
             bail!("A command cannot carry attached files.");
@@ -6977,6 +7031,8 @@ impl SessionManager {
         self.prepare_baseline(session_id, tab_id);
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let admitted = received.at.elapsed();
+        // Under admission, so the send that takes it is this one.
+        if by_agent { self.runtime(session_id, tab_id)?.lock().unwrap().asker.sending = true; }
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
             share.host_takeover(tab_id, chrono::Utc::now().timestamp_millis());
@@ -7320,8 +7376,39 @@ impl SessionManager {
     /// answer is waiting for (#725).
     #[allow(clippy::too_many_arguments)]
     fn send_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
-        session_id: &str, tab_id: &str, mut prompt: PromptText,
+        session_id: &str, tab_id: &str, prompt: PromptText,
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin,
+    ) -> Result<SendOutcome> {
+        let by_agent = self.sent_by_agent(session_id, tab_id, &prompt.agent)?;
+        let outcome = self.send_noted(admission, session_id, tab_id, prompt, images, receipt, origin, by_agent);
+        if by_agent && !outcome.as_ref().is_ok_and(|outcome| outcome.events.iter().any(|event| matches!(event.payload, Payload::UserMessage { .. }))) {
+            // Nothing was given to the agent, so no turn will begin with it.
+            if let Ok(rt) = self.runtime(session_id, tab_id) { rt.lock().unwrap().asker.messages.pop(); }
+        }
+        outcome
+    }
+
+    /// Whether the send being admitted is an agent's, noted before anything is
+    /// typed: the CLI may report the prompt submitted at once.
+    fn sent_by_agent(&self, session_id: &str, tab_id: &str, text: &str) -> Result<bool> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        let by_agent = std::mem::take(&mut rt.asker.sending);
+        // What is sent now would wait in the held queue as the reader's own.
+        if by_agent && rt.switching_route() { bail!("The agent is moving to another login. Send again in a moment."); }
+        let idle = !rt.turn_open_for_prompts();
+        // Whatever an agent sent before an idle tab has been taken, or never will be.
+        if idle { rt.asker.messages.clear(); }
+        if by_agent { rt.asker.messages.push(text.trim().to_string()); }
+        // The CLI's hook says whose turn begins when; no other engine does.
+        if idle || !matches!(rt.engine, Engine::Cli(_)) { rt.asker.turn = by_agent; }
+        Ok(by_agent)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_noted(&self, admission: &crate::issue_pipeline::admission::Admitted,
+        session_id: &str, tab_id: &str, mut prompt: PromptText,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin, by_agent: bool,
     ) -> Result<SendOutcome> {
         // Authoritative cross-device handoff fence enforced under per-tab admission lock,
         // covering ordinary, confirmed, mobile, member, and programmatic sends atomically.
@@ -7366,7 +7453,7 @@ impl SessionManager {
                     log::warn!("clear rewind context after delivery: {error:#}");
                 }
             }
-            self.observer.answered(session_id, tab_id);
+            if !by_agent { self.observer.answered(session_id, tab_id); }
         }
         Ok(outcome)
     }
@@ -12872,6 +12959,12 @@ impl SessionManager {
                             }
                             if !moved_to_held {
                                 manager.needs_recovery(&mut rt, RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery);
+                            } else {
+                                // Nothing more happens in the tab until a person acts.
+                                let why = held_by_terminal(&rt, choice);
+                                let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                                drop(rt);
+                                manager.observer.message_held(&session, &tab, &why);
                             }
                         }
                         None => manager.command_not_typed(&mut rt, &text),
@@ -13879,8 +13972,10 @@ impl SessionManager {
                 if frame.event == "UserPromptSubmit" {
                     self.observer.automation_running(&frame.session, &frame.tab);
                     // Typed into the CLI's own terminal, a prompt reaches
-                    // nothing but this hook. One the CLI started itself is no answer.
-                    if source == claude::transcript::PromptSource::Reader {
+                    // nothing but this hook. One the CLI started itself is no
+                    // answer, and neither is one the app typed for an agent.
+                    let by_agent = rt_arc.lock().unwrap().asker.submitted(frame.payload["prompt"].as_str().unwrap_or_default());
+                    if source == claude::transcript::PromptSource::Reader && !by_agent {
                         self.observer.answered(&frame.session, &frame.tab);
                     }
                 }

@@ -2900,6 +2900,10 @@ sleep 600
     assert_eq!(rt.held_queue.items[0].text, "bounded prompt");
     assert_eq!(rt.held_queue.items[0].replaces, Some(seq));
     drop(rt);
+    // Whoever waits for the turn this message was for is told, once the tab is let go.
+    let held = || rig.observer.held.lock().unwrap().clone();
+    while held().is_empty() && Instant::now() < deadline { std::thread::sleep(MOMENT); }
+    assert_eq!(held(), ["Its terminal waits for an answer"]);
 
     // Deleting the last paused/errored held item clears the stale error and pause state.
     let item_id = rig.rt.lock().unwrap().held_queue.items[0].id.clone();
@@ -2925,6 +2929,7 @@ sleep 600
     let rt = rig.rt.lock().unwrap();
     assert_eq!(rt.recovery, Some(RecoveryKind::DeliveryUnconfirmed), "unheld slash command still surfaces recovery");
     assert!(rt.held_queue.items.is_empty(), "slash command is not placed in held queue");
+    assert_eq!(held().len(), 1, "nothing is held of it, so nobody is told so");
 }
 
 /// Test 2 of #722: a transcript with two prompts that follow the same

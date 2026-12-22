@@ -156,6 +156,10 @@ struct World {
     running: BTreeSet<String>,
     /// Of those, the ones in a turn or with a prompt waiting.
     busy: BTreeSet<String>,
+    /// Those with a message in the held queue.
+    holding: BTreeSet<String>,
+    /// Those whose turn an agent's message began.
+    by_agent: BTreeSet<String>,
     /// Agents TerminalX stopped, with the note left in each transcript.
     stopped_agents: Vec<(String, String)>,
     /// What each conversation's agent left running, by [`key`]: it goes
@@ -248,6 +252,8 @@ impl FakeHost {
             replies: BTreeMap::new(),
             running: BTreeSet::new(),
             busy: BTreeSet::new(),
+            holding: BTreeSet::new(),
+            by_agent: BTreeSet::new(),
             stopped_agents: Vec::new(),
             background: BTreeMap::new(),
             carry: None,
@@ -323,6 +329,19 @@ impl Host for FakeHost {
 
     fn agent_busy(&self, who: &SessionRef) -> bool {
         self.world().busy.contains(&key(who))
+    }
+
+    fn holds_message(&self, who: &SessionRef) -> bool {
+        self.world().holding.contains(&key(who))
+    }
+
+    fn asked_by_agent(&self, who: &SessionRef) -> bool {
+        self.world().by_agent.contains(&key(who))
+    }
+
+    fn unpushed(&self, _cwd: &Path, commit: &str) -> bool {
+        let world = self.world();
+        !world.pushes.iter().any(|pushed| pushed == commit) && world.pr.as_ref().is_none_or(|pr| pr.head_sha != commit)
     }
 
     fn stop_agent(&self, who: &SessionRef, note: &str) -> Result<AgentStop> {
@@ -5766,3 +5785,6 @@ fn a_jira_issues_session_never_gets_a_pipeline() {
     let github = FakeHost::new(&github_issue());
     assert!(start(&github, "author", "t1", Some(false), None).is_ok());
 }
+
+#[path = "waiting_tests.rs"]
+mod waiting;

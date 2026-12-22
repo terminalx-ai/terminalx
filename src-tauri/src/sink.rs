@@ -94,6 +94,9 @@ pub trait SessionObserver: Send + Sync {
     /// was answered: by the composer, a phone, a share, the CLI, or typed into
     /// the agent's own terminal. Not a turn the agent started by itself.
     fn answered(&self, _session_id: &str, _tab_id: &str) {}
+    /// A message could not be typed into the tab's terminal and waits in its
+    /// held queue for a person. `why` is what the terminal shows instead.
+    fn message_held(&self, _session_id: &str, _tab_id: &str, _why: &str) {}
 }
 
 #[cfg(test)]
@@ -220,6 +223,10 @@ mod desktop {
 
         fn answered(&self, session_id: &str, tab_id: &str) {
             crate::issue_pipeline::desktop::answered(self, session_id, tab_id);
+        }
+
+        fn message_held(&self, session_id: &str, tab_id: &str, why: &str) {
+            crate::issue_pipeline::desktop::message_held(self, session_id, tab_id, why);
         }
     }
 }

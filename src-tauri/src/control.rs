@@ -1133,10 +1133,12 @@ impl ControlService {
             "send" => {
                 let target = resolve_target(&required_string(&params, "target")?)?;
                 let text = required_string(&params, "text")?;
-                let outcome = self
-                    .manager
-                    .send(&target.session.id, &target.tab.id, text, Vec::new())
-                    .map_err(ControlError::internal)?;
+                // As `archive_actor` tells them apart: what an agent sends is not a person's answer.
+                let outcome = match sender.agent() {
+                    Some(_) => self.manager.send_from_agent(&target.session.id, &target.tab.id, text),
+                    None => self.manager.send(&target.session.id, &target.tab.id, text, Vec::new()),
+                }
+                .map_err(ControlError::internal)?;
                 Ok(
                     json!({"sessionId": target.session.id, "tabId": target.tab.id, "outcome": outcome}),
                 )
@@ -7669,6 +7671,22 @@ mod tests {
         assert_eq!(refused.code, "agent_not_approved", "{refused:?}");
         assert!(refused.message.contains("never approved here"), "{refused:?}");
         assert_eq!(index::load().unwrap().len(), before, "no session was made");
+    }
+
+    /// `send` tells a person from an agent as `sessions.archive` does (#725).
+    /// The checkout is gone, so no agent is started for either message.
+    #[test]
+    fn send_knows_an_agents_message_from_a_persons() {
+        let _home = crate::store::temp_home();
+        let (own, other, dir) = two_sessions();
+        let (service, _sink) = headless_service();
+        drop(dir);
+        let send = || service.execute("send", json!({"target": other.id, "text": "The check failed. Fix it."}), "r").unwrap_err();
+        let by_agent = || service.manager.turn_by_agent(&other.id, &other.tabs[0].id);
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || assert_ne!(send().code, "forbidden"));
+        assert!(by_agent());
+        send();
+        assert!(!by_agent());
     }
 
     /// A tab's agent cannot prompt its own tab, by session or by tab: the
