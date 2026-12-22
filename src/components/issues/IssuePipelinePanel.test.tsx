@@ -567,6 +567,15 @@ describe("fixing failed checks", () => {
     expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
   });
 
+  it("says why a push was refused beside its button, once", async () => {
+    const refusal = "An agent is at work in the author's checkout.";
+    invoke.mockImplementation(async (command: string, args: { action?: string }) => { if (args?.action === "pushCiFix") throw refusal; return command === "changes_between" ? CHANGED : stopped({}); });
+    render(<IssuePipelinePanel pipeline={stopped({ kind: "failed", commit: C9, actions: ["pushCiFix"] })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Push and review 9c04be1" }));
+    const alert = await screen.findByText(refusal);
+    expect(alert.parentElement!.contains(screen.getByTestId("pipeline-check-failed"))).toBe(true);
+  });
+
   it("asks before it pushes past the guard, and pushes exactly the commit it names", async () => {
     const guarded = stopped({ kind: "protected", text: "CI fix 2 changes deploy configuration (.github/workflows/ci.yml), which this project leaves to a person. Commit 9c04be1 was not pushed.", commit: C9, actions: ["approveCiFix"] });
     invoke.mockImplementation(async (command: string) => command === "changes_between" ? CHANGED : guarded);

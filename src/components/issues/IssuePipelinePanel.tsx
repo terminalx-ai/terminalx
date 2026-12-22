@@ -430,6 +430,8 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
             Nothing is merged.{stop ? pipeline.ciFix?.allowed && " One more fix starts as soon as the author session is free." : ` ${checksFailedDetail(pipeline) ?? (place ? "Open the run to see why." : "The failure goes back to the author session, or you can run the check again.")}`}</p>
             {unpushed && change.error && <p className="mt-1" data-testid="pipeline-change-unread">What commit {unpushed.head!.slice(0, 7)} changes cannot be shown: {change.error}{guarded && " It cannot be approved unseen."}</p>}
             {stop && <div className="mt-2 flex flex-wrap items-center gap-1.5">{failureButtons}</div>}
+            {/* Beside the button that was refused: the panel's end may be out of sight. */}
+            {stop && error && <p role="alert" className="mt-2 text-destructive">{error}</p>}
           </div>
         </div>
       )}
@@ -518,7 +520,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         </div>
       )}
 
-      {error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+      {error && !stop && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
       {notice && <p role="status" className="text-2xs text-muted-foreground">{notice}</p>}
 
       {checksLine && (
