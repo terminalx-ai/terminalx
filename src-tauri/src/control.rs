@@ -2225,10 +2225,6 @@ impl ControlService {
                 let project = resolve_project(selector)?;
                 // The tracker is asked before anything is created: an issue
                 // that cannot be read must not leave a worktree behind.
-                if p.auto_merge == Some(true) {
-                    let settings = crate::store::projects::issue_pipeline_settings(&project.path).map_err(ControlError::internal)?;
-                    crate::issue_pipeline::engine::may_start_merging(&settings, p.issue.is_some(), p.auto_merge, &pipeline_actor(&p.caller)).map_err(pipeline_refusal)?;
-                }
                 if let Some(reference) = p.issue.as_deref() {
                     if !cfg!(feature = "desktop") && self.local_lifetime.is_none() {
                         return Err(ControlError::new("unsupported", "This runtime cannot start a local issue session.", Some("Start it from the Issues page, or update TerminalX.".into())));
@@ -2237,6 +2233,10 @@ impl ControlService {
                     if issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira") && (p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
                         return Err(ControlError::invalid(format!("{JIRA_NO_PIPELINE} Drop the pipeline switches.")));
                     }
+                }
+                if p.auto_merge == Some(true) {
+                    let settings = crate::store::projects::issue_pipeline_settings(&project.path).map_err(ControlError::internal)?;
+                    crate::issue_pipeline::engine::may_start_merging(&settings, p.issue.is_some(), p.auto_merge, &pipeline_actor(&p.caller)).map_err(pipeline_refusal)?;
                 }
                 crate::session_ops::create_named_session_blocking_on(
                     &*self.sink,
