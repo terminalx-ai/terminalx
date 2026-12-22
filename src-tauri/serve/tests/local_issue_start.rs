@@ -7,9 +7,14 @@ use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-#[test]
-fn shipped_runtime_starts_a_github_issue_with_both_switches_on() {
+/// The shipped runtime on a project with issue 42; `known` is one that was there before it started.
+fn serving(known: bool) -> (AgentWorld, Serve) {
     let world = AgentWorld::new();
+    if known {
+        let path = std::fs::canonicalize(&world.project).unwrap();
+        std::fs::create_dir_all(&world.data).unwrap();
+        std::fs::write(world.data.join("projects.json"), json!({"projects":[{"path":path,"name":"widgets"}]}).to_string()).unwrap();
+    }
     assert!(Command::new("git").args(["remote", "add", "origin", "https://github.com/acme/widgets.git"]).current_dir(&world.project).status().unwrap().success());
     let local_bin = world.home.join(".local/bin");
     std::fs::create_dir_all(&local_bin).unwrap();
@@ -26,6 +31,22 @@ fi
     let mut command = world.command();
     command.args(["--runtime-kind", "local"]);
     let serve = Serve::start(command, &world.data);
+    (world, serve)
+}
+
+/// A project that is new here starts in Trial: its run never merges by itself.
+#[test]
+fn shipped_runtime_starts_a_new_projects_issue_in_trial() {
+    let (world, serve) = serving(false);
+    let created = serve.control("sessions.create", json!({"project":world.project,"agent":"claude","issue":"42","provider":"github","useWorktree":true}));
+    assert_eq!(created["pipeline"]["autoMerge"], false, "{created}");
+    assert_eq!(created["pipeline"]["trial"], json!({"decisions":[]}));
+    assert_eq!(created["pipeline"]["resolveConflicts"], true);
+}
+
+#[test]
+fn shipped_runtime_starts_a_github_issue_with_both_switches_on() {
+    let (world, serve) = serving(true);
     let created = serve.control("sessions.create", json!({"project":world.project,"agent":"claude","issue":"42","provider":"github","useWorktree":true}));
     assert_eq!(created["session"]["issue"]["identifier"], "#42");
     assert_eq!(created["pipeline"]["autoMerge"], true, "{created}");

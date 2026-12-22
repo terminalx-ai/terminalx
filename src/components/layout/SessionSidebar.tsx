@@ -1883,7 +1883,7 @@ function ProjectGroup({
               </DropdownMenuSub>
               {group.project.kind !== "folder" && (
                 <DropdownMenuItem onSelect={() => setPipelineOpen(true)}>
-                  <GitPullRequest /> Issue pipeline…
+                  <GitPullRequest /> Autopilot…
                 </DropdownMenuItem>
               )}
             </>

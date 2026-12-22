@@ -1,3 +1,4 @@
+import { inTrial } from "@terminalx/portable/pipelineSummary";
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -133,13 +134,15 @@ export function IssuePipelineDrawer({
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
 
   const badgeText = pipeline ? pipelineBadgeLabel(pipeline.state, pipeline.stopped) : "Not started";
-  const confirmBeforeAutoMerge = pipeline ? !pipeline.autoMerge : startConfirmBeforeMerge;
+  // In Trial nothing merges by itself, and only the person at the computer leaves it: the switch is held on.
+  const trial = pipeline ? inTrial(pipeline) : settings?.trial === true;
+  const confirmBeforeAutoMerge = trial || (pipeline ? !pipeline.autoMerge : startConfirmBeforeMerge);
   const checksPassed = pipeline?.checks?.checks.filter((c) => /pass|success/i.test(c.state)).length ?? 0;
   const checksTotal = pipeline?.checks?.checks.length ?? 0;
   const displayIssueId = pipeline?.issue?.identifier ?? issueRef ?? null;
 
   const handleToggleConfirmMerge = (nextConfirm: boolean) => {
-    if (!canMutate || busy) return;
+    if (!canMutate || busy || trial) return;
     if (pipeline) {
       void onConfigure?.({
         pipelineId: pipeline.id,
@@ -155,7 +158,7 @@ export function IssuePipelineDrawer({
     void onStart?.({
       sessionId,
       tabId,
-      autoMerge: !startConfirmBeforeMerge,
+      autoMerge: !confirmBeforeAutoMerge,
     });
   };
 
@@ -194,7 +197,7 @@ export function IssuePipelineDrawer({
             <View style={styles.headerLeft}>
               <View style={styles.titleLine}>
                 <Text accessibilityRole="header" style={[styles.sheetTitle, { color: palette.ink }]}>
-                  Issue Pipeline
+                  Autopilot
                 </Text>
                 <View
                   style={[
@@ -319,7 +322,7 @@ export function IssuePipelineDrawer({
                   if (stage.id === "merge") {
                     if (isMerged) return "Merged";
                     if (pipeline?.state === "readyToMerge") return "Ready";
-                    return confirmBeforeAutoMerge ? "Confirm on phone" : "Auto-merge";
+                    return trial ? "Trial" : confirmBeforeAutoMerge ? "Confirm on phone" : "Auto-merge";
                   }
                   if (isDone) return "Done";
                   if (isActive) {
@@ -522,14 +525,16 @@ export function IssuePipelineDrawer({
                   </Text>
                 </View>
                 <Text style={[styles.toggleDesc, { color: palette.muted }]}>
-                  Pause at Ready to Merge and prompt for approval on this run.
+                  {trial
+                    ? `This ${pipeline ? "run" : "project"} is in Trial. Leave Trial on your computer first.`
+                    : "Pause at Ready to Merge and prompt for approval on this run."}
                 </Text>
               </View>
               <Switch
                 accessibilityLabel="Confirm before auto-merge"
                 testID="confirm-auto-merge-switch"
                 value={confirmBeforeAutoMerge}
-                disabled={!canMutate || busy || progress?.isTerminal}
+                disabled={!canMutate || busy || trial || progress?.isTerminal}
                 onValueChange={handleToggleConfirmMerge}
                 trackColor={{ false: palette.raised, true: palette.success }}
               />
@@ -646,7 +651,7 @@ export function IssuePipelineDrawer({
               sessionId && tabId && onStart ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Start issue pipeline"
+                  accessibilityLabel="Start Autopilot"
                   testID="start-pipeline-button"
                   disabled={busy}
                   onPress={handleStart}

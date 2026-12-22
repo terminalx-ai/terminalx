@@ -932,6 +932,12 @@ export async function updateProject(path: string, patch: ProjectPatch) {
   return p;
 }
 
+export async function leaveProjectTrial(path: string) {
+  const p = await api.leaveProjectTrial(path);
+  set({ projects: state.projects.map((x) => (x.path === path ? p : x)) });
+  return p;
+}
+
 export async function setProjectLogo(path: string, source: string | null) {
   const p = await api.setProjectLogo(path, source);
   set({ projects: state.projects.map((x) => (x.path === path ? p : x)) });

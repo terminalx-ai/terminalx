@@ -1298,11 +1298,11 @@ fn parse_machine_session_create(tokens: &mut Tokens, machine: &Option<String>) -
     }
     for (refused, why) in [
         ("--quick", "A quick chat runs on this computer; a machine session belongs to one of the machine's projects."),
-        ("--auto-merge", "Issue pipelines are started from the issue page on a machine."),
-        ("--no-auto-merge", "Issue pipelines are started from the issue page on a machine."),
-        ("--resolve-conflicts", "Issue pipelines are started from the issue page on a machine."),
-        ("--no-resolve-conflicts", "Issue pipelines are started from the issue page on a machine."),
-        ("--no-pipeline", "Issue pipelines are started from the issue page on a machine."),
+        ("--auto-merge", "Autopilot is started from the issue page on a machine."),
+        ("--no-auto-merge", "Autopilot is started from the issue page on a machine."),
+        ("--resolve-conflicts", "Autopilot is started from the issue page on a machine."),
+        ("--no-resolve-conflicts", "Autopilot is started from the issue page on a machine."),
+        ("--no-pipeline", "Autopilot is started from the issue page on a machine."),
         ("--report", "--report applies to a session on this computer."),
         ("--wake", "--wake applies to a cloud workspace; a machine is on or away."),
         ("--confirm-spend", "--confirm-spend applies to a cloud workspace."),
@@ -1386,7 +1386,7 @@ fn parse_cloud_session_create(tokens: &mut Tokens) -> Result<Action, ControlErro
     let no_pipeline = tokens.flag("--no-pipeline")?;
     let resolve_conflicts = conflict_switch(tokens)?;
     if resolve_conflicts.is_some() && (issue.is_none() || no_pipeline) {
-        return Err(invalid("Conflict resolution needs an issue pipeline."));
+        return Err(invalid("Conflict resolution needs Autopilot."));
     }
     if tokens.flag("--auto-merge")? || tokens.flag("--no-auto-merge")? {
         return Err(invalid("A cloud workspace never merges by itself: its pipeline stops at Ready to merge, and you merge from the issue page."));
@@ -2614,7 +2614,7 @@ mod tests {
         for said in ["terminalx runs create --from PLAN.json|- [--lead SESSION]", "terminalx runs start|show|stop [RUN]", "terminalx runs list [--lead SESSION] [--all]", "terminalx runs check-failed PIECE [--run RUN] [--output FILE|-] [--reason TEXT]", "terminalx runs merge [RUN] [--skip PIECE]... [--recheck]", "terminalx runs send-back PIECE [--run RUN]", "terminalx runs cleanup [RUN] --yes"] {
             assert!(help_text().contains(said), "{said}");
         }
-        for said in ["### Orchestration runs", "terminalx runs create --from <plan.json>", "No command of this CLI approves a run", "`shared_file`", "`dependency_cycle`", "`no_done_check`", "`too_many_pieces`", "`mode_not_allowed`", "`unknown_key`", "A worker gets no issue pipeline", "`awaiting_approval`", "`doneChecks`", "{\"type\": \"command\", \"run\":", "{\"type\": \"review\", \"text\":", "`no_command_check`", "`review_only_without_reason`", "\"reviewOnly\": true", "`owns_outside_repository`", "`readsUntrusted`", "does not\npush, does not merge, and does not deploy", "\"orchestratorRuns\": false", "\"pieceLimit\": 8", "#### Model and effort", "`no_kind`", "`unknown_kind`", "#### When a piece falls short", "#### How a result is checked", "`verifying`", "no verifier session at all", "`reviewDiffLines`", "`verifierTokens`", "does not return each time a\nworker's turn ends", "terminalx runs check-failed <piece>", "never past\n   `high`", "`piece_not_done`", "`modelNote`", "| top | Fable | Astra |", "#### Merging the accepted pieces", "terminalx runs merge --json", "**that merge alone is undone**", "`integrationCheck`", "`lead_checkout_dirty`", "`lead_on_shared_branch`", "`merge_in_progress`", "terminalx runs send-back <piece> --json", "terminalx runs merge --skip <piece> --json", "terminalx runs cleanup --yes --json", "Branches are always kept"] {
+        for said in ["### Orchestration runs", "terminalx runs create --from <plan.json>", "No command of this CLI approves a run", "`shared_file`", "`dependency_cycle`", "`no_done_check`", "`too_many_pieces`", "`mode_not_allowed`", "`unknown_key`", "A worker gets no Autopilot run", "`awaiting_approval`", "`doneChecks`", "{\"type\": \"command\", \"run\":", "{\"type\": \"review\", \"text\":", "`no_command_check`", "`review_only_without_reason`", "\"reviewOnly\": true", "`owns_outside_repository`", "`readsUntrusted`", "does not\npush, does not merge, and does not deploy", "\"orchestratorRuns\": false", "\"pieceLimit\": 8", "#### Model and effort", "`no_kind`", "`unknown_kind`", "#### When a piece falls short", "#### How a result is checked", "`verifying`", "no verifier session at all", "`reviewDiffLines`", "`verifierTokens`", "does not return each time a\nworker's turn ends", "terminalx runs check-failed <piece>", "never past\n   `high`", "`piece_not_done`", "`modelNote`", "| top | Fable | Astra |", "#### Merging the accepted pieces", "terminalx runs merge --json", "**that merge alone is undone**", "`integrationCheck`", "`lead_checkout_dirty`", "`lead_on_shared_branch`", "`merge_in_progress`", "terminalx runs send-back <piece> --json", "terminalx runs merge --skip <piece> --json", "terminalx runs cleanup --yes --json", "Branches are always kept"] {
             assert!(GUIDE.contains(said), "the guide does not say {said:?}");
         }
     }

@@ -327,8 +327,8 @@ try {
       // its fold button first in its row; the row's buttons are not drawn until it is hovered.
       await page.getByRole("group", { name: "local-0", exact: true }).locator("[data-row-trigger]").first().hover();
       await page.getByRole("button", { name: "Project menu for local-0", exact: true }).click();
-      await page.getByRole("menuitem", { name: "Issue pipeline…", exact: true }).click();
-      const dialog = page.getByRole("dialog", { name: "Issue pipeline · local-0", exact: true });
+      await page.getByRole("menuitem", { name: "Autopilot…", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Autopilot · local-0", exact: true });
       await dialog.waitFor();
       await dialog.getByRole("switch", { name: "A person does the merge", exact: true }).click();
       const saved = await page.evaluate(() => window.__PROJECT_PATCH__);
@@ -340,8 +340,8 @@ try {
       const dialogLayout = await dialog.evaluate((node) => {
         const bounds = node.getBoundingClientRect();
         const switches = Object.fromEntries([...node.querySelectorAll('[role="switch"]')].map((toggle) => [toggle.getAttribute("aria-label"), `${toggle.getAttribute("aria-checked")}${toggle.disabled ? " disabled" : ""}`]));
-        // Which sessions each launch switch starts on in: a choice of three, not a switch.
-        const defaults = Object.fromEntries([...node.querySelectorAll('[role="radiogroup"][aria-label$="by default"]')].map((group) => [group.getAttribute("aria-label"), `${group.querySelector('[aria-checked="true"]')?.textContent}${group.getAttribute("aria-disabled") === "true" ? " disabled" : ""}`]));
+        // What each choice shows, and whether it can be changed.
+        const defaults = Object.fromEntries([...node.querySelectorAll('[role="radiogroup"]')].map((group) => [group.getAttribute("aria-label"), `${group.querySelector('[aria-checked="true"]')?.textContent}${group.getAttribute("aria-disabled") === "true" ? " disabled" : ""}`]));
         const controls = [...node.querySelectorAll('[role="switch"], [role="radiogroup"], textarea, input')].map((child) => child.getBoundingClientRect());
         return {
           inWindow: bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.top >= 0 && bounds.bottom <= window.innerHeight,
@@ -358,10 +358,10 @@ try {
       // A dialog opened from a menu must hand the page back when it closes.
       const released = await page.evaluate(() => getComputedStyle(document.body).pointerEvents !== "none");
       failed += report(`${mode}, ${provider}, ${width}px`, {
-        "the project's pipeline settings open from its menu, fit the window and save each change": dialogLayout.inWindow && dialogLayout.inside && !dialogLayout.scrollsSideways && dialogLayout.controls === 14,
-        // Saved, and shown as saved: the switch that was turned on is on, and the default it overrides is held off.
-        "the switch that was turned on reads on, and the default it overrides is held": dialogLayout.switches["A person does the merge"] === "true" && dialogLayout.defaults["Merge automatically by default"] === "Off disabled",
-        "conflicts are still resolved for sessions from issues": dialogLayout.defaults["Resolve conflicts automatically by default"] === "From issues",
+        "the project's pipeline settings open from its menu, fit the window and save each change": dialogLayout.inWindow && dialogLayout.inside && !dialogLayout.scrollsSideways && dialogLayout.controls === 15,
+        // Saved, and shown as saved: the switch that was turned on is on, and the mode it overrides cannot be changed.
+        "the switch that was turned on reads on, and the mode it overrides is held": dialogLayout.switches["A person does the merge"] === "true" && dialogLayout.defaults["When a run is ready to merge"] === "Auto disabled",
+        "conflicts are still resolved for sessions from issues": dialogLayout.defaults["Resolve conflicts automatically"] === "From issues",
         "closing the settings leaves the page usable": released,
       }, { ...dialogLayout, released });
 

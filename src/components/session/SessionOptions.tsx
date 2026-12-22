@@ -3,7 +3,7 @@ import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { ChevronDown, EllipsisVertical, GitFork } from "@/icons";
 import { Switch } from "@/components/ui/controls";
-import type { usePipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, type usePipelineLaunch } from "@/lib/pipelineLaunch";
 import { cn } from "@/lib/cn";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
 
@@ -33,7 +33,7 @@ export function SessionOptions({
   chip?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const automated = pipeline.value.resolveConflicts || pipeline.value.autoMerge;
+  const automated = automates(pipeline.value);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>

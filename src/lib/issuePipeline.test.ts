@@ -576,3 +576,52 @@ describe("a pipeline on its session's card", () => {
     expect([...notePipelinesWaiting.mock.lastCall![0]]).toEqual([]);
   });
 });
+
+describe("Trial", () => {
+  const C2 = "2222222222222222222222222222222222222222";
+  const at = (minute: number) => `2026-10-12T10:${String(minute).padStart(2, "0")}:00Z`;
+  const merge = (minute: number, outcome?: string) => ({ commit: C1, at: at(minute), would: "merge", ...(outcome ? { outcome } : {}) });
+  const wait = (minute: number, outcome?: string) => ({ commit: C2, at: at(minute), would: "wait", reason: { kind: "protectedCategory", text: "It changes database migrations." }, ...(outcome ? { outcome } : {}) });
+  const run = (id: string, decisions: { commit: string; at: string; would: string }[], patch: Partial<IssuePipeline> = {}) => pipeline({ id, stage: "merge", state: "readyToMerge", note: "Reviewed, checks passed. This run is in Trial.", trial: { decisions }, ...patch });
+
+  it("says on the card what Auto would have done, by the newest decision it understands", async () => {
+    const { pipelineSummary } = await load();
+    expect(pipelineSummary(run("a", [merge(5), wait(2)])).note).toBe("Trial: would have merged 1111111111.");
+    expect(pipelineSummary(run("a", [merge(5), wait(9)])).note).toBe("Trial: would have waited for you. It changes database migrations.");
+    expect(pipelineSummary(run("a", [merge(5), { ...merge(9), would: "somethingNewer" }])).note).toBe("Trial: would have merged 1111111111.");
+    // Nothing decided yet, or left: the run's own words.
+    expect(pipelineSummary(run("a", [])).note).toBe("This run is in Trial.");
+    expect(pipelineSummary(run("a", [merge(5)], { note: "Automatic merge is off.", trial: { decisions: [merge(5)], leftAt: at(8) } })).note).toBe("Automatic merge is off.");
+  });
+
+  it.each([
+    ["Reviewed, checks passed. A person merges this one: it changes database migrations (db/1.sql).", " A person merges this one: it changes database migrations (db/1.sql)."],
+    ["1 finding of medium severity or higher is open (worst: high).", " 1 finding of medium severity or higher is open (worst: high)."],
+    ["GitHub refused the merge: base branch policy (HTTP 405)", " GitHub refused the merge: base branch policy (HTTP 405)."],
+    ["The author session has not reported the work done. Which database?", " The author session has not reported the work done. Which database?"],
+    [" ", ""],
+  ])("says why it would have waited as a sentence of its own (%s)", async (text, said) => {
+    const { trialLine } = await load();
+    expect(trialLine(run("a", [{ ...wait(1), reason: { kind: "any", text } } as ReturnType<typeof wait>]))).toBe(`Trial: would have waited for you.${said}`);
+  });
+
+  it("counts each run once by its last decision, one that left Trial too, and nothing it cannot read", async () => {
+    const { trialSummary } = await load();
+    expect(trialSummary([run("a", []), run("b", [merge(1)], { projectPath: "/other" })], "/repo")).toBe("No run has got as far as a merge yet.");
+    expect(trialSummary([run("a", [merge(1)])], "/repo")).toBe("1 run so far: it would have merged 1.");
+    expect(trialSummary([run("a", [wait(1), merge(2, "merged")]), run("b", [merge(1, "mergedAfterChanges")]), run("c", [merge(3, "closed")], { trial: { decisions: [merge(3, "closed")], leftAt: at(9) } }), run("d", [merge(4)]), run("e", [wait(2, "merged")]), run("f", [])], "/repo"))
+      .toBe("5 runs so far: it would have merged 4 and waited for you on 1. Of the 4 it would have merged: 1 merged unchanged, 1 merged after more changes, 1 closed.");
+  });
+
+  it("reads a project's mode, and starts sessions in Trial with automatic merge off", async () => {
+    const { pipelineLaunchDefaults, pipelineMode, pipelineSettings } = await load();
+    const settings = (patch: object) => pipelineSettings({ issuePipeline: { ...pipelineSettings(null), ...patch } });
+    expect([{}, { autoMerge: true }, { autoMerge: false }, { trial: true, autoMerge: false }, { trial: true, autoMerge: true }].map((patch) => pipelineMode(settings(patch)))).toEqual(["auto", "auto", "off", "trial", "trial"]);
+    const starts = (patch: object) => [true, false].map((fromIssue) => pipelineLaunchDefaults(settings({ trial: true, autoMerge: true, ...patch }), fromIssue)).map(({ autoMerge, trial }) => [autoMerge, trial]);
+    expect(starts({})).toEqual([[false, true], [false, false]]);
+    expect(starts({ trialSessions: "all" })).toEqual([[false, true], [false, true]]);
+    expect(starts({ trialSessions: "off" })).toEqual([[false, false], [false, false]]);
+    expect(starts({ trialSessions: "somethingNewer" })).toEqual([[false, true], [false, false]]);
+    expect(pipelineLaunchDefaults(settings({}), true)).toEqual({ autoMerge: true, resolveConflicts: true });
+  });
+});

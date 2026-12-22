@@ -212,7 +212,7 @@ describe("project context menus (PRO-187)", () => {
     const keys = (action: Parameters<typeof shortcutKeys>[0]) => joinKeycaps(shortcutKeys(action));
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
       `New session${keys("app.newSession")}`, `Start from a branch, issue or PR…${keys("app.startFrom")}`,
-      "Project settings", "Shared memory", "Scripts and actions", "Name and appearance", "Issue pipeline…", "Open in",
+      "Project settings", "Shared memory", "Scripts and actions", "Name and appearance", "Autopilot…", "Open in",
       "Transfer to another machine…",
       "Pin project", "Hide projectHidden from the sidebar; sessions keep running", "Remove project…The folder on disk is left as it is.",
     ]);

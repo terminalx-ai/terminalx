@@ -24,7 +24,7 @@ use crate::store::projects::IssuePipelineSettings;
 use super::gate::{self, same_commit, Facts, Gate, StopReason, Wait};
 use super::carry::{BaseMerges, Carry};
 use super::verdict::{self, AuthorReport, Decision, LocalChecks, ReviewChecks, ReviewError, SecurityPass, Verdict};
-use super::{categories, prompts, store, HeadWait, MergeRecord, MergeRequest, MergedBy, Pipeline, PipelineChecks, PrLink, Role, SessionRef, Stage, State};
+use super::{categories, in_trial, prompts, store, trial, HeadWait, MergeRecord, MergeRequest, MergedBy, Pipeline, PipelineChecks, PrLink, Role, SessionRef, Stage, State, SwitchActor, Switches};
 
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
@@ -309,7 +309,8 @@ enum Merger {
     Pipeline,
     /// A person pressed Merge on the issue page.
     Person,
-    /// An authenticated CLI request; never grants person-only authority.
+    /// An authenticated CLI request: only with the switch on, which a person
+    /// turned on. It never grants person-only authority.
     Agent,
 }
 
@@ -351,7 +352,8 @@ pub fn waits_on_pull_request(pipeline: &Pipeline) -> bool {
     }
 }
 
-/// How long after a pipeline stopped on failed checks, or merged, a phone is
+/// How long after a pipeline stopped on failed checks, became ready to merge,
+/// or merged, a phone is
 /// still told so (#990). A pipeline announced again later, by a step that
 /// changed something else, is old news; whoever sends it also drops news
 /// from before it started (`PhoneNotice::at`), which it may have sent already.
@@ -361,11 +363,13 @@ pub const PHONE_NOTICE_MINUTES: i64 = 15;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneNoticeKind {
     ChecksFailed,
+    /// Reviewed and green: a person merges it.
+    ReadyToMerge,
     Merged,
 }
 
 /// A pipeline's news for a paired phone: its pull request's checks failed,
-/// or it merged. `key` is the same for every announcement of the same news,
+/// it is ready to merge, or it merged. `key` is the same for every announcement of the same news,
 /// so whoever sends it sends it once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneNotice {
@@ -382,7 +386,7 @@ pub struct PhoneNotice {
 }
 
 /// The news in a pipeline just announced, if it has any a phone is told:
-/// it stopped because its checks failed, or it merged, within
+/// it stopped because its checks failed, waits for a person to merge it, or merged, within
 /// [`PHONE_NOTICE_MINUTES`] of `now`. `author_title` is the author session's
 /// title, the pull request's title when the issue gave none, as
 /// `open_pull_request` titles it.
@@ -394,6 +398,7 @@ pub fn phone_notice(pipeline: &Pipeline, author_title: Option<&str>, now: DateTi
             let detail = (!names.is_empty()).then(|| format!("Failed: {}.", list(names)));
             (PhoneNoticeKind::ChecksFailed, "needsYou", detail)
         }
+        (State::ReadyToMerge, _) => (PhoneNoticeKind::ReadyToMerge, "readyToMerge", None),
         _ => return None,
     };
     let event = pipeline.events.iter().rev().find(|event| event.kind == event_kind)?;
@@ -406,8 +411,15 @@ pub fn phone_notice(pipeline: &Pipeline, author_title: Option<&str>, now: DateTi
         .filter(|title| !title.trim().is_empty())
         .unwrap_or(&pipeline.branch)
         .to_string();
+    // Ready is news once for each reviewed commit: GitHub works out again
+    // whether the branch merges each time its base moves, and the pipeline
+    // waits and is ready again with nothing new to say.
+    let news = match (kind, &pipeline.verdict) {
+        (PhoneNoticeKind::ReadyToMerge, Some(verdict)) => verdict.commit.as_str(),
+        _ => event.at.as_str(),
+    };
     Some(PhoneNotice {
-        key: format!("{}:{event_kind}:{}", pipeline.id, event.at),
+        key: format!("{}:{event_kind}:{news}", pipeline.id),
         kind,
         pull_request: title,
         detail: detail.unwrap_or_else(|| event.message.clone()),
@@ -613,6 +625,7 @@ impl Step<'_> {
     }
 
     fn needs_you(&mut self, reason: StopReason) {
+        if let (StopReason::PullRequestClosed, Some(trial)) = (&reason, self.p.trial.as_mut()) { trial.ended(None); }
         let note = reason.describe();
         self.settle(State::NeedsYou, Some(reason), note);
     }
@@ -629,8 +642,25 @@ impl Step<'_> {
     }
 
     /// The switches as stored this instant, not as this step loaded them.
+    /// Trial beats a stored `auto_merge: true`, however that got there.
     fn switches(&self) -> (bool, bool) {
-        store::get(&self.p.id).map(|stored| (stored.auto_merge, stored.stopped)).unwrap_or((self.p.auto_merge, self.p.stopped))
+        let read = |pipeline: &Pipeline| (pipeline.auto_merge && !in_trial(pipeline), pipeline.stopped);
+        store::get(&self.p.id).map_or_else(|_| read(&self.p), |stored| read(&stored))
+    }
+
+    /// Record what automatic merge would have done with `commit`, for a run
+    /// in Trial that got as far as a merge. `held` is why the run stopped:
+    /// only the switch being off is what Trial itself adds, so any other
+    /// reason is one automatic merge would have waited for too.
+    fn decide_trial(&mut self, commit: &str, held: &StopReason) {
+        if !store::get(&self.p.id).map_or_else(|_| in_trial(&self.p), |stored| in_trial(&stored)) { return; }
+        let wait = match (held, &self.settings_error) {
+            (StopReason::AutoMergeOff, None) => None,
+            (StopReason::AutoMergeOff, Some(error)) => Some(trial::Reason::of(&settings_unread(error))),
+            (other, _) => Some(trial::Reason::of(other)),
+        };
+        let at = self.stamp();
+        self.p.trial.get_or_insert_default().decide(commit, at, wait);
     }
 
     /// Whether a person stopped the pipeline while this step was running.
@@ -2227,7 +2257,7 @@ impl Step<'_> {
         let (auto_merge, _) = self.switches();
         let local_checked = self.p.local_check.as_ref().is_some_and(|check| same_commit(&check.head, &pr.head_sha) && self.settings.local_check_command.as_deref() == Some(check.command.as_str()));
         let decision = gate::decide_with_local(&Facts {
-            auto_merge: merger == Merger::Agent || by_person || auto_merge,
+            auto_merge: by_person || auto_merge,
             require_person: !by_person && self.settings.require_person,
             cloud: !by_person && self.p.cloud,
             verdict: verdict.as_ref(),
@@ -2271,7 +2301,7 @@ impl Step<'_> {
                 // A project whose settings cannot be read may be one that keeps
                 // the merge for a person: nothing is merged on a guess.
                 if let (Merger::Pipeline | Merger::Agent, Some(error)) = (merger, self.settings_error.clone()) {
-                    self.needs_you(StopReason::Failed { step: "Reading the project's settings".into(), message: format!("{error} Nothing is merged automatically until they can be read.") });
+                    self.needs_you(settings_unread(&error));
                     return Ok(());
                 }
                 self.merge(&link, &commit, merger)?;
@@ -2296,6 +2326,8 @@ impl Step<'_> {
                 }
             }
             Gate::ReadyToMerge(reason) => {
+                self.note_checks(&pr, previous_checks, waited_since, false);
+                self.decide_trial(&pr.head_sha, &reason);
                 let note = reason.describe();
                 self.settle(State::ReadyToMerge, Some(reason), note);
             }
@@ -2351,7 +2383,7 @@ impl Step<'_> {
             self.settle(State::Stopped, None, "Stopped. Nothing further happens until it is resumed.");
             return Ok(());
         }
-        if merger == Merger::Pipeline && !auto_merge {
+        if merger != Merger::Person && !auto_merge {
             self.settle(State::ReadyToMerge, Some(StopReason::AutoMergeOff), StopReason::AutoMergeOff.describe());
             return Ok(());
         }
@@ -2419,9 +2451,10 @@ impl Step<'_> {
         let how = match by {
             MergedBy::Pipeline => "TerminalX merged",
             MergedBy::Person => "Merged from the issue page:",
-            MergedBy::Elsewhere => "Merged outside this pipeline:",
+            MergedBy::Elsewhere => "Merged outside Autopilot:",
         };
         let note = format!("{how} pull request #{} at {} into {}.", link.number, short(commit), link.base);
+        if let Some(trial) = self.p.trial.as_mut() { trial.ended(Some(commit)); }
         self.p.merged = Some(MergeRecord { commit: commit.to_string(), at: self.stamp(), by });
         self.p.merge_requested = None;
         self.settle(State::Merged, None, note);
@@ -2480,6 +2513,11 @@ impl Step<'_> {
     }
 }
 
+/// Nothing merges by itself on settings nobody could read.
+fn settings_unread(error: &str) -> StopReason {
+    StopReason::Failed { step: "Reading the project's settings".into(), message: format!("{}. Nothing is merged automatically until they can be read.", error.trim_end().trim_end_matches('.')) }
+}
+
 /// What [`Step::carry_forward`] made of a moved head.
 enum Carried {
     /// The verdict stands for the new head; the merge gate has taken over.
@@ -2521,6 +2559,72 @@ fn verdict_line(verdict: &Verdict, max_rounds: u32) -> String {
     }
 }
 
+// ---- what only a person may ask for ----------------------------------------
+
+/// Something was asked for that the one asking may not have. The caller hears
+/// it as it reads, and `control` answers it as forbidden, not as a failure.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Refused(pub String);
+
+/// An agent, through the CLI, MCP or the app's own controls. A CLI outside any
+/// session counts as one: nothing tells it from an agent's.
+fn is_agent(actor: &SwitchActor) -> bool {
+    matches!(actor, SwitchActor::Cli { .. } | SwitchActor::SelfUi { .. })
+}
+
+pub const PERSON_TURNS_ON: &str = "Only a person can turn on automatic merge: in the project's Autopilot settings, or on the issue page in TerminalX.";
+const PERSON_MERGES: &str = "Automatic merge is off for this run, so only a person can merge it: on the issue page in TerminalX.";
+const PERSON_LEAVES: &str = "Only a person can leave Trial: on the issue page in TerminalX.";
+
+fn who(pipeline: &Pipeline, actor: &SwitchActor) -> String {
+    match actor {
+        SwitchActor::Person => "the person in the app".into(),
+        SwitchActor::System => "TerminalX".into(),
+        SwitchActor::SelfUi { session_id: Some(session_id), .. } => format!("agent in session {session_id} through authorized self-UI"),
+        SwitchActor::SelfUi { session_id: None, .. } => "an agent through authorized self-UI".into(),
+        SwitchActor::Cli { session_id: Some(id), .. } if *id == pipeline.author.session_id => format!("author session {id} through the CLI"),
+        SwitchActor::Cli { session_id: Some(id), .. } => format!("session {id} through the CLI"),
+        SwitchActor::Cli { session_id: None, .. } => "the CLI (outside a session)".into(),
+    }
+}
+
+/// Refuse, leave the run as it is, and say in its history what was asked for
+/// and by whom, so that a person can see it was tried.
+fn refuse_and_note(host: &dyn Host, pipeline: &Pipeline, asked: &str, why: &str, actor: &SwitchActor) -> anyhow::Error {
+    let session_id = match actor {
+        SwitchActor::Cli { session_id, .. } | SwitchActor::SelfUi { session_id, .. } => session_id.clone(),
+        SwitchActor::Person | SwitchActor::System => None,
+    };
+    let event = super::Event {
+        at: stamp(host.now()), stage: pipeline.stage, kind: "note".into(),
+        message: format!("{asked} was asked for by {} and refused. {why}", who(pipeline, actor)),
+        commit: None, url: None, session_id, actor: Some(actor.clone()),
+    };
+    match store::note_refusal(&pipeline.id, event) {
+        Ok(noted) => host.changed(&noted),
+        Err(error) => log::warn!("record a refusal on issue pipeline {}: {error:#}", pipeline.id),
+    }
+    Refused(why.into()).into()
+}
+
+/// Whether `actor` may turn automatic merge on for a run that has it off:
+/// nobody in Trial, and otherwise a person.
+fn may_turn_on(host: &dyn Host, pipeline: &Pipeline, actor: &SwitchActor) -> Result<()> {
+    let why = if in_trial(pipeline) { trial::RUN_HELD } else if is_agent(actor) && !pipeline.auto_merge { PERSON_TURNS_ON } else { return Ok(()) };
+    Err(refuse_and_note(host, pipeline, "Automatic merge", why, actor))
+}
+
+/// Whether `actor` may start a run that merges by itself. The project's own
+/// default is a person's choice, so an agent may use it and not go beyond it.
+/// There is no run yet to record a refusal in.
+pub fn may_start_merging(settings: &IssuePipelineSettings, from_issue: bool, auto_merge: Option<bool>, actor: &SwitchActor) -> Result<()> {
+    if auto_merge != Some(true) || !is_agent(actor) || settings.auto_merge_at_start(from_issue) { return Ok(()); }
+    let why = if settings.in_trial() { trial::PROJECT_HELD } else { PERSON_TURNS_ON };
+    log::warn!("refused automatic merge for a new Autopilot run, asked for by {actor:?}");
+    Err(Refused(why.into()).into())
+}
+
 // ---- what moves a pipeline -------------------------------------------------
 
 /// Apply continuation launch choices, including explicit revocations. An
@@ -2533,8 +2637,12 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
         // Completed automation is history, not an author handoff. This also
         // allows retained conversations whose checkout has already been removed.
         // Active/stopped pipelines must still revoke permissions below.
-        if existing.state == State::Merged && !options.auto_merge && !options.resolve_conflicts {
+        if existing.state == State::Merged && !options.automates() {
             return Ok(None);
+        }
+        // Before the revocations: a refusal leaves the run as it was.
+        if options.auto_merge && in_trial(&existing) {
+            return Err(refuse_and_note(host, &existing, "Automatic merge", trial::RUN_HELD, &SwitchActor::Person));
         }
         // Revocations take effect even if the author is busy or the pipeline
         // is stopped and the handoff must be refused. Never grant permission
@@ -2544,11 +2652,13 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
             if !options.resolve_conflicts { pipeline.resolve_conflicts = false; }
         })?;
         host.changed(&revoked);
-    } else if !options.auto_merge && !options.resolve_conflicts {
+    } else if !options.automates() {
         return Ok(None);
     }
-    let pipeline = start(host, session_id, tab_id, Some(options.auto_merge), None)?;
+    let switches = Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial };
+    let pipeline = start_with_switches(host, session_id, tab_id, switches, None, &SwitchActor::Person)?;
     let pipeline = store::set_switches(&pipeline.id, |pipeline| {
+        if options.trial == Some(true) { enter_trial(host, pipeline, &SwitchActor::Person); }
         pipeline.auto_merge = options.auto_merge && !pipeline.cloud && !host.cloud();
         pipeline.resolve_conflicts = options.resolve_conflicts;
     })?;
@@ -2556,19 +2666,38 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
     Ok(Some(pipeline))
 }
 
-/// Start a pipeline for a session that was started from an issue.
-/// `auto_merge` is the issue's own switch; `None` takes the project's default.
-/// `issue_body` is the issue's text as the session was started with it, kept
-/// for the reviewer where the tracker cannot be read again (a cloud workspace).
-pub fn start(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Option<bool>, issue_body: Option<&str>) -> Result<Pipeline> {
-    start_with_switches(host, session_id, tab_id, auto_merge, None, issue_body)
+/// Put a run in Trial, or back in it with the decisions it has. A run of a
+/// cloud workspace never merges by itself, so it has no Trial.
+fn enter_trial(host: &dyn Host, pipeline: &mut Pipeline, actor: &SwitchActor) {
+    if in_trial(pipeline) || pipeline.cloud || host.cloud() { return; }
+    pipeline.trial.get_or_insert_default().rejoin();
+    pipeline.auto_merge = false;
+    let who = who(pipeline, actor);
+    let mut message = format!("Put in Trial by {who}: Autopilot records what automatic merge would have done and stops at Ready to merge.");
+    // GitHub's to complete now, as when the switch is turned off.
+    if let Some(request) = &pipeline.merge_requested {
+        message.push_str(&format!(" GitHub had already accepted the merge of {}; Trial does not withdraw it.", short(&request.commit)));
+    }
+    pipeline.record(&stamp(host.now()), "note", message).actor = Some(actor.clone());
 }
 
-/// Explicit launch choices override defaults independently.
-pub fn start_with_switches(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Option<bool>, resolve_conflicts: Option<bool>, issue_body: Option<&str>) -> Result<Pipeline> {
+/// [`start_with_switches`] for a person who chose at most the merge switch.
+#[cfg(test)]
+pub fn start(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Option<bool>, issue_body: Option<&str>) -> Result<Pipeline> {
+    start_with_switches(host, session_id, tab_id, Switches { auto_merge, ..Default::default() }, issue_body, &SwitchActor::Person)
+}
+
+/// Start a pipeline for a session that was started from an issue. What
+/// `switches` leaves out is the project's default. `issue_body` is the issue's
+/// text as the session was started with it, kept for the reviewer where the
+/// tracker cannot be read again (a cloud workspace).
+///
+/// Explicit launch choices override defaults independently. `actor` is who
+/// made them: an agent's may not go beyond the project's own.
+pub fn start_with_switches(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     let lock = step_lock(&format!("start:{session_id}"));
     let _start = lock.lock().unwrap_or_else(|error| error.into_inner());
-    start_locked(host, session_id, tab_id, auto_merge, resolve_conflicts, issue_body)
+    start_locked(host, session_id, tab_id, switches, issue_body, actor)
 }
 
 /// A run's worker never gets a pipeline: one would push its branch, open a pull request
@@ -2592,7 +2721,7 @@ fn refuse_jira(session: &SessionEntry) -> Result<()> {
     Ok(())
 }
 
-fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Option<bool>, resolve_conflicts: Option<bool>, issue_body: Option<&str>) -> Result<Pipeline> {
+fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     let session = host.session(session_id)?;
     refuse_run_worker(&session)?;
     refuse_jira(&session)?;
@@ -2601,6 +2730,7 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Opt
     }
     if let Some(existing) = store::for_session(session_id)?.filter(|pipeline| pipeline.author.session_id == session_id) {
         if existing.author.tab_id == tab_id { return Ok(existing); }
+        if switches.auto_merge == Some(true) { may_turn_on(host, &existing, actor)?; }
         if existing.stopped { bail!("Resume this pipeline before handing it to a new author conversation."); }
         return run(host, &existing.id, true, OnError::Report, |step| {
             if step.p.stopped { bail!("Resume this pipeline before handing it to a new author conversation."); }
@@ -2615,12 +2745,13 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Opt
             if step.p.state == State::Merged { bail!("This branch's pipeline has merged. Start new work on a new branch."); }
             // Launch choices are authorization, not merely defaults. Persist
             // through the switch writer so save() cannot restore the old value.
-            if let Some(value) = auto_merge {
+            if let Some(value) = switches.auto_merge {
+                // Trial may have begun since: `set_switches` then keeps it off.
                 let value = value && !step.p.cloud && !host.cloud();
-                store::set_switches(&step.p.id, |pipeline| pipeline.auto_merge = value)?;
+                let value = store::set_switches(&step.p.id, |pipeline| pipeline.auto_merge = value)?.auto_merge;
                 step.record("autoMerge", if value { "Automatic merge enabled for the new author." } else { "Automatic merge disabled for the new author." });
             }
-            if let Some(value) = resolve_conflicts {
+            if let Some(value) = switches.resolve_conflicts {
                 store::set_switches(&step.p.id, |pipeline| pipeline.resolve_conflicts = value)?;
             }
             step.p.author = next;
@@ -2630,24 +2761,24 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, auto_merge: Opt
             Ok(())
         });
     }
-    let pipeline = new_pipeline(host, &session, tab_id, auto_merge, resolve_conflicts, issue_body)?;
+    let pipeline = new_pipeline(host, &session, tab_id, switches, issue_body, actor)?;
     store::insert(&pipeline)?;
     host.changed(&pipeline);
     Ok(pipeline)
 }
 
 /// Construct privately: callers must finish initialization before publishing.
-fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, auto_merge: Option<bool>, resolve_conflicts: Option<bool>, issue_body: Option<&str>) -> Result<Pipeline> {
+fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     refuse_jira(session)?;
     let session_id = &session.id;
     let issue = session.issue.clone();
-    let settings = host.settings(&session.project_path).context("The project's issue pipeline settings could not be read.")?;
+    let settings = host.settings(&session.project_path).context("The project's Autopilot settings could not be read.")?;
     if !settings.enabled {
-        bail!("The issue pipeline is turned off for this project.");
+        bail!("Autopilot is turned off for this project.");
     }
-    let workspace = host.workspace(Path::new(&session.cwd)).context("The issue pipeline needs a Git project.")?;
+    let workspace = host.workspace(Path::new(&session.cwd)).context("Autopilot needs a Git project.")?;
     let Some(branch) = workspace.branch.as_deref() else {
-        bail!("The issue pipeline needs the session on a branch.");
+        bail!("Autopilot needs the session on a branch.");
     };
     if workspace.default_branch.as_deref() == Some(branch) {
         bail!("This session runs on {branch} itself, so there is no branch to open a pull request from. Start the issue in a worktree to have it carried to a pull request.");
@@ -2658,7 +2789,13 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, auto_merg
     // switches on unless the project turned them off (#700).
     let from_issue = issue.is_some();
     // A cloud workspace's pipeline has no switch to turn on: it never merges.
-    let auto_merge = !cloud && auto_merge.unwrap_or_else(|| settings.auto_merge_at_start(from_issue));
+    if !cloud { may_start_merging(&settings, from_issue, switches.auto_merge, actor)?; }
+    // A project in Trial starts its runs in it, whoever starts them and
+    // whatever they say of merging: an automation saved before the project
+    // went into Trial still asks for automatic merge. Only leaving Trial out
+    // and not merging either starts one outside it.
+    let starts_in_trial = !cloud && (switches.trial == Some(true) || (settings.in_trial() && (switches.trial.is_none() || switches.auto_merge == Some(true))));
+    let auto_merge = !cloud && !starts_in_trial && switches.auto_merge.unwrap_or_else(|| settings.auto_merge_at_start(from_issue));
     let issue_body = issue_body.map(str::trim).filter(|body| !body.is_empty()).map(|body| {
         let mut end = body.len().min(ISSUE_BODY_LIMIT);
         while !body.is_char_boundary(end) {
@@ -2674,7 +2811,8 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, auto_merg
         author: SessionRef { session_id: session_id.to_string(), tab_id: tab_id.to_string() },
         reviewer: None,
         auto_merge,
-        resolve_conflicts: resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(from_issue)),
+        trial: starts_in_trial.then(trial::Trial::default),
+        resolve_conflicts: switches.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(from_issue)),
         resolutions: 0,
         resolver: None,
         resolution: None,
@@ -2720,6 +2858,9 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, auto_merg
     if auto_merge {
         pipeline.record(&now, "autoMerge", "Automatic merge is on for this issue.");
     }
+    if starts_in_trial {
+        pipeline.record(&now, "note", "This run is in Trial: Autopilot records what automatic merge would have done and stops at Ready to merge.");
+    }
     if cloud {
         pipeline.record(&now, "note", "In a cloud workspace the pipeline stops at Ready to merge. The merge is yours, from the issue page in TerminalX or on GitHub.");
     }
@@ -2733,6 +2874,11 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
     let lock = step_lock(&format!("start:{session_id}"));
     let _start = lock.lock().unwrap_or_else(|error| error.into_inner());
     let mut existing = store::for_session(session_id)?;
+    // Before the run is touched: a refusal leaves it as it was.
+    if let Some(found) = existing.as_ref().filter(|found| found.author.session_id == session_id && auto_merge == Some(true) && is_agent(&actor)) {
+        may_turn_on(host, found, &actor)?;
+    }
+    let switches = Switches { auto_merge, resolve_conflicts, trial: None };
     if let Some(found) = existing.as_ref().filter(|found| found.author.session_id == session_id) {
         // Its author tab is gone, or TerminalX chose the author when it went:
         // this tab takes the pipeline over, with its pull request, record and
@@ -2774,7 +2920,7 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
     } else { None };
     if existing.is_none() {
         if let Some(pr) = &pr {
-            let mut pipeline = new_pipeline(host, &session, tab_id, auto_merge, resolve_conflicts, None)?;
+            let mut pipeline = new_pipeline(host, &session, tab_id, switches, None, &actor)?;
             host.associate_pull_request(session_id, Path::new(&session.cwd), pr)?;
             // Completion events and polling may run as soon as insert returns.
             // They must see the adopted PR, never a Work pipeline that can push.
@@ -2785,7 +2931,7 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
             return Ok(pipeline);
         }
     }
-    let p = match existing { Some(existing) => existing, None => start_locked(host, session_id, tab_id, auto_merge, resolve_conflicts, None)? };
+    let p = match existing { Some(existing) => existing, None => start_locked(host, session_id, tab_id, switches, None, &actor)? };
     run(host, &p.id, false, if adopt_pr { OnError::Report } else { OnError::NeedsYou }, |step| {
         // The author or poller may have advanced while the attachment waited
         // for this lock. Never overwrite a review, resolution or handoff.
@@ -3079,15 +3225,7 @@ pub fn set_resolve_conflicts_by(host: &dyn Host, id: &str, value: bool, actor: s
 }
 
 fn record_switch(host: &dyn Host, pipeline: &mut Pipeline, kind: &str, label: &str, value: bool, actor: super::SwitchActor) {
-    let who = match &actor {
-        super::SwitchActor::Person => "the person in the app".into(),
-        super::SwitchActor::System => "TerminalX".into(),
-        super::SwitchActor::SelfUi { session_id: Some(session_id), .. } => format!("agent in session {session_id} through authorized self-UI"),
-        super::SwitchActor::SelfUi { session_id: None, .. } => "an agent through authorized self-UI".into(),
-        super::SwitchActor::Cli { session_id: Some(id), .. } if *id == pipeline.author.session_id => format!("author session {id} through the CLI"),
-        super::SwitchActor::Cli { session_id: Some(id), .. } => format!("session {id} through the CLI"),
-        super::SwitchActor::Cli { session_id: None, .. } => "the CLI (outside a session)".into(),
-    };
+    let who = who(pipeline, &actor);
     let state = if value { "on" } else { "off" };
     let event = pipeline.record(&stamp(host.now()), kind, format!("{label} turned {state} by {who}."));
     if let super::SwitchActor::Cli { session_id, .. } = &actor { event.session_id = session_id.clone(); }
@@ -3106,9 +3244,11 @@ pub fn set_auto_merge_by(host: &dyn Host, id: &str, value: bool, actor: super::S
     if value && (stored.cloud || host.cloud()) {
         bail!("{} is in a cloud workspace, which never merges by itself. Merge it from the issue page once it is ready.", stored.label());
     }
+    if value { may_turn_on(host, &stored, &actor)?; }
     let mut changed = false;
     let switched = store::set_switches(id, |pipeline| {
-        if pipeline.auto_merge != value {
+        // Trial may have begun since it was asked for.
+        if pipeline.auto_merge != value && !(value && in_trial(pipeline)) {
             changed = true;
             pipeline.auto_merge = value;
             record_switch(host, pipeline, "autoMerge", "Automatic merge", value, actor);
@@ -3156,6 +3296,8 @@ pub enum Action {
     Refresh,
     /// Replace an interrupted resolver with a fresh conversation.
     RestartResolve,
+    /// Take the run out of Trial, with automatic merge off. For a person only.
+    LeaveTrial,
 }
 
 /// What an action needs before it may touch anything. Asking for something
@@ -3163,6 +3305,7 @@ pub enum Action {
 fn refuse(pipeline: &Pipeline, action: Action) -> Result<()> {
     let reviewing = pipeline.stage == Stage::Review && pipeline.state == State::Working;
     match action {
+        Action::LeaveTrial if !in_trial(pipeline) => bail!("{} is not in Trial.", pipeline.label()),
         Action::RestartResolve if pipeline.stage != Stage::Resolve => bail!("{} is not resolving conflicts.", pipeline.label()),
         // Made on the reader's computer, with their own `gh` (`note_merge`).
         Action::Merge if pipeline.cloud => bail!("{} is in a cloud workspace: it is merged from the issue page in TerminalX on your computer, with your own GitHub sign-in.", pipeline.label()),
@@ -3177,10 +3320,21 @@ fn refuse(pipeline: &Pipeline, action: Action) -> Result<()> {
 }
 
 pub fn act(host: &dyn Host, id: &str, action: Action) -> Result<Pipeline> {
-    act_with_authority(host, id, action, true)
+    act_with_authority(host, id, action, &SwitchActor::Person)
 }
 
-fn act_with_authority(host: &dyn Host, id: &str, action: Action, person: bool) -> Result<Pipeline> {
+fn act_with_authority(host: &dyn Host, id: &str, action: Action, actor: &SwitchActor) -> Result<Pipeline> {
+    let person = !is_agent(actor);
+    if !person {
+        let stored = store::get(id)?;
+        let refused = match action {
+            Action::LeaveTrial => Some(("Leaving Trial", PERSON_LEAVES)),
+            Action::Merge if in_trial(&stored) => Some(("A merge", trial::RUN_HELD)),
+            Action::Merge if !stored.auto_merge => Some(("A merge", PERSON_MERGES)),
+            _ => None,
+        };
+        if let Some((asked, why)) = refused { return Err(refuse_and_note(host, &stored, asked, why, actor)); }
+    }
     // Refused here for the caller's sake, and again under the pipeline's lock:
     // a step that was running while this waited may have changed the answer,
     // and then the action is quietly dropped.
@@ -3220,6 +3374,18 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, person: bool) -
                 }
             })
         }
+        Action::LeaveTrial => {
+            let at = stamp(host.now());
+            let left = store::set_switches(id, |pipeline| {
+                if !in_trial(pipeline) { return; }
+                pipeline.auto_merge = false;
+                pipeline.trial.get_or_insert_default().left_at = Some(at.clone().into());
+                let message = format!("Taken out of Trial by {}. Automatic merge is off; turn it on for this run if you want it.", who(pipeline, actor));
+                pipeline.record(&at, "note", message).actor = Some(actor.clone());
+            })?;
+            host.changed(&left);
+            Ok(left)
+        }
         Action::RestartResolve => {
             store::set_switches(id, |pipeline| pipeline.stopped = false)?;
             run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.restart_resolution(person) } else { Ok(()) })
@@ -3227,14 +3393,22 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, person: bool) -
         Action::Advance => run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.advance(person) } else { Ok(()) }),
         Action::Review => run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.request_review(person) } else { Ok(()) }),
         Action::Merge => run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.evaluate(if person { Merger::Person } else { Merger::Agent }) } else { Ok(()) }),
-        Action::Refresh => run(host, id, false, OnError::Report, |step| if step.p.stage == Stage::Merge && step.p.pr.is_some() { step.evaluate(Merger::Pipeline) } else { Ok(()) }),
+        Action::Refresh => run(host, id, false, OnError::Report, |step| {
+            if step.p.pr.is_none() { return Ok(()); }
+            // Before the merge stage, or while the author works on a person's
+            // answer, only an end is looked for: merged or closed by someone.
+            let answering = step.p.answered.is_some() && step.host.agent_busy(&step.p.author);
+            if step.p.stage == Stage::Merge && !answering { step.evaluate(Merger::Pipeline) } else { step.notice_outcome() }
+        }),
     }
 }
 
 /// Control-socket actions carry agent authority, never the issue page's
-/// person override. Explicit merge may override auto-merge being off only.
-pub fn act_from_agent(host: &dyn Host, id: &str, action: Action) -> Result<Pipeline> {
-    act_with_authority(host, id, action, false)
+/// person override: a merge only where a person turned automatic merge on, and
+/// never the end of a Trial. `actor` is who asked, for the record.
+pub fn act_from_agent(host: &dyn Host, id: &str, action: Action, actor: &SwitchActor) -> Result<Pipeline> {
+    debug_assert!(is_agent(actor));
+    act_with_authority(host, id, action, actor)
 }
 
 /// A person merged a cloud workspace's pull request from their computer, with
@@ -3281,9 +3455,11 @@ pub fn note_tracker(host: &dyn Host, id: &str, message: &str) -> Result<Pipeline
 /// How often a pipeline that is parked on a person is looked at again, for a
 /// merge made elsewhere or a head that moved.
 const PARKED_EVERY_MINUTES: i64 = 5;
-/// A parked pipeline nobody has touched for this long is only looked at when
-/// its issue is opened.
+/// A parked pipeline nobody has touched for this long is looked at once every
+/// [`LONG_PARKED_EVERY_MINUTES`], and only for whether its pull request was
+/// merged or closed meanwhile. Check again takes the whole look.
 const PARKED_FOR_DAYS: i64 = 14;
+const LONG_PARKED_EVERY_MINUTES: i64 = 24 * 60;
 /// Parked pipelines looked at per pass, so a long list is not one burst of calls.
 const PARKED_PER_PASS: usize = 3;
 
@@ -3321,6 +3497,8 @@ pub fn poll(host: &dyn Host) {
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && (pipeline.pr.is_some() || pipeline.resolve_conflicts)) {
         if host.startup_blocker(&pipeline, false).ok().flatten().is_some() { continue; }
         let at_gate = pipeline.stage == Stage::Merge;
+        // Left alone for so long that only its end is looked for.
+        let mut left = false;
         let due = match pipeline.state {
             // A resolver at work is watched for its pull request merging or
             // closing, even with the switch turned off since it started.
@@ -3331,8 +3509,12 @@ pub fn poll(host: &dyn Host) {
                 let recent = DateTime::parse_from_rfc3339(&pipeline.modified).is_ok_and(|modified| (now - modified.with_timezone(&Utc)).num_days() < PARKED_FOR_DAYS);
                 let looked = LOOKED.lock().unwrap_or_else(|error| error.into_inner()).get(&pipeline.id).copied();
                 let resolving = pipeline.resolve_conflicts && matches!(pipeline.reason, Some(StopReason::Conflicts | StopReason::Behind));
-                let due = resolving || (recent && parked < PARKED_PER_PASS && looked.is_none_or(|looked| (now - looked).num_minutes() >= PARKED_EVERY_MINUTES));
+                let every = if recent { PARKED_EVERY_MINUTES } else { LONG_PARKED_EVERY_MINUTES };
+                // One whose pull request was closed waits for nobody: once old, it is left alone.
+                let wanted = recent || super::needs_person(&pipeline);
+                let due = resolving || (wanted && parked < PARKED_PER_PASS && looked.is_none_or(|looked| (now - looked).num_minutes() >= every));
                 parked += usize::from(due);
+                left = !recent && !resolving;
                 due
             }
             State::Merged | State::Stopped => false,
@@ -3343,6 +3525,9 @@ pub fn poll(host: &dyn Host) {
         LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(pipeline.id.clone(), now);
         // GitHub being unreachable for a pass changes nothing and is tried again.
         let look = |step: &mut Step<'_>| {
+            // Checks someone reran weeks later must not merge it, nor a branch
+            // that moved start a review: nobody is waiting for either.
+            if left { return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) }; }
             if review_overdue(&step.p, step.host.now()) { return step.look_at_overdue_review(); }
             if waits_on_moved_head(&step.p) { return step.look_at_moved_head(false); }
             // The author is at work on a person's answer: its turn's end

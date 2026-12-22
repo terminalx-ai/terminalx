@@ -288,7 +288,7 @@ describe("merging a cloud workspace's pull request from this computer", () => {
     await connect(runtime());
     mocks.invoke.mockImplementation(async (command: string) => (command === "issue_pipeline_merge_cloud" ? { outcome: "alreadyMerged", commit: C1 } : undefined));
     expect(await mergeCloudPipeline(shown()!, SETTINGS)).toBeNull();
-    expect(shown()).toMatchObject({ state: "merged", merged: { commit: C1, by: "elsewhere" }, note: "Merged outside this pipeline: pull request #7 at 1111111111 into main." });
+    expect(shown()).toMatchObject({ state: "merged", merged: { commit: C1, by: "elsewhere" }, note: "Merged outside Autopilot: pull request #7 at 1111111111 into main." });
     const woken = runtime();
     woken.listed = [raw({ state: "merged", merged: { commit: C1, by: "elsewhere" } })];
     await connect(woken);

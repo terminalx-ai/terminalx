@@ -575,14 +575,17 @@ impl MobileRuntime {
                 if let Some(runtime) = runtime.upgrade() { runtime.watch_bots_switch(crate::bots::enabled()); }
             }));
         }
-        // An issue's pipeline, written: its pull request's checks failing, or its merge (#990).
+        // An issue's pipeline, written: the session list carries where it stands, and
+        // its checks failing, its being ready to merge and its merge are news (#990).
         let runtime = Arc::downgrade(self);
         sink.listen(crate::issue_pipeline::host::CHANGED, Box::new(move |payload| {
             let Some(runtime) = runtime.upgrade() else { return };
+            // One pending says all a burst of writes would (`Invalidations`).
+            runtime.broadcast_sessions_changed();
             let Ok(pipeline) = serde_json::from_str::<crate::issue_pipeline::Pipeline>(payload) else { return };
-            // Only a merge or a stop can be news: every other write reads no session.
-            use crate::issue_pipeline::State;
-            if pipeline.pr.is_none() || !matches!(pipeline.state, State::Merged | State::NeedsYou) { return; }
+            // Only a merge or a wait on a person can be news: every other write reads no session.
+            use crate::issue_pipeline::{needs_person, State};
+            if pipeline.pr.is_none() || !(pipeline.state == State::Merged || needs_person(&pipeline)) { return; }
             let author = index::get(&pipeline.author.session_id).ok().map(|session| session.title);
             let Some(notice) = crate::issue_pipeline::engine::phone_notice(&pipeline, author.as_deref(), Utc::now()) else { return };
             if let Some(notification) = runtime.pipeline_notification(notice, author) {
@@ -842,6 +845,8 @@ impl MobileRuntime {
         }
         let (kind, title) = match notice.kind {
             PhoneNoticeKind::ChecksFailed => (NoticeKind::PrChecksFailed, format!("Checks failed on {}", notice.pull_request)),
+            // It waits on the person as an approval does, and every phone already takes those.
+            PhoneNoticeKind::ReadyToMerge => (NoticeKind::Approval, format!("Ready to merge: {}", notice.pull_request)),
             PhoneNoticeKind::Merged => (NoticeKind::PrMerged, format!("{} merged", notice.pull_request)),
         };
         let session_title = author_title.filter(|title| !title.trim().is_empty());
@@ -2363,6 +2368,8 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         .filter(|session| include_archived || !session.archived)
         .collect();
     let ranks = pinned_ranks(&live, &index::sidebar_order()?);
+    // Where each session's own pipeline stands; older phones ignore it.
+    let mut pipelines = super::phase2_issues_pipeline::pipelines_by_author();
     let mut sessions = Vec::new();
     for session in live {
         let summary = snippets.get(&session.id);
@@ -2376,7 +2383,8 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         let worktree = session_worktree_label(&session);
         let branch = if quick { None } else { row_branch(&session, labels.get(&session.project_path)) };
         let closed_tabs = closed_by_session.remove(&session.id).unwrap_or_default();
-        sessions.push(json!({
+        let pipeline = pipelines.remove(&session.id).map(|pipeline| super::phase2_issues_pipeline::pipeline_summary(&pipeline, &session.cwd));
+        let mut row = json!({
             "id": session.id,
             "kind": if quick { "quick" } else { "project" },
             "branch": branch,
@@ -2406,7 +2414,10 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
                 // When the tab was last active: the phone's list shows it on each tab's row.
                 "modified": tab.modified,
             })).collect::<Vec<_>>(),
-        }));
+        });
+        // Left out, not null, for a session with none: as an older host answers.
+        if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
+        sessions.push(row);
     }
     sessions.sort_by(|left, right| {
         right
@@ -6854,6 +6865,11 @@ mod tests {
         assert_eq!((notification.session_id.as_deref(), notification.tab_id.as_deref(), notification.session_title.as_deref()), (Some("session"), Some("tab"), Some("Fix login")));
         assert_eq!(serde_json::to_value(&notification).unwrap()["kind"], "pr_checks_failed");
         assert!(runtime.pipeline_notification(failed, titled()).is_none(), "the same news announced again");
+        let ready = PhoneNotice { key: "p:readyToMerge:1111111".into(), kind: PhoneNoticeKind::ReadyToMerge, pull_request: "Open a pull request".into(), detail: "Reviewed, checks passed.".into(), author: author.clone(), at: Utc::now() };
+        let notification = runtime.pipeline_notification(ready.clone(), titled()).unwrap();
+        assert_eq!((notification.kind, notification.title.as_str(), notification.body.as_str()), (NoticeKind::Approval, "Ready to merge: Open a pull request", "Reviewed, checks passed."));
+        assert!(notification.kind.needs_me() && notification.approval.is_none(), "waits on the person, with nothing to allow or deny from the notice");
+        assert!(runtime.pipeline_notification(ready, titled()).is_none(), "the same commit, ready again");
         let merged = PhoneNotice { key: "p:merged:2".into(), kind: PhoneNoticeKind::Merged, pull_request: "Open a pull request".into(), detail: "TerminalX merged pull request #7.".into(), author, at: Utc::now() };
         let notification = runtime.pipeline_notification(merged.clone(), titled()).unwrap();
         assert_eq!((notification.kind, notification.title.as_str()), (NoticeKind::PrMerged, "Open a pull request merged"));
@@ -7653,6 +7669,60 @@ mod tests {
     }
 
     #[test]
+    fn session_rows_carry_their_own_pipeline_without_paths_secrets_or_history() {
+        use crate::issue_pipeline::{store as pipelines, Pipeline};
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("alpha");
+        std::fs::create_dir_all(&repo).unwrap();
+        index::save(&[session_entry("s-author", "t-1", &repo, None, None), session_entry("s-reviewer", "t-2", &repo, None, None), session_entry("s-plain", "t-3", &repo, None, None)]).unwrap();
+        let row = |id: &str| {
+            let list = summaries_with_row_statuses_filtered(Value::Null, false).unwrap();
+            list["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).cloned().unwrap()
+        };
+        // None yet: the row is an older host's, so a phone keeps its own lanes.
+        assert!(row("s-author").get("pipeline").is_none());
+
+        let pipeline = |id: &str, created: &str, state: Value| -> Pipeline {
+            let mut value = json!({
+                "id": id, "projectPath": repo.to_string_lossy(), "branch": "raccoon/433-fix",
+                "author": { "sessionId": "s-author", "tabId": "t-1" }, "reviewer": { "sessionId": "s-reviewer", "tabId": "t-2" },
+                "stage": "merge", "maxRounds": 3, "created": created, "modified": created,
+            });
+            value.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let note = format!("Pushing the branch did not work: fatal: {}/.git and /opt/private/tools/hook.sh refused {token} {}", repo.display(), "very ".repeat(200));
+        // Stored newest first, so the newest `created` wins and not the last written.
+        pipelines::insert(&pipeline("new", "2026-10-12T00:00:00.000Z", json!({
+            "state": "needsYou", "reason": { "kind": "checksFailed", "names": ["test"] }, "note": note,
+            "pr": { "number": 7, "url": "https://github.com/acme/widgets/pull/7", "base": "main" },
+            "events": [{ "at": "2026-10-12T00:00:00.000Z", "stage": "merge", "kind": "needsYou", "message": "history" }],
+        }))).unwrap();
+        pipelines::insert(&pipeline("old", "2026-10-01T00:00:00.000Z", json!({ "state": "merged" }))).unwrap();
+
+        let carried = row("s-author")["pipeline"].clone();
+        assert_eq!((carried["state"].as_str(), carried["stage"].as_str()), (Some("needsYou"), Some("merge")));
+        assert_eq!(carried["reason"], json!({ "kind": "checksFailed" }));
+        assert_eq!(carried["pr"], json!({ "number": 7, "url": "https://github.com/acme/widgets/pull/7" }));
+        assert!(carried.get("answered").is_none() && carried.get("events").is_none() && carried.get("projectPath").is_none(), "{carried}");
+        let said = carried["note"].as_str().unwrap();
+        assert!(said.starts_with("Pushing the branch did not work: fatal: "), "{said}");
+        for hidden in [repo.to_str().unwrap(), "/opt/private", token.as_str()] {
+            assert!(!said.contains(hidden), "{hidden} in {said}");
+        }
+        assert!(said.chars().count() <= 281, "{}", said.chars().count());
+        // Only the author's row: a reviewer in its own session has none, nor has any other.
+        assert!(row("s-reviewer").get("pipeline").is_none() && row("s-plain").get("pipeline").is_none());
+
+        // Answered: at work again, with the stop it was answered out of.
+        crate::store::write_json(&store::root().unwrap().join("issue-pipelines.json"), &json!({ "pipelines": [pipeline("new", "2026-10-12T00:00:00.000Z", json!({ "state": "working", "answered": { "kind": "localChecksFailed" } }))] })).unwrap();
+        let answered = row("s-author")["pipeline"].clone();
+        assert_eq!(answered, json!({ "state": "working", "stage": "merge", "answered": { "kind": "localChecksFailed" } }));
+    }
+
+    #[test]
     fn phase1_create_images_validation_matches_send_limits() {
         let one_byte = general_purpose::STANDARD.encode([0x89u8, 0x50, 0x4e, 0x47]);
         let img = |media: &str| RemoteAttachmentInput { media_type: media.into(), data: one_byte.clone(), name: Some("a.png".into()) };
@@ -8408,6 +8478,17 @@ mod tests {
                 assert_eq!(super::super::error_response("1", &err)["error"]["code"], "forbidden", "{method}");
             }
         });
+
+        // A new project is in Trial: a phone cannot turn automatic merge on for it, and the refusal changes nothing.
+        let before = store::projects::issue_pipeline_settings(&proj.path).unwrap();
+        assert!(before.in_trial());
+        let held = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({ "projectId": proj_id, "autoMerge": true, "maxRounds": 5 })).unwrap_err();
+        let held = super::super::error_response("1", &held);
+        assert_eq!((held["error"]["code"].as_str(), held["error"]["message"].as_str()), (Some("conflict"), Some("This project is in Trial. Leave Trial first.")));
+        assert_eq!(store::projects::issue_pipeline_settings(&proj.path).unwrap(), before);
+        let other = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({ "projectId": proj_id, "maxRounds": 4 })).unwrap();
+        assert_eq!((&other["settings"]["trial"], &other["settings"]["autoMerge"], &other["settings"]["maxRounds"]), (&json!(true), &json!(false), &json!(4)));
+        store::projects::leave_trial(&proj.path).unwrap();
 
         // `pipeline.configure` updates project settings cleanly via `projectId` and `pipeline.status` never leaks `projectPath`.
         let configured = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({

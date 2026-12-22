@@ -62,7 +62,7 @@ try {
       await title.click({ button: "right" });
       await menu.waitFor();
       const expected = await actions();
-      assert(expected.some((item) => item.label.includes("Issue pipeline…")));
+      assert(expected.some((item) => item.label.includes("Autopilot…")));
       await close();
       await title.focus();
       await page.keyboard.press("Shift+F10");

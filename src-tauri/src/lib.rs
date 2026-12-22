@@ -1564,6 +1564,7 @@ pub fn run() {
             commands::dictation_start,
             commands::dictation_stop,
             commands::update_project,
+            commands::project_leave_trial,
             commands::set_project_logo,
             commands::detect_project_favicons,
             commands::list_workspaces,
