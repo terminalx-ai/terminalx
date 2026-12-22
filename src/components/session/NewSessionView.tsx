@@ -87,6 +87,7 @@ import {
   notifySwarmLaunched,
   parseSwarmCommand,
   swarmCommandProblem,
+  toggleSwarmSlashPrefix,
   type ParsedSwarmCommand,
 } from "@/lib/swarmCommand";
 import {
@@ -95,7 +96,6 @@ import {
   promoteSessionStickyToNewSession,
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
-  setSwarmStickyConfig,
   useCachedOrchestratorSettings,
   useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
@@ -2548,21 +2548,20 @@ export function NewSessionView({
                             <button
                               type="button"
                               role="menuitemcheckbox"
-                              aria-checked={effectiveSwarm.enabled}
+                              aria-checked={parseSwarmCommand(text) !== null}
                               data-testid="new-session-option-swarm"
                               onClick={() => {
                                 setPlusMenuOpen(false);
-                                setSwarmStickyConfig(
-                                  swarmScopeKey,
-                                  { enabled: !effectiveSwarm.enabled },
-                                  stickyRemoteTarget,
-                                );
+                                const next = toggleSwarmSlashPrefix(text);
+                                setText(next);
+                                setCaret(next.length);
+                                ref.current?.focus({ preventScroll: true });
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                             >
-                              <Network className={cn("size-3.5 shrink-0", effectiveSwarm.enabled ? "text-accent" : "text-muted-foreground")} aria-hidden />
+                              <Network className={cn("size-3.5 shrink-0", parseSwarmCommand(text) !== null ? "text-accent" : "text-muted-foreground")} aria-hidden />
                               <span className="flex-1">Swarm mode</span>
-                              <Check className={effectiveSwarm.enabled ? "size-3.5 shrink-0 text-accent" : "size-3.5 shrink-0 invisible"} aria-hidden />
+                              <Check className={parseSwarmCommand(text) !== null ? "size-3.5 shrink-0 text-accent" : "size-3.5 shrink-0 invisible"} aria-hidden />
                             </button>
                           </div>
                         </>

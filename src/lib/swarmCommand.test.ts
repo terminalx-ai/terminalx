@@ -38,6 +38,7 @@ import {
   setActiveSwarmId,
   subscribeSessionSwarms,
   swarmCommandProblem,
+  toggleSwarmSlashPrefix,
 } from "@/lib/swarmCommand";
 import type { SwarmSnapshot } from "@/lib/swarmClient";
 
@@ -53,6 +54,16 @@ describe("parseSwarmCommand", () => {
 
     expect(parseSwarmCommand("/swarm")).toEqual({ goal: "" });
     expect(parseSwarmCommand("   /SWARM   ")).toEqual({ goal: "" });
+  });
+
+  it("toggleSwarmSlashPrefix adds or removes the leading /swarm prefix cleanly", () => {
+    expect(toggleSwarmSlashPrefix("")).toBe("/swarm ");
+    expect(toggleSwarmSlashPrefix("   ")).toBe("/swarm ");
+    expect(toggleSwarmSlashPrefix("Build auth")).toBe("/swarm Build auth");
+    expect(toggleSwarmSlashPrefix("/swarm ")).toBe("");
+    expect(toggleSwarmSlashPrefix("/swarm")).toBe("");
+    expect(toggleSwarmSlashPrefix("/swarm Build auth")).toBe("Build auth");
+    expect(toggleSwarmSlashPrefix("  /SWARM  Build auth")).toBe("Build auth");
   });
 
   it("parses goal plus optional --workers, --model, --target, and --title flags", () => {

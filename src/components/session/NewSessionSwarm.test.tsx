@@ -476,11 +476,12 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
     }
   });
 
-  it("inherits persisted project Swarm defaults on a new session and promotes sticky config onto the created session", async () => {
+  it("inherits persisted project Swarm defaults on explicit /swarm in a new session and never auto-starts on plain prompts", async () => {
     const snapshot = makeSnapshot("swarm-inherited-1", "Implement payments", "/repos/app");
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "check_agent_readiness") return { state: "ready", checkedAt: null, version: null };
       if (cmd === "agent_accounts_list") return { agent: "claude", accounts: [] };
+      if (cmd === "work_status") return { branch: "main", defaultBranch: "main" };
       if (cmd === "list_snippets") return [];
       if (cmd === "create_session") return makeSession("session-swarm-1", "tab-swarm-1", "/repos/app");
       if (cmd === "swarm_create") return snapshot;
@@ -498,11 +499,19 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
     render(<NewSessionView onCreated={onCreated} />);
     const box = screen.getByRole("textbox", { name: "Prompt" }) as HTMLTextAreaElement;
 
-    // Plain prompt (no /swarm prefix!) automatically launches as Swarm because sticky Swarm is ON
+    // Plain prompt (no /swarm prefix) never auto-launches a Swarm even if sticky enabled: true was saved.
     fireEvent.change(box, { target: { value: "Implement payments" } });
     fireEvent.click(screen.getByTestId("new-session-create"));
 
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(0);
+    expect(onCreated.mock.calls[0]?.[2]).toBe("Implement payments");
+
+    // Explicit /swarm inherits persisted worker/workspace/model defaults and promotes them.
+    fireEvent.change(box, { target: { value: "/swarm Implement payments" } });
+    fireEvent.click(screen.getByTestId("new-session-create"));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(2));
     expect(invoke).toHaveBeenCalledWith(
       "swarm_create",
       expect.objectContaining({
@@ -511,12 +520,11 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
         tabId: "tab-swarm-1",
       }),
     );
-    const [, , dispatchedPrompt] = onCreated.mock.calls[0] as [string, string, string];
+    const [, , dispatchedPrompt] = onCreated.mock.calls[1] as [string, string, string];
     expect(dispatchedPrompt).toContain("Target worker count: 4");
     expect(dispatchedPrompt).toContain("Requested worker model: `worker-pref`");
     expect(dispatchedPrompt).toContain("Requested worker workspace mode: `branch`");
     expect(getSwarmStickyConfig("session-swarm-1")).toMatchObject({
-      enabled: true,
       workers: 4,
       workspaceMode: "branch",
       workerModel: "worker-pref",

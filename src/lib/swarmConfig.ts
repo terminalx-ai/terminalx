@@ -873,7 +873,7 @@ export function commitSwarmTaskLaunchToStickyConfig(
   remoteTarget?: SwarmTransportTarget,
 ): void {
   if (parsed.once) return;
-  const patch: Partial<SwarmStickyConfig> = { enabled: true };
+  const patch: Partial<SwarmStickyConfig> = {};
   if (parsed.workerCount !== undefined && Number.isInteger(parsed.workerCount)) {
     patch.workers = parsed.workerCount;
   }
@@ -885,6 +885,7 @@ export function commitSwarmTaskLaunchToStickyConfig(
   if (parsed.coordinatorEffort) patch.coordinatorEffort = parsed.coordinatorEffort;
   if (parsed.workspaceMode) patch.workspaceMode = parsed.workspaceMode;
   if (parsed.machineTarget) patch.machineTarget = parsed.machineTarget;
+  if (Object.keys(patch).length === 0) return;
   setSwarmStickyConfig(scopeKey, patch, remoteTarget);
 }
 
@@ -896,6 +897,10 @@ export interface ResolvedSwarmLaunch {
 /**
  * Resolve whether submitting `text` should launch a Swarm task, merging explicit `/swarm`
  * flags over sticky session / project / global defaults without persisting task-specific fields.
+ *
+ * Plain messages (without `/swarm`) never auto-start a TerminalX swarm — even if a previous
+ * `/swarm` ran in the session or sticky config had `enabled: true` — so follow-up messages
+ * always go straight to chat and natural-language swarm mentions stay up to the agent.
  */
 export function resolveSwarmTaskLaunch(opts: {
   text: string;
@@ -903,63 +908,38 @@ export function resolveSwarmTaskLaunch(opts: {
   swarmAllowed: boolean;
   effectiveConfig: EffectiveSwarmConfig;
 }): ResolvedSwarmLaunch | null {
-  const { text, hasAttachments = false, swarmAllowed, effectiveConfig } = opts;
+  const { text, swarmAllowed, effectiveConfig } = opts;
   const parsedCommand = swarmAllowed ? parseSwarmCommand(text) : null;
-  if (parsedCommand !== null) {
-    const parsed: ParsedSwarmCommand = {
-      goal: parsedCommand.goal,
-      ...(parsedCommand.title ? { title: parsedCommand.title } : {}),
-      ...(parsedCommand.rootDir ? { rootDir: parsedCommand.rootDir } : {}),
-      ...(parsedCommand.once ? { once: true } : {}),
-      workerCount:
-        parsedCommand.workerCount ??
-        (effectiveConfig.workers !== null ? effectiveConfig.workers : undefined),
-      ...(parsedCommand.agent ?? effectiveConfig.workerAgent
-        ? { agent: parsedCommand.agent ?? effectiveConfig.workerAgent ?? undefined }
-        : {}),
-      model: parsedCommand.model ?? (effectiveConfig.workerModel || undefined),
-      ...(parsedCommand.effort ?? effectiveConfig.workerEffort
-        ? { effort: parsedCommand.effort ?? effectiveConfig.workerEffort ?? undefined }
-        : {}),
-      ...(parsedCommand.coordinatorAgent ?? effectiveConfig.coordinatorAgent
-        ? { coordinatorAgent: parsedCommand.coordinatorAgent ?? effectiveConfig.coordinatorAgent ?? undefined }
-        : {}),
-      coordinatorModel:
-        parsedCommand.coordinatorModel ?? (effectiveConfig.coordinatorModel || undefined),
-      ...(parsedCommand.coordinatorEffort ?? effectiveConfig.coordinatorEffort
-        ? { coordinatorEffort: parsedCommand.coordinatorEffort ?? effectiveConfig.coordinatorEffort ?? undefined }
-        : {}),
-      workspaceMode: parsedCommand.workspaceMode ?? effectiveConfig.workspaceMode,
-      machineTarget:
-        parsedCommand.machineTarget ?? (effectiveConfig.machineTarget || undefined),
-    };
-    return { parsed, explicitCommand: true };
-  }
-
-  const trimmed = text.trim();
-  if (!swarmAllowed || !effectiveConfig.enabled) return null;
-  if (!trimmed && !hasAttachments) return null;
-  if (trimmed.startsWith("/")) return null;
+  if (parsedCommand === null) return null;
 
   const parsed: ParsedSwarmCommand = {
-    goal: trimmed,
-    ...(effectiveConfig.workers !== null ? { workerCount: effectiveConfig.workers } : {}),
-    ...(effectiveConfig.workerAgent ? { agent: effectiveConfig.workerAgent } : {}),
-    ...(effectiveConfig.workerModel ? { model: effectiveConfig.workerModel } : {}),
-    ...(effectiveConfig.workerEffort ? { effort: effectiveConfig.workerEffort } : {}),
-    ...(effectiveConfig.coordinatorAgent
-      ? { coordinatorAgent: effectiveConfig.coordinatorAgent }
+    goal: parsedCommand.goal,
+    ...(parsedCommand.title ? { title: parsedCommand.title } : {}),
+    ...(parsedCommand.rootDir ? { rootDir: parsedCommand.rootDir } : {}),
+    ...(parsedCommand.once ? { once: true } : {}),
+    workerCount:
+      parsedCommand.workerCount ??
+      (effectiveConfig.workers !== null ? effectiveConfig.workers : undefined),
+    ...(parsedCommand.agent ?? effectiveConfig.workerAgent
+      ? { agent: parsedCommand.agent ?? effectiveConfig.workerAgent ?? undefined }
       : {}),
-    ...(effectiveConfig.coordinatorModel
-      ? { coordinatorModel: effectiveConfig.coordinatorModel }
+    model: parsedCommand.model ?? (effectiveConfig.workerModel || undefined),
+    ...(parsedCommand.effort ?? effectiveConfig.workerEffort
+      ? { effort: parsedCommand.effort ?? effectiveConfig.workerEffort ?? undefined }
       : {}),
-    ...(effectiveConfig.coordinatorEffort
-      ? { coordinatorEffort: effectiveConfig.coordinatorEffort }
+    ...(parsedCommand.coordinatorAgent ?? effectiveConfig.coordinatorAgent
+      ? { coordinatorAgent: parsedCommand.coordinatorAgent ?? effectiveConfig.coordinatorAgent ?? undefined }
       : {}),
-    workspaceMode: effectiveConfig.workspaceMode,
-    ...(effectiveConfig.machineTarget ? { machineTarget: effectiveConfig.machineTarget } : {}),
+    coordinatorModel:
+      parsedCommand.coordinatorModel ?? (effectiveConfig.coordinatorModel || undefined),
+    ...(parsedCommand.coordinatorEffort ?? effectiveConfig.coordinatorEffort
+      ? { coordinatorEffort: parsedCommand.coordinatorEffort ?? effectiveConfig.coordinatorEffort ?? undefined }
+      : {}),
+    workspaceMode: parsedCommand.workspaceMode ?? effectiveConfig.workspaceMode,
+    machineTarget:
+      parsedCommand.machineTarget ?? (effectiveConfig.machineTarget || undefined),
   };
-  return { parsed, explicitCommand: false };
+  return { parsed, explicitCommand: true };
 }
 
 /**
