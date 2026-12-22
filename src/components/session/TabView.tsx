@@ -1416,8 +1416,9 @@ export function TabView({
       };
 
       if (crossAgentBusyRef.current) return;
-      // Nothing on screen is not nothing said: a chat still loading, or that could not be read, is never replaced.
-      let mayHoldMessages = transcript.turns.length > 0 || live;
+      // Nothing on screen is not nothing said: a chat still loading, one that could not be read, or one whose first
+      // message is on its way is never replaced.
+      let mayHoldMessages = transcript.turns.length > 0 || live || !!sending || !!backend.outbox?.entries(tab.id).length;
       if (!mayHoldMessages && local) {
         // A local history is read in a moment, so what it holds is known before anything is decided.
         crossAgentBusyRef.current = true;
@@ -1426,7 +1427,7 @@ export function TabView({
         const read = getTabLog(backend.logSessionId, tab.id);
         mayHoldMessages = !read.loaded || !!read.loadError || buildTranscript(read.events, false).turns.length > 0;
       } else if (!mayHoldMessages) {
-        mayHoldMessages = tab.hasMessages !== false && (tab.historyRead === false || !!backend.historyError?.(tab.id));
+        mayHoldMessages = tab.hasMessages === true || (tab.hasMessages !== false && (tab.historyRead === false || !!backend.historyError?.(tab.id)));
       }
       if (mayHoldMessages) {
         setCrossAgentError(null);
@@ -1473,6 +1474,7 @@ export function TabView({
       tab.historyRead,
       tab.id,
       tab.model,
+      sending,
       transcript.turns.length,
     ],
   );

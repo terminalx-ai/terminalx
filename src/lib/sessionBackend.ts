@@ -10,7 +10,7 @@ import { applyEvent, getTabLog, loadTab, markOptimisticTabLoaded, reloadTabHisto
 import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
 import { forkTurn, patchTab, refreshSessions, selectCloudSession } from "@/lib/sessions";
 import {
-  attachCloudAgentTab,
+  followCloudAgentTab,
   configureCloudAgentTab,
   decideCloudAgent,
   discardPendingConfig,
@@ -964,7 +964,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
           if (!client) setCloudTabHistoryError(scope, tabId, error);
         });
         if (client) {
-          void attachCloudAgentTab(scope, tabId, client, (error) => {
+          void followCloudAgentTab(scope, tabId, client, (error) => {
             if (!cancelled) onError(error);
           })
             .then((unsubscribe) => (cancelled ? unsubscribe() : (stop = unsubscribe)))

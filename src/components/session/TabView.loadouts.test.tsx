@@ -754,6 +754,20 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
     });
 
+    it("leaves a tab open while its first message is still being sent", async () => {
+      let sent!: (outcome: unknown) => void;
+      historyInvoke({ load_tab_events: () => [], add_tab: newCodexTab, remove_tab: () => null, send_message: () => new Promise((resolve) => { sent = resolve; }) });
+      render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+      await waitFor(() => expect(document.querySelector("textarea")).toBeTruthy());
+      fireEvent.change(document.querySelector("textarea")!, { target: { value: "Fix the build" } });
+      fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.anything()));
+      await pickCodex();
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("add_tab", expect.anything()));
+      await act(async () => sent({ events: [], inInput: false }));
+      expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+    });
+
     const remoteTab = (tab: Partial<SessionEntry["tabs"][number]>, historyError: string | null = null) => {
       const addSessionTab = vi.fn(async () => ({ tabId: "remote-tab-2" }));
       const open = vi.fn(async (_: { agent: string; prompt: string }) => ({ tabId: "remote-tab-2", startError: null }));
@@ -776,6 +790,7 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       ["still connecting", { historyRead: false, loadingHistory: true, hasMessages: true }, null],
       ["that does not say whether it has messages", { historyRead: false, loadingHistory: true }, null],
       ["that could not be read", { historyRead: false, hasMessages: true }, "connection lost"],
+      ["whose saved copy came without its messages", { historyRead: true, hasMessages: true }, null],
     ])("continues a VM chat %s instead of replacing its tab", async (_, tab, error) => {
       const { addSessionTab, open } = remoteTab(tab, error);
       await pickCodex();
