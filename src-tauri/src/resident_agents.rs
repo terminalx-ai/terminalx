@@ -125,7 +125,7 @@ const DESTRUCTIVE_SHELL_PATTERNS: &[&str] = &[
     "dd if=",
 ];
 
-fn normalize_relative_repo_path(raw: &str) -> Result<String, String> {
+pub(crate) fn normalize_relative_repo_path(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().replace('\\', "/");
     if trimmed.is_empty() {
         return Err("repository path cannot be empty".into());
