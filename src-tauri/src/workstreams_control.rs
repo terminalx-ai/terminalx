@@ -716,4 +716,67 @@ mod tests {
             },
         );
     }
+
+    #[test]
+    fn runtime_guarded_portfolio_manager_send_rejects_disabled_replaced_and_archived_targets() {
+        let _home = crate::store::temp_home();
+        let (service, sink) = headless_service();
+        let manager = service.manager.clone();
+        let event_sink: std::sync::Arc<dyn crate::sink::EventSink> = sink.clone();
+        let (pm_sess, _d1) = make_session("Portfolio Manager");
+        let (other_sess, _d2) = make_session("Other Manager");
+        let send_params = |sess: &SessionEntry| {
+            json!({
+                "sessionId": sess.id,
+                "tabId": sess.tabs[0].id,
+                "text": "Rebalance weekly burn",
+                "images": [],
+                "byPerson": true,
+            })
+        };
+
+        // 1. Portfolio OFF -> refused at runtime admission.
+        let off_err = crate::local_runtime::calls::execute(
+            &manager,
+            &event_sink,
+            "runtime.session.sendPortfolioManager",
+            send_params(&pm_sess),
+        )
+        .unwrap_err();
+        assert!(off_err.to_string().contains("turned off"));
+
+        // Enable Portfolio and designate pm_sess.
+        let mut settings = crate::store::settings::load();
+        settings.experimental.portfolio = true;
+        crate::store::settings::save(&settings).unwrap();
+        workstreams::set_portfolio_manager(Some(pm_sess.id.clone())).unwrap();
+
+        // 2. Non-manager target (or displaced manager) -> refused at runtime admission.
+        let wrong_err = crate::local_runtime::calls::execute(
+            &manager,
+            &event_sink,
+            "runtime.session.sendPortfolioManager",
+            send_params(&other_sess),
+        )
+        .unwrap_err();
+        assert!(wrong_err.to_string().contains("Portfolio Manager changed"));
+
+        // 3. Archiving pm_sess refuses delivery and never brings the archived session back.
+        crate::session_archive::set_archived(
+            sink.as_ref(),
+            &[pm_sess.id.clone()],
+            true,
+            crate::session_archive::By::Person,
+        )
+        .unwrap();
+        let arch_err = crate::local_runtime::calls::execute(
+            &manager,
+            &event_sink,
+            "runtime.session.sendPortfolioManager",
+            send_params(&pm_sess),
+        )
+        .unwrap_err();
+        assert!(arch_err.to_string().contains("archived"));
+        assert!(index::get(&pm_sess.id).unwrap().archived);
+    }
 }

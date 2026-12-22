@@ -7865,6 +7865,14 @@ impl SessionManager {
             bail!("A command cannot carry attached files.");
         }
         let received = Received::now(pressed_at);
+        // Acquire the cross-process Portfolio delivery gate BEFORE admission so
+        // manager replacement, archival, and experimental.portfolio disablement
+        // cannot interleave between revalidation and prompt dispatch.
+        let _pm_delivery_guard = if from.require_live_portfolio_manager {
+            Some(crate::store::workstreams::lock_portfolio_delivery()?)
+        } else {
+            None
+        };
         self.prepare_baseline(session_id, tab_id);
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let admitted = received.at.elapsed();

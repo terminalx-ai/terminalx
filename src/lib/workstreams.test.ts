@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => {
     listHarnesses: vi.fn(),
     ensureStarted: vi.fn(),
     send: vi.fn(),
+    sendToPortfolioManager: vi.fn(),
   };
 });
 
@@ -49,7 +50,7 @@ vi.mock("@/lib/api", () => ({
   agent: {
     ensureStarted: mocks.ensureStarted,
     send: mocks.send,
-    sendToPortfolioManager: mocks.send,
+    sendToPortfolioManager: mocks.sendToPortfolioManager,
   },
 }));
 
@@ -249,7 +250,7 @@ describe("workstreams store and portfolio-manager playbook", () => {
     mocks.listHarnesses.mockResolvedValue([{ id: "codex", available: true }]);
     mocks.createQuickChat.mockResolvedValue(created);
     mocks.ensureStarted.mockResolvedValue(undefined);
-    mocks.send.mockResolvedValue({ delivered: true });
+    mocks.sendToPortfolioManager.mockResolvedValue({ delivered: true });
     mocks.invoke.mockResolvedValue({
       portfolioManagerSessionId: "pm-quick",
       reports: {},
@@ -266,11 +267,12 @@ describe("workstreams store and portfolio-manager playbook", () => {
       onlyIfNoLiveManager: true,
     });
     expect(mocks.ensureStarted).toHaveBeenCalledWith("pm-quick", "tab-quick");
-    expect(mocks.send).toHaveBeenCalledWith(
+    expect(mocks.sendToPortfolioManager).toHaveBeenCalledWith(
       "pm-quick",
       "tab-quick",
       PORTFOLIO_MANAGER_STARTER_PROMPT,
     );
+    expect(mocks.send).not.toHaveBeenCalled();
     expect(getWorkstreamReports().portfolioManagerSessionId).toBe("pm-quick");
   });
 
@@ -279,7 +281,7 @@ describe("workstreams store and portfolio-manager playbook", () => {
     mocks.listHarnesses.mockResolvedValue([{ id: "claude", available: true }]);
     mocks.createSession.mockResolvedValue(created);
     mocks.ensureStarted.mockResolvedValue(undefined);
-    mocks.send.mockResolvedValue({ delivered: true });
+    mocks.sendToPortfolioManager.mockResolvedValue({ delivered: true });
     mocks.invoke.mockResolvedValue({
       portfolioManagerSessionId: "pm-proj",
       reports: {},
@@ -299,10 +301,11 @@ describe("workstreams store and portfolio-manager playbook", () => {
       sessionId: "pm-proj",
       onlyIfNoLiveManager: true,
     });
-    expect(mocks.send).toHaveBeenCalledWith(
+    expect(mocks.sendToPortfolioManager).toHaveBeenCalledWith(
       "pm-proj",
       "tab-proj",
       PORTFOLIO_MANAGER_STARTER_PROMPT,
     );
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 });

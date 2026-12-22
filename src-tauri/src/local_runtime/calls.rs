@@ -13,7 +13,13 @@ fn string<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 /// The calls that send a message, or send one on.
-pub const SENDS: &[&str] = &["runtime.session.send", "runtime.session.resendUnsent", "runtime.session.resendMessage", "runtime.session.heldQueue"];
+pub const SENDS: &[&str] = &[
+    "runtime.session.send",
+    "runtime.session.sendPortfolioManager",
+    "runtime.session.resendUnsent",
+    "runtime.session.resendMessage",
+    "runtime.session.heldQueue",
+];
 /// Set on [`SENDS`] by the control socket, which knows the caller. Absent, no
 /// person is known to have asked.
 pub const BY_PERSON: &str = "byPerson";
@@ -409,15 +415,21 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
             let images = serde_json::from_value(params.get("images").cloned().unwrap_or_else(|| json!([])))?;
             let files = serde_json::from_value(params.get("files").cloned().unwrap_or_else(|| json!([])))?;
             let request = serde_json::from_value(params["promptRequestId"].clone())?;
-            let require_live_pm = params["requireLivePortfolioManager"].as_bool().unwrap_or(false);
             let (text, pressed_at) = (string(&params, "text")?.to_string(), params["pressedAt"].as_i64());
-            serde_json::to_value(if require_live_pm {
-                manager.send_for_portfolio_manager(session, tab, text, images, pressed_at, files, request, by_person)
-            } else if by_person {
+            serde_json::to_value(if by_person {
                 manager.send_from_person(session, tab, text, images, pressed_at, files, request)
             } else {
                 manager.send_pressed_with_request(session, tab, text, images, pressed_at, files, request)
             }?)?
+        }
+        "sendPortfolioManager" => {
+            let images = serde_json::from_value(params.get("images").cloned().unwrap_or_else(|| json!([])))?;
+            let files = serde_json::from_value(params.get("files").cloned().unwrap_or_else(|| json!([])))?;
+            let request = serde_json::from_value(params["promptRequestId"].clone())?;
+            let (text, pressed_at) = (string(&params, "text")?.to_string(), params["pressedAt"].as_i64());
+            serde_json::to_value(manager.send_for_portfolio_manager(
+                session, tab, text, images, pressed_at, files, request, by_person,
+            )?)?
         }
         "terminalViewReport" => { manager.note_terminal_view(session, tab, &serde_json::from_value(params["report"].clone())?)?; Value::Null }
         "incidentUi" => { manager.note_incident_ui(session, tab, &serde_json::from_value(params["report"].clone())?)?; Value::Null }

@@ -39,6 +39,26 @@ const MAX_DETAIL_CHARS: usize = 8_000;
 /// threads serialize without spinning and cross-process writers serialize via
 /// `transaction::run`.
 static WORKSTREAMS_MUTEX: Mutex<()> = Mutex::new(());
+/// Outermost delivery gate serializing guarded Portfolio Manager prompt
+/// delivery (`runtime.session.sendPortfolioManager`) against manager
+/// designation changes, session archival, and `experimental.portfolio` writes.
+static PORTFOLIO_DELIVERY_MUTEX: Mutex<()> = Mutex::new(());
+
+/// Cross-process guard for [`lock_portfolio_delivery`]. Always acquired BEFORE
+/// `admission::lock_for`, `index.lock`, `workstreams/.lock`, and `settings.lock`.
+pub(crate) struct PortfolioDeliveryGuard {
+    _file: Option<std::fs::File>,
+    _in_proc: std::sync::MutexGuard<'static, ()>,
+}
+
+pub(crate) fn lock_portfolio_delivery() -> Result<PortfolioDeliveryGuard> {
+    let in_proc = PORTFOLIO_DELIVERY_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let file = match workstreams_dir() {
+        Ok(dir) => Some(store::transaction::write_lock(&dir.join(".delivery.lock"), LOCK_TIMEOUT)?),
+        Err(_) => None,
+    };
+    Ok(PortfolioDeliveryGuard { _file: file, _in_proc: in_proc })
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -610,6 +630,7 @@ where
     E: From<anyhow::Error>,
     F: FnOnce() -> std::result::Result<(), E>,
 {
+    let _delivery = lock_portfolio_delivery()?;
     let dir = workstreams_dir()?;
     let mut inner_err: Option<E> = None;
     let locked = crate::store::index::with_transaction_lock(|| {

@@ -1870,6 +1870,7 @@ pub fn load() -> Settings {
 }
 
 pub fn save(s: &Settings) -> Result<()> {
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery().ok();
     #[cfg(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
     {
         let res = save_linear_key_with_secrets(s, &crate::keychain::Keychain, file::save);

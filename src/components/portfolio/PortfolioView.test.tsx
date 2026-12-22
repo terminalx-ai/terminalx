@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   listHarnesses: vi.fn(async () => [{ id: "claude", available: true }]),
   agentEnsureStarted: vi.fn(async (..._args: unknown[]) => undefined),
   agentSend: vi.fn(async (..._args: unknown[]) => undefined),
+  agentSendToPortfolioManager: vi.fn(async (..._args: unknown[]) => undefined),
   setSelectedPortfolioWorkstreamId: vi.fn(),
   refreshLocalSections: vi.fn(async () => undefined),
 }));
@@ -53,7 +54,7 @@ vi.mock("@/lib/api", () => ({
   agent: {
     ensureStarted: (...args: unknown[]) => mocks.agentEnsureStarted(...args),
     send: (...args: unknown[]) => mocks.agentSend(...args),
-    sendToPortfolioManager: (...args: unknown[]) => mocks.agentSend(...args),
+    sendToPortfolioManager: (...args: unknown[]) => mocks.agentSendToPortfolioManager(...args),
   },
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
@@ -383,6 +384,7 @@ beforeEach(() => {
   );
   mocks.agentEnsureStarted.mockReset().mockResolvedValue(undefined);
   mocks.agentSend.mockReset().mockResolvedValue(undefined);
+  mocks.agentSendToPortfolioManager.mockReset().mockResolvedValue(undefined);
   mocks.setSelectedPortfolioWorkstreamId.mockReset();
   mocks.refreshLocalSections.mockReset().mockResolvedValue(undefined);
   mockSelectedPortfolioWorkstreamId = null;
@@ -615,25 +617,28 @@ describe("PortfolioView 4-view control room", () => {
       fireEvent.click(screen.getByTestId("portfolio-ask-manager"));
     });
     expect(mocks.selectSession).toHaveBeenCalledWith("pm-1");
+    expect(mocks.agentSendToPortfolioManager).not.toHaveBeenCalled();
     expect(mocks.agentSend).not.toHaveBeenCalled();
 
-    // Ask manager to pace from Quota & pace delivers the rebalancing prompt to the live manager
+    // Ask manager to pace from Quota & pace delivers the rebalancing prompt via guarded sendToPortfolioManager
     const rail = screen.getByRole("navigation", { name: "Portfolio navigation" });
     fireEvent.click(within(rail).getByRole("button", { name: /Quota & pace/ }));
     await waitFor(() => expect(screen.getByTestId("portfolio-quota-pace")).toBeTruthy());
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Ask manager to pace/ }));
     });
-    expect(mocks.agentSend).toHaveBeenCalledWith(
+    expect(mocks.agentSendToPortfolioManager).toHaveBeenCalledWith(
       "pm-1",
       "pm-1-t1",
       expect.stringContaining("Rebalance active workstreams"),
     );
+    expect(mocks.agentSend).not.toHaveBeenCalled();
     expect(mocks.selectSession).toHaveBeenCalledWith("pm-1");
     unmount();
 
     // When no portfolio manager is set yet, clicking Ask the manager creates, designates, and briefs one
     resetPortfolioStoresForTests();
+    mocks.agentSendToPortfolioManager.mockReset().mockResolvedValue(undefined);
     mocks.agentSend.mockReset().mockResolvedValue(undefined);
     mocks.selectSession.mockReset();
     let currentPm: string | null = null;
@@ -660,16 +665,18 @@ describe("PortfolioView 4-view control room", () => {
       sessionId: "new-pm-session",
       onlyIfNoLiveManager: true,
     });
-    expect(mocks.agentSend).toHaveBeenCalledWith(
+    expect(mocks.agentSendToPortfolioManager).toHaveBeenCalledWith(
       "new-pm-session",
       "new-pm-session-t1",
       PORTFOLIO_MANAGER_STARTER_PROMPT,
     );
+    expect(mocks.agentSend).not.toHaveBeenCalled();
     expect(mocks.selectSession).toHaveBeenCalledWith("new-pm-session");
     created.unmount();
 
     // When designation fails, the error is surfaced instead of silently swallowed
     resetPortfolioStoresForTests();
+    mocks.agentSendToPortfolioManager.mockReset();
     mocks.agentSend.mockReset();
     mocks.selectSession.mockReset();
     mocks.invoke.mockImplementation(async (command: string) => {
@@ -850,10 +857,12 @@ describe("PortfolioView 4-view control room", () => {
       // Another actor replaces the Portfolio Manager while pm-1 is starting up
       activePm = "pm-2";
     });
+    mocks.agentSendToPortfolioManager.mockReset();
     mocks.agentSend.mockReset();
     await expect(
       sendPromptToPortfolioManager("pm-1", "Rebalance now", mockLocalSessions),
     ).rejects.toThrow("Portfolio Manager changed");
+    expect(mocks.agentSendToPortfolioManager).not.toHaveBeenCalled();
     expect(mocks.agentSend).not.toHaveBeenCalled();
 
     // Archived manager refuses prompt delivery even if archived mid-startup
@@ -866,6 +875,7 @@ describe("PortfolioView 4-view control room", () => {
     await expect(
       sendPromptToPortfolioManager("pm-1", "Rebalance now", mockLocalSessions),
     ).rejects.toThrow("archived");
+    expect(mocks.agentSendToPortfolioManager).not.toHaveBeenCalled();
     expect(mocks.agentSend).not.toHaveBeenCalled();
 
     // Serialized queue runs overlapping actions strictly sequentially
