@@ -49,7 +49,8 @@ const openChanges = () => {
     fireEvent.click(existing);
     return;
   }
-  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  // With no tab open the launcher is already shown and the header has no +.
+  if (!screen.queryByTestId("right-panel-new-tab-hub")) fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-changes"));
 };
 

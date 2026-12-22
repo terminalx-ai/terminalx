@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs";
 
 afterEach(cleanup);
 
-describe("Onyx workbench UI primitives", () => {
+describe("workbench UI primitives", () => {
   it("renders pill-shaped buttons across variants and sizes", () => {
     render(
       <>
@@ -111,7 +111,7 @@ describe("Onyx workbench UI primitives", () => {
     expect(screen.getByRole("button", { name: "Branch main" }).className).toContain("rounded-full");
   });
 
-  it("defines Onyx geometry, home glow, and persistent thin scrollbar tokens", () => {
+  it("defines the token geometry, home glow, and persistent thin scrollbar tokens", () => {
     const tokensCss = readFileSync(resolve(process.cwd(), "src/styles/tokens.css"), "utf8");
     const appCss = readFileSync(resolve(process.cwd(), "src/styles/app.css"), "utf8");
 

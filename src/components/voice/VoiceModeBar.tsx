@@ -30,6 +30,7 @@ import type {
   VoiceModePhase,
   VoiceModeState,
 } from "@/lib/voiceMode";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 export interface VoiceModeBarProps {
   state: VoiceModeState;
@@ -223,19 +224,20 @@ export function VoiceModeBar({
         )}
 
         {state.modelReadiness.localOnnxReady && onRefreshModels && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            disabled={setupBusy}
-            onClick={onRefreshModels}
-            aria-label="Refresh local ONNX model status"
-            title="Re-verify local ONNX voice models"
-            data-testid="voice-refresh-models"
-            className="shrink-0 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-          >
-            {setupBusy ? <ProcessingMark size={12} tone="current" decorative /> : <RefreshCw className="size-3" aria-hidden="true" />}
-          </Button>
+          <WithTooltip label="Re-verify local ONNX voice models">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={setupBusy}
+              onClick={onRefreshModels}
+              aria-label="Refresh local ONNX model status"
+              data-testid="voice-refresh-models"
+              className="shrink-0 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+            >
+              {setupBusy ? <ProcessingMark size={12} tone="current" decorative /> : <RefreshCw className="size-3" aria-hidden="true" />}
+            </Button>
+          </WithTooltip>
         )}
 
         {state.enabled && !state.isMuted && (
@@ -363,16 +365,17 @@ export function VoiceModeBar({
         </Button>
 
         {onClose && (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={onClose}
-            aria-label="Hide voice mode bar"
-            title="Hide voice mode bar"
-            data-testid="voice-mode-close"
-          >
-            <X className="size-3" aria-hidden="true" />
-          </Button>
+          <WithTooltip label="Hide voice mode bar">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={onClose}
+              aria-label="Hide voice mode bar"
+              data-testid="voice-mode-close"
+            >
+              <X className="size-3" aria-hidden="true" />
+            </Button>
+          </WithTooltip>
         )}
       </div>
     </section>

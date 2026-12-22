@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ToolCallRow } from "@/components/chat/ToolCallRow";
 import type { ToolCall } from "@/lib/transcript";
@@ -56,6 +56,9 @@ vi.mock("@/lib/terminal", () => ({
 
 import { LocalArtifactsTab } from "./LocalArtifactsTab";
 import { LocalArtifactViewer } from "./LocalArtifactViewer";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const SAMPLE_RECORD: LocalArtifactRecord = {
   id: "benchmark-report",

@@ -30,7 +30,7 @@ import {
   Monitor,
   Network,
   Palette,
-  PanelLeft,
+  PanelLeft, PanelLeftFilled,
   Plug,
   Return,
   Search,
@@ -96,7 +96,7 @@ import { HighlightedText } from "@/components/ui/HighlightedText";
 import { movePaletteSelection, type PaletteNavigationKey } from "@/lib/commandPalette";
 import { groupSettingsByPage, searchSettings, settingsSearchSummary, type SettingSearchMatch } from "@/lib/settingsSearch";
 
-/** Primary tabs in the centered Onyx Settings modal left navigation rail. */
+/** Primary tabs in the centered Settings modal left navigation rail. */
 export type PrimarySettingsTab =
   | "general"
   | "application"
@@ -825,7 +825,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               }}
               className="shrink-0 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
-              <PanelLeft />
+              {narrowNavOpen ? <PanelLeftFilled /> : <PanelLeft />}
             </Button>
             {narrowSearchOpen ? (
               <div className="min-w-0 flex-1">{renderSearchField(true)}</div>

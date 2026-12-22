@@ -91,7 +91,7 @@ export function unreadableNotes(list: Pick<HandoffList, "unreadable" | "unreadab
   return notes;
 }
 
-/** Canonical Onyx 5-state hand-off tone: working is info blue, waiting is warning amber (muted if paused), answered is add, failed is destructive, stopped is muted. */
+/** Canonical 5-state hand-off tone: working is info blue, waiting is warning amber (muted if paused), answered is add, failed is destructive, stopped is muted. */
 function stateTone(handoff: Pick<Handoff, "state">, paused = false): string {
   switch (handoff.state) {
     case "working":

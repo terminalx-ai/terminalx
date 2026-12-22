@@ -224,7 +224,7 @@ async function openSession(page) {
   await row.click();
   await page.locator('main header [data-testid="machine-chip"]').waitFor();
   await page.locator("main [data-chat-scroller]").getByText("Started bun run dev").waitFor();
-  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
   await page.waitForTimeout(250);
 }
 
@@ -279,7 +279,7 @@ for (const colorScheme of ["light", "dark"]) {
     const m = await page.evaluate(() => {
       const header = document.querySelector("main header");
       const chip = header?.querySelector('[data-testid="port-forward-chip"]');
-      const toggle = header?.querySelector('button[aria-label="Toggle panel"]');
+      const toggle = header?.querySelector('button[aria-label="Show panel"]') ?? document.querySelector('[data-testid="right-panel-close"]');
       const tab = document.querySelector('[data-testid="panel-core-tab-ports"]');
       return {
         chip: chip?.textContent ?? null,

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   normalizeLaunchUrl,
@@ -12,6 +12,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { resetSideQuestionsForTest } from "@/lib/sideQuestions";
 import { getDraft, setDraft } from "@/lib/drafts";
 import type { AgentEvent } from "@/types/events";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(() => {
   cleanup();
@@ -51,7 +53,7 @@ describe("RightPanelNewTabHub", () => {
           hasTerminals
           openFiles={[]}
           modifiedFiles={[{ path: "src/components/layout/RightPanel.tsx", status: "modified", additions: 12, deletions: 3 }]}
-          pullRequests={[{ number: 1775, title: "Onyx parity" }]}
+          pullRequests={[{ number: 1775, title: "Sidebar polish" }]}
           subagents={[
             {
               id: "w-1",
@@ -545,10 +547,10 @@ describe("RightPanelPluginsTab", () => {
   it("lists installed skills/plugins and MCP servers with status pills, filters them, and opens Customizations", async () => {
     const listSkillsSpy = vi.spyOn(skillsApi, "list").mockResolvedValue([
       {
-        name: "onyx-design-audit",
+        name: "design-audit",
         description: "Verify semantic type scale and zero-shift hover geometry.",
-        dirPath: "/skills/onyx-design-audit",
-        skillFilePath: "/skills/onyx-design-audit/SKILL.md",
+        dirPath: "/skills/design-audit",
+        skillFilePath: "/skills/design-audit/SKILL.md",
         source: "plugin",
         sourceLabel: "Plugin",
         roots: ["/skills"],
@@ -595,7 +597,7 @@ describe("RightPanelPluginsTab", () => {
     render(<RightPanelPluginsTab projectPath="/repos/terminalx" onOpenCustomizations={onOpenCustomizations} />);
 
     const installed = await screen.findByTestId("hub-plugins-installed");
-    await waitFor(() => expect(installed.textContent).toContain("onyx-design-audit"));
+    await waitFor(() => expect(installed.textContent).toContain("design-audit"));
     expect(installed.textContent).toContain("Plugin");
     expect(installed.textContent).toContain("Installed");
     expect(installed.textContent).toContain("webkit-visual-proof");
@@ -611,7 +613,7 @@ describe("RightPanelPluginsTab", () => {
     const search = screen.getByTestId("hub-plugins-search");
     fireEvent.change(search, { target: { value: "webkit" } });
     expect(installed.textContent).toContain("webkit-visual-proof");
-    expect(installed.textContent).not.toContain("onyx-design-audit");
+    expect(installed.textContent).not.toContain("design-audit");
 
     // 1-click open Customizations works from header button and item rows.
     fireEvent.click(screen.getByTestId("hub-plugins-open-customizations"));

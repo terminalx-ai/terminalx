@@ -9,7 +9,8 @@ import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
-import { ArrowDown, ArrowLeft, CheckCircle2, CircleDot, DiffMultiple, DiffSingle, GitCommitHorizontal, Layers, MessageSquare, PanelRight, Search, X } from "@/icons";
+import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
+import { ArrowDown, ArrowLeft, CheckCircle2, CircleDot, DiffMultiple, DiffSingle, GitCommitHorizontal, Layers, MessageSquare, Search, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { AgentEvent } from "@/types/events";
 import type { BranchInfo, ChangedFile, UnfinishedMerge, WorkStatus } from "@/types/session";
@@ -39,6 +40,7 @@ import { useAgentTab } from "./useAgentTab";
 import { onThreadJump, onThreadJumpFallback, pendingThreadJump, setPendingThreadJump, threadCounts, threadFile, type ThreadView } from "@/lib/reviewThreads";
 import { parsePrRepoFromUrl } from "@/lib/semanticReview";
 import { useSessionThreads } from "./ReviewThreads";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * Review the accumulated workspace by default; turn snapshots are opt-in.
@@ -590,6 +592,18 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     }
   };
 
+  // The one Show/Hide for the file rail, last in whichever bar is shown: the turn review's or the Changes bar.
+  const railToggle = (
+    <PanelToggleButton
+      side="right"
+      compact
+      open={railOpen}
+      onToggle={toggleAgentEditsRail}
+      label={turnReview ? "Agent Edits" : "changed files"}
+      data-testid="toggle-agent-edits-rail"
+    />
+  );
+
   return (
     <div ref={panelRef} className="@container flex h-full min-h-0 flex-col">
       {turnReview ? (
@@ -642,57 +656,49 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
+              <WithTooltip label="Open full Review tab">
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Open full Review tab"
+                  onClick={() => {
+                    const first = result.files[0];
+                    if (!first) return;
+                    openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
+                      scope: choice.scope === "turn" ? "turn" : "all",
+                      range: { base: result.range.base, head: result.range.head },
+                      target: choice.target,
+                      uncommitted: choice.scope === "uncommitted",
+                    });
+                  }}
+                >
+                  <Layers className="size-3.5" />
+                </Button>
+              </WithTooltip>
+            )}
+            {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
+            <WithTooltip label="Filter changed files">
               <Button
-                type="button"
                 size="icon-xs"
-                variant="ghost"
-                aria-label="Open full Review tab"
-                title="Open full Review tab"
+                variant={turnSearchOpen ? "secondary" : "ghost"}
+                aria-label="Filter changed files"
+                aria-pressed={turnSearchOpen}
                 onClick={() => {
-                  const first = result.files[0];
-                  if (!first) return;
-                  openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
-                    scope: choice.scope === "turn" ? "turn" : "all",
-                    range: { base: result.range.base, head: result.range.head },
-                    target: choice.target,
-                    uncommitted: choice.scope === "uncommitted",
+                  setTurnSearchOpen((prev) => {
+                    if (prev) setTurnSearchQuery("");
+                    return !prev;
                   });
                 }}
               >
-                <Layers className="size-3.5" />
+                <Search className="size-3.5" />
               </Button>
-            )}
-            {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
-            <Button
-              size="icon-xs"
-              variant={turnSearchOpen ? "secondary" : "ghost"}
-              aria-label="Filter changed files"
-              aria-pressed={turnSearchOpen}
-              title="Filter changed files"
-              onClick={() => {
-                setTurnSearchOpen((prev) => {
-                  if (prev) setTurnSearchQuery("");
-                  return !prev;
-                });
-              }}
-            >
-              <Search className="size-3.5" />
-            </Button>
-            <Button
-              size="icon-xs"
-              variant={railOpen ? "secondary" : "ghost"}
-              aria-label="Toggle Agent Edits sidebar"
-              aria-pressed={railOpen}
-              data-testid="toggle-agent-edits-rail"
-              title="Toggle Agent Edits sidebar"
-              onClick={toggleAgentEditsRail}
-            >
-              <PanelRight className="size-3.5" />
-            </Button>
+            </WithTooltip>
+            {railToggle}
           </div>
         </div>
       ) : (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1.5">
+        <div data-testid="changes-header" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <ScopePicker source={source} choice={choice} onChoose={choose} checkpoints={checkpoints} showTurn={showTurn} live={live} open={scopeOpen} onOpenChange={setScopeOpen}
               currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
@@ -732,40 +738,30 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                 ]}
               />
             )}
-            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && (
-              <Button
-                size="icon-xs"
-                variant={railOpen ? "secondary" : "ghost"}
-                aria-label="Toggle changed files sidebar"
-                aria-pressed={railOpen}
-                title="Toggle changed files sidebar"
-                onClick={toggleAgentEditsRail}
-              >
-                <PanelRight className="size-3.5" />
-              </Button>
-            )}
             {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Open full Review tab"
-                title="Open full Review tab"
-                onClick={() => {
-                  const first = result.files[0];
-                  if (!first) return;
-                  openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
-                    scope: choice.scope === "turn" ? "turn" : "all",
-                    range: { base: result.range.base, head: result.range.head },
-                    target: choice.target,
-                    uncommitted: choice.scope === "uncommitted",
-                  });
-                }}
-              >
-                <Layers className="size-3.5" />
-              </Button>
+              <WithTooltip label="Open full Review tab">
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Open full Review tab"
+                  onClick={() => {
+                    const first = result.files[0];
+                    if (!first) return;
+                    openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
+                      scope: choice.scope === "turn" ? "turn" : "all",
+                      range: { base: result.range.base, head: result.range.head },
+                      target: choice.target,
+                      uncommitted: choice.scope === "uncommitted",
+                    });
+                  }}
+                >
+                  <Layers className="size-3.5" />
+                </Button>
+              </WithTooltip>
             )}
             {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
+            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && railToggle}
           </div>
         </div>
       )}

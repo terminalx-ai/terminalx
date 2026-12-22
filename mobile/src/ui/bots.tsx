@@ -8,7 +8,7 @@ import { Button, Card } from "./primitives";
 import { useTheme, type Palette } from "./theme";
 
 /**
- * The 5 canonical Onyx Bot status kinds (V2.1 / SuperDesign 45.06 & 45.07):
+ * The 5 canonical bot status kinds (V2.1 / SuperDesign 45.06 & 45.07):
  * - `needsYou`: warning amber
  * - `working`: info blue
  * - `failed`: danger red
@@ -17,7 +17,7 @@ import { useTheme, type Palette } from "./theme";
  */
 export type BotStatusKind = "needsYou" | "working" | "failed" | "paused" | "quiet";
 
-/** Canonical Onyx semantic color for each of the 5 bot statuses. */
+/** Canonical semantic color for each of the 5 bot statuses. */
 export function botStatusColor(kind: BotStatusKind, palette: Palette): string {
   switch (kind) {
     case "needsYou": return palette.warning;
@@ -39,7 +39,7 @@ export function botStatusLabel(kind: BotStatusKind): string {
   }
 }
 
-/** Maps a `teamStatus()` tone to the canonical 5-state Onyx `BotStatusKind`. */
+/** Maps a `teamStatus()` tone to the canonical 5-state `BotStatusKind`. */
 export function teamToneToStatusKind(tone: TeamTone): BotStatusKind {
   switch (tone) {
     case "needs": return "needsYou";
@@ -71,7 +71,7 @@ function markColor(roleTemplateId: string, palette: Palette): string {
   }
 }
 
-/** A bot's mark on a tinted square, with a canonical Onyx status dot when notable. */
+/** A bot's mark on a tinted square, with a canonical status dot when notable. */
 export function BotAvatar({ bot, size = 40, dot }: { bot: Pick<Bot, "roleTemplateId" | "name">; size?: number; dot?: BotStatusKind | null }) {
   const { palette } = useTheme();
   const Mark = MARKS[bot.roleTemplateId] ?? BotGlyph;
@@ -82,13 +82,13 @@ export function BotAvatar({ bot, size = 40, dot }: { bot: Pick<Bot, "roleTemplat
   </View>;
 }
 
-/** Compact canonical Onyx status dot (Needs you = amber, Working = blue, Failed = red, Paused = muted, Quiet = faint). */
+/** Compact canonical status dot (Needs you = amber, Working = blue, Failed = red, Paused = muted, Quiet = faint). */
 export function BotStatusDot({ kind, size = 8, testID }: { kind: BotStatusKind; size?: number; testID?: string }) {
   const { palette } = useTheme();
   return <View testID={testID} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: botStatusColor(kind, palette) }} />;
 }
 
-/** Canonical Onyx tinted status pill for bot rows and session rows. */
+/** Canonical tinted status pill for bot rows and session rows. */
 export function BotStatusPill({ kind, label, testID }: { kind: BotStatusKind; label?: string; testID?: string }) {
   const { palette } = useTheme();
   const color = botStatusColor(kind, palette);

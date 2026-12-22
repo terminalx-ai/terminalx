@@ -14,8 +14,8 @@ import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
-import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
-import type { Transcript } from "@/lib/transcript";
+import { applyEvent, getTabLog, lastSeq, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
+import { buildTranscript, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { useConversationView } from "@/lib/conversationView";
@@ -456,6 +456,8 @@ export function TabView({
   const backendRef = useRef(backend);
   backendRef.current = backend;
   useEffect(() => backendRef.current.openTab(tab.id, (e) => setError(safeError(e))) ?? undefined, [backend.key, backend.generation, tab.id]);
+  // Read again whenever what a tab attaches to changes, as the tab itself is.
+  const readEarlierTab = useCallback((tabId: string) => backendRef.current.readTab?.(tabId), [backend.key, backend.generation]);
 
   // A PTY-first tab is its CLI, so opening the tab starts it. Idempotent, and
   // the pane it lands in is adopted from the backend's own event.
@@ -1181,6 +1183,12 @@ export function TabView({
 
   const crossAgentBusyRef = useRef(false);
 
+  // The turn a handoff came with: not always the first, as a command may go before it.
+  const handoffTurnPrompt = useMemo(
+    () => transcript.turns.find((turn) => turn.prompt && parseContinuationPrompt(turn.prompt.text))?.prompt?.text,
+    [transcript.turns],
+  );
+
   type CrossAgentTarget = NonNullable<typeof pendingCrossAgentSwitch>;
   /**
    * Continue this chat in another agent, in this session, with all of its context: the session's whole history where
@@ -1192,10 +1200,14 @@ export function TabView({
     try {
       if (local) {
         rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
-        const ctx = await agentApi.prepareContinuation(session.id, tab.id);
-        // Full wherever the history can be read in full; a session's history is read in full either way.
-        const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
-        const prompt = continuationPrompt(ctx, effectiveMode);
+        // A history held here that no message has carried yet (only a command was sent) goes on as it is.
+        let prompt = handoffTurnPrompt ? undefined : pendingHandoff(tab.id);
+        if (!prompt) {
+          const ctx = await agentApi.prepareContinuation(session.id, tab.id);
+          // Full wherever the history can be read in full; a session's history is read in full either way.
+          const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
+          prompt = continuationPrompt(ctx, effectiveMode);
+        }
         // The switch opens the new agent's tab and waits: the history goes with the reader's next message,
         // in one turn, so nothing runs (or is spent) before they ask.
         const created = crossAgentLaunchedRef.current?.tab ?? await addTab(session.id, target.provider, target.model, target.effort, mode);
@@ -1231,7 +1243,7 @@ export function TabView({
     } catch (e) {
       return errorMessage(e);
     }
-  }, [backend, handoff, local, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
+  }, [backend, handoff, handoffTurnPrompt, local, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
 
   /** The switch dialog's Continue: shown only when a switch could not start, so this is its retry. */
   const continueCrossAgentDirect = useCallback(async () => {
@@ -1254,10 +1266,14 @@ export function TabView({
     ) => {
       const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
       const carryDraft = replaceEmptyTab ? getDraft(tab.id) : "";
+      // A tab with no turns can still hold the history of an earlier switch, waiting for the first message.
+      const carryHistory = local && replaceEmptyTab ? pendingHandoff(tab.id) : undefined;
       try {
         if (local) {
           rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
           const created = await addTab(session.id, target.provider, target.model, target.effort, mode);
+          // Before the old tab is removed: what is held for a tab goes with it.
+          if (carryHistory && created?.id) holdHandoff(created.id, carryHistory);
           if (target.provider === "claude" && target.fast && backend.setFastMode && created?.id) {
             void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
           }
@@ -1306,8 +1322,8 @@ export function TabView({
 
   // Unified model switch handler (P6 / P7 / P8):
   // - same agent: switches model/effort/fast live;
-  // - another agent on a tab with history (or a turn running): continues the chat in it here at once; asks only when that
-  //   cannot be done or did not start (retry, or a new empty tab);
+  // - another agent on a tab with history (or a turn running, or a history not read yet): continues the chat in it
+  //   here at once; asks only when that cannot be done or did not start (retry, or a new empty tab);
   // - another agent on a tab with no turns yet: replaces the empty tab in place, local or remote.
   const switchModel = useCallback(
     async (req: ModelSwitchRequest) => {
@@ -1399,8 +1415,21 @@ export function TabView({
         fast: provider === "claude" && req.fast === true,
       };
 
-      if (transcript.turns.length > 0 || live) {
-        if (crossAgentBusyRef.current) return;
+      if (crossAgentBusyRef.current) return;
+      // Nothing on screen is not nothing said: a chat still loading, one that could not be read, or one whose first
+      // message is on its way is never replaced.
+      let mayHoldMessages = transcript.turns.length > 0 || live || !!sending || !!backend.outbox?.entries(tab.id).length;
+      if (!mayHoldMessages && local) {
+        // A local history is read in a moment, so what it holds is known before anything is decided.
+        crossAgentBusyRef.current = true;
+        await loadTab(backend.logSessionId, tab.id).catch(() => {});
+        crossAgentBusyRef.current = false;
+        const read = getTabLog(backend.logSessionId, tab.id);
+        mayHoldMessages = !read.loaded || !!read.loadError || buildTranscript(read.events, false).turns.length > 0;
+      } else if (!mayHoldMessages) {
+        mayHoldMessages = tab.hasMessages === true || (tab.hasMessages !== false && (tab.historyRead === false || !!backend.historyError?.(tab.id)));
+      }
+      if (mayHoldMessages) {
         setCrossAgentError(null);
         crossAgentRequestIdRef.current = null;
         crossAgentLaunchedRef.current = undefined;
@@ -1441,8 +1470,11 @@ export function TabView({
       tab.effort,
       tab.fastMode,
       tab.harness,
+      tab.hasMessages,
+      tab.historyRead,
       tab.id,
       tab.model,
+      sending,
       transcript.turns.length,
     ],
   );
@@ -1672,11 +1704,6 @@ export function TabView({
   const chatAgent = useMemo(() => ({ id: tab.harness, name: agentLabel }), [tab.harness, agentLabel]);
   // A switch waiting for the reader's next message holds the history that message will carry.
   const waitingHandoff = usePendingHandoff(tab.id);
-  // The turn a handoff came with: not always the first, as a command may go before it.
-  const handoffTurnPrompt = useMemo(
-    () => transcript.turns.find((turn) => turn.prompt && parseContinuationPrompt(turn.prompt.text))?.prompt?.text,
-    [transcript.turns],
-  );
   // A fork names the chat it came from, as a link that opens it.
   const openForkParent = useParentChat({ tabId: tab.forkedFromTabId ?? null });
   const steer = useCallback(async () => {
@@ -2403,17 +2430,23 @@ export function TabView({
       turnSettings={turnSettings}
       agent={chatAgent}
       emptyState={emptyState}
-      beforeTurns={local ? (
+      beforeTurns={
         <EarlierConversation
-          sessionId={session.id}
+          // A handoff names the session by the id it has where it runs.
+          sessionId={local ? session.id : backend.logSessionId}
           logSessionId={backend.logSessionId}
           tabs={session.tabs}
           currentTabId={tab.id}
           firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? transcript.turns[0]?.prompt?.text}
-          cwd={session.cwd}
+          cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
+          remote={!local}
+          fileSourceKey={fileSourceKey}
+          fileRoot={fileRoot}
+          gitSourceKey={gitSource?.key}
+          read={readEarlierTab}
           waitingFor={waitingHandoff && !handoffTurnPrompt ? { agent: tab.harness, model: tab.model } : undefined}
         />
-      ) : undefined}
+      }
       hideEmptyState={!!waitingHandoff && !transcript.turns.length}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}

@@ -1009,7 +1009,7 @@ describe("copying or saving a /swarm prompt", () => {
     ({ key: "t-sw", prompt: { text, ts: "2026-10-03T00:00:00Z", seq: 1 }, work: [], live: false }) as unknown as Turn;
 
   it("keeps the typed command whole: flags, quotes and new lines", () => {
-    const typed = '/swarm Ship the "Onyx" timeline --workers 3 --model claude-sonnet-4-6\n--title "Timeline polish"';
+    const typed = '/swarm Ship the "Aurora" timeline --workers 3 --model claude-sonnet-4-6\n--title "Timeline polish"';
     const onSaveSnippet = vi.fn();
     copyText.mockClear();
     render(<TurnBlock turn={swarmTurn(typed)} sessionId="s" stream={[]} working={false} onSaveSnippet={onSaveSnippet} />);

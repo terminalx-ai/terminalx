@@ -62,7 +62,7 @@ type BotsViewMode = "byBot" | "byStatus";
  *   sessions) showing indented concurrent sessions (Home, Slack, Telegram, GitHub, Linear, Duty)
  *   with live status indicators, app origin badges, and `+` quick-new-session action.
  * - `By status`: live session groups (`Needs attention`, `Running`, `Idle`) with compact bot tags.
- * - Canonical 5 Onyx status colors (`Needs you` amber, `Working` blue, `Failed` red, `Paused` muted, `Quiet` faint).
+ * - Canonical 5 bot status colors (`Needs you` amber, `Working` blue, `Failed` red, `Paused` muted, `Quiet` faint).
  */
 function BotsScreen() {
   const app = useApp();

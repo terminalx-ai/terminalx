@@ -4,7 +4,7 @@ import { ThisComputer } from "@/lib/platform";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { loadRosterIn, usePeople, userIdForEmail } from "@/lib/cloudPeople";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Cloud, Laptop, Monitor, PanelRight, X } from "@/icons";
+import { Check, ChevronDown, Cloud, Laptop, Monitor, X } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -53,7 +53,7 @@ import { useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { visibleDashboardSessions } from "@/lib/organizationSessions";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { teamArtifactOrg, useOpenTeamArtifact } from "@/lib/teamArtifacts";
-import { TeamPanel } from "@/components/teamArtifacts/TeamPanel";
+import { TeamPanel, TeamPanelShowStrip } from "@/components/teamArtifacts/TeamPanel";
 import { ArtifactHistory, ArtifactViewer } from "@/components/teamArtifacts/ArtifactViewer";
 
 /** A card: a local session, a cloud one (PRO-23 CS-19) or one on a paired machine (PRO-346), in the same columns. */
@@ -584,9 +584,7 @@ function TeamArtifactsFrame({ children }: { children: ReactNode }) {
       {open && history ? <ArtifactHistory key={open.id} open={open} onClose={() => setHistory(false)} />
         : shown ? <div className="hidden min-[1100px]:flex"><TeamPanel orgId={orgId} selectedId={open?.id ?? null} onCollapse={() => show(false)} /></div>
         : (
-          <div className="hidden w-10 shrink-0 justify-center border-l border-hairline pt-3.5 min-[1100px]:flex">
-            <Button variant="ghost" size="icon-xs" aria-label="Show team panel" onClick={() => show(true)}><PanelRight /></Button>
-          </div>
+          <div className="hidden min-[1100px]:flex"><TeamPanelShowStrip onShow={() => show(true)} /></div>
         )}
     </div>
   );

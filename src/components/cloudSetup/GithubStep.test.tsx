@@ -1,10 +1,13 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { githubConnectClockScenarios } from "@/lib/githubConnectClockScenarios";
 import { organizationGithubApp, type GithubAppSummary } from "@/lib/organizationGithubApp";
 import { organizationMembers } from "@/lib/organizationMembers";
 import { newSetup } from "@/lib/organizationSetup";
 import { GithubStep } from "./GithubStep";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@/lib/organizationGithubApp", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/organizationGithubApp")>()),

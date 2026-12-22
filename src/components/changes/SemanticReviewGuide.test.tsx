@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invokeMock = vi.fn();
@@ -20,6 +20,9 @@ import { ChangesPanel } from "./ChangesPanel";
 import { CombinedDiffView } from "./CombinedDiffView";
 import { CONTENTS_STALL_MS } from "./CombinedDiffContents";
 import { SemanticReviewGuide } from "./SemanticReviewGuide";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 function makeSampleFindings(): ReviewFinding[] {
   return [

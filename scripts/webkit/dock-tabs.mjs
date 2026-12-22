@@ -80,11 +80,12 @@ async function check(browser, url, colorScheme) {
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-mode")), colorScheme, `the app follows the ${colorScheme} appearance`);
   await showLegacyBottomDock(page);
   let dock = page.getByTestId("panel-terminal");
+  await dock.getByRole("tab", { name: /^Setup/ }).click();
   await dock.getByTestId("setup-empty").waitFor();
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   failed += report(`${colorScheme} without a setup run`, {
     "tabs are Setup, Run, Terminal, Device": JSON.stringify(await tabs(dock)) === JSON.stringify(["Setup", "Run", "Terminal", "Device"]),
-    "direct Hide bottom terminal dock button is present": (await dock.getByTestId("terminal-dock-hide").count()) === 1,
+    "the drawer has one Close button": (await page.getByRole("button", { name: "Close terminal drawer", exact: true }).count()) === 1,
     "Setup is shown": (await dock.getByRole("tab", { name: /^Setup/ }).getAttribute("aria-selected")) === "true",
     "Run has a status dot": (await dock.getByRole("tab", { name: /^Run/ }).getByRole("img", { name: "Not running" }).count()) === 1,
     "Setup says where to add the script": (await dock.getByTestId("setup-empty").innerText()).includes("Settings → Projects → Scripts"),
@@ -107,7 +108,7 @@ async function check(browser, url, colorScheme) {
   await openConversation(page, "Local long session");
   await showLegacyBottomDock(page);
   dock = page.getByTestId("panel-terminal");
-  await dock.getByTestId("terminal-header").waitFor();
+  await dock.locator(".xterm").waitFor();
   const sessionId = await page.evaluate(() => window.__PW_STUB__.answers.list_sessions[0].id);
   const run = { sessionId, paneId: `${sessionId}:workspace-setup-1`, command: "bun install\ncp \"$TERMINALX_ROOT/.env.local\" .env.local", status: "pending", exitCode: null, error: null, hasPane: false };
   await page.evaluate((run) => { window.__SETUP_RUNS__.push(run); window.__PW_STUB__.emit("workspace_setup_changed", run); }, run);
@@ -115,11 +116,11 @@ async function check(browser, url, colorScheme) {
   await page.waitForTimeout(1100);
   await page.evaluate((run) => { const done = { ...run, status: "succeeded", exitCode: 0 }; window.__SETUP_RUNS__.splice(0, 1, done); window.__PW_STUB__.emit("workspace_setup_changed", done); }, run);
 
-  // The docked shell first: its own header row with one Move to tab, none on the dock's row.
+  // The docked shell first: its actions are on the drawer's one row, with no second header above the output.
   failed += report(`${colorScheme} docked shell`, {
     "tabs are Setup, Run, Terminal, Device": JSON.stringify(await tabs(dock)) === JSON.stringify(["Setup", "Run", "Terminal", "Device"]),
-    "the shell has its header row": (await dock.getByTestId("terminal-header").count()) === 1,
-    "one Move to tab, in the header": (await dock.getByRole("button", { name: "Move to tab" }).count()) === 1 && (await dock.getByTestId("terminal-header").getByRole("button", { name: "Move to tab" }).count()) === 1,
+    "the shell has no header row of its own": (await dock.getByTestId("terminal-header").count()) === 0,
+    "one Move to tab, on the drawer's row": (await dock.getByRole("button", { name: "Move to tab" }).count()) === 1,
   });
 
   await dock.getByRole("tab", { name: /^Setup/ }).click();

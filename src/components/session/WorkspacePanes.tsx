@@ -23,7 +23,7 @@ import {
   ArrowLeftRight,
   Columns2,
   Columns3,
-  Ellipsis,
+  EllipsisVertical,
   FileDiff,
   Globe,
   Maximize2,
@@ -977,7 +977,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     onClick={(e) => e.stopPropagation()}
                     className="grid size-6 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
-                    <Ellipsis className="size-3.5" aria-hidden />
+                    <EllipsisVertical className="size-3.5" aria-hidden />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-48">

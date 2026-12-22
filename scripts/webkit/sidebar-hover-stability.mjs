@@ -407,9 +407,11 @@ try {
 
     // One status mark per row: an active row shows a single trailing status pinwheel and no leading mark; idle rows show none
     const liveIndicators = await page.evaluate(() => ({
-      workingHasLiveDot:
-        document.querySelectorAll('[data-row-sessions~="s2"] [data-status-pinwheel]').length === 1 &&
-        !!document.querySelector('[data-row-sessions~="s2"] [data-testid="row-status-dot"] [data-status-pinwheel]') &&
+      // The Running header says it for its rows, which do not repeat it.
+      workingSaidOnce:
+        !!document.querySelector('[data-status-group="running"] > div [data-status-pinwheel], [data-status-group="running"] > div svg') &&
+        !!document.querySelector('[data-status-group="running"] [data-row-sessions~="s2"]') &&
+        !document.querySelector('[data-row-sessions~="s2"] [data-status-pinwheel]') &&
         !document.querySelector('[data-row-sessions~="s2"] [data-testid="live-row-status"]'),
       idleHasNoLiveDot: !document.querySelector('[data-row-sessions~="s3"] [data-status-pinwheel]'),
     }));
@@ -444,7 +446,7 @@ try {
       {
         "ChatListSidebar status row hover delta is 0px": statusRest.row.height === statusHov.row.height && statusRest.title.width === statusHov.title.width,
         "ChatListSidebar has zero horizontal overflow": !statusRest.navOverflowX && !statusHov.navOverflowX,
-        "one trailing status pinwheel on active rows, none on idle rows": liveIndicators.workingHasLiveDot && liveIndicators.idleHasNoLiveDot,
+        "the Running header shows the working mark once, not again on its rows, and idle rows have none": liveIndicators.workingSaidOnce && liveIndicators.idleHasNoLiveDot,
         "Settings modal has role=dialog and aria-modal=true": narrowSettings.role === "dialog" && narrowSettings.ariaModal === "true",
         "Settings modal collapses sidebar below 720px with zero overflow": narrowSettings.navHiddenAtRest && narrowSettings.toggleVisible && !narrowSettings.dialogOverflowX,
         "Settings narrow nav drawer opens and closes on Escape": drawerOpened && drawerClosedByEsc,

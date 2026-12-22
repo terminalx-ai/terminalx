@@ -549,3 +549,34 @@ describe("bottom terminal dock preferences", () => {
     expect(prefs.getPrefs().panelTerminalOpen).toBe(false);
   });
 });
+
+describe("bottom terminal drawer preferences", () => {
+  it("defaults to closed at 260px and remembers open state and height across restarts", async () => {
+    const prefs = await import("./prefs");
+    expect(prefs.getPrefs()).toMatchObject({ terminalDrawerOpen: false, terminalDrawerHeight: 260 });
+    prefs.setPrefs({ terminalDrawerOpen: true, terminalDrawerHeight: 340 });
+    vi.resetModules();
+    expect((await import("./prefs")).getPrefs()).toMatchObject({ terminalDrawerOpen: true, terminalDrawerHeight: 340 });
+  });
+
+  it("carries over the right panel dock's saved height, but starts closed as the old dock started folded", async () => {
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ panelTerminalOpen: true, panelTerminalHeight: 310 }));
+    const prefs = await import("./prefs");
+    expect(prefs.getPrefs()).toMatchObject({ terminalDrawerOpen: false, terminalDrawerHeight: 310 });
+  });
+
+  it("ignores malformed saved values", async () => {
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ terminalDrawerOpen: "yes", terminalDrawerHeight: "tall" }));
+    const prefs = await import("./prefs");
+    expect(prefs.getPrefs()).toMatchObject({ terminalDrawerOpen: false, terminalDrawerHeight: 260 });
+  });
+
+  it("keeps the drawer apart from a cloud or machine dock unfolding", async () => {
+    const prefs = await import("./prefs");
+    prefs.setPrefs({ panelTerminalOpen: true });
+    expect(prefs.getPrefs().terminalDrawerOpen).toBe(false);
+    prefs.setPrefs({ terminalDrawerOpen: true });
+    prefs.setPrefs({ panelTerminalOpen: false });
+    expect(prefs.getPrefs().terminalDrawerOpen).toBe(true);
+  });
+});

@@ -210,21 +210,21 @@ it("expands a skill card inline without a blank 2-column split", async () => {
 it("auto-collapses empty Plugins, avoids blank source badges, and supports keyboard search/tab navigation", async () => {
   list.mockResolvedValue([
     {
-      name: "onyx-design-audit",
+      name: "design-audit",
       description: "Verify semantic type scale and contrast tokens.",
       // Unknown source string simulates custom/project-scoped discovery metadata
       source: "project" as DiscoveredSkill["source"],
       sourceLabel: "project",
       agents: ["claude", "codex"],
       roots: ["/repo/.agents/skills"],
-      dirPath: "/repo/.agents/skills/onyx-design-audit",
-      skillFilePath: "/repo/.agents/skills/onyx-design-audit/SKILL.md",
+      dirPath: "/repo/.agents/skills/design-audit",
+      skillFilePath: "/repo/.agents/skills/design-audit/SKILL.md",
       updatedAt: "2026-01-01T00:00:00Z",
       hasExecutables: false,
     },
   ]);
   render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
-  const cardButton = await screen.findByRole("button", { name: /onyx-design-audit/ });
+  const cardButton = await screen.findByRole("button", { name: /design-audit/ });
   expect(cardButton).toBeTruthy();
 
   // Empty Plugins section auto-collapses so Skills & Rules leads cleanly.
@@ -243,7 +243,7 @@ it("auto-collapses empty Plugins, avoids blank source badges, and supports keybo
   expect(screen.getByTestId("customizations-empty-filter")).toBeTruthy();
   fireEvent.keyDown(search, { key: "Escape" });
   expect(search.value).toBe("");
-  expect(await screen.findByRole("button", { name: /onyx-design-audit/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /design-audit/ })).toBeTruthy();
 
   // ArrowLeft / ArrowRight switch Marketplace | Installed tabs cleanly.
   const installedTab = screen.getByRole("tab", { name: "Installed" });
@@ -256,8 +256,8 @@ it("auto-collapses empty Plugins, avoids blank source badges, and supports keybo
 
 it("extracts project basename cleanly from Windows backslash paths in empty state", async () => {
   list.mockResolvedValue([]);
-  render(<TooltipProvider><SkillsView projectPath="C:\\Users\\Dev\\onyx-app" initialAgent={null} /></TooltipProvider>);
-  expect(await screen.findByText(/No skills or plugins discovered yet for onyx-app\./)).toBeTruthy();
+  render(<TooltipProvider><SkillsView projectPath="C:\\Users\\Dev\\sample-app" initialAgent={null} /></TooltipProvider>);
+  expect(await screen.findByText(/No skills or plugins discovered yet for sample-app\./)).toBeTruthy();
 });
 
 it("renders official Google brand logos, runs loopback Google OAuth on Add, and exposes in-page detail & Disable/Remove menu", async () => {

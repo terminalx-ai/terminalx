@@ -1,10 +1,14 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ save: vi.fn(), state: { custom: true, pending: false, error: null } }));
 vi.mock("@/lib/sidebarOrder", () => ({ useSidebarOrder: () => mocks.state, saveSidebarOrder: mocks.save }));
 import type { SessionEntry } from "@/types/session";
 import { setPrefs } from "@/lib/prefs";
 import { SidebarSortList, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+// The app mounts one TooltipProvider at its root; the drag handles' tooltips need it here too.
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 function Row({ id }: { id: string }) {
   const sort = useSidebarSortable(id);

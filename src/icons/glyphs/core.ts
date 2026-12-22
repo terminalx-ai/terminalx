@@ -33,6 +33,9 @@ export const GLYPHS: Record<string, Glyph> = {
   EllipsisVertical: [dot(8, 3.5), dot(8, 8), dot(8, 12.5)],
   PanelLeft: [["rect", { x: 2, y: 3, width: 12, height: 10, rx: 1.5 }], ["path", { d: "M6 3v10" }]],
   PanelRight: [["rect", { x: 2, y: 3, width: 12, height: 10, rx: 1.5 }], ["path", { d: "M10 3v10" }]],
+  // The same panels, open: their side filled in.
+  PanelLeftFilled: [["rect", { x: 2, y: 3, width: 12, height: 10, rx: 1.5 }], ["path", { d: "M6 3H3.5A1.5 1.5 0 0 0 2 4.5v7A1.5 1.5 0 0 0 3.5 13H6z", fill: "currentColor" }]],
+  PanelRightFilled: [["rect", { x: 2, y: 3, width: 12, height: 10, rx: 1.5 }], ["path", { d: "M10 3h2.5A1.5 1.5 0 0 1 14 4.5v7a1.5 1.5 0 0 1-1.5 1.5H10z", fill: "currentColor" }]],
   // A gear: six rounded teeth around a hole, in the set's stroke. (Settings2 keeps the sliders, for options.)
   Settings: [["path", { d: "M6.29 3.41 L6.29 1.62 L9.71 1.62 L9.71 3.41 L11.12 4.22 L12.67 3.33 L14.38 6.29 L12.83 7.18 L12.83 8.82 L14.38 9.71 L12.67 12.67 L11.12 11.78 L9.71 12.59 L9.71 14.38 L6.29 14.38 L6.29 12.59 L4.88 11.78 L3.33 12.67 L1.62 9.71 L3.17 8.82 L3.17 7.18 L1.62 6.29 L3.33 3.33 L4.88 4.22Z" }], ["circle", { cx: 8, cy: 8, r: 2 }]],
   ExternalLink: [["path", { d: "M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3" }]],

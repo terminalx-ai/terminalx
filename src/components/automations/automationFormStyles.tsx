@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
 
-/** Shared Onyx workbench input styles across AutomationEditor, AutomationSourceFields, and PrecheckSection. */
+/** Shared automation form input styles across AutomationEditor, AutomationSourceFields, and PrecheckSection. */
 export const AUTOMATION_INPUT =
   "h-9 w-full min-w-0 rounded-xl border border-hairline bg-well px-3 text-sm text-foreground placeholder:text-placeholder outline-none ring-offset-background transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20 aria-[invalid=true]:border-destructive/60 aria-[invalid=true]:focus:border-destructive aria-[invalid=true]:focus:ring-destructive/20";
 

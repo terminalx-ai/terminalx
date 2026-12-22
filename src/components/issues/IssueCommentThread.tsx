@@ -1,6 +1,6 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Ellipsis, Pencil, Trash2 } from "@/icons";
+import { EllipsisVertical, Pencil, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -104,7 +104,7 @@ export function IssueCommentItem({
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon-xs" className="-my-1 ml-auto shrink-0" aria-label={`Actions for comment by ${author}`} disabled={busy}>
-                  <Ellipsis />
+                  <EllipsisVertical />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">

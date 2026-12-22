@@ -2,7 +2,7 @@ import { revealInFileManager } from "@/lib/platform";
 import { useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { Check, Code, Copy, Download, Ellipsis, Eye, FolderOpen, Paperclip } from "@/icons";
+import { Check, Code, Copy, Download, EllipsisVertical, Eye, FolderOpen, Paperclip } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -10,6 +10,7 @@ import { attachments } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { shortPath } from "@/lib/paths";
 import type { ViewMode } from "@/lib/editors";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /** "on your message · 14:31": the sending message's time, local and 24-hour. Absent without a readable time. */
 export function attachmentSentLabel(sentAt?: string): string | null {
@@ -115,9 +116,11 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
               <span className="hidden @min-[360px]/editor-toolbar:inline">{done === "saved" ? "Saved" : "Download"}</span>
             </Button>
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-xs" aria-label="More" title="More"><Ellipsis /></Button>
-              </DropdownMenuTrigger>
+              <WithTooltip label="More">
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon-xs" aria-label="More"><EllipsisVertical /></Button>
+                </DropdownMenuTrigger>
+              </WithTooltip>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onSelect={() => void revealItemInDir(path).catch((e) => setError(`Could not reveal ${name}: ${String(e)}`))}>
                   <FolderOpen /> {revealInFileManager}

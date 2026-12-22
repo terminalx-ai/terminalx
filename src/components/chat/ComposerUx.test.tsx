@@ -1,6 +1,6 @@
 import "@testing-library/dom";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { cloneElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 import type { ModelInfo } from "@/lib/api";
@@ -19,7 +19,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialog }));
-vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children, label }: { children: React.ReactElement<Record<string, unknown>>; label?: string }) => cloneElement(children, label ? { "data-tooltip": label } : {}) }));
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: ({ disabled }: { disabled?: boolean }) => <button aria-label="Dictate" disabled={disabled} />,
@@ -892,7 +892,7 @@ describe("hidden composer tools within reach", () => {
     const button = screen.getByTestId("ai-editor");
     // Still focusable and hoverable, so its reason can be read; pressing it opens nothing.
     expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(button.getAttribute("title")).toBe("Type something to edit");
+    expect(button.getAttribute("data-tooltip")).toBe("Type something to edit");
     fireEvent.click(button);
     expect(screen.queryByTestId("ai-editor-panel")).toBeNull();
     unmount();

@@ -28,6 +28,7 @@ import {
   type WorkspaceRpcClient as UnifiedWorkspaceRpcClient,
 } from "@/lib/unifiedWorkspace";
 import { useMachinePlace } from "./workspacePlace";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 type Panel = "repo" | "pr";
 
@@ -220,9 +221,11 @@ export function CloudGitView({
           {remote && <BranchControl remote={remote} branch={branch} manage={manage && connected} tick={tick} onChanged={refresh} />}
           <div className="ml-auto flex items-center gap-1.5">
             {connected && (
-              <Button size="icon-xs" variant="ghost" aria-label="Refresh Git" title="Refresh Git" onClick={refresh}>
-                <RefreshCw />
-              </Button>
+              <WithTooltip label="Refresh Git">
+                <Button size="icon-xs" variant="ghost" aria-label="Refresh Git" onClick={refresh}>
+                  <RefreshCw />
+                </Button>
+              </WithTooltip>
             )}
             {selected && (
               <Segmented<Panel>
@@ -389,9 +392,11 @@ function BranchControl({ remote, branch, manage, tick, onChanged }: { remote: Re
         </span>
       )}
       {manage && !creating && (
-        <Button size="icon-xs" variant="ghost" aria-label="New branch" title="New branch from here" onClick={() => setCreating(true)}>
-          <Plus />
-        </Button>
+        <WithTooltip label="New branch from here">
+          <Button size="icon-xs" variant="ghost" aria-label="New branch" onClick={() => setCreating(true)}>
+            <Plus />
+          </Button>
+        </WithTooltip>
       )}
       {creating && (
         <form

@@ -11,6 +11,7 @@ import { api } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { closeTerminal } from "@/lib/terminal";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 const POLL_INTERVAL_MS = 650;
 const MAX_DISPLAY_CHARS = 512 * 1024;
@@ -362,18 +363,19 @@ export function RightPanelBackgroundTaskTab({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={copied ? "Copied" : "Copy command and output"}
-            title={copied ? "Copied" : "Copy command and output"}
-            onClick={handleCopy}
-            disabled={!command && !output}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-          </Button>
+          <WithTooltip label={copied ? "Copied" : "Copy command and output"}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={copied ? "Copied" : "Copy command and output"}
+              onClick={handleCopy}
+              disabled={!command && !output}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            </Button>
+          </WithTooltip>
           {effectiveStatus === "running" && sessionId && (
             <Button
               type="button"

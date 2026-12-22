@@ -1,5 +1,5 @@
 /**
- * Onyx Side Panel Overview / New Tab Hub & Auxiliary Views.
+ * Side Panel Overview / New Tab Hub & Auxiliary Views.
  *
  * Provides:
  * - `RightPanelNewTabHub`: calm vertical Overview launcher with search/URL pill,
@@ -82,6 +82,7 @@ import {
 } from "@/lib/sideQuestions";
 import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent } from "@/types/events";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 export type RightPanelHubTabId = "hub" | "side-question" | "plugins";
 
@@ -1321,34 +1322,36 @@ export function RightPanelSideQuestionTab({
                 )}
               </button>
             )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Refresh context snapshot"
-              title="Refresh context snapshot"
-              data-testid="side-question-refresh"
-              disabled={thinking}
-              onClick={() => refreshSideQuestionSnapshot(scopeId, turns)}
-            >
-              <RefreshCw className="size-3" aria-hidden />
-            </Button>
-            {messages.length > 0 && (
+            <WithTooltip label="Refresh context snapshot">
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label="Clear side question thread"
-                title="Clear side question thread"
-                data-testid="side-question-clear"
+                aria-label="Refresh context snapshot"
+                data-testid="side-question-refresh"
                 disabled={thinking}
-                onClick={() => {
-                  clearSideQuestionThread(scopeId);
-                  openSideQuestionThread(scopeId, turns, { fresh: true });
-                }}
+                onClick={() => refreshSideQuestionSnapshot(scopeId, turns)}
               >
-                <Trash2 className="size-3" aria-hidden />
+                <RefreshCw className="size-3" aria-hidden />
               </Button>
+            </WithTooltip>
+            {messages.length > 0 && (
+              <WithTooltip label="Clear side question thread">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Clear side question thread"
+                  data-testid="side-question-clear"
+                  disabled={thinking}
+                  onClick={() => {
+                    clearSideQuestionThread(scopeId);
+                    openSideQuestionThread(scopeId, turns, { fresh: true });
+                  }}
+                >
+                  <Trash2 className="size-3" aria-hidden />
+                </Button>
+              </WithTooltip>
             )}
           </div>
         </div>
@@ -1666,17 +1669,18 @@ export function RightPanelPluginsTab({
           <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
             Plugins &amp; Skills
           </h3>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Refresh plugins"
-            title="Refresh plugins and skills"
-            data-testid="hub-plugins-refresh"
-            onClick={() => setRefreshTick((n) => n + 1)}
-          >
-            <RefreshCw aria-hidden className="size-3" />
-          </Button>
+          <WithTooltip label="Refresh plugins and skills">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Refresh plugins"
+              data-testid="hub-plugins-refresh"
+              onClick={() => setRefreshTick((n) => n + 1)}
+            >
+              <RefreshCw aria-hidden className="size-3" />
+            </Button>
+          </WithTooltip>
           <Button
             type="button"
             size="xs"

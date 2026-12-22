@@ -1097,6 +1097,77 @@ function attachWhenKnown(scope: CloudAgentScope, tabId: string, client: Workspac
   };
 }
 
+/** A tab's one live feed, and everyone who needs it: its own view, and a chat that goes on from it. */
+interface SharedFeed {
+  client: WorkspaceRpcClient;
+  store: object;
+  holders: Set<{ onError?: (error: unknown) => void }>;
+  started: Promise<void>;
+  stop: (() => void) | null;
+}
+const sharedFeeds = new Map<string, SharedFeed>();
+
+/**
+ * `attachCloudAgentTab`, shared: however many follow a tab at once, it has one
+ * feed, which ends when the last of them leaves. Two would each write the
+ * text being streamed, and the first to end would clear it for the other.
+ */
+export async function followCloudAgentTab(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient, onError?: (error: unknown) => void): Promise<() => void> {
+  const k = `${cloudAgentsKey(scope)}/${tabId}`;
+  const s = store(scope);
+  let feed = sharedFeeds.get(k);
+  if (!feed || feed.client !== client || feed.store !== s) {
+    const holders: SharedFeed["holders"] = new Set();
+    const made: SharedFeed = { client, store: s, holders, stop: null, started: Promise.resolve() };
+    made.started = attachCloudAgentTab(scope, tabId, client, (error) => holders.forEach((holder) => holder.onError?.(error))).then((stop) => {
+      // Everyone left while it was starting.
+      if (holders.size) made.stop = stop;
+      else stop();
+    });
+    sharedFeeds.set(k, made);
+    feed = made;
+  }
+  const mine = feed;
+  const holder = { onError };
+  mine.holders.add(holder);
+  const leave = () => {
+    if (!mine.holders.delete(holder) || mine.holders.size) return;
+    if (sharedFeeds.get(k) === mine) sharedFeeds.delete(k);
+    mine.stop?.();
+  };
+  try {
+    await mine.started;
+  } catch (error) {
+    // One that could not start is not shared: the next to ask starts another.
+    if (sharedFeeds.get(k) === mine) sharedFeeds.delete(k);
+    throw error;
+  }
+  return leave;
+}
+
+/**
+ * Read a tab's conversation for another tab that goes on from it: from its
+ * checkpoint, then live while the runtime is up. Unlike opening it, this does
+ * not count as looking at it and wakes nothing. Returns the cleanup.
+ */
+export function readCloudAgentTab(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient | null): () => void {
+  let ended = false;
+  let stop: (() => void) | null = null;
+  const read = async () => {
+    await refreshFromCheckpoint(scope, tabId).catch(() => false);
+    if (ended || client?.connection.state !== "connected") return;
+    const leave = await followCloudAgentTab(scope, tabId, client);
+    if (ended) leave();
+    else stop = leave;
+  };
+  // One that cannot be read is simply not drawn; opened itself, its tab says why.
+  void read().catch(() => undefined);
+  return () => {
+    ended = true;
+    stop?.();
+  };
+}
+
 const viewed = new Set<string>();
 function isViewed(scope: CloudAgentScope, tabId: string) {
   return viewed.has(`${cloudAgentsKey(scope)}/${tabId}`);

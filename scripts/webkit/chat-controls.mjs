@@ -87,7 +87,7 @@ try {
     : (floating ? [[360,1],[640,1.5]] : [[1100,1,true],[760,1.5]]);
   for (const [configIndex, [width,zoom,panel=false]] of configs.entries()) {
    const label = `${floating?'floating':'main'}-${width}-${zoom}${panel?'-panel':''}`;
-   if (panel) await page.getByRole('button',{name:'Toggle panel',exact:true}).click();
+   if (panel) await page.getByRole('button',{ name: /^(Show|Hide) panel$/ }).click();
    await page.setViewportSize({width,height:800});
    await page.evaluate(zoom => {document.documentElement.style.zoom=String(zoom);},zoom);
    const dl = wrapper.getByRole('button',{name:'Download table',exact:true});
@@ -161,7 +161,7 @@ try {
     assert.ok(await block.evaluate(el=>{const b=el.getBoundingClientRect();return [...el.querySelectorAll('button')].every(button=>{const r=button.getBoundingClientRect();return r.width>=20 && r.height>=20 && r.top>=b.top && r.bottom<=b.bottom && r.right<=b.right && button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});}),`${label}: code controls visible and clickable`);
    }
    assert.ok(await chat.evaluate(el=>el.scrollWidth-el.clientWidth<=1),`${label}: conversation does not overflow`);
-   if (panel) await page.getByRole('button',{name:'Toggle panel',exact:true}).click();
+   if (panel) await page.getByRole('button',{ name: /^(Show|Hide) panel$/ }).click();
    console.log(`ok ${label}: menus, fullscreen cycles/focus/scroll, table and code exports`);
   }
   await page.close();

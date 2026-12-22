@@ -96,7 +96,7 @@ export const DialogContent = React.forwardRef<
   const placed = useConversationPlacement(placement === "center" && anchor === "conversation");
   return (
   <DialogPrimitive.Portal>
-    <DialogPrimitive.Overlay data-dialog-overlay className={cn("fixed inset-0 z-(--z-dialog-overlay) bg-black/45 data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out", overlayClassName)} />
+    <DialogPrimitive.Overlay data-dialog-overlay className={cn("fixed inset-0 z-(--z-dialog-overlay) bg-(--scrim) data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out", overlayClassName)} />
     <DialogPrimitive.Content
       ref={setRef}
       className={cn(

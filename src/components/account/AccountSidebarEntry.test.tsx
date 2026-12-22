@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PairingStatus } from "@/types/pairing";
 
@@ -40,6 +40,16 @@ vi.mock("@/lib/account", () => ({
 
 import { bootPairing } from "@/lib/pairing";
 import { AccountSidebarEntry } from "./AccountSidebarEntry";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+/** What the control's hint says: the app tooltip on the icon-only control, the native title on the wide one. */
+async function hintOf(control: HTMLElement, compact: boolean): Promise<string | null> {
+  if (!compact) return control.getAttribute("title");
+  fireEvent.focus(control);
+  return (await screen.findByRole("tooltip")).textContent;
+}
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const connected: PairingStatus = { relay: { phase: "connected", message: "Connected", attempt: 0 }, host: null, devices: [], activePairing: null, pendingApproval: null, remoteControl: true, keepAwake: true, guestsMayApprovePermissions: false, lastError: null, accountListing: { state: "listed" } };
 const reason = "The Relay connection timed out. Retrying automatically. You can use LAN meanwhile.";
@@ -170,7 +180,7 @@ describe.each([false, true])("a sign-in waiting on the browser (compact: %s)", (
     const account = await import("@/lib/account");
     access.signingIn = true;
     render(<AccountSidebarEntry onOpenAccount={mocks.open} compact={compact} />);
-    expect(entry().getAttribute("title")).toBe("Waiting for sign-in in your browser");
+    expect(await hintOf(entry(), compact)).toBe("Waiting for sign-in in your browser");
     fireEvent.keyDown(entry(), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Reopen the sign-in page" }));
     expect(account.signIn).toHaveBeenCalledOnce();
@@ -217,7 +227,7 @@ describe.each([false, true])("unreadable saved session and signed-in persistence
     const trigger = compact
       ? screen.getByTestId("sidebar-account-compact")
       : screen.getByTestId("sidebar-account-unreadable");
-    expect(trigger.getAttribute("title")).toBe(access.lastError);
+    expect(await hintOf(trigger, compact)).toBe(access.lastError);
     if (!compact) {
       expect(trigger.textContent).toContain("Session locked");
       expect(trigger.textContent).toContain("Retry");
@@ -239,7 +249,7 @@ describe.each([false, true])("unreadable saved session and signed-in persistence
     const trigger = compact
       ? screen.getByRole("button", { name: "Account" })
       : screen.getByRole("button", { name: "Ada" });
-    expect(trigger.getAttribute("title")).toContain(access.lastError);
+    expect(await hintOf(trigger, compact)).toContain(access.lastError);
     fireEvent.keyDown(trigger, { key: "Enter" });
     expect((await screen.findByRole("alert")).textContent).toBe(access.lastError);
   });

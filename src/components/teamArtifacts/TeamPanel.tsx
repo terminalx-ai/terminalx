@@ -1,7 +1,5 @@
 import { useState } from "react";
-import { PanelRight } from "@/icons";
-import { Button } from "@/components/ui/button";
-import { WithTooltip } from "@/components/ui/tooltip";
+import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
 import { cn } from "@/lib/cn";
 import { relativeTime } from "@/lib/time";
 import { openTeamArtifact, slugify, useTeamArtifacts, type TeamArtifact } from "@/lib/teamArtifacts";
@@ -36,6 +34,15 @@ function ArtifactRow({ artifact, name, selected, onOpen }: { artifact: TeamArtif
   );
 }
 
+/** The Team panel folded to the overview's edge: only its Show toggle, the other half of the panel's Hide. */
+export function TeamPanelShowStrip({ onShow }: { onShow: () => void }) {
+  return (
+    <div className="flex w-10 shrink-0 justify-center border-l border-hairline pt-3.5">
+      <PanelToggleButton side="right" open={false} label="team panel" onToggle={onShow} />
+    </div>
+  );
+}
+
 /**
  * The overview's Team panel (13.17): the organization's artifacts newest
  * first, its templates, and how to publish from the command line.
@@ -53,9 +60,7 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
       <header className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-hairline px-4">
         <span className="text-xs font-medium text-foreground">Team</span>
         <span className="min-w-0 truncate text-xs text-muted-foreground">{org.name}</span>
-        <WithTooltip label="Hide panel">
-          <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Hide team panel" onClick={onCollapse}><PanelRight /></Button>
-        </WithTooltip>
+        <PanelToggleButton side="right" open label="team panel" className="ml-auto" onToggle={onCollapse} />
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-3 py-4">
         <div className="flex items-center">

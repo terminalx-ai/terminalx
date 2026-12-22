@@ -88,9 +88,12 @@ try {
         titles: titles.map((title) => title?.textContent),
         fonts: [...new Set(titles.map((title) => title && style(title).fontFamily))],
         sizes: [...new Set(titles.map((title) => title && style(title).fontSize))],
-        branchText: local.some((row) => /raccoon\/|approval diff/.test(row.querySelector("button")?.textContent ?? "")),
+        // A row that wants attention has its project and branch on a second line; its name is still its title.
+        branchText: titles.some((title) => /raccoon\/|approval diff/.test(title?.textContent ?? "")),
         monoInRows: local.some((row) => [...row.querySelectorAll("span")].some((span) => span.textContent && !span.closest("[data-row-meta]") && /mono/i.test(style(span).fontFamily))),
         oneLine: local.every((row) => box(row).height <= 34),
+        // By status: two lines of one fixed height for a session that wants attention, one line for an idle one.
+        shaped: local.every((row) => row.dataset.rowLines === "2" ? Math.round(box(row).height) === 46 && !!row.querySelector('[data-testid="row-subline"]') : box(row).height <= 34 && !row.querySelector('[data-testid="row-subline"]')),
         faces: document.querySelectorAll('[data-testid="bot-face"], [data-testid="chat-mark"], [data-testid="chat-preview"]').length,
         groupCount: groupRows.length,
         pitches,
@@ -247,7 +250,7 @@ try {
     failed += report(name, {
       "rows are named by their session's title, not a branch": titles.every((title) => facts.titles.includes(title)) && !facts.branchText,
       "titles are in the UI font at 14px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "14px") && !facts.monoInRows,
-      "rows are one line, with no bot faces or second lines": facts.oneLine && facts.faces === 0,
+      [layout === "simple" ? "rows are one line, with no bot faces or second lines" : "rows are two lines when they want attention and one when idle, with no bot faces"]: (layout === "simple" ? facts.oneLine : facts.shaped) && facts.faces === 0,
       ...(layout === "simple" ? {
         "a section's titles take their row, with no project · branch label": facts.sectionTitlesWhole && facts.sectionLocation === false,
         "a project lists all its sessions, with no View all": facts.groupCount === 4 && !facts.viewAll,

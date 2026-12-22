@@ -90,7 +90,7 @@ export interface Prefs {
   /** Explicit per-source, per-path choices. Missing keys follow diffWrap. */
   diffWrapFiles: Record<string, boolean>;
   /**
-   * The right panel's terminal dock below its tabs: whether it is shown at all
+   * A cloud or machine session's terminal dock below the right panel's tabs: whether it is shown at all
    * (`panelTerminalDock`, on by default as a collapsed bar), whether it is
    * unfolded (`panelTerminalOpen`), and its height. Unfolding it from anywhere
    * ("Move to dock", "Show setup log", a run) also shows it, and it stays shown
@@ -99,6 +99,14 @@ export interface Prefs {
   panelTerminalDock: boolean;
   panelTerminalOpen: boolean;
   panelTerminalHeight: number;
+  /**
+   * The terminal drawer under the chat in the middle column: whether it is
+   * open and its height. The height starts from the right panel dock's saved
+   * one; it starts closed. Unfolding a remote dock (`panelTerminalOpen`) never
+   * opens it: a local session's openers set `terminalDrawerOpen` themselves.
+   */
+  terminalDrawerOpen: boolean;
+  terminalDrawerHeight: number;
   editorPaneWidth: number;
   /** A file tab's source view (PRO-297): wrap long lines, and draw spaces and tabs. Separate from the diff view's options. */
   editorWrap: boolean;
@@ -355,6 +363,8 @@ const DEFAULTS: Prefs = {
   panelTerminalDock: true,
   panelTerminalOpen: false,
   panelTerminalHeight: 260,
+  terminalDrawerOpen: false,
+  terminalDrawerHeight: 260,
   editorPaneWidth: 520,
   editorWrap: false,
   editorShowWhitespace: false,
@@ -579,6 +589,9 @@ function load(legacyOnly = false): Prefs {
     prefs.zenMode = prefs.zenMode === true;
     prefs.panelTerminalDock = prefs.panelTerminalDock !== false;
     prefs.panelTerminalOpen = prefs.panelTerminalOpen === true;
+    // A saved old-dock state is not carried over: that dock started folded, so the drawer starts closed (its height is kept).
+    prefs.terminalDrawerOpen = parsed.terminalDrawerOpen === true;
+    prefs.terminalDrawerHeight = [parsed.terminalDrawerHeight, parsed.panelTerminalHeight].find((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0) ?? DEFAULTS.terminalDrawerHeight;
     for (const key of ["sidebarFilters", "sidebarSections"] as const) {
       if (!prefs[key] || typeof prefs[key] !== "object" || Array.isArray(prefs[key])) prefs[key] = {};
     }

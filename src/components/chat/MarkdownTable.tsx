@@ -6,6 +6,7 @@ import { ArrowsExpand, Copy, Download, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 type Format = "Markdown" | "CSV" | "TSV";
 
@@ -51,11 +52,13 @@ function TableActions({ table, disabled, floating = false, children }: { table: 
   >
     {error && <span role="alert" className={cn("text-xs text-destructive", floating ? "px-1.5" : "mr-auto")}>{error}</span>}
     {([false, true] as const).map((download) => <DropdownMenu key={String(download)} modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-xs" disabled={disabled} title={download ? "Download table" : "Copy table"} aria-label={download ? "Download table" : "Copy table"}>
-          {download ? <Download /> : <Copy />}
-        </Button>
-      </DropdownMenuTrigger>
+      <WithTooltip label={download ? "Download table" : "Copy table"}>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={download ? "Download table" : "Copy table"}>
+            {download ? <Download /> : <Copy />}
+          </Button>
+        </DropdownMenuTrigger>
+      </WithTooltip>
       <MenuPrimitive.Portal>
         {/* A viewport-sized containing block lets Floating UI account for CSS
             zoom as well as escaping transcript clipping. Use an opaque surface:
@@ -80,9 +83,11 @@ export function MarkdownTable({ children, node: _node, className, ...props }: Co
   return <DialogPrimitive.Root>
     <div className="group/table relative my-4 min-w-0 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-streamdown="table-wrapper">
       <TableActions table={inline} disabled={isAnimating} floating>
-        <DialogPrimitive.Trigger asChild>
-          <Button variant="ghost" size="icon-xs" disabled={isAnimating} title="View fullscreen" aria-label="View fullscreen"><ArrowsExpand /></Button>
-        </DialogPrimitive.Trigger>
+        <WithTooltip label="View fullscreen">
+          <DialogPrimitive.Trigger asChild>
+            <Button variant="ghost" size="icon-xs" disabled={isAnimating} aria-label="View fullscreen"><ArrowsExpand /></Button>
+          </DialogPrimitive.Trigger>
+        </WithTooltip>
       </TableActions>
       <div className="overflow-auto scrollbar-thin" data-chat-table-scroll>
         <table
@@ -103,9 +108,11 @@ export function MarkdownTable({ children, node: _node, className, ...props }: Co
       <DialogPrimitive.Content aria-describedby={undefined} className="prose-chat fixed inset-0 z-(--z-dialog) flex min-h-0 min-w-0 flex-col gap-2 bg-background p-4 outline-none" data-streamdown="table-fullscreen">
         <DialogPrimitive.Title className="sr-only">Table fullscreen</DialogPrimitive.Title>
         <TableActions table={expanded} disabled={isAnimating}>
-          <DialogPrimitive.Close asChild>
-            <Button variant="ghost" size="icon-sm" title="Exit fullscreen" aria-label="Exit fullscreen"><X /></Button>
-          </DialogPrimitive.Close>
+          <WithTooltip label="Exit fullscreen">
+            <DialogPrimitive.Close asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Exit fullscreen"><X /></Button>
+            </DialogPrimitive.Close>
+          </WithTooltip>
         </TableActions>
         <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain" tabIndex={0} role="region" aria-label="Table content" data-chat-table-scroll>
           <table {...props} ref={expanded} className={className} data-streamdown="table">{children}</table>

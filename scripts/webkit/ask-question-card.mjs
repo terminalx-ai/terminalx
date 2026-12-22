@@ -171,7 +171,7 @@ function setupAskFixture(mode) {
         },
         {
           label: "Track D: Remaining Local, Org & Cloud Automations parity",
-          description: "Onyx CloudSchedulesDialog, Org local-row actions, Advanced fields, live timers, narrow actions",
+          description: "CloudSchedulesDialog, Org local-row actions, Advanced fields, live timers, narrow actions",
         },
         {
           label: "Track E: Next unaudited Desktop UI surfaces",

@@ -240,7 +240,7 @@ describe("the unified Home / Start screen", () => {
     await waitFor(() => expect(sessions.refreshHarnesses).toHaveBeenCalledTimes(1));
   });
 
-  it("opens the Setup guide dialog with Onyx framing and routes Configure to agent settings", async () => {
+  it("opens the Setup guide dialog and routes Configure to agent settings", async () => {
     const onOpenSettings = vi.fn();
     renderStart(onOpenSettings);
 

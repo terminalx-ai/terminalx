@@ -15,6 +15,7 @@ import {
   X,
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import {
   captureSimulatorScreenshot,
@@ -427,15 +428,16 @@ export function SimulatorScreen({
 
         <div className="flex shrink-0 items-center gap-0.5">
           {variant === "floating" && onDock && (
-            <button
-              type="button"
-              onClick={onDock}
-              title="Open in Right Panel"
-              aria-label="Open in Right Panel"
-              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
-            >
-              <PanelRight className="size-3.5" />
-            </button>
+            <WithTooltip label="Open in Right Panel">
+              <button
+                type="button"
+                onClick={onDock}
+                aria-label="Open in Right Panel"
+                className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+              >
+                <PanelRight className="size-3.5" />
+              </button>
+            </WithTooltip>
           )}
           {variant === "panel" && onFloat && (
             <button

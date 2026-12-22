@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, ChevronDown, Ellipsis, Folder, FolderInput, FolderMinus, FolderPlus, Layers, Plus } from "@/icons";
+import { Check, ChevronDown, EllipsisVertical, Folder, FolderInput, FolderMinus, FolderPlus, Layers, Plus } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuItemText } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -81,9 +81,11 @@ export function GroupHeader({ icon, name, count, open, onToggle, handle, actions
   );
 }
 
-export function LocalSidebarSections({ groups, filtered, groupByStatus = false, renderSession }: {
+export function LocalSidebarSections({ groups, filtered, statusFiltered = false, groupByStatus = false, renderSession }: {
   groups: { section: LocalSection; items: SessionEntry[] }[];
   filtered: boolean;
+  /** A status filter (not only a project scope) is on: folded status groups open to show its matches. */
+  statusFiltered?: boolean;
   groupByStatus?: boolean;
   renderSession: (session: SessionEntry) => ReactNode;
 }) {
@@ -92,7 +94,7 @@ export function LocalSidebarSections({ groups, filtered, groupByStatus = false, 
   const scoped = useInSidebarDragScope();
   const content = <>
     <SidebarSectionOrder ids={groups.map(({ section }) => section.id)}>
-      {groups.map(({ section, items }, index) => (!filtered || items.length > 0) && <Section key={section.id} section={section} sessions={order.custom ? customSessionOrder(items, order) : items} index={index} count={groups.length} filtered={filtered} groupByStatus={groupByStatus} renderSession={renderSession} />)}
+      {groups.map(({ section, items }, index) => (!filtered || items.length > 0) && <Section key={section.id} section={section} sessions={order.custom ? customSessionOrder(items, order) : items} index={index} count={groups.length} filtered={filtered} statusFiltered={statusFiltered} groupByStatus={groupByStatus} renderSession={renderSession} />)}
     </SidebarSectionOrder>
     {/* No standing "New section…" row: a section is made from a chat's menu, Move to section → New section…, where there is a chat to put in it. */}
     {error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p>}
@@ -102,8 +104,8 @@ export function LocalSidebarSections({ groups, filtered, groupByStatus = false, 
   return scoped ? content : <SidebarDragScope main={false} mainTarget>{content}</SidebarDragScope>;
 }
 
-function Section({ section, sessions, index, count, filtered, groupByStatus, renderSession }: {
-  section: LocalSection; sessions: SessionEntry[]; index: number; count: number; filtered: boolean; groupByStatus: boolean; renderSession: (session: SessionEntry) => ReactNode;
+function Section({ section, sessions, index, count, filtered, statusFiltered, groupByStatus, renderSession }: {
+  section: LocalSection; sessions: SessionEntry[]; index: number; count: number; filtered: boolean; statusFiltered: boolean; groupByStatus: boolean; renderSession: (session: SessionEntry) => ReactNode;
 }) {
   const [expanded, toggle] = useFold(`local-section:${section.id}`, true);
   const menu = useRowMenu();
@@ -124,7 +126,7 @@ function Section({ section, sessions, index, count, filtered, groupByStatus, ren
         handle={drag.handle}
         actions={<>
           <Button variant="ghost" size="icon-xs" aria-label={`New session in ${section.name}`} onClick={() => startSessionInSection(section.id)}><Plus /></Button>
-          <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><Ellipsis /></Button></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
         </>}
       />
       <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} onCloseAutoFocus={keepFocusForNameField}>
@@ -138,6 +140,6 @@ function Section({ section, sessions, index, count, filtered, groupByStatus, ren
         <DropdownMenuItem destructive onSelect={() => openDialog({ kind: "delete", section })}>Delete section…</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    {open && <SidebarSection id={section.id} name={section.name}>{sessions.length ? <ul className="flex flex-col [--indent:10px]">{groupByStatus ? <SortableStatusGroups sessions={sessions} scope={`local-section:${section.id}`} onAdd={() => startSessionInSection(section.id)}>{renderSession}</SortableStatusGroups> : <SidebarSortList items={sessions.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{sessions.map(renderSession)}</SidebarSortList>}</ul> : <p className={cn("mx-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-xs text-faint", drag.over && "border-info/60 text-foreground")}>Drag sessions here</p>}</SidebarSection>}
+    {open && <SidebarSection id={section.id} name={section.name}>{sessions.length ? <ul className="flex flex-col [--indent:10px]">{groupByStatus ? <SortableStatusGroups sessions={sessions} scope={`local-section:${section.id}`} onAdd={() => startSessionInSection(section.id)} filtered={statusFiltered}>{renderSession}</SortableStatusGroups> : <SidebarSortList items={sessions.map((session) => ({ id: session.id, name: conversationTitle(session) }))}>{sessions.map(renderSession)}</SidebarSortList>}</ul> : <p className={cn("mx-2 grid h-8 place-items-center rounded-md border border-dashed border-border text-xs text-faint", drag.over && "border-info/60 text-foreground")}>Drag sessions here</p>}</SidebarSection>}
   </section>;
 }

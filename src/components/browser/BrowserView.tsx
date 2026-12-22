@@ -21,7 +21,7 @@ import {
   ChevronUp,
   Copy,
   Crosshair,
-  Ellipsis,
+  EllipsisVertical,
   ExternalLink,
   Globe,
   KeyRound,
@@ -1810,7 +1810,7 @@ export function BrowserView({
                   hasCollapsedActiveState && "bg-selected text-foreground",
                 )}
               >
-                <Ellipsis />
+                <EllipsisVertical />
                 {(notes.length > 0 || consoleIssueCount > 0) && (
                   <span
                     data-testid={notes.length > 0 ? "browser-overflow-notes-badge" : "browser-overflow-console-badge"}

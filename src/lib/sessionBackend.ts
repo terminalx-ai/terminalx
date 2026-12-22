@@ -10,7 +10,7 @@ import { applyEvent, getTabLog, loadTab, markOptimisticTabLoaded, reloadTabHisto
 import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
 import { forkTurn, patchTab, refreshSessions, selectCloudSession } from "@/lib/sessions";
 import {
-  attachCloudAgentTab,
+  followCloudAgentTab,
   configureCloudAgentTab,
   decideCloudAgent,
   discardPendingConfig,
@@ -18,6 +18,7 @@ import {
   isDeciding,
   isDevScope,
   markCloudAgentRead,
+  readCloudAgentTab,
   refreshFromCheckpoint,
   cancelCloudAgentCommand,
   sendAgain,
@@ -281,6 +282,8 @@ export interface SessionBackend {
   checkoutPath?: string | null;
   /** Start showing a tab: load its log (local), or its checkpoint and live stream (cloud). Returns the cleanup. */
   openTab(tabId: string, onError: (error: unknown) => void): (() => void) | void;
+  /** Read a tab's conversation without showing the tab, for one that goes on from it. Returns the cleanup. */
+  readTab?(tabId: string): (() => void) | void;
   /** Cloud only: the last history/checkpoint load error for a tab that has not loaded yet, or null. */
   historyError?(tabId: string): string | null;
   /** Cloud only: retry loading a tab's checkpoint and/or live stream after a load failure. */
@@ -483,6 +486,7 @@ export function localSessionBackend(sessionId: string): SessionBackend {
       }
       void loadTab(sessionId, tabId).catch(onError);
     },
+    readTab: (tabId) => void loadTab(sessionId, tabId).catch(() => undefined),
     send: (tabId, text, images, options) => whenStarted(async () => {
       if (!options?.files?.length) return agent.send(sessionId, tabId, text, images, false, options?.pressedAt);
       const stored = await storeOnce(sessionId, options.files);
@@ -947,6 +951,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
         if (!client) setCloudTabHistoryError(scope, tabId, error);
       });
     },
+    readTab: (tabId) => readCloudAgentTab(scope, tabId, client),
     openTab: (tabId, onError) => {
       setViewing(scope, tabId, true);
       let cancelled = false;
@@ -959,7 +964,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
           if (!client) setCloudTabHistoryError(scope, tabId, error);
         });
         if (client) {
-          void attachCloudAgentTab(scope, tabId, client, (error) => {
+          void followCloudAgentTab(scope, tabId, client, (error) => {
             if (!cancelled) onError(error);
           })
             .then((unsubscribe) => (cancelled ? unsubscribe() : (stop = unsubscribe)))

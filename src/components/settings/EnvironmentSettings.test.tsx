@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // These cover the switches as a Mac runs them, where they work.
@@ -8,6 +8,9 @@ vi.mock("@/lib/api", () => ({ invoke, errorMessage: (e: unknown) => String(e) })
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ projects: [{ name: "App", path: "/repo", kind: "git" }, { name: "Remote", path: "cloud:org:repo", kind: "git" }] }) }));
 import { EnvironmentSettings } from "./EnvironmentSettings";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 let values: Record<string, Record<string, string>>;
 let plain: Set<string>;
 beforeEach(() => {

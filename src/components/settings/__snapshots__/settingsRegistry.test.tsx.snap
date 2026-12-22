@@ -370,6 +370,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "shortcuts.session.lastTab",
   "shortcuts.session.focusOtherPane",
   "shortcuts.session.expandAllToolCalls",
+  "shortcuts.session.toggleTerminalDrawer",
   "shortcuts.chat.previousPrompt",
   "shortcuts.chat.nextPrompt",
   "shortcuts.session.copyConciseTranscript",

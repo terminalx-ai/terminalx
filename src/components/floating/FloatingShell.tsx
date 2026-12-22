@@ -2,7 +2,7 @@ import { message } from "@tauri-apps/plugin-dialog";
 import { openChatWindowInMain } from "@/lib/chatWindowHandoff";
 import { isChatWindow } from "@/lib/appWindow";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, ChevronDown, Ellipsis, MessageCirclePlus, Pin, PinOff, Trash2 } from "@/icons";
+import { AppWindow, ChevronDown, EllipsisVertical, MessageCirclePlus, Pin, PinOff, Trash2 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -252,7 +252,7 @@ function WindowActions({ session }: { session: SessionEntry }) {
         <WithTooltip label="More">
           <DropdownMenuTrigger asChild {...menu.trigger}>
             <Button variant="ghost" size="icon-sm" aria-label="More actions">
-              <Ellipsis />
+              <EllipsisVertical />
             </Button>
           </DropdownMenuTrigger>
         </WithTooltip>

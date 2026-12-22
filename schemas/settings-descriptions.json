@@ -279,6 +279,7 @@
   "preferences.shortcuts.session.tab6": "Session keyboard shortcut.",
   "preferences.shortcuts.session.tab7": "Session keyboard shortcut.",
   "preferences.shortcuts.session.tab8": "Session keyboard shortcut.",
+  "preferences.shortcuts.session.toggleTerminalDrawer": "Session keyboard shortcut.",
   "preferences.shortcuts.session.toggleTerminalView": "Session keyboard shortcut.",
   "preferences.shortcuts.workspace.copyLink": "Session keyboard shortcut.",
   "preferences.showAutomergeButton": "Show a GitHub Automerge toggle on open pull requests in the PR tab.",

@@ -208,6 +208,7 @@ describe("personal named sections", () => {
   const sectionNames = () => screen.queryAllByTestId("cloud-section-name").filter((name) => !name.closest("[data-section]")?.getAttribute("data-section")?.startsWith("builtin:")).map((name) => name.textContent);
   const section = (name: string) => screen.getByRole("group", { name: `${name} section` });
   const workspacesIn = (element: HTMLElement) => within(element).queryAllByTestId("cloud-workspace-group").map((group) => group.getAttribute("data-workspace"));
+  const shownIn = (element: HTMLElement) => within(element).queryAllByTestId("cloud-workspace-group").filter((group) => !group.closest("[inert]")).map((group) => group.getAttribute("data-workspace"));
   async function typeName(name: string, key = "Enter") {
     const input = await screen.findByTestId("cloud-section-name-input");
     await waitFor(() => expect(document.activeElement).toBe(input));
@@ -290,7 +291,9 @@ describe("personal named sections", () => {
     expect(mine()[0].sort).toBe("name"); expect(mine()[1].sort).toBeUndefined();
     expect(workspacesIn(section("Release"))).toEqual(["fix-login", "perf-sweep"]);
     fireEvent.click(within(await openMenu("Menu for section Release")).getByRole("menuitem", { name: "Collapse section" }));
-    expect(workspacesIn(section("Release"))).toEqual([]); expect(mine()[0].collapsed).toBe(true);
+    expect(shownIn(section("Release"))).toEqual([]); expect(mine()[0].collapsed).toBe(true);
+    // Folded workspaces ease away but stay in the page, out of reach.
+    expect(within(section("Release")).getAllByTestId("cloud-workspace-group").every((group) => group.closest("[inert][aria-hidden='true']"))).toBe(true);
     fireEvent.click(within(await openMenu("Menu for section Release")).getByRole("menuitem", { name: "Expand section" }));
     expect(workspacesIn(section("Release"))).toEqual(["fix-login", "perf-sweep"]);
     expectNoAttachOrResume();

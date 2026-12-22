@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { revealInFileManager } from "@/lib/platform";
 import { fs, type LocalPathInfo } from "@/lib/api";
@@ -8,6 +8,9 @@ import { openPanelFile } from "@/lib/editors";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Markdown } from "./Markdown";
 import { setPrefs } from "@/lib/prefs";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "light" }) }));
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));

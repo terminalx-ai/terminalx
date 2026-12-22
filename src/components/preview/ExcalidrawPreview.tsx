@@ -8,6 +8,7 @@ import {
   type ExcalidrawRenderNode,
   type ExcalidrawScene,
 } from "@/lib/excalidraw";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 type CanvasThemeMode = "diagram" | "light" | "dark";
 
@@ -441,36 +442,38 @@ export function ExcalidrawPreview({
         </span>
 
         <div className="ml-auto flex items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Zoom out"
-            title="Zoom out"
-            onClick={zoomOut}
-            disabled={!fitMode && zoom <= MIN_ZOOM}
-            data-testid="excalidraw-zoom-out"
-          >
-            <ZoomOut aria-hidden className="size-3.5" />
-          </Button>
+          <WithTooltip label="Zoom out">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Zoom out"
+              onClick={zoomOut}
+              disabled={!fitMode && zoom <= MIN_ZOOM}
+              data-testid="excalidraw-zoom-out"
+            >
+              <ZoomOut aria-hidden className="size-3.5" />
+            </Button>
+          </WithTooltip>
           <span
             data-testid="excalidraw-zoom-level"
             className="min-w-10 text-center font-mono text-2xs text-muted-foreground tabular-nums"
           >
             {fitMode ? "Fit" : `${Math.round(zoom * 100)}%`}
           </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Zoom in"
-            title="Zoom in"
-            onClick={zoomIn}
-            disabled={!fitMode && zoom >= MAX_ZOOM}
-            data-testid="excalidraw-zoom-in"
-          >
-            <ZoomIn aria-hidden className="size-3.5" />
-          </Button>
+          <WithTooltip label="Zoom in">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Zoom in"
+              onClick={zoomIn}
+              disabled={!fitMode && zoom >= MAX_ZOOM}
+              data-testid="excalidraw-zoom-in"
+            >
+              <ZoomIn aria-hidden className="size-3.5" />
+            </Button>
+          </WithTooltip>
           <Button
             type="button"
             variant={fitMode ? "secondary" : "ghost"}

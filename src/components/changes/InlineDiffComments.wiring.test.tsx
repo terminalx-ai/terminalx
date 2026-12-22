@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangesPanel } from "./ChangesPanel";
 import { FileDiff } from "./FileDiff";
@@ -10,6 +10,9 @@ import type { FileInput } from "@/lib/api";
 import type { GitSource } from "@/lib/gitSource";
 import type { DiffEditorEntry } from "@/lib/editors";
 import type { ChangedFile, SessionEntry } from "@/types/session";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const mockSessions = vi.hoisted(() => ({
   list: [

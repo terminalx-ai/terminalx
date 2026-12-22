@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ChevronRight, FileText, KeyRound, Plus } from "@/icons";
 import { useSessionStore } from "@/lib/sessions";
 import { documentedVariables, type EnvironmentRow } from "@/lib/localEnvironment";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * Settings › Projects › <project> › Environment (PRO-144): the variables
@@ -53,7 +54,9 @@ function DocumentedVariables({ rows, onAdd }: { rows: EnvironmentRow[]; onAdd: (
           <Icon aria-hidden className="size-3.5 shrink-0 text-faint" />
           <div className="min-w-0 flex-1"><p className="truncate font-mono text-xs" title={v.name}>{v.name}</p><p className="truncate text-xs text-muted-foreground">{v.description ?? "Named in this repository's settings file."}</p></div>
           <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-2xs ${v.set ? "bg-add/12 text-add" : "bg-well text-muted-foreground"}`}>{v.status}</span>
-          {here ? <span aria-hidden className="size-6 shrink-0" /> : <Button size="icon-xs" variant="ghost" className="text-muted-foreground" title="Add to this project" aria-label={`Add ${v.name}`} onClick={() => onAdd(v.name)}><Plus /></Button>}
+          {here ? <span aria-hidden className="size-6 shrink-0" /> : <WithTooltip label="Add to this project">
+            <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={`Add ${v.name}`} onClick={() => onAdd(v.name)}><Plus /></Button>
+          </WithTooltip>}
         </li>;
       })}
     </ul>

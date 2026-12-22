@@ -10,7 +10,7 @@ import { ForkedFromLine, useParentChat } from "./ForkedFromLine";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
 import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, TriangleAlert, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, EllipsisVertical, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X, TriangleAlert } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton, type EditablePromptFile } from "./MessageActions";
 import { isPastedTextFileName } from "@/lib/smartPaste";
@@ -1260,18 +1260,22 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
       {stats.cacheHit != null && <span className="tabular-nums" title="Share of this turn's input read from the prompt cache">cache hit {stats.cacheHit}%</span>}
       {stats.tokensPerSecond != null && <span className="tabular-nums" title="Average output rate over the whole turn, tool calls included">{stats.tokensPerSecond} tok/s</span>}
       {text && (
-        <button type="button" aria-label="Copy answer" title={copied ? "Copied" : "Copy answer"} onClick={() => void copyText(text).then(() => setCopied(true))} className={icon}>
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-        </button>
+        <WithTooltip label={copied ? "Copied" : "Copy answer"}>
+          <button type="button" aria-label="Copy answer" onClick={() => void copyText(text).then(() => setCopied(true))} className={icon}>
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          </button>
+        </WithTooltip>
       )}
       {text && <ReadAloudButton speechKey={speechKey} text={text} className={icon} hoverClassName={hover} />}
       {settled && hasMenu && (
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-          <DropdownMenuTrigger asChild>
-            <button type="button" aria-label="Turn actions" title="Turn actions" className={cn(icon, !menuOpen && hover, "data-[state=open]:bg-veil-strong data-[state=open]:text-foreground")}>
-              <Ellipsis className="size-3.5" />
-            </button>
-          </DropdownMenuTrigger>
+          <WithTooltip label="Turn actions">
+            <DropdownMenuTrigger asChild>
+              <button type="button" aria-label="Turn actions" className={cn(icon, !menuOpen && hover, "data-[state=open]:bg-veil-strong data-[state=open]:text-foreground")}>
+                <EllipsisVertical className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+          </WithTooltip>
           <DropdownMenuContent align="start" className="w-80 shadow-elevated">
             {fork && <>
               <TurnMenuItem icon={<GitFork />} label="Fork to new tab" hint="Same worktree · knows the chat up to here" onSelect={() => fork(endSeq!, "tab")} />

@@ -10,7 +10,7 @@
  * - `SwarmHiveGraph`: directed `@mention` communication graph with pill nodes,
  *   weighted curved arrows, `@all` expansion, and inactive-member filtering.
  *
- * Built with Onyx semantic tokens so light and dark themes remain balanced.
+ * Built with the semantic tokens so light and dark themes remain balanced.
  */
 import { useMemo, useState } from "react";
 import { Maximize2, Minus, Plus } from "@/icons";

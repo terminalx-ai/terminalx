@@ -23,7 +23,7 @@ import { onProjectSettingsRequest } from "@/lib/projectAdded";
 import { onOrchestratorSettingsRequest, showRunView, useRun } from "@/lib/orchestration";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { ProjectAddedNotice } from "@/components/ui/ProjectAddedNotice";
-import { AlertCircle, PanelLeft, PanelRight } from "@/icons";
+import { AlertCircle, PanelLeft } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
@@ -117,6 +117,7 @@ import { workspaceKey, branchSessionsAsTabs } from "@/lib/tabLayouts";
 import { conversationBranch } from "@/lib/checkout";
 import { stepAttentionSession, stepVisibleSession } from "@/lib/sessionNavigation";
 import { WindowControls } from "./WindowControls";
+import { HEADER_ICON_BUTTON, HeaderPanelToggle } from "./HeaderChrome";
 import { AppMenu } from "./AppMenu";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { NavigationButtons } from "./NavigationButtons";
@@ -174,7 +175,7 @@ const GENERAL_SETTINGS_TAB: SettingsTab = "general";
 const SettingsPage = lazy(() => import("@/components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 const statusBarFallback = <div aria-hidden className="h-(--chrome-bar-h) shrink-0 bg-transparent" />;
 const viewFallback = <div className="flex min-h-0 flex-1 select-none items-center justify-center text-xs tracking-tight text-faint">Loading view…</div>;
-const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-black/45 text-xs tracking-tight text-faint">Loading view…</div>;
+const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-(--scrim) text-xs tracking-tight text-faint">Loading view…</div>;
 
 /**
  * The main slot: as tall as the window row it sits in and never taller. What
@@ -499,7 +500,8 @@ export function AppShell() {
   // "New session" from a session: a dialog over it, which goes back to it when closed.
   const opening = store.view === "new" && !store.selectedSessionId ? store.newSessionReturn : null;
   const behind = opening?.sessionId ? (store.sessions.find((s) => s.id === opening.sessionId && !s.archived) ?? null) : null;
-  const localDockVisible = prefs.panelOpen && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
+  // The terminal drawer has the Device tab; a bot's chat has no drawer.
+  const localDockVisible = prefs.terminalDrawerOpen && !botView && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
   // Keep the full-screen New Session composer clean on entry: its right panel uses local state so entering
   // New Session never inherits `prefs.panelOpen` from active sessions, while toggling still works locally.
   const newSessionScreen = !machineSession && !cloudKey && !botView && !selected && !behind && !cloudWorkspace && !opening && store.view === "new";
@@ -867,8 +869,8 @@ function UnselectedWorkspace({
         ) : (
         <header
           data-tauri-drag-region="deep"
-          className="flex h-(--titlebar-h) shrink-0 items-center gap-1.5 px-3"
-          style={{ paddingLeft: sidebarOpen ? 12 : unscaledTitlebarInset(TITLEBAR_INSET) }}
+          className="flex h-(--titlebar-h) shrink-0 items-center gap-1 pl-2 pr-2"
+          style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && <AppMenu />}
           {!sidebarOpen && (
@@ -881,7 +883,7 @@ function UnselectedWorkspace({
                   if (event.detail > 0) event.currentTarget.blur();
                   onToggleSidebar();
                 }}
-                className="focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40"
+                className={HEADER_ICON_BUTTON}
               >
                 <PanelLeft />
               </Button>
@@ -898,13 +900,8 @@ function UnselectedWorkspace({
                   ? ""
                   : "New session"}
           </span>
-          {panelAvailable && (
-            <WithTooltip label={panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">
-              <Button variant="ghost" size="icon-sm" aria-label="Toggle panel" onClick={onTogglePanel}>
-                <PanelRight />
-              </Button>
-            </WithTooltip>
-          )}
+          {/* Last, and only while the panel is closed: an open panel's own header ends with Hide panel. */}
+          {panelAvailable && <HeaderPanelToggle panelOpen={rightPanelOpen} onToggle={onTogglePanel} />}
           {!rightPanelOpen && <WindowControls />}
         </header>
         )}

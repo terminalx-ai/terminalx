@@ -11,6 +11,7 @@ import type { SessionPr } from "@/lib/sessionPrs";
 import { usePref } from "@/lib/prefs";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/button";
+import { FoldBody } from "@/components/ui/Fold";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 /** Shared with branch discovery: hidden windows never poll GitHub. */
@@ -392,9 +393,9 @@ const ActivityItem = memo(function ActivityItem({ item }: { item: PrActivity }) 
   return <div data-testid="pr-activity-item" className="py-0.5 pr-2 text-xs">
     {text ? <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="flex h-6 w-full min-w-0 items-center gap-2 rounded text-left outline-none hover:bg-veil focus-visible:ring-1 focus-visible:ring-ring">{line}</button>
       : <div className="flex h-6 min-w-0 items-center gap-2">{line}</div>}
-    {open && <div className="prose-pr mb-1.5 ml-5 mt-0.5">
+    {text && <FoldBody open={open} lazy><div className="prose-pr mb-1.5 ml-5 mt-0.5">
       <Markdown text={long && !expanded ? `${preview}\n\n…` : text} remoteImages={false} webLinksOnly />
       {long && <Button size="xs" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? "Show less" : "Show more"}</Button>}
-    </div>}
+    </div></FoldBody>}
   </div>;
 });

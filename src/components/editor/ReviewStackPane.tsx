@@ -20,6 +20,7 @@ import { useViewedChanges } from "@/lib/viewedChanges";
 import { selectSessionTab } from "@/lib/terminal";
 import type { ChangeRange } from "@/lib/changes";
 import type { ChangedFile } from "@/types/session";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /** Reviews above this file count recycle off-screen CodeMirror editors to bound memory (P-41). */
 export const REVIEW_RECYCLE_THRESHOLD = 12;
@@ -303,7 +304,9 @@ function StackedFile({ source, file, range, mode, hideWhitespace, recycle, viewe
         {file.deletions > 0 && <span className="text-destructive">−{file.deletions}</span>}
       </span>
       {tooLarge && pair?.size != null && <span className="shrink-0 font-mono text-xs text-faint">{formatSize(pair.size)}</span>}
-      <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label={`Open ${file.path} in its own tab`} title="Open in its own tab" onClick={onOpen}><ExternalLink /></Button>
+      <WithTooltip label="Open in its own tab">
+        <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label={`Open ${file.path} in its own tab`} onClick={onOpen}><ExternalLink /></Button>
+      </WithTooltip>
       <Checkbox label={`Viewed ${file.path}`} checked={viewed} disabled={!onViewed}
         title={!onViewed ? "Viewed marks require file identities from the workspace." : undefined} onChange={(on) => onViewed?.(on)}>Viewed</Checkbox>
     </header>

@@ -22,6 +22,7 @@ import { cn } from "@/lib/cn";
 import { PrimaryButton, StepActions, StepError, StepPage } from "./FlowLayout";
 import type { StepProps } from "./stepProps";
 import { CONNECT_POLL_INTERVAL_MS, githubConnectActions, useGithubConnectAttempt } from "@/lib/useGithubConnectAttempt";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 const SEARCH_DELAY_MS = 300;
 
@@ -459,9 +460,11 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
             <div className="flex items-center gap-3">
               <span className="grid size-5 place-items-center rounded-full border border-hairline text-2xs">2</span>
               <span className="text-xs font-medium">Choose repositories</span>
-              <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Refresh from GitHub" title="Read the installations and repositories from GitHub again" disabled={loading || Boolean(listing?.loading)} onClick={refreshAll}>
-                {loading || listing?.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
-              </Button>
+              <WithTooltip label="Read the installations and repositories from GitHub again">
+                <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Refresh from GitHub" disabled={loading || Boolean(listing?.loading)} onClick={refreshAll}>
+                  {loading || listing?.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
+                </Button>
+              </WithTooltip>
             </div>
             <div className="mt-2.5 overflow-hidden rounded-lg border border-hairline bg-raised sm:ml-8">
               <label className="flex h-9 items-center gap-2 border-b border-hairline px-3 text-xs">

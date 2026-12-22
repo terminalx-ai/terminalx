@@ -18,6 +18,7 @@ import {
 import type { ViewMode } from "@/lib/editors";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { FileCrumb, FileStatusBadge, type FileChange } from "./FileCrumb";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * The file tab's View options (PRO-297): how the source view is drawn, and
@@ -35,11 +36,13 @@ export function ViewOptionsMenu({ copyKeys, onCopy, onDownload, onReveal, disabl
   const { editorWrap, editorShowWhitespace } = usePrefs();
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-xs" aria-label="View options" title="View options" className="data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
-          <EllipsisVertical />
-        </Button>
-      </DropdownMenuTrigger>
+      <WithTooltip label="View options">
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon-xs" aria-label="View options" className="data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
+            <EllipsisVertical />
+          </Button>
+        </DropdownMenuTrigger>
+      </WithTooltip>
       <DropdownMenuContent align="end" className="w-[262px]" data-testid="view-options-menu">
         <DropdownMenuLabel className="px-2.5 pt-2 pb-1">View options</DropdownMenuLabel>
         <DropdownMenuCheckboxItem checked={editorWrap} onCheckedChange={(on) => setPrefs({ editorWrap: on })} onSelect={(e) => e.preventDefault()} indicator="box" className="h-8 gap-2.5 px-2.5 text-xs">
@@ -134,17 +137,23 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
             />
           )}
           {/* The menu has both; the toolbar's own buttons give way first when it narrows. */}
-          <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" title={`Copy file contents ${joinKeycaps(copyKeys)}`.trim()} className="hidden @min-[400px]/editor-toolbar:inline-flex" disabled={contentsDisabled} onClick={onCopy}>
-            <Copy />
-          </Button>
-          <Button variant="ghost" size="icon-xs" aria-label="Download" title="Download" className="hidden @min-[400px]/editor-toolbar:inline-flex" disabled={contentsDisabled} onClick={onDownload}>
-            <Download />
-          </Button>
+          <WithTooltip label="Copy file contents" keys={copyKeys}>
+            <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" className="hidden @min-[400px]/editor-toolbar:inline-flex" disabled={contentsDisabled} onClick={onCopy}>
+              <Copy />
+            </Button>
+          </WithTooltip>
+          <WithTooltip label="Download">
+            <Button variant="ghost" size="icon-xs" aria-label="Download" className="hidden @min-[400px]/editor-toolbar:inline-flex" disabled={contentsDisabled} onClick={onDownload}>
+              <Download />
+            </Button>
+          </WithTooltip>
           <ViewOptionsMenu copyKeys={copyKeys} onCopy={onCopy} onDownload={onDownload} onReveal={!cloud && narrow ? reveal : undefined} disabled={contentsDisabled} />
           {!cloud && (
-            <Button variant="ghost" size="icon-xs" aria-label={revealInFileManager} title={revealInFileManager} className="hidden @min-[220px]/editor-toolbar:inline-flex" onClick={reveal}>
-              <FolderOpen />
-            </Button>
+            <WithTooltip label={revealInFileManager}>
+              <Button variant="ghost" size="icon-xs" aria-label={revealInFileManager} className="hidden @min-[220px]/editor-toolbar:inline-flex" onClick={reveal}>
+                <FolderOpen />
+              </Button>
+            </WithTooltip>
           )}
           <Button variant="ghost" size="xs" onClick={onSave} disabled={saveDisabled} aria-label="Save" title={`Save ${joinKeycaps(saveKeys)}`} className="px-1.5 @min-[440px]/editor-toolbar:px-2.5">
             <Save className="size-3.5" />

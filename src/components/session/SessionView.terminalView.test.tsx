@@ -1,5 +1,6 @@
 import { revealInFileManager } from "@/lib/platform";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cloneElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceListItem, TabLayout } from "@/lib/api";
 import type { AgentTabInfo } from "@terminalx/portable/workspace";
@@ -26,7 +27,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg data-icon={String(prop).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase()} {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
-  WithTooltip: ({ children }: { children: React.ReactNode }) => children,
+  // The label is kept on the element, where a test can read what the tooltip would say.
+  WithTooltip: ({ children, label }: { children: import("react").ReactElement<Record<string, unknown>>; label?: string }) => cloneElement(children, label ? { "data-tooltip": label } : {}),
   Tooltip: ({ children }: { children: React.ReactNode }) => children,
   TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
   TooltipContent: () => null,
@@ -442,7 +444,7 @@ describe("a local session's row of tabs under the title bar", () => {
     expect(screen.getByTestId("session-project").textContent).toBe("project");
     expect(screen.getByTestId("session-title").textContent).toBe("Fix the login loop");
     expect(within(singleHeader).getByRole("button", { name: "Session actions" })).toBeTruthy();
-    expect(within(singleHeader).getByRole("button", { name: "Toggle panel" })).toBeTruthy();
+    expect(within(singleHeader).getByRole("button", { name: "Show panel" })).toBeTruthy();
     expect(within(singleHeader).queryByRole("button", { name: "Share session…" })).toBeNull();
     expect(within(singleHeader).getByRole("button", { name: "Hand off context…" })).toBeTruthy();
     expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
@@ -462,7 +464,7 @@ describe("a local session's row of tabs under the title bar", () => {
     expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
     const actions = header.lastElementChild!;
     expect(actions.className).toContain("ml-auto");
-    expect(within(actions as HTMLElement).getByRole("button", { name: "Toggle panel" })).toBeTruthy();
+    expect(within(actions as HTMLElement).getByRole("button", { name: "Show panel" })).toBeTruthy();
     const openIn = within(header).getByTestId("open-in-split-button");
     const continuation = within(header).getByRole("button", { name: "Hand off context…" });
     expect(openIn.nextElementSibling).toBe(continuation);
@@ -709,7 +711,7 @@ describe("a quick chat in the floating window's compact chrome", () => {
     expect(screen.queryByTestId("strip-terminal-view")).toBeNull();
     // What a compact window has no room for.
     expect(screen.queryByRole("button", { name: "Show sidebar" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Toggle panel" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show panel" })).toBeNull();
     expect(screen.queryByTestId("session-breadcrumb")).toBeNull();
     // What the window puts there instead.
     expect(screen.getByTestId("switcher")).toBeTruthy();
@@ -884,7 +886,7 @@ describe("a quick chat in the floating window's compact chrome", () => {
     expect(screen.getByTestId("session-quick-place").textContent).toBe("notes");
     expect(screen.queryByTestId("session-branch")).toBeNull();
     // The main window's own chrome is untouched.
-    expect(screen.getByRole("button", { name: "Toggle panel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show panel" })).toBeTruthy();
     expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
   });
 });
@@ -1025,7 +1027,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
     await open();
     expect(screen.queryByRole("button", { name: "Show terminal view" })).toBeNull();
     const off = screen.getByTestId("terminal-view-unavailable");
-    expect(off.getAttribute("title")).toBe(TERMINAL_VIEW_OLD_RUNTIME);
+    expect(off.getAttribute("data-tooltip")).toBe(TERMINAL_VIEW_OLD_RUNTIME);
     expect(off.getAttribute("aria-disabled")).toBe("true");
     // Neither the button nor the shortcut switches anything.
     fireEvent.click(off);

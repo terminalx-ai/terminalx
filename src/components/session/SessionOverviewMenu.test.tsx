@@ -263,7 +263,8 @@ describe("SessionOverviewMenu", () => {
     expect(prToggle.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(prToggle);
     expect(prToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(within(prsSection).queryByTestId("overview-pr-1757")).toBeNull();
+    // Folded rows ease away but stay in the page, out of reach.
+    expect(within(prsSection).getByTestId("overview-pr-1757").closest("[inert][aria-hidden='true']")).not.toBeNull();
 
     // Background Tasks starts expanded with 4 items -> toggle collapse & expand, then See all / See less
     const tasksSection = screen.getByTestId("overview-section-tasks");
@@ -274,7 +275,7 @@ describe("SessionOverviewMenu", () => {
 
     fireEvent.click(tasksToggle);
     expect(tasksToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(within(tasksSection).queryByTestId("overview-task-task-1")).toBeNull();
+    expect(within(tasksSection).getByTestId("overview-task-task-1").closest("[inert][aria-hidden='true']")).not.toBeNull();
 
     fireEvent.click(tasksToggle);
     expect(tasksToggle.getAttribute("aria-expanded")).toBe("true");

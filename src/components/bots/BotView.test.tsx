@@ -182,6 +182,9 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     view();
     const header = screen.getByTestId("bot-header");
     expect(within(header).getByRole("heading", { name: "Atlas" })).toBeTruthy();
+    // A top-level pane header sits on the titlebar row, at the titlebar's height.
+    expect(header.className).toContain("h-(--titlebar-h)");
+    expect(header.className).not.toMatch(/\bh-(9|10|12)\b/);
     expect(within(header).getByTestId("bot-avatar").dataset.role).toBe("cto");
     expect(within(header).getByTestId("bot-header-session").textContent).toBe("Home");
 
@@ -428,5 +431,42 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(await screen.findByText(/new chat failed on atlas/)).toBeTruthy();
     rendered.rerender(<BotView botId="b2" chatId={null} sidebarOpen onToggleSidebar={() => {}} titlebarInset={0} />);
     await waitFor(() => expect(screen.queryByText(/new chat failed on atlas/)).toBeNull());
+  });
+});
+
+describe("BotView panel toggles", () => {
+  const icon = (button: HTMLElement) => button.querySelector("svg")?.getAttribute("data-icon");
+  const sidebarToggles = () => screen.queryAllByRole("button", { name: /sidebar/i });
+
+  it("draws one Show sidebar toggle while the sidebar is closed, none while it is open, with or without the bot", () => {
+    const rendered = render(<BotView botId="b1" chatId={null} sidebarOpen={false} onToggleSidebar={() => {}} titlebarInset={0} />);
+    expect(sidebarToggles()).toHaveLength(1);
+    const show = screen.getByRole("button", { name: "Show sidebar" });
+    expect(icon(show)).toBe("panel-left");
+    expect(show.hasAttribute("aria-pressed")).toBe(false);
+
+    rendered.rerender(<BotView botId="b1" chatId={null} sidebarOpen onToggleSidebar={() => {}} titlebarInset={0} />);
+    expect(sidebarToggles()).toHaveLength(0);
+
+    // A bot that is not there draws the bare title strip, which has the one toggle too.
+    mocks.bots = { ...mocks.bots, bots: [] };
+    rendered.rerender(<BotView botId="gone" chatId={null} sidebarOpen={false} onToggleSidebar={() => {}} titlebarInset={0} />);
+    expect(sidebarToggles()).toHaveLength(1);
+    expect(icon(screen.getByRole("button", { name: "Show sidebar" }))).toBe("panel-left");
+  });
+
+  it("ends the header with one right-panel toggle whose icon and label follow the inspector", () => {
+    view();
+    const header = screen.getByTestId("bot-header");
+    const toggle = screen.getByTestId("bot-inspector-toggle");
+    expect(screen.getAllByRole("button", { name: /right panel/i })).toHaveLength(1);
+    expect(toggle.getAttribute("aria-label")).toBe("Hide right panel");
+    expect(icon(toggle)).toBe("panel-right-filled");
+    expect(within(header).getAllByRole("button").at(-1)).toBe(toggle);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-label")).toBe("Show right panel");
+    expect(icon(toggle)).toBe("panel-right");
+    expect(within(header).getAllByRole("button").at(-1)).toBe(toggle);
   });
 });

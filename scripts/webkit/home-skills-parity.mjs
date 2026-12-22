@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Onyx Home / StartScreen, Customizations (Skills/Plugins/MCP) & Machines WebKit parity regression test:
+// Home / StartScreen, Customizations (Skills/Plugins/MCP) & Machines WebKit parity regression test:
 // - Home / StartScreen / NewSessionView across all 4 palettes (den, slate, moss, ember), Dark & Light, and narrow (680px):
 //   * Palette-specific --home-glow & 2-layer composer --surface-frame separation
 //   * 0 native <select> / unstyled native checkboxes, 0 horizontal overflow, 0 hover layout shift
@@ -86,14 +86,14 @@ const harnesses = [
 ];
 const discoveredSkills = [
   {
-    name: 'onyx-design-audit',
+    name: 'design-audit',
     description: 'Verify semantic type scale, contrast tokens, and zero-shift hover geometry.',
     source: 'project',
     sourceLabel: 'project',
     agents: ['claude', 'codex'],
     roots: ['/repos/terminalx/.agents/skills'],
-    dirPath: '/repos/terminalx/.agents/skills/onyx-design-audit',
-    skillFilePath: '/repos/terminalx/.agents/skills/onyx-design-audit/SKILL.md',
+    dirPath: '/repos/terminalx/.agents/skills/design-audit',
+    skillFilePath: '/repos/terminalx/.agents/skills/design-audit/SKILL.md',
     updatedAt: '2026-12-07T10:00:00Z',
     hasExecutables: false,
   },
@@ -212,7 +212,7 @@ a.project_start_defaults = () => ({ projectsDir: '/home/dev/Projects', templates
 ] });
 a.list_skills = () => discoveredSkills;
 a.skill_detail = () => ({
-  markdown: '# Onyx Design Audit\\n\\nChecks type scale, tokens, and focus rings.',
+  markdown: '# Design Audit\\n\\nChecks type scale, tokens, and focus rings.',
   files: [{ name: 'SKILL.md', path: 'SKILL.md', isDir: false, executable: false }],
   executableFiles: [],
 });
@@ -253,17 +253,17 @@ const server = await createCheckServer({
   plugins: [
     {
       resolveId(id) {
-        if (id === "/onyx-home-skills-parity.tsx") return "\0onyx-home-skills-parity.tsx";
+        if (id === "/home-skills-parity.tsx") return "\0home-skills-parity.tsx";
       },
       async load(id) {
-        if (id === "\0onyx-home-skills-parity.tsx") {
-          return (await transformWithEsbuild(entry, "onyx-home-skills-parity.tsx", { loader: "tsx", jsx: "automatic" })).code;
+        if (id === "\0home-skills-parity.tsx") {
+          return (await transformWithEsbuild(entry, "home-skills-parity.tsx", { loader: "tsx", jsx: "automatic" })).code;
         }
       },
       configureServer(srv) {
-        srv.middlewares.use("/onyx-home-skills-parity-test", async (_req, res) => {
+        srv.middlewares.use("/home-skills-parity-test", async (_req, res) => {
           res.setHeader("Content-Type", "text/html");
-          res.end(await srv.transformIndexHtml("/onyx-home-skills-parity-test", '<div id="root"></div><script type="module" src="/onyx-home-skills-parity.tsx"></script>'));
+          res.end(await srv.transformIndexHtml("/home-skills-parity-test", '<div id="root"></div><script type="module" src="/home-skills-parity.tsx"></script>'));
         });
       },
     },
@@ -275,7 +275,7 @@ let baseUrl;
 try {
   await server.listen();
   browser = await launch();
-  baseUrl = `http://127.0.0.1:${server.httpServer.address().port}/onyx-home-skills-parity-test`;
+  baseUrl = `http://127.0.0.1:${server.httpServer.address().port}/home-skills-parity-test`;
 } catch (err) {
   await server.close();
   throw err;
@@ -672,7 +672,7 @@ try {
     }
   }
 
-  console.log(`onyx-home-skills-parity: ${passed} passed`);
+  console.log(`home-skills-parity: ${passed} passed`);
 } finally {
   await browser.close();
   await server.close();

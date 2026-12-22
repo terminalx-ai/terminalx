@@ -847,32 +847,80 @@ it("keeps Agent Edits rail closed by default below 680px, opens on one click, an
     await screen.findByTestId("combined-diff-view");
 
     const toggle = screen.getByTestId("toggle-agent-edits-rail");
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-state")).toBe("closed");
     expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
 
     // Single click opens the overlay rail.
     fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("data-state")).toBe("open");
     expect(screen.getByTestId("agent-edits-rail")).toBeTruthy();
 
     // Picking a file dismisses the narrow overlay.
     fireEvent.click(screen.getByTestId("agent-edit-item-src/b.ts"));
     expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-state")).toBe("closed");
 
     // Reopen and dismiss via Escape.
     fireEvent.click(toggle);
     expect(screen.getByTestId("agent-edits-rail")).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-state")).toBe("closed");
 
     // Reopen and dismiss via backdrop click.
     fireEvent.click(toggle);
     fireEvent.click(screen.getByTestId("agent-edits-rail-backdrop"));
     expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-state")).toBe("closed");
   } finally {
     rectSpy.mockRestore();
   }
+});
+
+it("gives the turn review's Agent Edits rail one Show/Hide toggle, last in its bar, with the icon of its state", async () => {
+  const source = fakeSource("local:/turn-review-toggle");
+  source.changesBetween.mockResolvedValue([{ path: "src/a.ts", status: "modified", additions: 1, deletions: 0 }]);
+  source.fileContentsAt.mockResolvedValue({ before: "a\n", after: "b\n" });
+  requestTurnReview({ sourceKey: "local:/turn-review-toggle", sessionId: "s-toggle", range: { base: "turn-base", head: "turn-head" }, promptLabel: "toggle", paths: ["src/a.ts"] });
+
+  render(<ChangesPanel source={source} sessionId="s-toggle" events={events} version={2} active live={false} />);
+  const header = await screen.findByTestId("turn-review-header");
+  await screen.findByTestId("agent-edits-rail");
+
+  const toggles = within(header).getAllByRole("button", { name: /^(Show|Hide|Toggle) .*(Agent Edits|changed files)/i });
+  expect(toggles).toHaveLength(1);
+  const toggle = toggles[0]!;
+  expect(toggle.getAttribute("aria-label")).toBe("Hide Agent Edits");
+  expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-filled");
+  expect(within(header).getAllByRole("button").at(-1)).toBe(toggle);
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-label")).toBe("Show Agent Edits");
+  expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right");
+});
+
+it("gives the combined view's changed-files rail one Show/Hide toggle, last in the Changes bar", async () => {
+  const source = fakeSource("local:/combined-toggle");
+  source.cloud = false;
+  source.changesBetween.mockResolvedValue([
+    { path: "src/first.ts", status: "modified", additions: 2, deletions: 1 },
+    { path: "src/second.ts", status: "modified", additions: 5, deletions: 0 },
+  ]);
+  source.fileContentsAt.mockResolvedValue({ before: "a\n", after: "b\n" });
+
+  render(<ChangesPanel source={source} cwd="/combined-toggle" sessionId="s-local" events={[]} version={0} active live={false} />);
+  fireEvent.click(await screen.findByRole("button", { name: /second\.ts/ }));
+  await screen.findByTestId("combined-diff-view");
+
+  const bar = screen.getByTestId("changes-header");
+  const toggles = screen.getAllByRole("button", { name: /(Agent Edits|changed files)/i });
+  expect(toggles).toHaveLength(1);
+  const toggle = toggles[0]!;
+  expect(toggle.getAttribute("aria-label")).toBe("Hide changed files");
+  expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-filled");
+  expect(within(bar).getAllByRole("button").at(-1)).toBe(toggle);
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-label")).toBe("Show changed files");
+  expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right");
 });

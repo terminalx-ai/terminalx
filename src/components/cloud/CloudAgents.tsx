@@ -6,6 +6,7 @@ import type { AgentTabInfo, WorkspaceConnectionState, WorkspaceRpcClient } from 
 import { outboxStateText } from "./CloudPendingMessages";
 import { isMessageCommand } from "@/lib/cloudPendingMessages";
 import { Button } from "@/components/ui/button";
+import { UnreadDot } from "@/components/ui/UnreadDot";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { useAccount } from "@/lib/account";
@@ -44,6 +45,7 @@ import { CloudImageError } from "@/lib/cloudComposer";
 import type { ReplicaSessionRecord } from "@/lib/replicaCache";
 import { adaptUnifiedClientForLegacyConsumers, type WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { NotSharedNotice } from "./CloudCollab";
+import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
  * The projects a new agent tab may be created in: a paired machine's
@@ -284,8 +286,9 @@ export function CloudAgentSessions({
                 title="Open in the session view"
               >
                 <Bot className="size-3.5 shrink-0 text-faint" />
-                {/* Unread is the title in bold, as on a local row: same line height, so the row keeps its size. */}
-                <span data-unread={row.unread ? "true" : undefined} className={cn("min-w-0 flex-1 truncate text-foreground", row.unread ? "font-semibold" : "font-medium")}>{row.title}</span>
+                {/* Unread is the dot beside the title, as on a local row: the title keeps its weight, so it never re-truncates. */}
+                <span data-unread={row.unread ? "true" : undefined} className="min-w-0 flex-1 truncate font-medium text-foreground">{row.title}</span>
+                {row.unread && <UnreadDot />}
                 {row.tabs.length > 1 && <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-2xs text-faint">{row.tabs.length} tabs</span>}
                 <span className={cn("shrink-0 text-xs", row.lead.info.signIn || row.lead.info.status === "waiting" ? "text-warning" : "text-muted-foreground")}>{turnLabel(row.lead)}</span>
                 {row.lead.info.status === "in_progress" && row.lead.info.process !== "exited" && !row.lead.info.signIn && <StatusPinwheel state="working" decorative className="size-3" />}
@@ -681,17 +684,18 @@ export function CloudOutbox({
               </Button>
             )}
             {onDismiss && dismissable && (
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Dismiss"
-                title="Dismiss"
-                className="shrink-0 self-center"
-                onClick={() => onDismiss(entry)}
-                data-testid="cloud-outbox-dismiss"
-              >
-                <X aria-hidden />
-              </Button>
+              <WithTooltip label="Dismiss">
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Dismiss"
+                  className="shrink-0 self-center"
+                  onClick={() => onDismiss(entry)}
+                  data-testid="cloud-outbox-dismiss"
+                >
+                  <X aria-hidden />
+                </Button>
+              </WithTooltip>
             )}
           </li>
         );

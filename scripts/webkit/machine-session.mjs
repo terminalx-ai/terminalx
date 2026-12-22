@@ -198,7 +198,7 @@ for (const colorScheme of ["light", "dark"]) {
   await header.locator('[data-testid="machine-chip"]').waitFor();
   await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
   await header.locator('[data-testid="session-overview-menu-button"]').waitFor();
-  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
   await page.locator("aside[data-right-panel]").waitFor();
   await showLegacyBottomDock(page);
   await page.waitForTimeout(250);
@@ -245,8 +245,10 @@ for (const colorScheme of ["light", "dark"]) {
   // ---- The side panel's "+": a terminal on the machine, and what stays on this Mac. (The header's "+" and its menu went
   // with the centre strip, 3a43c2eda.)
   {
-    await page.getByTestId("right-panel-new-tab").click();
     const hub = page.getByTestId("right-panel-new-tab-hub");
+    // With no tab open the panel is the launcher itself, with no + beside its tabs.
+    await page.locator('[data-testid="right-panel-new-tab-hub"], [data-testid="right-panel-new-tab"]').first().waitFor();
+    if (!(await hub.isVisible())) await page.getByTestId("right-panel-new-tab").click();
     await hub.waitFor();
     const terminal = hub.getByTestId("hub-open-terminal");
     const items = await hub.getByRole("navigation", { name: "Side panel actions" }).getByRole("button").evaluateAll((buttons) => buttons.map((button) => ({ text: button.textContent.trim(), enabled: !button.disabled })));

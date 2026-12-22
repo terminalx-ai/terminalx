@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceListItem } from "@/lib/api";
 import type { CloudDashboardSession, CloudDashboardTab } from "@/lib/cloudDashboard";
@@ -8,6 +8,9 @@ import type { TabStatus } from "@/types/session";
 import { cloudSessionKey, type CloudProject } from "@/types/target";
 import { threeAgentSession, threeAgentTab, threeAgentWorkspace } from "./cloudSessionFixtures.test-utils";
 import { CloudProjectGroup, WorkspaceRows } from "./CloudProjectRows";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 // Multi-provider cloud sessions keep a single compact sidebar row with overlapping
 // ProviderIconStack badges (matching Local PC ConversationRow) and zero nested child rows.

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderBare, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The window's own buttons where the app draws its title bar (Windows, Linux): only the strip at the top right shows
@@ -18,6 +18,9 @@ vi.mock("@/lib/api", () => ({ floatingWindow: { hide: mocks.hide } }));
 vi.mock("@/lib/appWindow", () => ({ inAppWindow: () => true, isFloatingWindow: () => mocks.floating }));
 
 const { WindowControls } = await import("./WindowControls");
+const { TooltipProvider } = await import("@/components/ui/tooltip");
+// The app draws every strip inside one tooltip provider.
+const render = (ui: React.ReactElement) => renderBare(ui, { wrapper: TooltipProvider });
 
 /** A top strip at `right` px of a 1000 px wide window. */
 function strip(right: number, top = 0) {
@@ -148,6 +151,19 @@ describe("WindowControls", () => {
       expect(button.className).toContain("focus-visible:ring-2");
     }
     expect(screen.getByRole("button", { name: "Minimize" }).className).toContain("hover:bg-surface-hover");
+  });
+
+  it("names each button in the app's tooltip, never the system's, with the header buttons' radius", async () => {
+    const view = sheetStrip(992, 8);
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    view.getByTestId("window-controls");
+    for (const name of ["Minimize", "Maximize", "Close"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button.hasAttribute("title")).toBe(false);
+      expect(button.className).toContain("rounded-md");
+    }
+    fireEvent.focus(screen.getByRole("button", { name: "Minimize" }));
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Minimize");
   });
 
   /**
