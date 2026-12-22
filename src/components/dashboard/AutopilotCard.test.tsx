@@ -81,7 +81,7 @@ it("leaves an ordinary chat's card as it was", () => {
 it("shows a sleeping cloud workspace's run as it was last read, and says when", () => {
   const readAt = Date.parse("2026-12-01T09:00:00Z");
   const cloud = { kind: "cloud", id: "cloud:o:w:s", key: "cloud:o:w:s", orgId: "o", orgName: "Orchard", workspaceId: "w", workspaceName: "roles-vm", sessionId: "s", projectPath: "cloud:o:p", projectKey: "cloud:o:p", projectName: "orchard-api",
-    repository: null, cwd: "w", title: "Retry webhook deliveries", branch: "webhook-retries", modified: at, created: at, archived: false, connected: false, stopped: true, fresh: true, reportedAt: null,
+    repository: null, cwd: "w", title: "Retry webhook deliveries", branch: "webhook-retries", modified: at, created: at, archived: false, pinned: false, connected: false, stopped: true, fresh: true, reportedAt: null,
     tabs: [{ tabId: "t", harness: "claude", title: null, status: "idle", requestIds: [], waitingOn: null, from: "cache" }] } as CloudDashboardSession;
   const place = { orgId: "o", workspaceId: "w", projectKey: "cloud:o:p", repository: "orchard/api", readAt };
   const { container } = render(<CloudAgentCard session={{ ...cloud, pipeline: pipelineSummary(run({ cloud: true, place })) }} column="needs" {...rest} />);
