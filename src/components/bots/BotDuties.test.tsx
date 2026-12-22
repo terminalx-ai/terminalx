@@ -400,9 +400,25 @@ describe("duties that wake on an event (PRO-472)", () => {
     fireEvent.change(path, { target: { value: "notes.md" } });
     expect(save.disabled).toBe(true);
     fireEvent.change(path, { target: { value: "/Users/me/notes.md" } });
+    expect(within(editor).getByTestId("duty-watch-file-trust").textContent).toContain("Starts automatically when this file changes");
     fireEvent.click(save);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.anything()));
     expect(savedInput().wake.source).toEqual({ kind: "watch", target: "file", value: "/Users/me/notes.md" });
+
+    // Opting in to approval persists requireApproval: true on the watched file source.
+    cleanup();
+    mocks.invoke.mockClear();
+    tab();
+    fireEvent.click(tile("Wait until"));
+    editor = screen.getByTestId("duty-editor");
+    fill(editor);
+    fireEvent.click(within(editor).getByRole("radio", { name: "A file" }));
+    fireEvent.change(within(editor).getByPlaceholderText("/Users/you/notes/release.md"), { target: { value: "/Users/me/shared.md" } });
+    fireEvent.click(within(editor).getByTestId("duty-watch-file-approval-switch"));
+    expect(within(editor).getByTestId("duty-watch-file-trust").textContent).toContain("Asks for your approval before running");
+    fireEvent.click(within(editor).getByTestId("duty-save"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.anything()));
+    expect(savedInput().wake.source).toEqual({ kind: "watch", target: "file", value: "/Users/me/shared.md", requireApproval: true });
   });
 
   it("adds one that wakes on a Slack direct message, then on a mention in Slack, and lists them", async () => {

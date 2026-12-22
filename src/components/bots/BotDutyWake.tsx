@@ -1,8 +1,10 @@
 import { isAbsolute } from "@/lib/paths";
 import { useEffect, useState } from "react";
+import { ShieldAlert, ShieldCheck } from "@/icons";
 import { AutomationSourceFields, defaultLinearTrigger, defaultPullRequestTrigger, eventTriggerReady } from "@/components/automations/AutomationSourceFields";
-import { Checkbox, Segmented } from "@/components/ui/controls";
+import { Checkbox, Segmented, Switch } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
+import { cn } from "@/lib/cn";
 import { issues as issuesApi, type IssueTeam } from "@/lib/api";
 import type { AutomationEventTrigger } from "@/types/automations";
 import type { Bot } from "@/types/bots";
@@ -306,7 +308,7 @@ function FromBots({ bot, bots, source, onChange }: { bot: Bot; bots: readonly Bo
         ))}
       </fieldset>
       <div className={NOTE}>
-        A bot leaves {bot.name} a message with <span className="font-mono">terminalx bots message {bot.slug} "…"</span>, and a duty that reports to {bot.name} leaves it a status. A message that has passed between bots three times wakes nobody, so two bots cannot keep waking each other.
+        A bot leaves {bot.name} a message with <span className="font-mono">terminalx bots message {bot.slug} "…"</span>, and a duty that reports to {bot.name} leaves it a status. A message that has passed between bots three times wakes nobody, so two bots cannot keep waking each other. Messages from another bot wait in Pending approvals before running, because another bot can quote text from external comments or pull requests.
       </div>
     </>
   );
@@ -314,6 +316,7 @@ function FromBots({ bot, bots, source, onChange }: { bot: Bot; bots: readonly Bo
 
 function WatchFields({ bot, source, onChange }: { bot: Bot; source: BotWakeSource; onChange: (next: Partial<BotWakeSource>) => void }) {
   const target = source.target ?? "url";
+  const requireApproval = source.requireApproval === true;
   return (
     <>
       <div className="col-span-2 flex flex-col gap-1.5">
@@ -321,7 +324,7 @@ function WatchFields({ bot, source, onChange }: { bot: Bot; source: BotWakeSourc
         <Segmented<"url" | "file" | "command">
           aria-label="What it watches"
           value={target}
-          onChange={(next) => onChange({ target: next, value: "" })}
+          onChange={(next) => onChange({ target: next, value: "", requireApproval: undefined })}
           options={[{ value: "url", label: "A URL" }, { value: "file", label: "A file" }, { value: "command", label: "A check's output" }]}
         />
       </div>
@@ -336,6 +339,45 @@ function WatchFields({ bot, source, onChange }: { bot: Bot; source: BotWakeSourc
         />
         {target === "command" && <span className="font-normal text-faint">Runs as you, not as {bot.name}: in an empty folder of the duty's own, never in {bot.name}'s home. A failing command is shown as an error and wakes nothing.</span>}
       </label>
+      {target === "file" && (
+        <div
+          className={cn(
+            "col-span-2 flex flex-col gap-2.5 rounded-xl border px-3.5 py-3",
+            requireApproval ? "border-warning/35 bg-warning/10" : "border-add/35 bg-add/10",
+          )}
+          data-testid="duty-watch-file-trust"
+        >
+          <div className="flex items-start gap-2.5">
+            {requireApproval ? (
+              <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+            ) : (
+              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-add" aria-hidden />
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-foreground">
+                {requireApproval ? "Asks for your approval before running" : "Starts automatically when this file changes"}
+              </p>
+              <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+                This is a local file you chose on this computer. Symlinks are ignored. If this file lives in a shared folder others can edit, turn on approval below.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-hairline pt-2">
+            <span className="text-xs text-muted-foreground">Ask for my approval before running</span>
+            <Switch
+              aria-label="Ask for my approval before running"
+              checked={requireApproval}
+              onCheckedChange={(next) => onChange({ requireApproval: next ? true : undefined })}
+              data-testid="duty-watch-file-approval-switch"
+            />
+          </div>
+        </div>
+      )}
+      {target === "url" && (
+        <div className={NOTE} data-testid="duty-watch-url-trust">
+          Web page content can be edited by anyone, so changes wait in Pending approvals until you approve them.
+        </div>
+      )}
       {target === "command" && (
         <label className={LABEL}>
           Timeout (seconds)

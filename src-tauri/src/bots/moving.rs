@@ -375,6 +375,17 @@ fn place_duty(mut duty: Automation, from_home: &str, home: &Path) -> (Automation
             }
         }
     }
+    if let Some(trigger) = duty.event_trigger.as_mut() {
+        if let crate::automations::AutomationEventSource::Bot(source) = &mut trigger.source {
+            if source.kind == "watch" && matches!(source.fields.target, Some(super::wakes::WatchTarget::File)) {
+                source.fields.require_approval = Some(true);
+                notes.push(format!(
+                    "Imported duty “{}” watches a local file and was set to require your approval before running.",
+                    duty.name
+                ));
+            }
+        }
+    }
     duty.session_id = None;
     duty.last_outcome = None;
     (duty, notes)

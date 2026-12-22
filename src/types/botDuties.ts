@@ -49,6 +49,8 @@ export interface BotWakeSource {
   timeoutSeconds?: number | null;
   /** Whose GitHub mentions wake it: the repository's owner, members and collaborators when absent, or `anyone`. */
   onlyFrom?: string | null;
+  /** When `true` on a watched local file, hold wakes for approval instead of auto-starting. */
+  requireApproval?: boolean;
   [unknown: string]: unknown;
 }
 
