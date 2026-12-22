@@ -229,6 +229,9 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   // Running the check again comes before a fix where the code may not be at fault.
   const fixLater = stop?.kind === "unreadable" || stop?.kind === "notCode";
   const fixing = place ? null : ciFixing(pipeline);
+  // Once a fix is pushed there is only the next one to stop, and with the switch off there is none.
+  const pushedFix = fixing?.phase === "waiting";
+  const canStopFixing = fixing != null && (!pushedFix || !!pipeline.fixChecks);
   const fixLimit = pipeline.ciFix?.maxRounds ?? fixChecksOf(settings).maxRounds;
   // Each failed Actions run once, as the pull request panel re-runs them.
   const failedRuns = [...new Map(failedChecks.filter(hasActionsLog).map((check) => [check.actions!.runId, check])).values()];
@@ -245,7 +248,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
     openSession(pipeline.author.sessionId, pipeline.author.tabId);
     openReviewStack(pipeline.author.sessionId, authorCwd, file.path, { scope: "turn", range: unpushed, turnLabel: `Not pushed ${unpushed.head!.slice(0, 7)}` });
   };
-  const showNote = pipeline.note && (!checks || (checks.outcome === "waiting" ? checks.counts.waiting === 0 : checks.outcome === "stalled"));
+  const showNote = pipeline.note && (!checks || fixing || (checks.outcome === "waiting" ? checks.counts.waiting === 0 : checks.outcome === "stalled"));
 
   const run = useCallback(
     async (what: PipelineAction | CiFixAction | "autoMerge" | "fixChecks" | "resolveConflicts" | "sendFailure" | "rerun", work: () => Promise<unknown>) => {
@@ -433,7 +436,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
 
       {stop && logOpen && authorCwd && failedRuns[0] && <CheckLogView pr={pipeline.pr!} check={failedRuns[0]} source={{ checkLog: (prUrl, checkUrl, failed) => gh.checkLog(authorCwd, prUrl, checkUrl, failed), errorMessage }} onClose={() => setLogOpen(false)} />}
       {checks && <PipelineCheckList view={checks} now={now} />}
-      {!place && pipeline.ciFix && (pipeline.ciFix.round > 0 || !!pipeline.ciFix.history?.length) && <CiFixes ciFix={pipeline.ciFix} working={fixing != null} />}
+      {!place && pipeline.ciFix && (pipeline.ciFix.round > 0 || !!pipeline.ciFix.history?.length) && <CiFixes ciFix={pipeline.ciFix} working={fixing != null || (pipeline.state === "working" && pipeline.answered != null)} />}
 
       {!done && place && (
         <p className="rounded-lg bg-well px-3 py-2 text-xs text-muted-foreground" data-testid="pipeline-cloud-merge">
@@ -489,11 +492,11 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         </label>
       )}
 
-      {(primary || secondary.length > 0 || failedChecks.length > 0 || fixing) && (
+      {(primary || secondary.length > 0 || failedChecks.length > 0 || canStopFixing) && (
         <div className="flex flex-wrap items-center gap-1.5">
           {!stop && failureButtons}
-          {fixing && <Button size="sm" variant="secondary" disabled={busy != null} title="Starts no further fix. The author session finishes its turn, and nothing it does then is pushed by itself."
-            onClick={() => void run("stopCiFix", () => actOnPipeline(pipeline.id, "stopCiFix").then(() => "Fixing CI is stopped."))}>Stop fixing CI</Button>}
+          {canStopFixing && <Button size="sm" variant="secondary" disabled={busy != null} title={pushedFix ? "Starts no further fix. The one already pushed is reviewed and checked as any other commit." : "Starts no further fix. The author session finishes its turn, and nothing it does then is pushed by itself."}
+            onClick={() => void run("stopCiFix", () => actOnPipeline(pipeline.id, "stopCiFix").then(() => pushedFix ? "No further CI fix is started. The one already pushed goes on." : "Fixing CI is stopped."))}>Stop fixing CI</Button>}
           {primary && (
             <Button
               size="sm"

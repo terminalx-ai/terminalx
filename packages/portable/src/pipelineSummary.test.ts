@@ -29,7 +29,7 @@ it("says what a run is doing about a failed check, and leaves the rest to the or
   const facts = (state: string, phase?: string, patch: object = {}) => ({ state, stage: "merge", note: "Waiting for checks on 1111111.", ciFix: { round: 2, maxRounds: 3, phase }, ...patch });
   const label = (...args: Parameters<typeof facts>) => pipelineHeadline(facts(...args)).label;
   expect(["settling", "rerun", "reading", "authorBusy", "waiting", "somethingNewer", undefined].map((phase) => label("waiting", phase)))
-    .toEqual(["Waiting for checks", "Running checks again", "Fixing CI · 2 of 3", "Waiting for the author", "Waiting for checks", "Waiting for checks", "Waiting for checks"]);
+    .toEqual(["Waiting for checks", "Running checks again", "Fixing CI", "Waiting for the author", "Waiting for checks", "Waiting for checks", "Waiting for checks"]);
   // The author answered out of the stop: not just "Working".
   expect(label("working", "fixing", { answered: { kind: "checksFailed" } })).toBe("Fixing CI · 2 of 3");
   expect(label("working", "fixing", { ciFix: { phase: "fixing" } })).toBe("Fixing CI");

@@ -77,7 +77,9 @@ function ciFixHeadline({ stage, ciFix }: PipelineFacts): PipelineHeadline | null
       return { label: "Running checks again", tone: "info" };
     case "authorBusy":
       return { label: "Waiting for the author", tone: "info" };
+    // A round is counted when it is sent: until then the number is the last one's.
     case "reading":
+      return { label: "Fixing CI", tone: "info" };
     case "fixing":
       return { label: ciFix.round && ciFix.maxRounds ? `Fixing CI · ${ciFix.round} of ${ciFix.maxRounds}` : "Fixing CI", tone: "info" };
     default:

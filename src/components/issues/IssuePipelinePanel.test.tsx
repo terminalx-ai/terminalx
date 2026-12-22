@@ -524,6 +524,35 @@ describe("fixing failed checks", () => {
     expect(invoke).toHaveBeenCalledWith("issue_pipeline_act", { id: "p1", action: "stopCiFix" });
   });
 
+  // What the engine sends, by phase: a round is counted when it is sent, and the old stop stays beside `allowed`.
+  it.each([
+    ["rerun", "running checks again", {}],
+    ["reading", "fixing CI", {}],
+    ["authorBusy", "waiting for the author", {}],
+    ["authorBusy", "waiting for the author", { allowed: true, stop: { kind: "limit", text: "Still failing.", at: "2026-12-22T10:00:00Z", actions: ["allowCiFix"] } }],
+  ])("can be stopped and says what it does before a fix is sent: %s", (phase, detail, ciFix) => {
+    render(<IssuePipelinePanel pipeline={run({ round: 1, phase, ...ciFix }, { note: "What the engine is doing about the checks." })} />);
+    expect(screen.getByRole("list", { name: "Stages" }).textContent).toMatch(new RegExp(`Merge${detail}$`));
+    expect(screen.getByText("What the engine is doing about the checks.")).toBeTruthy();
+    expect(buttons()).toEqual(["Stop fixing CI"]);
+  });
+
+  it("stops only the next fix once one is pushed, and offers that no more with the switch off", async () => {
+    const reviewing = (fixChecks: boolean) => run({ phase: "waiting" }, { stage: "review", state: "working", fixChecks });
+    invoke.mockImplementation(async () => reviewing(false));
+    const view = render(<IssuePipelinePanel pipeline={reviewing(true)} />);
+    expect(screen.getByRole("list", { name: "Stages" }).textContent).toContain("ReviewCI fix 2");
+    fireEvent.click(screen.getByRole("button", { name: "Stop fixing CI" }));
+    expect(await screen.findByText("No further CI fix is started. The one already pushed goes on.")).toBeTruthy();
+    view.rerender(<IssuePipelinePanel pipeline={reviewing(false)} />);
+    expect(buttons()).toEqual([]);
+  });
+
+  it("calls a fix in progress while the author works on a person's answer", () => {
+    render(<IssuePipelinePanel pipeline={run({ history: [{ round: 2, commit: C1, checks: ["e2e"] }] }, { state: "working", answered: { kind: "checksFailed" }, note: "Answered; waiting for the author session to report." })} />);
+    expect(screen.getByTestId("pipeline-ci-fixes").textContent).toBe("CI fixes2 of 3 used2For e2eIn progress");
+  });
+
   it.each([
     ["one more fix first", { actions: ["allowCiFix"] }, {}, ["Allow one more fix", "Re-run check"]],
     ["a push of one commit, then a fix", { kind: "stopped", commit: C9, actions: ["pushCiFix", "allowCiFix"] }, {}, ["Push and review 9c04be1", "Allow one more fix", "Review the change", "Re-run check"]],
