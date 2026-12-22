@@ -7111,6 +7111,7 @@ impl SessionManager {
     /// that member's. `user_id` is the verified sender of the leased command,
     /// never anything the message says; the runtime has no name for them.
     /// `by_person`: not one an agent sent in their name.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_from_member(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, user_id: &str, by_person: bool) -> Result<SendOutcome> {
         let author = crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
@@ -7577,6 +7578,7 @@ impl SessionManager {
         rt_arc.lock().unwrap().incident(|incidents, ctx| incidents.send(ctx, origin, admission, refusal, prompt_seq, found));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn deliver_admitted(&self, _admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, prompt: PromptText,
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, by_person: bool,

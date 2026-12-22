@@ -214,6 +214,7 @@ pub trait AgentOps: Send + Sync {
     /// transcript records `actor_id`, the leased command's verified sender,
     /// as the message's author. `from_agent`: an agent sent it in their name
     /// (#725). An agent host with no transcript of its own sends it as any other.
+    #[allow(clippy::too_many_arguments)]
     fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str, from_agent: bool) -> Result<()> {
         let _ = (actor_id, from_agent);
         self.send_attached(session_id, tab_id, text, images, files)
