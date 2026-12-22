@@ -521,7 +521,9 @@ impl RouteFailoverTracker {
     /// Record that `route_id` established a live connection (either initial connect,
     /// failover, or higher-priority route promotion).
     ///
-    /// Note: `consecutive_failures` and `flap_count` are intentionally retained until
+    /// Dials refused while the machine was away are forgotten: it answers now. Links
+    /// that dropped soon after connecting are not: `consecutive_failures` keeps as
+    /// many as `flap_count` names, and both are retained until
     /// the connection stays alive past [`FailoverConfig::stable_hold_ms`] (via
     /// [`Self::mark_stable_if_held`] or [`Self::record_heartbeat_ok`]) so flapping
     /// endpoints still escalate backoff instead of hot-looping.
@@ -551,6 +553,7 @@ impl RouteFailoverTracker {
             entry.flap_count = 0;
             entry.promote_cooldown_until_ms = None;
         }
+        entry.consecutive_failures = entry.consecutive_failures.min(entry.flap_count);
         entry.backoff_until_ms = None;
         entry.last_success_ms = Some(now_ms);
         if latency_ms.is_some() {
@@ -1696,6 +1699,25 @@ mod tests {
         assert_eq!(tracker.health("lan").unwrap().flap_count, 0);
         assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 0);
         assert_eq!(tracker.health("lan").unwrap().promote_cooldown_until_ms, None);
+    }
+
+    /// A machine that was away and refused many dials is not an endpoint that
+    /// flaps: once it answers, the next drop is retried soon.
+    #[test]
+    fn dials_refused_while_a_machine_was_away_do_not_delay_the_retry_after_it_answers() {
+        let mut tracker = RouteFailoverTracker::new(FailoverConfig::default());
+        for at in 0..6 {
+            tracker.record_failure("lan", RouteKind::Lan, "refused", at * 1_000);
+        }
+        assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 6);
+        tracker.record_success("lan", RouteKind::Lan, Some(2), false, 200_000);
+        assert_eq!(tracker.health("lan").unwrap().consecutive_failures, 0);
+        tracker.record_failure("lan", RouteKind::Lan, "reset", 201_000);
+        assert_eq!(tracker.health("lan").unwrap().backoff_until_ms, Some(202_000));
+        // The drop itself came soon, so it counts against the next link.
+        tracker.record_success("lan", RouteKind::Lan, Some(2), false, 202_000);
+        tracker.record_failure("lan", RouteKind::Lan, "reset", 203_000);
+        assert_eq!(tracker.health("lan").unwrap().backoff_until_ms, Some(213_000));
     }
 
     #[test]
