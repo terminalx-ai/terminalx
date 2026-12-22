@@ -302,6 +302,32 @@ fn step_lock(id: &str) -> Arc<Mutex<()>> {
     LOCKS.lock().unwrap_or_else(|error| error.into_inner()).entry(id.to_string()).or_default().clone()
 }
 
+/// Held while a run takes a pull request, so that two cannot take one at once.
+/// Taken after a run's own step lock, never before it.
+fn pull_request_lock(url: &str) -> Arc<Mutex<()>> {
+    step_lock(&format!("pull request:{}", pull_request_key(url)))
+}
+
+/// A pull request by its repository and number, however its address is written.
+fn pull_request_key(url: &str) -> String {
+    crate::pr_associations::identity(url).unwrap_or_else(|_| url.trim().trim_end_matches('/').to_ascii_lowercase())
+}
+
+/// Refuse a pull request that another unfinished run carries: two would push
+/// to one branch, and each would count its own rounds. One whose session was
+/// deleted has nobody to go on with it and holds nothing. Runs that share a
+/// pull request already are left as they are.
+fn refuse_taken(host: &dyn Host, url: &str, own: Option<&str>) -> Result<()> {
+    let key = pull_request_key(url);
+    for held in store::list()? {
+        if Some(held.id.as_str()) == own || held.stopped || ending_of(&held).is_some() { continue; }
+        let Some(link) = held.pr.as_ref().filter(|link| pull_request_key(&link.url) == key) else { continue };
+        let Ok(session) = host.session(&held.author.session_id) else { continue };
+        bail!("Pull request #{} is already in the Autopilot run of the session \"{}\". Go on there, or stop that run first.", link.number, session.title);
+    }
+    Ok(())
+}
+
 /// Who is asking for the merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Merger {
@@ -1660,11 +1686,19 @@ impl Step<'_> {
         if self.halted() {
             return Ok(());
         }
+        self.doing = "Opening the pull request";
+        // Looked for before the push: the branch may be another run's to push.
+        let found = self.host.open_pull_request(&self.cwd, &branch)?;
+        let lock = found.as_ref().map(|pr| pull_request_lock(&pr.url));
+        let _taking = lock.as_ref().map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()));
+        if let Some(pr) = found.as_ref().filter(|pr| self.p.pr.as_ref().is_none_or(|own| pull_request_key(&own.url) != pull_request_key(&pr.url))) {
+            refuse_taken(self.host, &pr.url, Some(&self.p.id)).context("Nothing was pushed")?;
+        }
         self.doing = PUSHING_BRANCH;
         self.host.push(&self.cwd)?;
         self.doing = "Opening the pull request";
         let issue = self.p.issue.clone();
-        let pr = match self.host.open_pull_request(&self.cwd, &branch)? {
+        let pr = match found {
             Some(existing) => {
                 // Opened by the session, or by an earlier try: it still has to
                 // link the issue so that merging closes it.
@@ -1690,6 +1724,7 @@ impl Step<'_> {
         self.p.pr = Some(PrLink { number: pr.number, url: pr.url.clone(), base: pr.base.clone() });
         // The pull request exists whatever happens to the rest of this step.
         self.save()?;
+        drop(_taking);
         self.move_issue_to_review();
         self.request_review(false)
     }
@@ -2197,6 +2232,9 @@ impl Step<'_> {
     }
 
     fn evaluate_snapshot(&mut self, pr: PrSnapshot, merger: Merger) -> Result<()> {
+        // Reopened on GitHub after this run ended with it, while another run
+        // carries it: this one stays ended.
+        if pr.state == "OPEN" && ending_of(&self.p) == Some(Ending::Closed) && refuse_taken(self.host, &pr.url, Some(&self.p.id)).is_err() { return Ok(()); }
         // Listed again below only where this pass waits on the checks or stops on them.
         let previous_checks = self.p.checks.take();
         // Adoption waits for the original author to yield the checkout. It
@@ -2919,7 +2957,10 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
         Some(pr)
     } else { None };
     if existing.is_none() {
+        let lock = pr.as_ref().map(|pr| pull_request_lock(&pr.url));
+        let _taking = lock.as_ref().map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()));
         if let Some(pr) = &pr {
+            refuse_taken(host, &pr.url, None).context("Nothing was started")?;
             let mut pipeline = new_pipeline(host, &session, tab_id, switches, None, &actor)?;
             host.associate_pull_request(session_id, Path::new(&session.cwd), pr)?;
             // Completion events and polling may run as soon as insert returns.
@@ -2938,10 +2979,14 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
         if adopt_pr && (step.p.author != p.author || step.p.stage != Stage::Work || step.p.pr.is_some() || step.p.resolution.is_some()) {
             bail!("The pipeline advanced while adoption was being prepared. Inspect its current state before retrying.");
         }
+        let lock = pr.as_ref().map(|pr| pull_request_lock(&pr.url));
+        let _taking = lock.as_ref().map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()));
+        if let Some(pr) = &pr { refuse_taken(host, &pr.url, Some(&step.p.id)).context("Nothing was started")?; }
         record_attachment(&mut step.p, &stamp(host.now()), &actor);
         if let Some(pr) = pr {
             step.host.associate_pull_request(session_id, &step.cwd, &pr)?;
             initialize_adoption(&mut step.p, &stamp(host.now()), &pr, &actor);
+            step.save()?;
         } else {
             step.save()?;
             step.host.send(&step.p.author, &prompts::author_brief())?;
@@ -3353,7 +3398,7 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, actor: &SwitchA
             })
         }
         Action::Resume => {
-            store::set_switches(id, |pipeline| pipeline.stopped = false)?;
+            go_on(host, id)?;
             run(host, id, false, OnError::NeedsYou, |step| {
                 if step.p.state != State::Stopped {
                     return Ok(());
@@ -3387,7 +3432,7 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, actor: &SwitchA
             Ok(left)
         }
         Action::RestartResolve => {
-            store::set_switches(id, |pipeline| pipeline.stopped = false)?;
+            go_on(host, id)?;
             run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.restart_resolution(person) } else { Ok(()) })
         },
         Action::Advance => run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.advance(person) } else { Ok(()) }),
@@ -3401,6 +3446,17 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, actor: &SwitchA
             if step.p.stage == Stage::Merge && !answering { step.evaluate(Merger::Pipeline) } else { step.notice_outcome() }
         }),
     }
+}
+
+/// A stopped run is no longer stopped, unless another took its pull request meanwhile.
+fn go_on(host: &dyn Host, id: &str) -> Result<()> {
+    let stored = store::get(id)?;
+    let link = stored.pr.as_ref().filter(|_| stored.stopped);
+    let lock = link.map(|link| pull_request_lock(&link.url));
+    let _taking = lock.as_ref().map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()));
+    if let Some(link) = link { refuse_taken(host, &link.url, Some(id))?; }
+    store::set_switches(id, |pipeline| pipeline.stopped = false)?;
+    Ok(())
 }
 
 /// Control-socket actions carry agent authority, never the issue page's

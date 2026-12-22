@@ -5775,3 +5775,6 @@ fn a_jira_issues_session_never_gets_a_pipeline() {
 
 #[path = "trial_tests.rs"]
 mod trial;
+
+#[path = "one_run_tests.rs"]
+mod one_run;
