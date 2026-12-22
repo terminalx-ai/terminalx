@@ -219,6 +219,13 @@ const STEP_GUIDANCE: &str = "When starting a non-trivial task, briefly confirm w
 
 const SWARM_TOOL_GUIDANCE: &str = "When the user asks to use a swarm (even without typing /swarm), always use TerminalX's MCP swarm tools (`manage_swarm`, `post_message`, `read_board`, and `swarm_wait`) rather than any provider-native built-in `swarm` tool, raw agent CLIs, or ad-hoc subprocesses, so the swarm appears in TerminalX's live Swarm board and stays tracked by the session. Call `manage_swarm(action=\"status\")` or `manage_swarm(action=\"add\", ...)` to start and spawn workers, and park with `swarm_wait` while waiting for workers. Never tell the user to run `/swarm board` or press `alt+s`.";
 
+fn swarm_tool_guidance_note() -> Option<&'static str> {
+    store::settings::load_arc()
+        .experimental
+        .agent_tools_mcp
+        .then_some(SWARM_TOOL_GUIDANCE)
+}
+
 /// The one appended prompt a terminal launch of `tab` gives its agent: the
 /// workspace's prompts, the desktop tools' note, a sparse checkout's folders
 /// and, in a bot's chat, the bot's rules, role and memory as they are now.
@@ -6501,11 +6508,16 @@ impl SessionManager {
         if self.mobile.has_pending() { return true; }
         if !self.session_stop_pids.lock().unwrap().is_empty() { return true; }
         let runtimes: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
-        runtimes.into_iter().any(|runtime| {
+        if runtimes.into_iter().any(|runtime| {
             let runtime = runtime.lock().unwrap();
             runtime.turn_open || !runtime.pending.is_empty() || !runtime.queued.is_empty()
+                || !runtime.structured_active_subagents.is_empty()
                 || runtime.stop_in_flight || runtime.restart_claim.is_some()
-        })
+        }) {
+            return true;
+        }
+        self.swarm_host_if_loaded()
+            .is_some_and(|host| host.manager().has_any_active_swarm_workers())
     }
 
     /// Whether any live structured agent session has active work (in-flight
@@ -8812,7 +8824,9 @@ impl SessionManager {
         if !self.is_running(session_id, tab_id) {
             return Ok(AgentStop::NotRunning);
         }
-        if self.idle_for(session_id, tab_id, Instant::now()).is_none_or(|idle| idle < quiet) {
+        if self.has_active_swarm_work(session_id, tab_id)
+            || self.idle_for(session_id, tab_id, Instant::now()).is_none_or(|idle| idle < quiet)
+        {
             return Ok(AgentStop::Busy);
         }
         if let Err(error) = self.publish_external(session_id, tab_id, Payload::Status { text: note.to_string(), handoff: None }) {
@@ -11057,11 +11071,7 @@ impl SessionManager {
         // The text itself travels in a variable the shell expands as one
         // word, never on its command line, and the agent is not left with it.
         crate::bots::chat::look_before_launch(self.sink().as_ref(), entry);
-        let swarm_guidance = store::settings::load_arc()
-            .experimental
-            .agent_tools_mcp
-            .then_some(SWARM_TOOL_GUIDANCE);
-        let workspace = crate::bots::chat::join_notes(&[config.prompt.as_deref(), Some(STEP_GUIDANCE), swarm_guidance]);
+        let workspace = crate::bots::chat::join_notes(&[config.prompt.as_deref(), Some(STEP_GUIDANCE), swarm_tool_guidance_note()]);
         let prompt = cli_prompt(entry, tab, workspace.as_deref(), computer.note)?;
         if let Some(value) = prompt.value {
             env.push((crate::cloud_config::APPENDED_PROMPT_ENV.to_string(), value));

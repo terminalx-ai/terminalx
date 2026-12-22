@@ -103,6 +103,7 @@ let hydratedOnce = false;
 const hydratedBuckets = new Set<string>();
 const inFlightRefreshes = new Map<string, Promise<void>>();
 const pendingRefreshBuckets = new Set<string>();
+const invalidationEpochs = new Map<string, number>();
 const sessionSwarmListeners = new Set<() => void>();
 let boardEventUnlisten: (() => void) | null = null;
 let boardEventSubscribing = false;
@@ -326,6 +327,7 @@ export function resetSwarmSessionCache(): void {
   hydratedBuckets.clear();
   inFlightRefreshes.clear();
   pendingRefreshBuckets.clear();
+  invalidationEpochs.clear();
   if (boardEventUnlisten) {
     boardEventUnlisten();
     boardEventUnlisten = null;
@@ -344,9 +346,10 @@ function ensureBoardEventSubscription(): void {
       event.kind === "memberKilled" ||
       event.kind === "memberStateChanged"
     ) {
-      snapshotCache.delete(`local\u0000${event.swarmId}`);
-      snapshotCache.delete(event.swarmId);
-      void refreshSessionSwarms();
+      const cacheKey = `local\u0000${event.swarmId}`;
+      snapshotCache.delete(cacheKey);
+      invalidationEpochs.set(cacheKey, (invalidationEpochs.get(cacheKey) ?? 0) + 1);
+      void refreshSessionSwarms(undefined, undefined, undefined, { force: true });
     }
   })
     .then((unlisten) => {
@@ -439,13 +442,16 @@ export async function refreshSessionSwarms(
   sessionId?: string,
   tabIds?: readonly string[],
   remoteTarget?: SwarmTransportTarget,
+  options?: { force?: boolean },
 ): Promise<void> {
   const isRemoteSession = sessionId !== undefined && !isLocalKey(sessionId);
   if (isRemoteSession && !remoteTarget) return;
   const bucket = remoteTarget ? remoteBucketKey(remoteTarget) : "local";
   const inFlight = inFlightRefreshes.get(bucket);
   if (inFlight) {
-    pendingRefreshBuckets.add(bucket);
+    if (options?.force) {
+      pendingRefreshBuckets.add(bucket);
+    }
     await inFlight;
     if (sessionId && tabIds && tabIds.length > 0 && !sessionInfoBySession.has(sessionId)) {
       rebuildSessionSwarmIndex({ sessionId, tabIds: new Set(tabIds) });
@@ -453,6 +459,7 @@ export async function refreshSessionSwarms(
     return;
   }
 
+  let rescheduleAfter = false;
   const run = (async () => {
     try {
       let passes = 0;
@@ -485,13 +492,17 @@ export async function refreshSessionSwarms(
 
         await Promise.all(
           inspected.map(async (summary: SwarmSummary) => {
-            const sig = `${summary.updatedAt}:${summary.workerCount}:${summary.latestSeq}`;
+            const sig = `${summary.updatedAt}:${summary.workerCount}:${summary.activeWorkerCount ?? 0}:${summary.latestSeq}`;
             const cacheKey = `${bucket}\u0000${summary.swarmId}`;
             const existing = snapshotCache.get(cacheKey);
             if (existing && existing.signature === sig) return;
+            const epochBefore = invalidationEpochs.get(cacheKey) ?? 0;
             try {
               const snapshot = await getSwarmSnapshot(summary.swarmId, remoteTarget);
               if (!snapshot || typeof snapshot.swarmId !== "string") return;
+              // Do not write a stale snapshot back if a newer board event invalidated this
+              // swarm while the fetch was in flight.
+              if ((invalidationEpochs.get(cacheKey) ?? 0) !== epochBefore) return;
               snapshotCache.set(cacheKey, {
                 bucket,
                 signature: sig,
@@ -515,6 +526,7 @@ export async function refreshSessionSwarms(
         // Always notify once after hydration so resolving flags settle even when 0 swarms exist.
         notifySessionSwarmListeners();
       } while (pendingRefreshBuckets.has(bucket) && passes < 3);
+      rescheduleAfter = pendingRefreshBuckets.has(bucket);
     } catch {
       if (bucket === "local") hydratedOnce = true;
       hydratedBuckets.add(bucket);
@@ -527,6 +539,9 @@ export async function refreshSessionSwarms(
 
   inFlightRefreshes.set(bucket, run);
   await run;
+  if (rescheduleAfter) {
+    await refreshSessionSwarms(sessionId, tabIds, remoteTarget);
+  }
 }
 
 /**

@@ -3024,20 +3024,24 @@ mod tests {
     }
 
     /// A swarm's root accepts the top of a git work tree as well as non-git folders (including
-    /// multi-repo parent directories), while rejecting subdirectories nested inside a git repo
-    /// and missing/non-directory paths on every route that sets it.
+    /// multi-repo parent directories), while rejecting subdirectories nested inside a git repo,
+    /// bare repos / `.git` directories, and missing/non-directory paths on every route that sets it.
     #[test]
-    fn a_swarm_root_must_be_the_top_of_a_git_work_tree() {
+    fn swarm_root_accepts_git_top_and_non_git_dirs_and_rejects_nested_or_bare_git_dirs() {
         let tmp = tempfile::tempdir().unwrap();
         let Some(repo) = git_repo(tmp.path()) else { return };
         let plain = tmp.path().join("plain");
         let multi_repo_parent = tmp.path().join("june");
         let child_repo = multi_repo_parent.join("june-server");
+        let bare_repo = tmp.path().join("bare.git");
+        let dot_git = repo.join(".git");
         let inside = repo.join("sub");
         let file = tmp.path().join("not-a-dir.txt");
         std::fs::create_dir_all(&plain).unwrap();
         std::fs::create_dir_all(&child_repo).unwrap();
         git_in(&child_repo, &["init", "-q"]);
+        std::fs::create_dir_all(&bare_repo).unwrap();
+        git_in(&bare_repo, &["init", "--bare", "-q"]);
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::write(&file, "x").unwrap();
         let (host, _mgr, driver, _swarm_id) = host_with_coordinator(&tmp, &repo);
@@ -3052,7 +3056,7 @@ mod tests {
             },
             false,
         );
-        for root in [&inside, &file, &tmp.path().join("missing")] {
+        for root in [&inside, &bare_repo, &dot_git, &file, &tmp.path().join("missing")] {
             let root = root.to_string_lossy().into_owned();
             assert!(host.ensure_coordinator_with_root("s2", "t2", Some("S"), Some("G"), Some(&root)).is_err(), "{root}");
             let create = |extra: serde_json::Value| {

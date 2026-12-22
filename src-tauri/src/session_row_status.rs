@@ -60,7 +60,7 @@ impl Source for LiveSource {
     fn background(&self) -> HashSet<String> {
         let runtimes: Vec<_> = self.0.tabs.lock().unwrap().iter().map(|(key, rt)| (key.clone(), rt.clone())).collect();
         let jobs = runtimes.into_iter().filter_map(|(key, runtime)| {
-            let (watch, leader, listed, sid, tid) = {
+            let (watch, leader, listed) = {
                 let rt = runtime.lock().unwrap();
                 if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) { return None; }
                 let leader = match &rt.engine {
@@ -68,18 +68,12 @@ impl Source for LiveSource {
                     Engine::None => None,
                     Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
                 };
-                (
-                    rt.background.clone(),
-                    leader,
-                    !rt.last_background_tasks.is_empty() || !rt.structured_active_subagents.is_empty(),
-                    rt.session_id.clone(),
-                    rt.tab_id.clone(),
-                )
+                (rt.background.clone(), leader, !rt.last_background_tasks.is_empty())
             };
-            // Transcript and swarm checks run outside the tab lock and request path.
-            let outstanding = listed
-                || self.0.has_active_swarm_work(&sid, &tid)
-                || watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some());
+            // Transcript work runs outside the tab lock and request path. Active subagents and
+            // swarm workers are read live in `row_statuses_among` so they clear immediately
+            // when workers finish instead of sticking in this 60–120s cache.
+            let outstanding = listed || watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some());
             Some((key, leader, outstanding))
         }).collect();
         background_jobs(jobs, crate::idle_agents::process_table)
@@ -219,7 +213,6 @@ impl Drop for Running {
 
 impl PrCache {
     /// Wake the next local status refresh immediately (e.g. after turn completion or focus/FS change).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn notify_local_change(&self) {
         let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
         cache.next = None;

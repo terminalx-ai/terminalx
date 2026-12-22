@@ -2944,6 +2944,21 @@ impl SwarmManager {
         false
     }
 
+    /// Whether any live, non-superseded swarm currently has at least one non-coordinator
+    /// worker actively running (`Working`) or holding a wake lease.
+    pub fn has_any_active_swarm_workers(&self) -> bool {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        swarms.values().any(|inst| {
+            inst.plan.superseded_by.is_none()
+                && inst.plan.members.iter().any(|m| {
+                    m.name != "coordinator"
+                        && m.is_live()
+                        && (m.state == SwarmMemberState::Working
+                            || inst.leased.contains_key(&m.name))
+                })
+        })
+    }
+
     /// Find the most recently updated swarm associated with `session_id` (via any member's `session_id`).
     pub fn find_swarm_by_session(&self, session_id: &str) -> Option<String> {
         let sid = session_id.trim();
@@ -5431,11 +5446,7 @@ fn is_git_repo(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    git_in_dir(dir)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+    git_output(dir, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true")
 }
 
 /// Where a new worker works: an optional existing workspace (`cwd`) and, for `branch` mode,
@@ -5511,6 +5522,18 @@ fn validate_worker_cwd(root_dir: &str, cwd: &str) -> Result<String> {
             .with_context(|| format!("swarm root_dir '{root_dir}' cannot be resolved"))?;
         if !canonical.starts_with(&root_canonical) {
             bail!("cwd '{cwd}' is outside the swarm's workspace '{root_dir}'");
+        }
+        // If a child directory is a linked git worktree whose backing repository lives outside
+        // `root_dir`, refuse it so `branch` mode never mutates an external repository.
+        if is_git_repo(&canonical) {
+            if let Some(common) = git_common_dir(&canonical) {
+                if !common.starts_with(&root_canonical) {
+                    bail!(
+                        "cwd '{cwd}' belongs to git repository '{}' outside the swarm's workspace '{root_dir}'",
+                        common.display()
+                    );
+                }
+            }
         }
     }
     Ok(canonical.to_string_lossy().into_owned())
@@ -5667,6 +5690,14 @@ pub fn validated_swarm_root(raw: &str, base_cwd: Option<&str>) -> Result<String>
                 git_top.display()
             );
         }
+    } else if git_output(&canonical, &["rev-parse", "--is-bare-repository"]).as_deref()
+        == Some("true")
+        || git_output(&canonical, &["rev-parse", "--is-inside-git-dir"]).as_deref() == Some("true")
+    {
+        bail!(
+            "swarm root_dir '{}' is a bare git repository or .git directory: name a working tree or project folder instead",
+            canonical.display()
+        );
     }
     Ok(canonical.to_string_lossy().into_owned())
 }
@@ -5724,12 +5755,12 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
     } else {
         // Non-git parent directory of multiple repos: a `branch` worker created from a
         // child repository (`cwd` under `root_dir`) has its git common dir inside `root_dir`.
+        // Pass `common` directly to `git -C` so `.git`, bare repos, and `.git/modules/<sub>`
+        // all resolve cleanly.
         let root_canon = crate::paths::canonicalize(repo).ok();
         let target_common = git_common_dir(target);
         match (root_canon, target_common) {
-            (Some(root_c), Some(common)) if common.starts_with(&root_c) => {
-                common.parent().map(Path::to_path_buf)
-            }
+            (Some(root_c), Some(common)) if common.starts_with(&root_c) => Some(common),
             _ => None,
         }
     };
@@ -5740,35 +5771,33 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
         }
         return;
     };
-    {
-        if !worktree_is_empty_of_work(target) {
-            log::info!("keeping swarm worktree {} (uncommitted changes)", target.display());
-            return;
-        }
-        let branch = git_output(target, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .filter(|b| !b.is_empty());
-        let own_commits = match branch.as_deref() {
-            Some(b) => git_output(
-                target,
-                &["rev-list", "--count", &format!("refs/heads/{b}"), "--not", &format!("--exclude={b}"), "--branches", "--remotes"],
-            ),
-            None => git_output(target, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]),
-        };
-        if own_commits.as_deref() != Some("0") {
-            log::info!("keeping swarm worktree {} (commits of its own)", target.display());
-            return;
-        }
-        // No `--force`: git checks once more and refuses a worktree it finds changed.
-        let removed = git_in_dir(&owner_repo)
-            .args(["worktree", "remove"])
-            .arg(target)
-            .output()
-            .is_ok_and(|out| out.status.success());
-        if !removed {
-            log::info!("keeping swarm worktree {} (git could not remove it)", target.display());
-        } else if branch.as_deref() == Some(swarm_branch) {
-            let _ = git_in_dir(&owner_repo).args(["branch", "-D", swarm_branch]).output();
-        }
+    if !worktree_is_empty_of_work(target) {
+        log::info!("keeping swarm worktree {} (uncommitted changes)", target.display());
+        return;
+    }
+    let branch = git_output(target, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .filter(|b| !b.is_empty());
+    let own_commits = match branch.as_deref() {
+        Some(b) => git_output(
+            target,
+            &["rev-list", "--count", &format!("refs/heads/{b}"), "--not", &format!("--exclude={b}"), "--branches", "--remotes"],
+        ),
+        None => git_output(target, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]),
+    };
+    if own_commits.as_deref() != Some("0") {
+        log::info!("keeping swarm worktree {} (commits of its own)", target.display());
+        return;
+    }
+    // No `--force`: git checks once more and refuses a worktree it finds changed.
+    let removed = git_in_dir(&owner_repo)
+        .args(["worktree", "remove"])
+        .arg(target)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !removed {
+        log::info!("keeping swarm worktree {} (git could not remove it)", target.display());
+    } else if branch.as_deref() == Some(swarm_branch) {
+        let _ = git_in_dir(&owner_repo).args(["branch", "-D", swarm_branch]).output();
     }
 }
 
@@ -9004,7 +9033,7 @@ mod sticky_tests {
             .create_swarm_with_options(
                 "Multi-repo",
                 "Review child repos",
-                validated_parent.clone(),
+                validated_parent,
                 None,
                 Some("sess-multi".into()),
                 Some("tab-coord".into()),
@@ -9024,7 +9053,7 @@ mod sticky_tests {
                 None,
                 None,
                 &WorkerWorkspaceRequest {
-                    cwd: Some(child_name.clone()),
+                    cwd: Some(child_name),
                     base_ref: None,
                 },
             )
@@ -9077,6 +9106,42 @@ mod sticky_tests {
             },
         );
         assert!(escaped.is_err(), "cwd outside non-git root_dir must be rejected");
+
+        // Linked worktree placed inside `parent` whose backing repo lives outside `parent` is also rejected.
+        let external_repo = outside.join("ext-repo");
+        fs::create_dir_all(&external_repo).unwrap();
+        assert!(git_in_dir(&external_repo).args(["init", "-q"]).status().unwrap().success());
+        let _ = git_in_dir(&external_repo).args(["config", "user.email", "test@example.com"]).status();
+        let _ = git_in_dir(&external_repo).args(["config", "user.name", "Test"]).status();
+        fs::write(external_repo.join("README.md"), "# ext\n").unwrap();
+        assert!(git_in_dir(&external_repo).args(["add", "README.md"]).status().unwrap().success());
+        assert!(git_in_dir(&external_repo).args(["commit", "-q", "-m", "init"]).status().unwrap().success());
+        let linked_inside_parent = parent.join("linked-external-wt");
+        assert!(
+            git_in_dir(&external_repo)
+                .args(["worktree", "add", "--detach"])
+                .arg(&linked_inside_parent)
+                .arg("HEAD")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let linked_escape = mgr.add_worker_in_workspace(
+            &swarm.swarm_id,
+            "linked-escape",
+            "Worker",
+            "m",
+            SwarmWorkspaceMode::Branch,
+            "Should not mutate external repo",
+            None,
+            None,
+            None,
+            &WorkerWorkspaceRequest {
+                cwd: Some(linked_inside_parent.to_string_lossy().into_owned()),
+                base_ref: Some("HEAD".into()),
+            },
+        );
+        assert!(linked_escape.is_err(), "linked worktree backed by external repo must be rejected");
 
         mgr.kill_worker(&swarm.swarm_id, "branch-child").unwrap();
         assert!(!wt.exists(), "killing clean branch worker of child repo removes its worktree");
