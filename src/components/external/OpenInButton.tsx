@@ -217,7 +217,7 @@ export function OpenInSplitButton({
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
-              size="icon-xs"
+              size="icon-sm"
               aria-label="Open in external app menu"
               data-testid="open-in-menu-trigger"
               className={cn("text-muted-foreground hover:text-foreground", open && "bg-veil-raised text-foreground", className)}

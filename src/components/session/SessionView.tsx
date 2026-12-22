@@ -1619,17 +1619,17 @@ export const SessionView = memo(function SessionView({
             {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal (tucked behind showLegacyHeaderActions). */}
             {/* The calm header keeps Open In as one quiet icon, so ⇧⌘O still has its menu to open. */}
             {local && !cloud && !compact && !session.worktreeRemoved && (
-              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmHeader ? "icon" : "header"} enableMenuShortcut={!runOffered} className={calmHeader ? HEADER_OPEN_IN_YIELDS : "@max-[600px]/session-header:hidden"} />
+              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmHeader ? "icon" : "header"} enableMenuShortcut={!runOffered} className={calmHeader ? cn(HEADER_ICON_BUTTON, HEADER_OPEN_IN_YIELDS) : "@max-[600px]/session-header:hidden"} />
             )}
             {/* Context handoff: carry the open tab's context into a new session, agent, or workspace. */}
             {continueTab && !start && (
               <WithTooltip label={continueLabel}>
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label={continueLabel}
                   data-testid="header-context-handoff"
-                  className={cn(!compact && HEADER_HANDOFF_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, !compact && HEADER_HANDOFF_YIELDS)}
                   onClick={continueTab}
                 >
                   <SessionContinue />
@@ -1646,11 +1646,11 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label="Project shared memory">
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label="Project shared memory"
                   data-testid="session-shared-memory-button"
                   onClick={() => setSharedMemoryOpen(true)}
-                  className={cn(calmHeader ? "text-muted-foreground hover:text-foreground" : undefined)}
+                  className={calmHeader ? HEADER_ICON_BUTTON : undefined}
                 >
                   <BookOpen />
                 </Button>
@@ -1666,12 +1666,12 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label={activeInTerminal ? viewSwitch.toChat : viewSwitch.toTerminal} shortcut="session.toggleTerminalView">
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label={activeInTerminal ? viewSwitch.toChat : viewSwitch.toTerminal}
                   aria-pressed={activeInTerminal}
                   disabled={switching}
                   onClick={() => void toggleTabView(session, activeTab, viewPlace)}
-                  className={cn(activeInTerminal && "bg-veil-strong text-foreground")}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, activeInTerminal && "bg-veil-strong text-foreground")}
                 >
                   {activeInTerminal ? <MessageSquare /> : <SquareTerminal />}
                 </Button>
@@ -1682,12 +1682,12 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label={terminalOffer.reason ?? undefined}>
                 <Button
                   variant="ghost"
-                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  size="icon-sm"
                   aria-label="Terminal view is not available"
                   aria-disabled
                   title={terminalOffer.reason ?? undefined}
                   data-testid="terminal-view-unavailable"
-                  className={cn("cursor-not-allowed opacity-40 hover:bg-transparent", cloud && HEADER_TIGHT)}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, "cursor-not-allowed opacity-40 hover:bg-transparent", cloud && HEADER_TIGHT)}
                   onClick={(event) => event.preventDefault()}
                 >
                   <SquareTerminal />

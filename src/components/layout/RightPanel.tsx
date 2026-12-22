@@ -19,6 +19,7 @@ import {
   X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { HEADER_ICON_BUTTON } from "./HeaderChrome";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import {
   ContextMenu,
@@ -183,8 +184,17 @@ export function panelBounds(
   return { min, max };
 }
 
+/** The gutters the inset sheet keeps to the sidebar and the window's edge, which a maximized panel stays inside. */
+function sheetGutters(): number {
+  const frame = typeof document === "undefined" ? null : document.querySelector("[data-inset-sheet-frame]");
+  if (!frame) return 0;
+  const { paddingLeft, paddingRight } = getComputedStyle(frame);
+  return Math.round((Number.parseFloat(paddingLeft) || 0) + (Number.parseFloat(paddingRight) || 0));
+}
+
 function maximizedPanelWidth() {
-  return panelBounds(undefined, undefined, { maximized: true }).max;
+  const { min, max } = panelBounds(undefined, undefined, { maximized: true });
+  return Math.max(min, max - sheetGutters());
 }
 
 export function clampPanelWidth(width: number, viewportWidth?: number, sidebarWidth?: number) {
@@ -2291,10 +2301,7 @@ export const RightPanel = memo(function RightPanel({
               size="icon-sm"
               data-testid="right-panel-maximize"
               aria-label={maximized ? "Restore split view" : "Maximize panel"}
-              className={cn(
-                "text-muted-foreground hover:text-foreground",
-                maximized && "bg-veil-strong text-foreground",
-              )}
+              className={cn(HEADER_ICON_BUTTON, maximized && "bg-veil-strong text-foreground")}
               onClick={toggleMaximized}
             >
               {maximized ? <Minimize2 /> : <Maximize2 />}
@@ -2307,7 +2314,7 @@ export const RightPanel = memo(function RightPanel({
               size="icon-sm"
               data-testid="right-panel-close"
               aria-label="Hide panel"
-              className="text-muted-foreground hover:text-foreground"
+              className={HEADER_ICON_BUTTON}
               onClick={() => (onClose ? onClose() : setPrefs({ panelOpen: false }))}
             >
               <PanelRightClose />

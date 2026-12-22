@@ -1456,6 +1456,27 @@ it("animates Maximize unless the system asks for less motion, whether or not the
   }
 });
 
+it("fits the sheet it is in when maximized, so the corner buttons stay where they were", () => {
+  const innerWidth = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+  try {
+    // The sheet keeps a gutter to the window's edges; a panel as wide as the window would run past it.
+    render(<div data-inset-sheet-frame="" style={{ paddingLeft: "8px", paddingRight: "8px" }}><RightPanel cwd="/repo" isGit branch="main" sessionId="s-gutter" /></div>);
+    fireEvent.click(screen.getByTestId("right-panel-maximize"));
+    expect(document.documentElement.style.getPropertyValue("--panel-w")).toBe("1584px");
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
+  }
+});
+
+it("draws the corner pair at the header buttons' size, so neither changes as the panel opens", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-size" />);
+  for (const id of ["right-panel-maximize", "right-panel-close"]) {
+    expect(screen.getByTestId(id).className).toContain("size-7");
+    expect(screen.getByTestId(id).className).toContain("[&_svg]:size-4");
+  }
+});
+
 it("offers Show bottom terminal dock only when a remote dock exists", async () => {
   render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-local-dock" />);
   fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
