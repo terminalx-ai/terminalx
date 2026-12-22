@@ -36,6 +36,9 @@ const REVIEWED: Record<string, { count: number; why: string }> = {
   "src/lib/mergedCleanup.ts": { count: 1, why: "counts cloud toggles; local toggles use isLocalKey" },
   "src/lib/notify.ts": { count: 1, why: "cloud branch, then an explicit machine branch, then local" },
   "src/lib/sessionNavigation.ts": { count: 1, why: "cloud branch, then an explicit machine branch, then local" },
+  "src/lib/crossDeviceHandoff.ts": { count: 3, why: "a target token names its kind: only \"local\" is local, cloud: is cloud, anything else (machine:) is a machine; parseCloudToken returns null for a machine token" },
+  "src/lib/fleetControl.ts": { count: 2, why: "resolveTargetClient: machine and ssh tokens have their own branch first, then cloud; anything else throws" },
+  "src/lib/swarmCommand.ts": { count: 2, why: "parseMachineTargetToken: machine: has its own explicit branch and never becomes local" },
   "src/lib/multiOrg.ts": { count: 2, why: "cloudKeyOrgId: an organization only for a cloud key, null for a machine key" },
 };
 
