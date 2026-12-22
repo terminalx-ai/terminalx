@@ -724,7 +724,7 @@ export const RightPanel = memo(function RightPanel({
       setActiveAuxTab(null);
       setChoice({ sessionId: current.current, tab: nextTab });
       if (nextTab === "swarm" && current.current) {
-        void refreshSessionSwarms(current.current, undefined, swarmTarget);
+        void refreshSessionSwarms(current.current, undefined, swarmTarget, { force: true });
       }
     },
     [isCoreTabAvailable, swarmTarget],
