@@ -152,7 +152,8 @@ try {
       assert.ok(modeButton.rect.right <= aiButton.rect.left + 0.5, `${scheme}: AI Editor sits after the permission dropdown`);
       assert.ok(Math.abs(aiButton.rect.width - 28) <= 1 && Math.abs(aiButton.rect.height - 28) <= 1, `${scheme}: AI Editor matches the toolbar's 28px icon buttons ${JSON.stringify(aiButton.rect)}`);
       assert.equal(modelChip.text, "Opus 5.5High", `${scheme}: model chip reads 'Opus 5.5 High'`);
-      assert.equal(modeButton.text, "Ask", `${scheme}: permission dropdown reads 'Ask' in composer toolbar`);
+      // One table of permission labels since 462cd49d2: the button says the mode as its menu does.
+      assert.equal(modeButton.text, "Ask every time", `${scheme}: permission dropdown reads 'Ask every time' in composer toolbar`);
       const mid = (row.box.left + row.box.right) / 2;
       assert.ok(plusButton.rect.right <= modelChip.rect.left + 0.5 && modelChip.rect.right < mid, `${scheme}: + and model chip at the left`);
       if (hasMic) {

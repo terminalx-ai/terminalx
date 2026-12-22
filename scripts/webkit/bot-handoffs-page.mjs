@@ -347,6 +347,8 @@ try {
       const sheet = page.getByTestId("bot-item-sheet");
       const row = sheet.getByTestId("bot-item-handoff-link");
       await row.waitFor();
+      // The sheet slides in: both boxes are read once it is still.
+      await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
       const [rowBox, asideBox] = await Promise.all([box(row), box(sheet.getByTestId("bot-item-aside"))]);
       const rowText = (await row.textContent())?.replace(/\s+/g, " ").trim();
       await shot("item-row");

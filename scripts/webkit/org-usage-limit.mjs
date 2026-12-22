@@ -118,7 +118,7 @@ for (const [width, height] of [[960, 600], [1280, 760]]) {
     return { ...measure(root), text: root.textContent.slice(0, 400) };
   }, measure.toString());
   failed += report(`${name}, Switch's dialog`, {
-    "Switch opens the handoff to Codex": opened.text.startsWith("This sessionNew sessionHand off to Codex") && opened.text.includes("Opens a new Codex tab in this session on the workspace"),
+    "Switch opens the handoff to Codex": opened.text.startsWith("This sessionNew sessionHand off to Codex") && opened.text.includes("Opens a new Codex chat in this session on the workspace"),
     "the dialog is inside the window": opened.inWindow,
     "no two of its controls overlap": opened.overlapping.length === 0,
     "every control is inside the dialog": opened.outside.length === 0,

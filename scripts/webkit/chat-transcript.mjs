@@ -141,7 +141,8 @@ try {
     }
     assert.match(await chat.innerText(), /Committed\s+ede0b4d Make slugify collapse punctuation and trim dashes/);
     const pushing = chat.getByTestId('tool-row').filter({ hasText: 'Pushing' });
-    assert.ok(await pushing.getByText('Pushing').evaluate((el) => el.classList.contains('text-warning')), 'running verb stays amber');
+    // Amber is a paused step's since 010585a45; a running one is in the text's own colour, behind the working mark.
+    assert.ok(await pushing.getByText('Pushing').evaluate((el) => el.classList.contains('text-foreground') && !el.classList.contains('text-warning')), 'running verb is in the text colour, not the paused amber');
     assert.equal(await pushing.locator('.animate-spin').count(), 0, 'no spinner before a running verb');
     const commandStarts = await chat.getByTestId('turn-fold-body').last().getByTestId('tool-row').evaluateAll(
       (rows) => rows.map((row) => row.querySelector('button > span').getBoundingClientRect().left),

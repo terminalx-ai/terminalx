@@ -141,7 +141,8 @@ for (const ready of [false, true]) {
   } else {
     await card.waitFor();
     await page.getByTestId("cloud-start-panel").waitFor();
-    await card.getByText("3s", { exact: true }).waitFor();
+    // The first step took 3 seconds: said as a clock since 36243ddef.
+    await card.getByRole("listitem").filter({ hasText: "Check workspace requirements" }).getByText("00:00:03", { exact: true }).waitFor();
     const conversation = await page.locator("[data-conversation-column]").boundingBox();
     const cardBox = await card.boundingBox();
     const log = page.getByTestId("cloud-start-log");
