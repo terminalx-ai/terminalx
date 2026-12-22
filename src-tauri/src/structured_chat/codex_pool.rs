@@ -2289,6 +2289,7 @@ impl PooledCodexDriver {
             self.lease.server.alive.load(Ordering::SeqCst),
             "Codex exited before receiving the prompt."
         );
+        let prev_awaiting = p.awaiting_completion;
         p.awaiting_completion = true;
         let (frame, is_direct_prompt) = if p.pending_thread_req_id.is_some() {
             p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
@@ -2318,7 +2319,7 @@ impl PooledCodexDriver {
                     if let Some(req_id) = frame.get("id").and_then(Value::as_u64) {
                         p.pending_turn_req_ids.remove(&req_id);
                     }
-                    p.awaiting_completion = false;
+                    p.awaiting_completion = prev_awaiting || p.active_turn_id.is_some();
                     return Err(err);
                 }
                 return Ok(());

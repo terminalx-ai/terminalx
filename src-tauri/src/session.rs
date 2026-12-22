@@ -5707,6 +5707,7 @@ impl SessionManager {
         }
         let pm_guarded = rt.portfolio_manager_prompts.contains(&seq)
             || matches!(&rt.engine, Engine::Cli(cli) if cli.echoed.iter().any(|echo| echo.seq == seq && echo.portfolio_manager_required));
+        #[cfg(unix)]
         let _pm_guard = if pm_guarded {
             match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
                 crate::store::workstreams::verify_live_portfolio_manager_locked(&rt.session_id)?;
@@ -5718,6 +5719,10 @@ impl SessionManager {
         } else {
             None
         };
+        #[cfg(not(unix))]
+        if pm_guarded && crate::store::workstreams::verify_live_portfolio_manager(&rt.session_id).is_err() {
+            return Nudged::Written(false);
+        }
         let written = if permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) || pm_guarded {
             self.terminals.pid(pane).context("terminal process missing")
                 .and_then(|pid| self.terminals.try_write_for_process(pane, pid, tui::SUBMIT))
@@ -17883,6 +17888,7 @@ impl SessionManager {
                 Self::submit_composer_prompt(runtime, seq, receipt_seq, watched,
                     |rt| stopped(rt) || permit.is_some_and(|permit| Self::check_collaboration_permit(permit, rt).is_err()),
                     || {
+                        #[cfg(unix)]
                         let _pm = portfolio_manager
                             .map(|session_id| {
                                 let guard = crate::store::workstreams::lock_portfolio_delivery()?;
@@ -17890,6 +17896,10 @@ impl SessionManager {
                                 Ok::<_, anyhow::Error>(guard)
                             })
                             .transpose()?;
+                        #[cfg(not(unix))]
+                        if let Some(session_id) = portfolio_manager {
+                            crate::store::workstreams::verify_live_portfolio_manager(session_id)?;
+                        }
                         if !guarded { return self.terminals.write(pane, tui::SUBMIT); }
                         let pid = pid.context("terminal process missing")?;
                         anyhow::ensure!(self.terminals.try_write_for_process(pane, pid, tui::SUBMIT)? == tui::SUBMIT.len(), "terminal submit incomplete");
@@ -17930,6 +17940,7 @@ impl SessionManager {
                 let rt = runtime.lock().unwrap();
                 if let Some(permit) = permit { Self::check_collaboration_permit(permit, &rt)?; }
                 anyhow::ensure!(matches!(&rt.engine, Engine::Cli(cli) if cli.pane_id == pane && ready.is_none_or(|ready| Arc::ptr_eq(ready, &cli.ready))), "Terminal instance changed before input");
+                #[cfg(unix)]
                 let _pm = portfolio_manager
                     .map(|session_id| {
                         let guard = crate::store::workstreams::lock_portfolio_delivery()?;
@@ -17937,6 +17948,10 @@ impl SessionManager {
                         Ok::<_, anyhow::Error>(guard)
                     })
                     .transpose()?;
+                #[cfg(not(unix))]
+                if let Some(session_id) = portfolio_manager {
+                    crate::store::workstreams::verify_live_portfolio_manager(session_id)?;
+                }
                 self.terminals.try_write_for_process(pane, pid, &bytes[offset..])
             };
             match attempted {

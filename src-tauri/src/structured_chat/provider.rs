@@ -1301,6 +1301,106 @@ fn write_guarded_nonblocking(
     (Ok(()), false)
 }
 
+#[cfg(windows)]
+struct PipeWaitGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for PipeWaitGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_WAIT};
+        let mode = PIPE_WAIT;
+        // SAFETY: restores blocking wait mode on the live stdin pipe owned by the writer thread.
+        unsafe {
+            let _ = SetNamedPipeHandleState(self.handle, &mode, std::ptr::null(), std::ptr::null());
+        }
+    }
+}
+
+/// Windows counterpart to [`write_guarded_nonblocking`]: uses `PIPE_NOWAIT`
+/// via [`crate::harness::host::try_write_pipe_nowait`] with per-attempt
+/// Portfolio Manager verification, bounded deadline/cancellation checks, and
+/// safe partial-frame retirement (`non_fatal_refusal = offset == 0`).
+#[cfg(windows)]
+fn write_guarded_nonblocking_windows(
+    stdin: &std::process::ChildStdin,
+    bytes: &[u8],
+    session_id: &str,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+) -> (std::io::Result<()>, bool) {
+    use std::os::windows::io::AsRawHandle;
+
+    let _restore = PipeWaitGuard {
+        handle: stdin.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+    };
+    let deadline = Instant::now() + timeout;
+    let mut offset = 0usize;
+
+    while offset < bytes.len() {
+        if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out or cancelled before completion",
+                )),
+                offset == 0,
+            );
+        }
+        let step = {
+            let pm = crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                Ok(guard)
+            });
+            match pm {
+                Ok(_pm_guard) => {
+                    if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Provider stdin write timed out or cancelled before completion",
+                        ))
+                    } else {
+                        crate::harness::host::try_write_pipe_nowait(stdin, &bytes[offset..])
+                    }
+                }
+                Err(err) => Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    err.to_string(),
+                )),
+            }
+        };
+        match step {
+            Ok(0) => {
+                return (
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "Provider stdin closed during guarded write",
+                    )),
+                    false,
+                );
+            }
+            Ok(n) => {
+                offset += n;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return (Err(err), offset == 0);
+            }
+            Err(err) => return (Err(err), false),
+        }
+    }
+    (Ok(()), false)
+}
+
 /// Spawn a child process with retry on Unix `ETXTBSY`.
 #[cfg(unix)]
 pub fn spawn_command_resilient(command: &mut Command) -> std::io::Result<Child> {
@@ -2494,30 +2594,31 @@ impl StdioChild {
                             "Provider stdin write cancelled after caller timeout",
                         ))
                     } else {
-                        // Release the cross-process delivery lock BEFORE the blocking
-                        // Windows pipe write so a stalled child can never wedge Portfolio
-                        // operations across processes.
-                        let verified = match req.portfolio_manager_session_id.as_deref() {
-                            Some(session_id) => crate::store::workstreams::verify_live_portfolio_manager(session_id)
-                                .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())),
-                            None => Ok(()),
-                        };
-                        match verified {
-                            Ok(()) => {
-                                if req.cancelled.load(Ordering::Acquire) {
+                        match req.portfolio_manager_session_id.as_deref() {
+                            Some(session_id) => {
+                                #[cfg(windows)]
+                                {
+                                    let (res, non_fatal) = write_guarded_nonblocking_windows(
+                                        &raw_stdin,
+                                        &req.bytes,
+                                        session_id,
+                                        &req.cancelled,
+                                        STDIN_WRITE_TIMEOUT,
+                                    );
+                                    non_fatal_refusal = non_fatal;
+                                    res
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    let _ = session_id;
                                     non_fatal_refusal = true;
                                     Err(std::io::Error::new(
-                                        std::io::ErrorKind::TimedOut,
-                                        "Provider stdin write cancelled after caller timeout",
+                                        std::io::ErrorKind::Unsupported,
+                                        "Nonblocking guarded stdin is not available on this platform",
                                     ))
-                                } else {
-                                    raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
                                 }
                             }
-                            Err(err) => {
-                                non_fatal_refusal = true;
-                                Err(err)
-                            }
+                            None => raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush()),
                         }
                     };
                     let failed = res.is_err() && !non_fatal_refusal;
