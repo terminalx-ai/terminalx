@@ -424,7 +424,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
             <p role="status" data-testid="pipeline-check-failed"><span className="font-medium text-foreground">
               {stop ? stop.text : `${namesOf(failedChecks)} failed on ${checks!.commit.slice(0, 7)}.`}
             </span>{" "}
-            Nothing is merged.{stop ? pipeline.ciFix?.allowed && " One more fix starts as soon as the author session is free." : place ? " Open the run to see why." : ` ${checksFailedDetail(pipeline) ?? "The failure goes back to the author session, or you can run the check again."}`}</p>
+            Nothing is merged.{stop ? pipeline.ciFix?.allowed && " One more fix starts as soon as the author session is free." : ` ${checksFailedDetail(pipeline) ?? (place ? "Open the run to see why." : "The failure goes back to the author session, or you can run the check again.")}`}</p>
             {unpushed && change.error && <p className="mt-1" data-testid="pipeline-change-unread">What commit {unpushed.head!.slice(0, 7)} changes cannot be shown: {change.error}{guarded && " It cannot be approved unseen."}</p>}
             {stop && <div className="mt-2 flex flex-wrap items-center gap-1.5">{failureButtons}</div>}
           </div>
