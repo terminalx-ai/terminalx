@@ -678,7 +678,7 @@ impl std::fmt::Debug for SessionHandoffEngine {
 
 impl SessionHandoffEngine {
     pub fn new(fences: Arc<SessionFenceRegistry>) -> Self {
-        Self::with_clock(fences, Arc::new(|| crate::cloud_agents::now_ms().max(0) as u64))
+        Self::with_clock(fences, Arc::new(crate::cloud_agents::now_ms))
     }
 
     pub fn with_clock(

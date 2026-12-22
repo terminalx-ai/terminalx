@@ -771,11 +771,12 @@ mod tests {
 
     #[test]
     fn default_lock_dir_uses_private_per_user_location_and_rejects_symlinks() {
-        let xdg = Path::new("/run/user/1000");
+        // A path without a drive is not absolute on Windows.
+        let xdg = Path::new(if cfg!(windows) { r"C:\run\user\1000" } else { "/run/user/1000" });
         let tmp = Path::new("/tmp");
         assert_eq!(
             resolve_default_lock_dir(Some(xdg), tmp, Some(1000)),
-            PathBuf::from("/run/user/1000/terminalx-cua-locks")
+            xdg.join("terminalx-cua-locks")
         );
         // Relative XDG_RUNTIME_DIR is ignored; falls back to per-uid temp subdir.
         assert_eq!(

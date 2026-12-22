@@ -546,6 +546,9 @@ fn hold_account_lock(home: &Path, settle: Duration) -> Result<Option<std::fs::Fi
         .map_err(|error| Unsettled(format!("An account refresh is under way: {error:#}")).into())
 }
 
+/// How long an idle agent the record leaves out has to exit before the exec.
+const LEFT_BEHIND_WITHIN: Duration = Duration::from_millis(600);
+
 /// Hold everything still, write the record, and exec `binary`. Returns only
 /// when the handover is off, with everything going on as before.
 fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Sender<Result<(), ControlError>>, go: &std::sync::mpsc::Receiver<()>, agreed: &[String], settle: Duration) -> Result<()> {
@@ -598,7 +601,8 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
     // readers BEFORE acquiring tab mutexes in `hold_tabs`: reader callbacks
     // acquire tab mutexes, so draining readers while holding tab locks would
     // deadlock. `_structured_thaw` guarantees thaw on every abort/error path.
-    let structured = match runtime.manager.structured_chat().freeze_for_handover(settle) {
+    let left_behind = runtime.manager.left_behind(settle)?;
+    let structured = match runtime.manager.structured_chat().freeze_for_handover_leaving(settle, &left_behind) {
         Ok(structured) => structured,
         Err(error) => {
             if let Some(unadoptable) = error
@@ -667,6 +671,7 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
             record.structured_agents.len(),
             binary.path.display()
         );
+        runtime.manager.structured_chat().retire_left_behind(&left_behind, LEFT_BEHIND_WITHIN);
         log::logger().flush();
         let error = exec(binary, &path);
         // Still this runtime: the descriptors go back to being its own.
