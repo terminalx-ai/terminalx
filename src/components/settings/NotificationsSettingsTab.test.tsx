@@ -67,6 +67,8 @@ describe("NotificationsSettingsTab mobile push settings", () => {
     expect(masterSwitch.getAttribute("aria-checked")).toBe("true");
     expect(finishedSwitch.getAttribute("aria-checked")).toBe("true");
     expect(usageLimitSwitch.getAttribute("aria-checked")).toBe("false");
+    // A Settings link or search result lands on the kind's own row.
+    expect(finishedSwitch.closest("[data-setting-id]")?.getAttribute("data-setting-id")).toBe("notifications.mobilePush.finished");
 
     // Disable noisy "finished" push notifications from this Mac
     fireEvent.click(finishedSwitch);

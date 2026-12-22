@@ -57,6 +57,7 @@ export function SettingsCardRow({
   disabled = false,
   className,
   children,
+  ...anchor
 }: {
   label: ReactNode;
   description?: ReactNode;
@@ -65,9 +66,13 @@ export function SettingsCardRow({
   disabled?: boolean;
   className?: string;
   children?: ReactNode;
+  /** Where a Settings link lands, given by the registry when the row is a registered one. */
+  "data-setting-id"?: string;
+  "data-setting-instance"?: string;
+  tabIndex?: number;
 }) {
   return (
-    <div className={cn("flex flex-col gap-2 px-4 py-3.5", disabled && "opacity-60", className)}>
+    <div {...anchor} className={cn("flex flex-col gap-2 px-4 py-3.5 outline-none", disabled && "opacity-60", className)}>
       <div className={cn("flex items-center justify-between gap-4", wrap && "flex-wrap")}>
         <div className={cn("min-w-0", wrap && "flex-1")}>
           <div className="text-sm font-medium text-foreground">{label}</div>
