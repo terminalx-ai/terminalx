@@ -741,11 +741,13 @@ export function BugCatcherPanel({
             data-testid="bug-catcher-empty"
             className="flex flex-col items-center justify-center gap-2 rounded-xl border border-hairline bg-card px-4 py-8 text-center"
           >
-            <CheckCircle2 aria-hidden className="size-5 text-add" />
+            <CheckCircle2 aria-hidden className={cn("size-5", gaps.length ? "text-faint" : "text-add")} />
             <div className="space-y-0.5">
-              <p className="text-xs font-medium text-foreground">No findings detected</p>
+              <p className="text-xs font-medium text-foreground">{gaps.length ? "No findings in the files analyzed" : "No findings detected"}</p>
               <p className="text-2xs text-muted-foreground">
-                Static &amp; semantic checks found no issues in the current diff.
+                {gaps.length
+                  ? `${gaps.length === 1 ? "1 changed file was" : `${gaps.length} changed files were`} not checked.`
+                  : "Static & semantic checks found no issues in the current diff."}
               </p>
             </div>
           </div>

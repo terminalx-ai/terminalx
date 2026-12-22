@@ -1057,7 +1057,10 @@ describe("CombinedDiffView semantic review integration", () => {
       fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
       fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
       await act(async () => { await vi.advanceTimersByTimeAsync(CONTENTS_STALL_MS + 1_000); });
-      expect(await screen.findByTestId("bug-catcher-empty")).toBeTruthy();
+      const nothing = (await screen.findByTestId("bug-catcher-empty")).textContent;
+      expect(nothing).toContain("No findings in the files analyzed");
+      expect(nothing).toContain("2 changed files were not checked.");
+      expect(nothing).not.toContain("No findings detected");
       const notices = screen.getAllByTestId("analysis-gaps");
       expect(notices).toHaveLength(2);
       for (const notice of notices) {
