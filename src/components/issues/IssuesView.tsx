@@ -1011,8 +1011,8 @@ export function IssuesView({
             </ul>
           )}
           {!emptyReason && unlisted.length > 0 && (
-            <section aria-label="Pipelines on issues not listed above" data-testid="issues-unlisted">
-              <h3 className="px-4 pb-1 pt-2 text-2xs font-medium uppercase tracking-wide text-faint">Pipelines on issues not listed above</h3>
+            <section aria-label="Autopilot on issues not listed above" data-testid="issues-unlisted">
+              <h3 className="px-4 pb-1 pt-2 text-2xs font-medium uppercase tracking-wide text-faint">Autopilot on issues not listed above</h3>
               <ul className="px-2 pb-4">
                 {unlisted.map(({ issue, pipeline: its }) => (
                   <li key={`${issue.provider}:${issue.id}`}>

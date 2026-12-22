@@ -78,7 +78,7 @@ function ReviewerChoice({ settings, disabled, save }: { settings: IssuePipelineS
 const MODE_LABEL = "When a run is ready to merge";
 const MODE_WORDS: Record<PipelineMode, string> = {
   off: "It stops at Ready to merge, for you to merge.",
-  trial: "Trial records what Auto would have done, then stops at Ready to merge. A project you add starts in Trial, also one that was here before.",
+  trial: "Trial records what Auto would have done, then stops at Ready to merge. A project you add starts in Trial, also one you removed and added again.",
   auto: "It merges once reviewed, with its checks passed.",
 };
 const TRIAL_PROJECT_HELD = "This project is in Trial. Leave Trial first.";
@@ -86,10 +86,10 @@ const TRIAL_PROJECT_HELD = "This project is in Trial. Leave Trial first.";
 /** A titled group of the dialog's rows. */
 function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
-    <section aria-label={title} className="mt-3 border-t border-hairline pt-3 first:mt-0 first:border-t-0">
+    <section aria-label={title} className="mt-5">
       <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
       {description && <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>}
-      <div className="flex flex-col divide-y divide-hairline">{children}</div>
+      <div className="flex flex-col">{children}</div>
     </section>
   );
 }
@@ -329,7 +329,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
           </Section>
 
           <Section title="Always left for a person" description="A pull request that touches any of these is reviewed and checked, then waits at Ready to merge.">
-            <div className="flex flex-col divide-y divide-hairline">
+            <div className="flex flex-col">
               {(
                 [
                   ["migrations", "Database migrations", "Migration directories, .sql files, schema files."],
@@ -362,7 +362,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
             </label>
           </Section>
 
-          <p className="text-xs text-muted-foreground">
+          <p className="mt-4 text-xs text-muted-foreground">
             GitHub and Linear issue updates run without additional approval. Only deleting an issue requires explicit human approval.
           </p>
         </div>
