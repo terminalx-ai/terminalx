@@ -3468,17 +3468,17 @@ mod star_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn star_cli_boundary_pins_host_repository_and_method() {
-        assert_eq!(REPO_URL, "https://github.com/terminalx-ai/raccoon");
+        assert_eq!(REPO_URL, "https://github.com/terminalx-ai/terminalx");
         let command = process(r#"
             test "$1" = api && test "$2" = --hostname && test "$3" = github.com &&
             test "$4" = graphql && test "$5" = -f &&
-            test "$6" = 'query={repository(owner:"terminalx-ai",name:"raccoon"){viewerHasStarred}}' || exit 1
+            test "$6" = 'query={repository(owner:"terminalx-ai",name:"terminalx"){viewerHasStarred}}' || exit 1
             printf '%s' '{"data":{"repository":{"viewerHasStarred":false}}}'
         "#);
         assert_eq!(star_status_with(command).await, StarStatus::NotStarred);
         let command = process(r#"
             test "$1" = api && test "$2" = --hostname && test "$3" = github.com &&
-            test "$4" = --method && test "$5" = PUT && test "$6" = user/starred/terminalx-ai/raccoon
+            test "$4" = --method && test "$5" = PUT && test "$6" = user/starred/terminalx-ai/terminalx
         "#);
         assert!(star_repository_with(command).await);
     }

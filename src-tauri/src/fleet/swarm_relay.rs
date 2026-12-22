@@ -174,6 +174,11 @@ pub trait RemoteHostRpcTransport: Send + Sync {
     fn rpc_call(&self, target_token: &str, method: &str, params: Value) -> Result<Value>;
 }
 
+/// Supplies the live paired-machine and Cloud VM candidates.
+type RemoteCandidatesFn = Arc<dyn Fn() -> Result<Vec<FleetHostCandidate>> + Send + Sync>;
+/// Runs one RPC on a remote host: host id, method, params.
+type RemoteRpcFn = Arc<dyn Fn(&str, &str, Value) -> Result<Value> + Send + Sync>;
+
 /// Production RPC transport adapter ready for desktop/runtime wiring.
 ///
 /// Observes local host telemetry directly via [`crate::cloud_resources::observe`] and
@@ -183,8 +188,8 @@ pub struct ProductionHostRpcTransport {
     local_root: PathBuf,
     local_label: String,
     local_agents: RwLock<Vec<String>>,
-    remote_candidates_fn: RwLock<Option<Arc<dyn Fn() -> Result<Vec<FleetHostCandidate>> + Send + Sync>>>,
-    remote_rpc_fn: RwLock<Option<Arc<dyn Fn(&str, &str, Value) -> Result<Value> + Send + Sync>>>,
+    remote_candidates_fn: RwLock<Option<RemoteCandidatesFn>>,
+    remote_rpc_fn: RwLock<Option<RemoteRpcFn>>,
 }
 
 impl ProductionHostRpcTransport {
@@ -662,7 +667,7 @@ impl std::fmt::Debug for FleetSwarmRelay {
 impl FleetSwarmRelay {
     /// Construct a [`FleetSwarmRelay`] backed by `transport` using the system millisecond clock.
     pub fn new(transport: Arc<dyn RemoteHostRpcTransport>) -> Self {
-        Self::with_clock(transport, Arc::new(|| crate::cloud_agents::now_ms().max(0) as u64))
+        Self::with_clock(transport, Arc::new(crate::cloud_agents::now_ms))
     }
 
     /// Construct a [`FleetSwarmRelay`] with an explicit deterministic clock (for tests).
@@ -748,14 +753,14 @@ impl FleetSwarmRelay {
             normalize_handle(&req.worker_name),
             req.machine_target.host_id
         ));
-        if let Some(ref project) = req.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(project) = req.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             lines.push(format!("Project: {project}"));
         }
         if let Some(ref ctx) = req.board_context {
-            if let Some(ref title) = ctx.swarm_title.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(title) = ctx.swarm_title.as_deref().filter(|s| !s.trim().is_empty()) {
                 lines.push(format!("Swarm Title: {}", title.trim()));
             }
-            if let Some(ref goal) = ctx.swarm_goal.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(goal) = ctx.swarm_goal.as_deref().filter(|s| !s.trim().is_empty()) {
                 lines.push(format!("Swarm Goal: {}", goal.trim()));
             }
             lines.push(format!("Board Head Seq: {}", ctx.board_head_seq));

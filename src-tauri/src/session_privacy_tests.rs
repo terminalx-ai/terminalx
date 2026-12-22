@@ -452,7 +452,7 @@ case "$1" in
     done
     exit 0;;
 esac
-printf 'LAUNCH %s\n' "$*" >> "$0.launches"
+printf 'LAUNCH %s\n' "$(printf '%s' "$*" | tr '\n' ' ')" >> "$0.launches"
 stty raw -echo
 exec cat
 "#);
@@ -681,7 +681,7 @@ case "$1" in
     done
     exit 0;;
 esac
-printf 'LAUNCH %s\n' "$*" >> "$0.launches"
+printf 'LAUNCH %s\n' "$(printf '%s' "$*" | tr '\n' ' ')" >> "$0.launches"
 stty raw -echo
 exec cat
 "#);
