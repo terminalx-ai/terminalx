@@ -158,7 +158,7 @@ struct World {
     busy: BTreeSet<String>,
     /// Those with a message in the held queue.
     holding: BTreeSet<String>,
-    /// Those whose turn an agent's message began.
+    /// Those whose turn began with a message not known to be a person's.
     by_agent: BTreeSet<String>,
     /// Agents TerminalX stopped, with the note left in each transcript.
     stopped_agents: Vec<(String, String)>,
@@ -335,8 +335,8 @@ impl Host for FakeHost {
         self.world().holding.contains(&key(who))
     }
 
-    fn asked_by_agent(&self, who: &SessionRef) -> bool {
-        self.world().by_agent.contains(&key(who))
+    fn asked_by_person(&self, who: &SessionRef) -> bool {
+        !self.world().by_agent.contains(&key(who))
     }
 
     fn unpushed(&self, _cwd: &Path, commit: &str) -> bool {

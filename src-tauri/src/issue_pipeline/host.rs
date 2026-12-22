@@ -409,8 +409,8 @@ impl Host for LocalHost {
         self.manager.has_held_queue(&who.session_id, &who.tab_id).unwrap_or(false)
     }
 
-    fn asked_by_agent(&self, who: &SessionRef) -> bool {
-        self.manager.turn_by_agent(&who.session_id, &who.tab_id)
+    fn asked_by_person(&self, who: &SessionRef) -> bool {
+        self.manager.turn_by_person(&who.session_id, &who.tab_id)
     }
 
     fn unpushed(&self, cwd: &Path, commit: &str) -> bool {

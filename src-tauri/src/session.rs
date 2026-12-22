@@ -512,25 +512,26 @@ pub(crate) struct ScreenPromptState {
 }
 
 /// Who the tab's turn is for, which an issue pipeline stopped on a person asks
-/// (#725): a message another session's agent sent is no person's answer. Kept
-/// while the runtime lives and never stored.
+/// (#725). Only a sender known to be a person counts: a route that does not
+/// say so is nobody's answer. Kept while the runtime lives and never stored.
 #[derive(Debug, Default)]
 struct Asker {
-    /// The send now being admitted is an agent's; taken by it.
+    /// The send now being admitted is a person's.
     sending: bool,
-    /// The turn the tab is in, or was in last, began with an agent's message.
+    /// The turn the tab is in, or was in last, began with a person's message.
     turn: bool,
-    /// Agents' messages the CLI has not reported submitted yet.
-    messages: Vec<String>,
+    /// What the app sent for anyone else, not yet reported submitted by the CLI.
+    others: Vec<String>,
 }
 
 impl Asker {
-    /// The CLI reports `prompt` submitted, which begins a turn: whether it is
-    /// one an agent sent. The CLI may have joined several into one (#722).
-    fn submitted(&mut self, prompt: &str) -> bool {
-        let before = self.messages.len();
-        self.messages.retain(|sent| !prompt.contains(sent.as_str()));
-        self.turn = self.messages.len() != before;
+    /// The CLI reports `prompt` submitted, which begins a turn: whether a
+    /// person asked for it. `typed` is false for one the CLI started itself.
+    /// The CLI may have joined several prompts into one (#722).
+    fn submitted(&mut self, prompt: &str, typed: bool) -> bool {
+        let before = self.others.len();
+        self.others.retain(|sent| !prompt.contains(sent.as_str()));
+        self.turn = typed && self.others.len() == before;
         self.turn
     }
 }
@@ -2302,7 +2303,7 @@ fn pending_memory() -> std::time::Duration {
 /// to deal with it: the question it asks, where that can be read.
 fn held_by_terminal(rt: &TabRuntime, choice: bool) -> String {
     let asked = match &rt.engine {
-        Engine::Cli(p) => p.input.prompt.shown.as_ref().map(|prompt| prompt.title.trim()).filter(|title| !title.is_empty()),
+        Engine::Cli(p) => p.input.prompt.shown.as_ref().and_then(|prompt| prompt.title.as_deref()).map(str::trim).filter(|title| !title.is_empty()),
         _ => None,
     };
     match (choice, asked) {
@@ -6996,33 +6997,48 @@ impl SessionManager {
         })
     }
 
-    /// [`Self::send`] for another session's agent, through the CLI or MCP. The
-    /// message arrives as any other, but it is no person's answer to an issue
-    /// pipeline, nor does it restart an interrupted conflict resolver.
-    pub(crate) fn send_from_agent(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
-        self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, true)
+    /// [`Self::send_pressed`] for a message known to come from a person: the
+    /// window's composer, or the CLI in a terminal of their own. Only such a
+    /// message is an answer to an issue pipeline stopped on a person.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_from_person(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>) -> Result<SendOutcome> {
+        let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
+        crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
+            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None, true)
+        })
     }
 
-    /// Whether the turn a tab is in began with an agent's message.
-    pub(crate) fn turn_by_agent(&self, session_id: &str, tab_id: &str) -> bool {
+    /// [`Self::send`] for another session's agent, through the CLI or MCP: it
+    /// does not restart an interrupted conflict resolver either.
+    pub(crate) fn send_from_agent(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
+        self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, false)
+    }
+
+    /// Whether the turn a tab is in began with a person's message. A CLI says
+    /// so as it begins: between two turns nobody asked for the next one yet.
+    pub(crate) fn turn_by_person(&self, session_id: &str, tab_id: &str) -> bool {
         let rt = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
-        rt.is_some_and(|rt| rt.lock().unwrap().asker.turn)
+        rt.is_some_and(|rt| {
+            let rt = rt.lock().unwrap();
+            rt.asker.turn && (rt.turn_open || !matches!(rt.engine, Engine::Cli(_)))
+        })
     }
 
     /// A cloud workspace member's message from the mailbox (PRO-141): sent as
     /// [`Self::send_pressed`] sends one, and recorded in the transcript as
     /// that member's. `user_id` is the verified sender of the leased command,
     /// never anything the message says; the runtime has no name for them.
-    pub(crate) fn send_from_member(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, user_id: &str) -> Result<SendOutcome> {
+    /// `by_person`: not one an agent sent in their name.
+    pub(crate) fn send_from_member(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, user_id: &str, by_person: bool) -> Result<SendOutcome> {
         let author = crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author), false)
+            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author), by_person)
         })
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>, by_agent: bool) -> Result<SendOutcome> {
+    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>, by_person: bool) -> Result<SendOutcome> {
         let files = crate::attachments::admit_refs(session_id, &files, images.len())?;
         if !files.is_empty() && tui::is_slash_command(&text) {
             bail!("A command cannot carry attached files.");
@@ -7032,7 +7048,7 @@ impl SessionManager {
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let admitted = received.at.elapsed();
         // Under admission, so the send that takes it is this one.
-        if by_agent { self.runtime(session_id, tab_id)?.lock().unwrap().asker.sending = true; }
+        if by_person { self.runtime(session_id, tab_id)?.lock().unwrap().asker.sending = true; }
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
             share.host_takeover(tab_id, chrono::Utc::now().timestamp_millis());
@@ -7379,36 +7395,39 @@ impl SessionManager {
         session_id: &str, tab_id: &str, prompt: PromptText,
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin,
     ) -> Result<SendOutcome> {
-        let by_agent = self.sent_by_agent(session_id, tab_id, &prompt.agent)?;
-        let outcome = self.send_noted(admission, session_id, tab_id, prompt, images, receipt, origin, by_agent);
-        if by_agent && !outcome.as_ref().is_ok_and(|outcome| outcome.events.iter().any(|event| matches!(event.payload, Payload::UserMessage { .. }))) {
+        let by_person = self.sender_known(session_id, tab_id, &prompt.agent, origin)?;
+        let outcome = self.send_noted(admission, session_id, tab_id, prompt, images, receipt, origin, by_person);
+        if let Ok(rt) = self.runtime(session_id, tab_id) {
+            let mut rt = rt.lock().unwrap();
+            rt.asker.sending = false;
             // Nothing was given to the agent, so no turn will begin with it.
-            if let Ok(rt) = self.runtime(session_id, tab_id) { rt.lock().unwrap().asker.messages.pop(); }
+            let given = outcome.as_ref().is_ok_and(|outcome| outcome.events.iter().any(|event| matches!(event.payload, Payload::UserMessage { .. })));
+            if !by_person && !given { rt.asker.others.pop(); }
         }
         outcome
     }
 
-    /// Whether the send being admitted is an agent's, noted before anything is
-    /// typed: the CLI may report the prompt submitted at once.
-    fn sent_by_agent(&self, session_id: &str, tab_id: &str, text: &str) -> Result<bool> {
+    /// Whether the send being admitted is known to be a person's, noted before
+    /// anything is typed: the CLI may report the prompt submitted at once. A
+    /// phone's and a share's say so by where they came in.
+    fn sender_known(&self, session_id: &str, tab_id: &str, text: &str, origin: crate::recovery_log::Origin) -> Result<bool> {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
-        let by_agent = std::mem::take(&mut rt.asker.sending);
-        // What is sent now would wait in the held queue as the reader's own.
-        if by_agent && rt.switching_route() { bail!("The agent is moving to another login. Send again in a moment."); }
+        rt.asker.sending |= matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share);
+        let by_person = rt.asker.sending;
         let idle = !rt.turn_open_for_prompts();
-        // Whatever an agent sent before an idle tab has been taken, or never will be.
-        if idle { rt.asker.messages.clear(); }
-        if by_agent { rt.asker.messages.push(text.trim().to_string()); }
+        // Whatever was sent before an idle tab has been taken, or never will be.
+        if idle { rt.asker.others.clear(); }
+        if !by_person { rt.asker.others.push(text.trim().to_string()); }
         // The CLI's hook says whose turn begins when; no other engine does.
-        if idle || !matches!(rt.engine, Engine::Cli(_)) { rt.asker.turn = by_agent; }
-        Ok(by_agent)
+        if idle || !matches!(rt.engine, Engine::Cli(_)) { rt.asker.turn = by_person; }
+        Ok(by_person)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn send_noted(&self, admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, mut prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin, by_agent: bool,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin, by_person: bool,
     ) -> Result<SendOutcome> {
         // Authoritative cross-device handoff fence enforced under per-tab admission lock,
         // covering ordinary, confirmed, mobile, member, and programmatic sends atomically.
@@ -7453,7 +7472,7 @@ impl SessionManager {
                     log::warn!("clear rewind context after delivery: {error:#}");
                 }
             }
-            if !by_agent { self.observer.answered(session_id, tab_id); }
+            if by_person { self.observer.answered(session_id, tab_id); }
         }
         Ok(outcome)
     }
@@ -7504,16 +7523,17 @@ impl SessionManager {
         // sent now waits for the next login, never reaching the old agent.
         // Held as the host's; a prompt with an authority of its own is not
         // held under another, and is sent again once the move is done.
+        let by_person = rt.asker.sending;
         if rt.switching_route() && matches!(rt.engine, Engine::Cli(_) | Engine::CodexStdio(_)) {
             if prompt.collaboration.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || receipt.is_some() {
                 bail!("The agent is moving to another login. Send again in a moment.");
             }
-            return self.enqueue_held(session_id, tab_id, &rt_arc, rt, prompt.display, images, prompt.files, false);
+            return self.enqueue_held(session_id, tab_id, &rt_arc, rt, prompt.display, images, prompt.files, false, by_person);
         }
         // Admission orders app sends; the terminal can still start a turn
         // between change_held's idle check and this lock. Hold it here too.
         if let Some(send_now) = prompt.hold_if_busy.filter(|_| rt.turn_open_for_prompts()) {
-            return self.enqueue_held(session_id, tab_id, &rt_arc, rt, prompt.display, images, prompt.files, send_now);
+            return self.enqueue_held(session_id, tab_id, &rt_arc, rt, prompt.display, images, prompt.files, send_now, by_person);
         }
         // A turn may have begun in the terminal after the queue claimed an
         // idle boundary. Held input must still never be typed mid-turn.
@@ -12947,6 +12967,7 @@ impl SessionManager {
                                     images: held_images,
                                     files: held_files,
                                     replaces: Some(seq),
+                                    by_person: false,
                                 });
                                 queue.paused = true;
                                 queue.next = None;
@@ -13973,9 +13994,9 @@ impl SessionManager {
                     self.observer.automation_running(&frame.session, &frame.tab);
                     // Typed into the CLI's own terminal, a prompt reaches
                     // nothing but this hook. One the CLI started itself is no
-                    // answer, and neither is one the app typed for an agent.
-                    let by_agent = rt_arc.lock().unwrap().asker.submitted(frame.payload["prompt"].as_str().unwrap_or_default());
-                    if source == claude::transcript::PromptSource::Reader && !by_agent {
+                    // answer, and neither is one the app typed for anyone but a person.
+                    let typed = source == claude::transcript::PromptSource::Reader;
+                    if rt_arc.lock().unwrap().asker.submitted(frame.payload["prompt"].as_str().unwrap_or_default(), typed) {
                         self.observer.answered(&frame.session, &frame.tab);
                     }
                 }
@@ -14233,7 +14254,7 @@ impl SessionManager {
         let events = store::read_lines::<AgentEvent>(&rt.log_path).ok()?;
         match events.into_iter().find(|event| event.seq == seq)?.payload {
             Payload::UserMessage { text, images, files, author: None, bot: None, .. } => {
-                Some(held::Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: Some(seq) })
+                Some(held::Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: Some(seq), by_person: false })
             }
             _ => None,
         }
@@ -14265,7 +14286,7 @@ impl SessionManager {
                 }
             }
             None if text.trim().is_empty() => return false,
-            None => held::Item { id: uuid::Uuid::now_v7().to_string(), text, images: Vec::new(), files: Vec::new(), replaces: None },
+            None => held::Item { id: uuid::Uuid::now_v7().to_string(), text, images: Vec::new(), files: Vec::new(), replaces: None, by_person: false },
         };
         match self.hold_item(rt, item) {
             Ok(()) => true,

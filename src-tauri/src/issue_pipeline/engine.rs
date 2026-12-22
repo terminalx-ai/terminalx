@@ -118,8 +118,8 @@ pub trait Host: Send + Sync {
     }
     /// Whether a message for a conversation waits in its held queue for a person to send it.
     fn holds_message(&self, _who: &SessionRef) -> bool { false }
-    /// Whether the turn a conversation is in began with another agent's message.
-    fn asked_by_agent(&self, _who: &SessionRef) -> bool { false }
+    /// Whether the turn a conversation is in began with a message known to be a person's.
+    fn asked_by_person(&self, _who: &SessionRef) -> bool { false }
     /// Whether `commit` is on no remote branch the checkout knows of.
     fn unpushed(&self, _cwd: &Path, _commit: &str) -> bool { false }
     /// Stop a conversation's agent, and whatever it left running in the
@@ -823,7 +823,7 @@ impl Step<'_> {
     /// not when that turn ends (#725). Nothing else changes: the turn's end
     /// is still what decides, as it would have for the stop.
     fn take_answer(&mut self) {
-        if self.p.state != State::NeedsYou || !answerable(&self.p) || !self.host.agent_busy(&self.p.author) || self.host.asked_by_agent(&self.p.author) {
+        if self.p.state != State::NeedsYou || !answerable(&self.p) || !self.host.agent_busy(&self.p.author) || !self.host.asked_by_person(&self.p.author) {
             return;
         }
         let Some(reason) = self.p.reason.clone() else { return };
@@ -3037,7 +3037,7 @@ fn held_review(pipeline: &Pipeline) -> bool {
 fn review_resumed(host: &dyn Host, id: &str) {
     if let Err(error) = run(host, id, false, OnError::Report, |step| {
         let Some(reviewer) = step.p.reviewer.clone().filter(|_| held_review(&step.p)) else { return Ok(()) };
-        if step.host.agent_busy(&reviewer) && !step.host.asked_by_agent(&reviewer) {
+        if step.host.agent_busy(&reviewer) && step.host.asked_by_person(&reviewer) {
             step.settle(State::Working, None, "The reviewer has its message; waiting for its verdict.");
             step.record("answered", "The message held for the reviewer was sent.").session_id = Some(reviewer.session_id);
         }

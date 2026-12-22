@@ -24,6 +24,8 @@ struct FakeOps {
     files: Mutex<Vec<Vec<crate::events::FileRef>>>,
     /// Who each sent message is recorded as from (PRO-141).
     actors: Mutex<Vec<String>>,
+    /// Whether each was marked as an agent's.
+    from_agents: Mutex<Vec<bool>>,
     stops: Mutex<u32>,
     /// Escapes sent to a running turn (#427).
     interrupts: Mutex<u32>,
@@ -92,8 +94,9 @@ impl AgentOps for FakeOps {
         self.files.lock().unwrap().push(files);
         self.send_with_images(session_id, tab_id, text, images)
     }
-    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str) -> anyhow::Result<()> {
+    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str, from_agent: bool) -> anyhow::Result<()> {
         self.actors.lock().unwrap().push(actor_id.into());
+        self.from_agents.lock().unwrap().push(from_agent);
         self.send_attached(session_id, tab_id, text, images, files)
     }
     fn stop(&self, _: &str, _: &str) -> anyhow::Result<()> {
@@ -1414,6 +1417,34 @@ fn phase2_collaboration_v2_required_nullable_actor_source_and_independent_viewer
     assert_eq!(h.ops.decisions.lock().unwrap().len(),1);
     assert!(serde_json::from_value::<Actor>(json!({"userId":"u1","authority":"manage","collaborationRevision":1,"writeSource":null})).is_err());
     assert!(serde_json::from_value::<Actor>(json!({"userId":"u1","authority":"manage","collaborationRevision":"1","writeSource":"future-source"})).is_err());
+}
+
+/// An agent's message says so (#725), sent at once or after the running turn,
+/// a restart in between included. One that says nothing is the member's own.
+#[test]
+fn a_message_marked_as_an_agents_reaches_the_agent_marked() {
+    let h = harness();
+    for (id, mark) in [("a1", json!({ "v": 1, "text": "from an agent", "fromAgent": true })), ("a2", json!({ "v": 1, "text": "from a person" }))] {
+        *h.ops.busy.lock().unwrap() = false;
+        assert_eq!(handle(&h.agents, &lease(&h.agents, id, "send", mark)).outcome, "applied");
+    }
+    assert_eq!(*h.ops.from_agents.lock().unwrap(), [true, false]);
+    // Behind the turn the last one began.
+    for (id, mark) in [("a3", json!({ "v": 1, "text": "from an agent", "fromAgent": true })), ("a4", json!({ "v": 1, "text": "from a person" }))] {
+        assert_eq!(handle(&h.agents, &lease(&h.agents, id, "send", mark)).outcome, "applied");
+    }
+    let queued = h.agents.follow_ups.list("tab-1");
+    assert_eq!(queued.iter().map(|item| item.from_agent).collect::<Vec<_>>(), [true, false]);
+    // What a build before the mark wrote has none.
+    let older = serde_json::to_value(&queued[1]).unwrap();
+    assert!(older.get("fromAgent").is_none());
+    assert_eq!(serde_json::from_value::<super::FollowUp>(older).unwrap(), queued[1]);
+    for _ in 0..2 {
+        *h.ops.busy.lock().unwrap() = false;
+        h.agents.nudge_follow_ups("tab-1");
+        assert_eq!(h.agents.dispatch_follow_ups(), 1);
+    }
+    assert_eq!(*h.ops.from_agents.lock().unwrap(), [true, false, true, false]);
 }
 
 /// #1328: a held follow-up is edited, released or withdrawn by a

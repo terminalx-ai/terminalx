@@ -92,9 +92,9 @@ fn a_message_that_was_sent_meanwhile_or_that_nothing_waits_for_stops_nothing() {
     assert_eq!(held(&run, &author_tab()).state, State::Working);
 }
 
-/// The end of a turn finds the tab busy again, with a message an agent sent.
+/// The end of a turn finds the tab busy again, with a message nobody knows to be a person's.
 #[test]
-fn an_agents_message_is_no_persons_answer_and_its_turn_pushes_no_ci_fix() {
+fn a_message_not_known_to_be_a_persons_is_no_answer_and_its_turn_pushes_no_ci_fix() {
     let run = fixing_ci(FakeHost::new(&github_issue()));
     run.host.world().by_agent.insert(key(&author_tab()));
     run.host.agent(&author_tab(), true);

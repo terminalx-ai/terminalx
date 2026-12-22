@@ -209,6 +209,9 @@ pub struct FollowUp {
     /// their paths on this computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<crate::events::FileRef>,
+    /// An agent sent it in its person's name (`mailbox::FROM_AGENT`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_agent: bool,
 }
 
 /// Follow-ups per tab, in order, rewritten durably on every change so an
@@ -430,7 +433,7 @@ mod tests {
     fn follow_ups_are_ordered_per_tab_and_durable() {
         let dir = tempfile::tempdir().unwrap();
         let queue = FollowUps::open(dir.path()).unwrap();
-        let item = |id: &str| FollowUp { policy_stamp: None, client_command_id: id.into(), session_id: "s".into(), text: id.into(), actor_id: String::new(), images: Vec::new(), files: Vec::new() };
+        let item = |id: &str| FollowUp { policy_stamp: None, client_command_id: id.into(), session_id: "s".into(), text: id.into(), actor_id: String::new(), images: Vec::new(), files: Vec::new(), from_agent: false };
         queue.push("t1", item("a")).unwrap();
         queue.push("t1", item("b")).unwrap();
         queue.push("t2", item("c")).unwrap();
@@ -450,7 +453,7 @@ mod tests {
     fn a_held_follow_up_is_edited_moved_first_and_withdrawn_by_its_id() {
         let dir = tempfile::tempdir().unwrap();
         let queue = FollowUps::open(dir.path()).unwrap();
-        let item = |id: &str, text: &str| FollowUp { policy_stamp: None, client_command_id: id.into(), session_id: "s".into(), text: text.into(), actor_id: String::new(), images: Vec::new(), files: Vec::new() };
+        let item = |id: &str, text: &str| FollowUp { policy_stamp: None, client_command_id: id.into(), session_id: "s".into(), text: text.into(), actor_id: String::new(), images: Vec::new(), files: Vec::new(), from_agent: false };
         for id in ["a", "b", "c"] {
             queue.push("t1", item(id, id)).unwrap();
         }

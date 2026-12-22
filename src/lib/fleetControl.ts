@@ -241,7 +241,8 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     const tabId = String(rpcParams.tabId ?? "");
     const text = String(rpcParams.prompt ?? rpcParams.text ?? "");
     const requestId = `fleet-${crypto.randomUUID().replace(/-/g, "")}`;
-    return client.mutate("session.send", { sessionId, tabId, text }, requestId);
+    // A swarm's message to its member there, never a person's own.
+    return client.mutate("session.send", { sessionId, tabId, text, fromAgent: true }, requestId);
   }
 
   if (method === "machine.stop" || method === "cloud.stop" || method === "session.close") {

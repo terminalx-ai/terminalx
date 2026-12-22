@@ -90,9 +90,11 @@ pub trait SessionObserver: Send + Sync {
     fn automation_failed(&self, _session_id: &str, _tab_id: &str, _message: &str) {}
     fn automation_execution_lost(&self, _session_id: &str, _tab_id: &str, _message: &str) {}
     fn automation_cancelled(&self, _session_id: &str, _tab_id: &str, _message: &str) {}
-    /// A message reached a tab's agent, or its question or permission request
-    /// was answered: by the composer, a phone, a share, the CLI, or typed into
-    /// the agent's own terminal. Not a turn the agent started by itself.
+    /// A person's message reached a tab's agent, or its question or permission
+    /// request was answered: by the composer, a phone, a share, the CLI in a
+    /// terminal of their own, or typed into the agent's. Not a message sent by
+    /// an agent, an automation, a bot or the app itself, nor a turn
+    /// the agent started by itself.
     fn answered(&self, _session_id: &str, _tab_id: &str) {}
     /// A message could not be typed into the tab's terminal and waits in its
     /// held queue for a person. `why` is what the terminal shows instead.

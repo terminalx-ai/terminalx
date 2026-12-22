@@ -254,21 +254,23 @@ impl SessionManager {
     /// sent again as the reader sent it, images and all. Experimental Codex
     /// sends nothing again by itself, so its unanswered brief (Continue in New
     /// Session) goes first, as a PTY launch would send it.
-    pub fn resend_unsent(&self, session_id: &str, tab_id: &str) -> Result<SendOutcome> {
+    pub fn resend_unsent(&self, session_id: &str, tab_id: &str, by_person: bool) -> Result<SendOutcome> {
         let sent = self.unsent_saved(session_id, tab_id)?;
-        self.resend_message(session_id, tab_id, sent.seq)
+        self.resend_message(session_id, tab_id, sent.seq, by_person)
     }
 
     /// "Send again" on a message the agent dropped unanswered, taking
     /// another prompt in its place (#722): sent as a new message, as it was
     /// sent, images and all. The one it replaces stays in the chat as it is,
     /// marked as never answered.
-    pub fn resend_message(&self, session_id: &str, tab_id: &str, seq: u64) -> Result<SendOutcome> {
+    pub fn resend_message(&self, session_id: &str, tab_id: &str, seq: u64, by_person: bool) -> Result<SendOutcome> {
         let log = store::log_path(session_id, tab_id)?;
         let sent = sent_at(&log, seq).ok_or_else(|| anyhow!("That message is no longer in this conversation's record."))?;
         let images = sent.images.iter().map(image_input).collect::<Result<Vec<_>>>()?;
         let files = crate::attachments::admit_refs(session_id, &sent.files, images.len())?;
         crate::checkpoints::requeue_sent(session_id, tab_id, seq)?;
+        // Whose it is now is who sends it again, not who wrote it.
+        if by_person { return self.send_from_person(session_id, tab_id, sent.text, images, None, files, None); }
         self.send_pressed(session_id, tab_id, sent.text, images, None, files)
     }
 

@@ -254,7 +254,7 @@ fn a_prompt_the_cli_never_took_is_offered_again_and_goes_again_as_it_was_sent() 
 
     // "Resend last prompt".
     rig.up();
-    let sent = rig.manager.resend_unsent(SESSION, TAB).unwrap();
+    let sent = rig.manager.resend_unsent(SESSION, TAB, true).unwrap();
     let Payload::UserMessage { text, images, queued, .. } = &sent.events[0].payload else { panic!("{:?}", sent.events) };
     assert_eq!((text.as_str(), images.len(), *queued), ("Fix the flaky test", 1, false));
     assert_eq!(std::fs::read(&images[0].url).unwrap(), b"\x89PNG stand-in", "the same image, archived again");
@@ -266,7 +266,7 @@ fn a_prompt_the_cli_never_took_is_offered_again_and_goes_again_as_it_was_sent() 
 #[test]
 fn nothing_is_resent_where_nothing_went_unanswered() {
     let rig = Rig::new(claude_tab(None), LISTENS);
-    let error = rig.manager.resend_unsent(SESSION, TAB).unwrap_err();
+    let error = rig.manager.resend_unsent(SESSION, TAB, true).unwrap_err();
     assert!(error.to_string().contains("no unanswered prompt"), "{error:#}");
 }
 

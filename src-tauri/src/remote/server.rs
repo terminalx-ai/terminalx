@@ -6341,7 +6341,12 @@ impl WorkspaceRpc {
                 }
             }
         };
-        let sent = self.manager().and_then(|manager| manager.send_pressed(&session.id, &tab.id, text.to_string(), images, None, files).map_err(RpcError::internal));
+        let sent = self.manager().and_then(|manager| {
+            // The person's whose connection it is, unless their app says an agent sent it.
+            let sent = if params[crate::cloud_agents::mailbox::FROM_AGENT] == true { manager.send_pressed(&session.id, &tab.id, text.to_string(), images, None, files) }
+                else { manager.send_from_person(&session.id, &tab.id, text.to_string(), images, None, files, None) };
+            sent.map_err(RpcError::internal)
+        });
         if !image_ids.is_empty() {
             self.agents()?.attachments.remove(&image_ids);
         }

@@ -37,6 +37,10 @@ pub const FOLLOW_UP_EDIT_NOT_YOURS_MESSAGE: &str = "Only whoever sent a held mes
 /// The text a command would type into the agent: a send's or steer's, or
 /// the new text of a held follow-up (#1328), which is typed as it is when
 /// its turn comes. Checked by the same rules either way.
+/// In a `send` or `steer`, that an agent sent it in its person's name (#725). A person's
+/// message, and one from an app that does not know this, carries nothing.
+pub const FROM_AGENT: &str = "fromAgent";
+
 fn typed_text<'a>(command: &Command<'a>) -> Option<&'a str> {
     let text = || command.plaintext.get("text").and_then(Value::as_str).unwrap_or("");
     match command.kind {
@@ -443,6 +447,7 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                 }
                 extra
             };
+            let from_agent = command.plaintext[FROM_AGENT] == true;
             let queue = command.kind == "send" && (ops.busy(session_id, tab_id) || !agents.follow_ups.list(tab_id).is_empty());
             // Into the session's attachments folder here, queued or not: the
             // agent is handed their paths on this computer (PRO-407).
@@ -460,6 +465,7 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                     actor_id: command.actor_id.to_string(),
                     images: image_ids,
                     files,
+                    from_agent,
                 };
                 if let Err(error) = agents.follow_ups.push(tab_id, follow_up) {
                     return failed(error);
@@ -468,7 +474,7 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                 agents.nudge_follow_ups(tab_id);
                 ("applied", None, mark(json!({ "queued": true })))
             } else {
-                let sent = ops.send_attached_by(session_id, tab_id, &text, images, files, command.actor_id);
+                let sent = ops.send_attached_by(session_id, tab_id, &text, images, files, command.actor_id, from_agent);
                 // Typed or not, this message is settled: its uploads are done with.
                 agents.attachments.remove(&image_ids);
                 match sent {
