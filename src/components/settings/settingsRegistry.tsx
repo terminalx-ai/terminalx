@@ -861,6 +861,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.antigravityClaudeGptLimits" },
   }),
   defineSetting({
+    id: "experimental.portfolio", section: "experimental", title: "Portfolio & workstreams",
+    description: "Enable the Portfolio Control Room, compact workstream sidebar, structured workstream reports, and live quota pace engine. Off by default.",
+    searchTerms: ["experimental", "portfolio", "workstreams", "quota", "pace", "milestones", "changelog", "control room"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.portfolio" },
+  }),
+  defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
     description: "A short tour beside sign-in on a first run, and Help › Show intro.",
     searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",

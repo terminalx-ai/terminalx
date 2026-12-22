@@ -1479,6 +1479,9 @@ pub struct ExperimentalSettings {
     /// bar, usage popover, and Antigravity settings. Off by default; Gemini
     /// limits stay visible.
     pub antigravity_claude_gpt_limits: bool,
+    /// Enable the Portfolio Control Room, compact workstream sidebar,
+    /// structured workstream reports, and live quota pace engine. Off by default.
+    pub portfolio: bool,
 }
 
 impl Default for ExperimentalSettings {
@@ -1504,6 +1507,7 @@ impl Default for ExperimentalSettings {
             experimental_legacy_pty_agent: false,
             worktree_from_remote_main: true,
             antigravity_claude_gpt_limits: false,
+            portfolio: false,
         }
     }
 }
@@ -1923,7 +1927,10 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":true,"gitlab":false,"bots":crate::bots::SUPPORTED,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true,"antigravityClaudeGptLimits":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":true,"gitlab":false,"bots":crate::bots::SUPPORTED,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true,"antigravityClaudeGptLimits":false,"portfolio":false}));
+        assert!(!legacy.experimental.portfolio, "portfolio starts off by default");
+        let portfolio_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"portfolio":true}})).unwrap();
+        assert!(portfolio_on.experimental.portfolio && !portfolio_on.experimental.native_codex);
         assert!(legacy.experimental.computer_use_own_app, "computerUseOwnApp defaults on");
         let own_app_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"computerUseOwnApp":false}})).unwrap();
         assert!(!own_app_off.experimental.computer_use_own_app);

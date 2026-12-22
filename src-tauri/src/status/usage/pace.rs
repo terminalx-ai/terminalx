@@ -440,7 +440,7 @@ pub fn record_poll_windows(
     account_label: &str,
     windows: &[UsageWindow],
 ) -> bool {
-    if windows.is_empty() {
+    if windows.is_empty() || !crate::store::settings::load().experimental.portfolio {
         return false;
     }
     let Some(path) = history_path() else {

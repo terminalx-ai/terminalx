@@ -77,7 +77,7 @@ it("defaults showBots to true for the sidebar section above Projects without dup
     />,
   );
   const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", OVERVIEW, "Portfolio", "Cloud VMs", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins"]);
 });
 
 const OVERVIEW = "Overview, 0 needs you, 0 working, 0 done, 0 not started";
@@ -94,7 +94,7 @@ it("does not bring Overview back for someone who hid it", () => {
   }
 });
 
-it("keeps streamlined default destinations (New session, Overview, Portfolio, Cloud VMs, Automations, Plugins) and hides Issues and Bots when experimental Bots is off", () => {
+it("keeps streamlined default destinations (New session, Overview, Cloud VMs, Automations, Plugins) and hides Portfolio, Issues, and Bots when experimental switches are off", () => {
   expect(DEFAULT_SIDEBAR_VISIBILITY.showOverview).toBe(true);
   expect(DEFAULT_SIDEBAR_VISIBILITY.showPortfolio).toBe(true);
   expect(DEFAULT_SIDEBAR_VISIBILITY.showCloudVms).toBe(true);
@@ -112,10 +112,11 @@ it("keeps streamlined default destinations (New session, Overview, Portfolio, Cl
   );
   const buttons = screen.getAllByRole("button");
   const labels = buttons.map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", OVERVIEW, "Portfolio", "Cloud VMs", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins"]);
   // Default top nav hides noisy boxed keycaps while keeping aria-keyshortcuts intact.
   expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
   expect(screen.getByRole("button", { name: "New session" }).className).toContain("border-border");
+  expect(screen.queryByRole("button", { name: /^Portfolio/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Issues/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Bots/ })).toBeNull();
 
@@ -164,7 +165,7 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   );
   const toolbar = screen.getByRole("toolbar", { name: "Destinations" });
   const buttons = toolbar.querySelectorAll<HTMLButtonElement>("button");
-  expect(buttons).toHaveLength(6);
+  expect(buttons).toHaveLength(5);
   for (const button of buttons) {
     const label = button.querySelector("[data-destination-label]");
     expect(label).toBeTruthy();
@@ -177,11 +178,11 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
   expect(document.activeElement).toBe(buttons[1]);
   fireEvent.keyDown(buttons[1], { key: "End" });
-  expect(document.activeElement).toBe(buttons[5]);
-  fireEvent.keyDown(buttons[5], { key: "Home" });
+  expect(document.activeElement).toBe(buttons[4]);
+  fireEvent.keyDown(buttons[4], { key: "Home" });
   expect(document.activeElement).toBe(buttons[0]);
   fireEvent.keyDown(buttons[0], { key: "ArrowUp" });
-  expect(document.activeElement).toBe(buttons[5]);
+  expect(document.activeElement).toBe(buttons[4]);
 });
 
 it("highlights active Automations and Plugins destinations cleanly with inset focus rings", () => {
@@ -280,7 +281,8 @@ it("opens Cloud VMs on click, highlights active when view === 'cloud', and rende
   expect(openCloudVmsMock).toHaveBeenCalledOnce();
 });
 
-it("places Portfolio underneath Overview, defaults to openPortfolio when omitted, highlights active state, and shows over-budget or running pills", () => {
+it("places Portfolio underneath Overview when experimental.portfolio is enabled, defaults to openPortfolio when omitted, highlights active state, and shows over-budget or running pills", () => {
+  noteExperimentalSettings({ nativeCodex: false, portfolio: true });
   sessionView = "portfolio";
   mockLocalSections = [
     {

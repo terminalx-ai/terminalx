@@ -4518,6 +4518,8 @@ export interface ExperimentalSettings {
   worktreeFromRemoteMain?: boolean;
   /** Show Claude and GPT usage limits reported by Antigravity. Default OFF. */
   antigravityClaudeGptLimits?: boolean;
+  /** Enable the Portfolio Control Room, compact workstream sidebar, structured workstream reports, and live quota pace engine. Default OFF. */
+  portfolio?: boolean;
 }
 
 /** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
@@ -4582,6 +4584,8 @@ export const experimental = {
     invoke<ExperimentalSettings>("set_experimental_settings", { worktreeFromRemoteMain }),
   setAntigravityClaudeGptLimits: (antigravityClaudeGptLimits: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { antigravityClaudeGptLimits }),
+  setPortfolio: (portfolio: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { portfolio }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;

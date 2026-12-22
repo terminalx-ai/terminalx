@@ -116,8 +116,8 @@ vi.mock("@/lib/hotkeys", () => ({
   useShortcutKeycaps: () => () => [],
 }));
 // PRO-362: whether runs are on, and the run each session leads, as the Run view shortcut reads them.
-const runShortcut = vi.hoisted(() => ({ orchestratorRuns: false, bots: false, runs: {} as Record<string, unknown>, showRunView: vi.fn() }));
-vi.mock("@/lib/experimentalSettings", () => ({ getExperimentalSettings: () => ({ orchestratorRuns: runShortcut.orchestratorRuns, bots: runShortcut.bots }), useExperimentalSettings: () => ({ orchestratorRuns: runShortcut.orchestratorRuns, bots: runShortcut.bots }) }));
+const runShortcut = vi.hoisted(() => ({ orchestratorRuns: false, bots: false, portfolio: false, runs: {} as Record<string, unknown>, showRunView: vi.fn() }));
+vi.mock("@/lib/experimentalSettings", () => ({ getExperimentalSettings: () => ({ orchestratorRuns: runShortcut.orchestratorRuns, bots: runShortcut.bots, portfolio: runShortcut.portfolio }), useExperimentalSettings: () => ({ orchestratorRuns: runShortcut.orchestratorRuns, bots: runShortcut.bots, portfolio: runShortcut.portfolio }) }));
 // PRO-466: the bots' store is booted only while Settings → Experimental → Bots is on.
 const botStore = vi.hoisted(() => ({ bootBots: vi.fn(async () => {}), shutBots: vi.fn(), listed: [] as { id: string }[] }));
 vi.mock("@/lib/bots", () => ({ bootBots: botStore.bootBots, shutBots: botStore.shutBots, useBotStore: () => ({ bots: botStore.listed }) }));
@@ -1272,11 +1272,22 @@ it("routes view === 'cloud' to CloudVmsView with a quiet titlebar", async () => 
   expect(header?.textContent).not.toContain("New session");
 });
 
-it("routes view === 'portfolio' to PortfolioView with a quiet titlebar and handles open-portfolio-workstream events", async () => {
+it("routes view === 'portfolio' to PortfolioView only when experimental.portfolio is enabled and handles open-portfolio-workstream events", async () => {
   const { openPortfolio } = await import("@/lib/sessions");
+  runShortcut.portfolio = false;
   sessionStore.view = "portfolio";
   sessionStore.selectedSessionId = null;
   sessionStore.selectedCloudWorkspace = null;
+  const { unmount } = render(<AppShell />);
+  expect(screen.queryByTestId("portfolio-view-stub")).toBeNull();
+  act(() => {
+    window.dispatchEvent(new CustomEvent("terminalx:open-portfolio-workstream", { detail: { sectionId: "sec-schema" } }));
+  });
+  expect(openPortfolio).not.toHaveBeenCalled();
+  unmount();
+
+  runShortcut.portfolio = true;
+  sessionStore.view = "portfolio";
   const { container } = render(<AppShell />);
   expect(await screen.findByTestId("portfolio-view-stub")).toBeTruthy();
   const header = container.querySelector("main header");
@@ -1286,4 +1297,5 @@ it("routes view === 'portfolio' to PortfolioView with a quiet titlebar and handl
     window.dispatchEvent(new CustomEvent("terminalx:open-portfolio-workstream", { detail: { sectionId: "sec-schema" } }));
   });
   expect(openPortfolio).toHaveBeenCalledWith("sec-schema");
+  runShortcut.portfolio = false;
 });

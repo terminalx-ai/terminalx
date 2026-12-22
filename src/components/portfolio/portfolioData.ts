@@ -275,12 +275,114 @@ export function seedPortfolioQuotaPaceForTests(range: QuotaPaceRange, snapshot: 
   setQuotaRangeState(range, { snapshot, loaded: true, loading: false, error: null });
 }
 
+function toIsoTimestamp(value: unknown): string {
+  if (typeof value === "string" && value.length > 0) return value;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function normalizeWindowStatus(raw: unknown): QuotaWindowPace["status"] {
+  if (raw === "exhausted" || raw === "over" || raw === "headroom" || raw === "ok" || raw === "unknown") {
+    return raw;
+  }
+  if (raw === "on_pace") return "ok";
+  if (raw === "idle") return "unknown";
+  return "unknown";
+}
+
+function normalizeQuotaPaceSnapshot(raw: unknown): QuotaPaceSnapshot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const rawWindows = Array.isArray(obj.windows) ? obj.windows : [];
+  const rawAttribution = Array.isArray(obj.attribution) ? obj.attribution : [];
+
+  const windows: QuotaWindowPace[] = rawWindows.map((item) => {
+    const w = (item ?? {}) as Record<string, unknown>;
+    const rawSpark = Array.isArray(w.sparkline) ? w.sparkline : [];
+    const sparkline: QuotaSparkPoint[] = rawSpark.map((pt) => {
+      const p = (pt ?? {}) as Record<string, unknown>;
+      return {
+        ts: toIsoTimestamp(p.ts),
+        xBudget: typeof p.xBudget === "number" && Number.isFinite(p.xBudget) ? p.xBudget : 0,
+        burnPctPerHr: typeof p.burnPctPerHr === "number" && Number.isFinite(p.burnPctPerHr) ? p.burnPctPerHr : 0,
+      };
+    });
+    return {
+      agent: String(w.agent ?? ""),
+      providerLabel: typeof w.providerLabel === "string" ? w.providerLabel : undefined,
+      accountId: String(w.accountId ?? "local"),
+      accountLabel: typeof w.accountLabel === "string" ? w.accountLabel : undefined,
+      windowKey: String(w.windowKey ?? ""),
+      windowLabel: typeof w.windowLabel === "string" ? w.windowLabel : undefined,
+      usedPercent: typeof w.usedPercent === "number" ? w.usedPercent : 0,
+      leftPct: typeof w.leftPct === "number" ? w.leftPct : 0,
+      resetsAt: w.resetsAt == null ? null : toIsoTimestamp(w.resetsAt),
+      hoursToReset: typeof w.hoursToReset === "number" ? w.hoursToReset : null,
+      budgetPctPerHr: typeof w.budgetPctPerHr === "number" ? w.budgetPctPerHr : 0,
+      burnPctPerHr: typeof w.burnPctPerHr === "number" ? w.burnPctPerHr : 0,
+      xBudget: typeof w.xBudget === "number" ? w.xBudget : null,
+      emptyInHours: typeof w.emptyInHours === "number" ? w.emptyInHours : null,
+      emptyBeforeReset: Boolean(w.emptyBeforeReset),
+      status: normalizeWindowStatus(w.status),
+      sparkline,
+    };
+  });
+
+  const attribution: WorkstreamAttributionRow[] = rawAttribution.map((item, idx) => {
+    const a = (item ?? {}) as Record<string, unknown>;
+    const avg =
+      typeof a.avgPctPerHr === "number"
+        ? a.avgPctPerHr
+        : typeof a.sixHourAvgPctPerHr === "number"
+          ? a.sixHourAvgPctPerHr
+          : 0;
+    const cost =
+      typeof a.costUsdEstimate === "number"
+        ? a.costUsdEstimate
+        : typeof a.estimatedCostUsd === "number"
+          ? a.estimatedCostUsd
+          : null;
+    return {
+      id: String(a.id ?? `attr-${idx}`),
+      sectionId: typeof a.sectionId === "string" ? a.sectionId : null,
+      label: String(a.label ?? "Other"),
+      priority: typeof a.priority === "number" ? a.priority : null,
+      agent: String(a.agent ?? ""),
+      providerLabel: typeof a.providerLabel === "string" ? a.providerLabel : undefined,
+      accountId: typeof a.accountId === "string" ? a.accountId : null,
+      modelEffort: typeof a.modelEffort === "string" ? a.modelEffort : null,
+      lastHourPctPerHr: typeof a.lastHourPctPerHr === "number" ? a.lastHourPctPerHr : 0,
+      avgPctPerHr: avg,
+      xProviderBudget: typeof a.xProviderBudget === "number" ? a.xProviderBudget : null,
+      pctOfBurn: typeof a.pctOfBurn === "number" ? a.pctOfBurn : 0,
+      costUsdEstimate: cost,
+      hourlyBars: Array.isArray(a.hourlyBars)
+        ? a.hourlyBars.map((v) => (typeof v === "number" && Number.isFinite(v) ? v : 0))
+        : [],
+    };
+  });
+
+  const range: QuotaPaceRange =
+    obj.range === "24h" || obj.range === "7d" ? obj.range : "6h";
+  return {
+    generatedAt: toIsoTimestamp(obj.generatedAt),
+    range,
+    reservePct: typeof obj.reservePct === "number" ? obj.reservePct : 5,
+    windows,
+    attribution,
+    overBudgetCount: typeof obj.overBudgetCount === "number" ? obj.overBudgetCount : 0,
+  };
+}
+
 export async function refreshPortfolioQuotaPace(range: QuotaPaceRange = "6h"): Promise<QuotaPaceSnapshot | null> {
   setQuotaRangeState(range, { loading: true, error: null });
   try {
-    const snapshot = await invoke<QuotaPaceSnapshot | null>("quota_pace_get", { range });
-    setQuotaRangeState(range, { snapshot: snapshot ?? null, loaded: true, loading: false, error: null });
-    return snapshot ?? null;
+    const raw = await invoke<unknown>("quota_pace_get", { range });
+    const snapshot = normalizeQuotaPaceSnapshot(raw);
+    setQuotaRangeState(range, { snapshot, loaded: true, loading: false, error: null });
+    return snapshot;
   } catch (cause) {
     setQuotaRangeState(range, { loaded: true, loading: false, error: errorMessage(cause) });
     return null;
@@ -342,8 +444,12 @@ export function usePortfolioChangelog(filter?: ChangelogFilter) {
       if (sectionId) payload.sectionId = sectionId;
       if (kind) payload.kind = kind;
       if (before) payload.before = before;
-      const list = await invoke<ChangelogEntry[] | null>("workstreams_changelog_list", payload);
-      setEntries(Array.isArray(list) ? list : []);
+      const res = await invoke<ChangelogEntry[] | { entries?: ChangelogEntry[] } | null>(
+        "workstreams_changelog_list",
+        { query: payload },
+      );
+      const list = Array.isArray(res) ? res : Array.isArray(res?.entries) ? res.entries : [];
+      setEntries(list);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -386,7 +492,7 @@ export async function publishWorkstreamReport(input: {
   cadenceNote?: string | null;
   milestones: WorkstreamMilestone[];
 }): Promise<WorkstreamReport | null> {
-  const result = await invoke<WorkstreamReport | null>("workstreams_report_publish", input);
+  const result = await invoke<WorkstreamReport | null>("workstreams_report_publish", { input });
   void refreshPortfolioReports();
   return result ?? null;
 }
@@ -1005,7 +1111,7 @@ export function useUnifiedPortfolioSessions(): UnifiedPortfolioSession[] {
  * shows peak over-budget pace (e.g. `4.1×`) when quota pace is over budget,
  * or active workstream running count when running threads exist.
  */
-export function usePortfolioNavIndicator(): {
+export function usePortfolioNavIndicator(enabled = true): {
   pillText: string | null;
   tone: "error" | "add" | "warning" | null;
   statusLabel: string | null;
@@ -1024,6 +1130,9 @@ export function usePortfolioNavIndicator(): {
   );
 
   return useMemo(() => {
+    if (!enabled) {
+      return { pillText: null, tone: null, statusLabel: null };
+    }
     const snapshot = quotaState.snapshot;
     if (snapshot && snapshot.overBudgetCount > 0) {
       let peak = 0;

@@ -25,6 +25,7 @@
   "experimental.matrixWorkingIndicator": "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
   "experimental.nativeCodex": "New Codex sessions connect to Codex directly, so the chat shows when it compacts. Needs Codex 0.164.0 or newer; opening the terminal view moves a session to Codex’s own terminal.",
   "experimental.opencode": "Offer OpenCode in Settings → Agents, with its providers and models, and in the agent and model pickers. Tabs already on OpenCode run either way.",
+  "experimental.portfolio": "Enable the Portfolio Control Room, compact workstream sidebar, structured workstream reports, and live quota pace engine. Off by default.",
   "experimental.sessionCost": "Show each session's estimated cost in its header, with its tokens by model. On a subscription it is what the tokens would cost at API prices, not what you are billed.",
   "experimental.worktreeFromRemoteMain": "Fetch and branch new worktrees from the latest remote default branch (such as origin/main) to reduce merge conflicts. Falls back to the local branch when offline.",
   "externalMcp.allowCloud": "Allow authorized external MCP clients to access Cloud workspaces. Off by default; also requires the mcp:cloud OAuth scope.",

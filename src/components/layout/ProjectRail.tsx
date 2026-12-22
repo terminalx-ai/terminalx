@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
 import { cn } from "@/lib/cn";
 import { usePrefs } from "@/lib/prefs";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { githubAvatarUrl, useGithubIdentity } from "@/lib/githubIdentity";
 import { ariaKeyShortcut, useKeymap, type ShortcutId, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
@@ -250,7 +251,8 @@ export function AppDestinations({
     ...visibleDashboardSessions(withPipelines(cloudSessions, pipelines), cloud.visibleIds),
   ]), [store.sessions, localFacts, cloudSessions, cloud.visibleIds, pipelines]);
   const automationStatus = useAutomationNavStatus();
-  const portfolioIndicator = usePortfolioNavIndicator();
+  const portfolioOn = useExperimentalSettings()?.portfolio === true;
+  const portfolioIndicator = usePortfolioNavIndicator(portfolioOn);
   const handleOpenPortfolio = onOpenPortfolio ?? (() => openPortfolio());
   // A destination looks active only while it is what the main slot shows: no session and no cloud workspace selected.
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
@@ -294,7 +296,7 @@ export function AppDestinations({
         newSession,
         home,
         ...(visibility.showOverview ? [overview] : []),
-        ...(visibility.showPortfolio ? [portfolio] : []),
+        ...(portfolioOn && visibility.showPortfolio ? [portfolio] : []),
         search,
         ...(visibility.showCloudVms ? [cloudVms] : []),
         automations,
@@ -304,7 +306,7 @@ export function AppDestinations({
     : [
         newSession,
         ...(visibility.showOverview ? [overview] : []),
-        ...(visibility.showPortfolio ? [portfolio] : []),
+        ...(portfolioOn && visibility.showPortfolio ? [portfolio] : []),
         ...(visibility.showCloudVms ? [cloudVms] : []),
         automations,
         ...(visibility.showCustomizations && customizations ? [customizations] : []),

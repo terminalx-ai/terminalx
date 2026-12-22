@@ -411,11 +411,13 @@ beforeEach(() => {
     if (command === "workstreams_reports_get") return SAMPLE_REPORTS;
     if (command === "quota_pace_get") return { ...SAMPLE_QUOTA, range: (args?.range as string) ?? "6h" };
     if (command === "workstreams_changelog_list") {
-      return SAMPLE_CHANGELOG.filter((e) => {
-        if (args?.kind && e.kind !== args.kind) return false;
-        if (args?.sectionId && e.sectionId !== args.sectionId) return false;
+      const query = (args?.query as Record<string, unknown> | undefined) ?? args;
+      const entries = SAMPLE_CHANGELOG.filter((e) => {
+        if (query?.kind && e.kind !== query.kind) return false;
+        if (query?.sectionId && e.sectionId !== query.sectionId) return false;
         return true;
       });
+      return { entries, hasMore: false, nextBefore: null };
     }
     if (command === "edit_local_section") return { revision: 2, sections: mockSections };
     if (command === "workstreams_portfolio_manager_set") return null;
@@ -556,8 +558,10 @@ describe("PortfolioView 4-view control room", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sidebar edits" }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("workstreams_changelog_list", {
-        limit: 100,
-        kind: "sidebar_edit",
+        query: {
+          limit: 100,
+          kind: "sidebar_edit",
+        },
       }),
     );
 

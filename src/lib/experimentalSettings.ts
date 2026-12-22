@@ -21,6 +21,7 @@ function set(next: Partial<ExperimentalSettings>) {
     experimentalLegacyPtyAgent: false,
     worktreeFromRemoteMain: true,
     antigravityClaudeGptLimits: false,
+    portfolio: false,
     ...current,
     ...next,
   };

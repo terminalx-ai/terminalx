@@ -37,6 +37,7 @@ export function ExperimentalTab() {
   const [computerUseOwnApp, setComputerUseOwnApp] = useState<boolean | null>(null);
   const [worktreeFromRemoteMain, setWorktreeFromRemoteMain] = useState<boolean | null>(null);
   const [antigravityClaudeGptLimits, setAntigravityClaudeGptLimits] = useState<boolean | null>(null);
+  const [portfolio, setPortfolio] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState<{ localVmTasks?: string }>({});
 
@@ -76,6 +77,7 @@ export function ExperimentalTab() {
         setComputerUseOwnApp(settings?.computerUseOwnApp ?? true);
         setWorktreeFromRemoteMain(settings?.worktreeFromRemoteMain ?? true);
         setAntigravityClaudeGptLimits(settings?.antigravityClaudeGptLimits ?? false);
+        setPortfolio(settings?.portfolio ?? false);
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -95,6 +97,7 @@ export function ExperimentalTab() {
         setComputerUseOwnApp(true);
         setWorktreeFromRemoteMain(true);
         setAntigravityClaudeGptLimits(false);
+        setPortfolio(false);
         setError(errorMessage(e));
       });
     return () => {
@@ -105,7 +108,7 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean; antigravityClaudeGptLimits?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean; antigravityClaudeGptLimits?: boolean; portfolio?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
       if (live && typeof event.payload?.customAgents === "boolean") setCustomAgents(event.payload.customAgents);
@@ -123,6 +126,7 @@ export function ExperimentalTab() {
       if (live && typeof event.payload?.computerUseOwnApp === "boolean") setComputerUseOwnApp(event.payload.computerUseOwnApp);
       if (live && typeof event.payload?.worktreeFromRemoteMain === "boolean") setWorktreeFromRemoteMain(event.payload.worktreeFromRemoteMain);
       if (live && typeof event.payload?.antigravityClaudeGptLimits === "boolean") setAntigravityClaudeGptLimits(event.payload.antigravityClaudeGptLimits);
+      if (live && typeof event.payload?.portfolio === "boolean") setPortfolio(event.payload.portfolio);
     }).catch(() => null);
     return () => {
       live = false;
@@ -376,6 +380,20 @@ export function ExperimentalTab() {
     }
   };
 
+  const changePortfolio = async (on: boolean) => {
+    const before = portfolio;
+    setPortfolio(on);
+    setError(null);
+    try {
+      const saved = await experimental.setPortfolio(on);
+      setPortfolio(saved.portfolio ?? false);
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setPortfolio(before);
+      setError(errorMessage(e));
+    }
+  };
+
   const vmOff = unsupported.localVmTasks;
 
   return (
@@ -439,6 +457,9 @@ export function ExperimentalTab() {
         />
         <RegisteredSetting setting="experimental.antigravityClaudeGptLimits"
           control={<Switch aria-label="Antigravity Claude & GPT limits" checked={antigravityClaudeGptLimits ?? false} disabled={antigravityClaudeGptLimits === null} onCheckedChange={(on) => void changeAntigravityClaudeGptLimits(on)} />}
+        />
+        <RegisteredSetting setting="experimental.portfolio"
+          control={<Switch aria-label="Portfolio & workstreams" checked={portfolio ?? false} disabled={portfolio === null} onCheckedChange={(on) => void changePortfolio(on)} />}
         />
       </SettingsCardGroup>
 

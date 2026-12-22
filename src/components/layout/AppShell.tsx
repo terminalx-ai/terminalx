@@ -377,16 +377,6 @@ export function AppShell() {
   const showIssues = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openIssues(); }, [canLeave]);
   const showAgents = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openAgents(); }, [canLeave]);
   const showPortfolio = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openPortfolio(); }, [canLeave]);
-  useEffect(() => {
-    const onOpenPortfolioWorkstream = (event: Event) => {
-      const detail = (event as CustomEvent<{ sectionId?: string | null }>).detail;
-      if (!canLeave()) return;
-      setSettingsOpen(false);
-      openPortfolio(detail?.sectionId ?? null);
-    };
-    window.addEventListener("terminalx:open-portfolio-workstream", onOpenPortfolioWorkstream);
-    return () => window.removeEventListener("terminalx:open-portfolio-workstream", onOpenPortfolioWorkstream);
-  }, [canLeave]);
   // Stats & usage is a page of Settings (PRO-463): the status bar's usage menu, a session's cost, the shortcut and ⌘K open it there.
   const showStats = useCallback(() => openSettings("stats"), [openSettings]);
   useEffect(() => onStatsSettingsRequest(showStats), [showStats]);
@@ -467,6 +457,23 @@ export function AppShell() {
     return () => setGlobalNewBotModalHost(false);
   }, []);
   const botsOn = experimentalSwitches?.bots === true;
+  const portfolioOn = experimentalSwitches?.portfolio === true;
+  useEffect(() => {
+    if (!portfolioOn) return;
+    const onOpenPortfolioWorkstream = (event: Event) => {
+      const detail = (event as CustomEvent<{ sectionId?: string | null }>).detail;
+      if (!canLeave()) return;
+      setSettingsOpen(false);
+      openPortfolio(detail?.sectionId ?? null);
+    };
+    window.addEventListener("terminalx:open-portfolio-workstream", onOpenPortfolioWorkstream);
+    return () => window.removeEventListener("terminalx:open-portfolio-workstream", onOpenPortfolioWorkstream);
+  }, [canLeave, portfolioOn]);
+  useEffect(() => {
+    if (experimentalSwitches && !portfolioOn && store.view === "portfolio") {
+      openAgents();
+    }
+  }, [experimentalSwitches, portfolioOn, store.view]);
   const botView = botViewFor(botsOn, bots, selected, store);
   useStayOnBot(botsOn, bots, botView);
   useEffect(() => {
@@ -865,6 +872,7 @@ function UnselectedWorkspace({
   const view = underDialog ?? store.view;
   const editors = useEditors();
   const botsOn = useExperimentalSettings()?.bots === true;
+  const portfolioOn = useExperimentalSettings()?.portfolio === true;
   const [useWorktree, setUseWorktree] = useState(prefs.useWorktree);
   const [issueProjectPath, setIssueProjectPath] = useState<string | null>(null);
 
@@ -956,9 +964,11 @@ function UnselectedWorkspace({
                 <AgentDashboard />
               </Suspense>
             ) : view === "portfolio" ? (
-              <Suspense fallback={viewFallback}>
-                <PortfolioView />
-              </Suspense>
+              portfolioOn ? (
+                <Suspense fallback={viewFallback}>
+                  <PortfolioView />
+                </Suspense>
+              ) : null
             ) : view === "bots" ? (
               // Nothing until the switch is read on: off, AppShell sends the view back to the welcome screen.
               botsOn ? <Suspense fallback={viewFallback}><BotsView /></Suspense> : null

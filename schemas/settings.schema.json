@@ -455,6 +455,10 @@
         "orchestratorRuns": {
           "type": "boolean"
         },
+        "portfolio": {
+          "description": "Enable the Portfolio Control Room, compact workstream sidebar, structured workstream reports, and live quota pace engine. Off by default.",
+          "type": "boolean"
+        },
         "sessionCost": {
           "description": "Show each session's estimated cost in its header, with its tokens by model. On a subscription it is what the tokens would cost at API prices, not what you are billed.",
           "type": "boolean"

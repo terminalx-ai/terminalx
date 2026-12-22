@@ -121,6 +121,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "experimental.computerUseOwnApp",
   "experimental.worktreeFromRemoteMain",
   "experimental.antigravityClaudeGptLimits",
+  "experimental.portfolio",
   "experimental.intro",
   "orchestrator.requireApproval",
   "orchestrator.workersPerRun",
