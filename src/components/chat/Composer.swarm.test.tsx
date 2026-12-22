@@ -32,9 +32,12 @@ import { dismissErrorKey, getErrorToasts, runErrorAction } from "@/lib/errorToas
 import {
   consumePendingSwarmOpen,
   getActiveSwarmId,
+  registerSwarmSnapshot,
+  resetSwarmSessionCache,
   setActiveSwarmId,
   SWARM_LAUNCHED_EVENT,
 } from "@/lib/swarmCommand";
+import { getSessionStore } from "@/lib/sessions";
 import { onPanelTab, resetPanelTabs } from "@/lib/panelTab";
 import { resetRunsForTests, useRunViewShown } from "@/lib/orchestration";
 
@@ -120,6 +123,8 @@ beforeEach(() => {
   clearAllSwarmStickyConfigs();
   clearCachedOrchestratorSettings();
   setActiveSwarmId(null);
+  resetSwarmSessionCache();
+  getSessionStore().sessions.length = 0;
   consumePendingSwarmOpen();
   resetPanelTabs();
   resetRunsForTests();
@@ -132,6 +137,8 @@ afterEach(() => {
   clearAllSwarmStickyConfigs();
   clearCachedOrchestratorSettings();
   setActiveSwarmId(null);
+  resetSwarmSessionCache();
+  getSessionStore().sessions.length = 0;
   consumePendingSwarmOpen();
   resetPanelTabs();
   resetRunsForTests();
@@ -427,7 +434,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(1);
   });
 
-  it("retries with force: true when active workers conflict and user confirms Interrupt & start new task", async () => {
+  it("retries with force: true when active workers conflict on explicit /swarm and user confirms Interrupt & start new task", async () => {
     const first = makeSnapshot("swarm-active-1", "Task 1");
     const second = makeSnapshot("swarm-active-2", "Task 2");
     let createCount = 0;
@@ -449,7 +456,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(box, { target: { value: "Task 2", selectionStart: 6 } });
+    fireEvent.change(box, { target: { value: "/swarm Task 2", selectionStart: 13 } });
     fireEvent.keyDown(box, { key: "Enter" });
 
     let conflictToast: ReturnType<typeof getErrorToasts>[number] | undefined;
@@ -462,10 +469,100 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     await runErrorAction(conflictToast!.id, interruptAction!);
 
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
-    expect(mockInvoke).toHaveBeenLastCalledWith(
+    expect(mockInvoke).toHaveBeenCalledWith(
       "swarm_create",
       expect.objectContaining({ goal: "Task 2", newTask: true, force: true }),
     );
+  });
+
+  it("sends plain follow-up replies directly to the active coordinator when swarm background agents are running instead of showing 'Agents are still running'", async () => {
+    const first = makeSnapshot("swarm-live-reply", "Review PRs");
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "swarm_create") return first;
+      return null;
+    });
+
+    getSessionStore().sessions.push({
+      id: "sess-swarm-live",
+      title: "Hivemind",
+      projectPath: "/repo",
+      cwd: "/repo",
+      activeTab: tab.id,
+      created: "2026-12-04T00:00:00Z",
+      modified: "2026-12-04T00:00:00Z",
+      tabs: [
+        { ...tab, status: "completed" },
+        { ...tab, id: "worker-tab-1", title: "@worker-1", swarmWorker: "worker-1", status: "in_progress" },
+        { ...tab, id: "worker-tab-2", title: "@worker-2", swarmWorker: "worker-2", status: "in_progress" },
+      ],
+    } as never);
+
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    render(<SwarmComposerHarness onSend={onSend} allowSwarm />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+
+    // Sticky swarm is enabled for this session (e.g. from the initial /swarm command).
+    act(() => {
+      setSwarmStickyConfig("sess-swarm-live", { enabled: true });
+    });
+
+    fireEvent.change(box, { target: { value: "Hivemind#3 is merged now", selectionStart: 24 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBe("Hivemind#3 is merged now");
+    expect(mockInvoke).not.toHaveBeenCalledWith("swarm_create", expect.anything());
+    expect(getErrorToasts().find((t) => t.key === "swarm-running-agents:tab-swarm-1")).toBeUndefined();
+    expect(box.value).toBe("");
+  });
+
+  it("sends plain follow-ups directly to the coordinator when remote swarm workers are active in snapshot cache or backend", async () => {
+    const activeSnap = makeSnapshot("swarm-remote-active", "Deploy");
+    activeSnap.workers[0].sessionId = "sess-remote-swarm";
+    activeSnap.workers[0].tabId = tab.id;
+    activeSnap.workers.push({
+      id: "w-remote",
+      name: "gpu-worker",
+      role: "Worker",
+      model: "claude-sonnet-4-6",
+      state: "working",
+      ownedSlice: "tests",
+      machineTarget: { kind: "ssh", hostId: "gpu-1", label: "gpu-1" },
+      workspaceMode: "inherit",
+      lastPostSeq: 0,
+    });
+    registerSwarmSnapshot(activeSnap);
+
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    render(<SwarmComposerHarness onSend={onSend} allowSwarm />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+
+    act(() => {
+      setSwarmStickyConfig(`tab:${tab.id}`, { enabled: true });
+    });
+
+    fireEvent.change(box, { target: { value: "Also run integration tests", selectionStart: 26 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBe("Also run integration tests");
+    expect(mockInvoke).not.toHaveBeenCalledWith("swarm_create", expect.anything());
+    expect(getErrorToasts().find((t) => t.key === "swarm-workers-active:tab-swarm-1")).toBeUndefined();
+
+    // Even with a cold snapshot cache, a backend active-workers conflict on a plain message
+    // falls through to a normal coordinator reply instead of showing an error toast.
+    resetSwarmSessionCache();
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "swarm_create") throw new Error("Swarm still has active working members.");
+      return null;
+    });
+
+    fireEvent.change(box, { target: { value: "Skip flaky e2e", selectionStart: 14 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1][0]).toBe("Skip flaky e2e");
+    expect(getErrorToasts().find((t) => t.key === "swarm-workers-active:tab-swarm-1")).toBeUndefined();
   });
 
   it("hides SwarmConfigControl in composer while honoring sticky Swarm config changes between consecutive tasks (edge case 7)", async () => {
