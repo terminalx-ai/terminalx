@@ -2754,6 +2754,7 @@ pub async fn edit_local_section(
             index::local_sections::SectionEdit::SetManagers { .. }
                 | index::local_sections::SectionEdit::AddManager { .. }
                 | index::local_sections::SectionEdit::RemoveManager { .. }
+                | index::local_sections::SectionEdit::Revert { .. }
         );
         let has_remote_session_ids = match &edit {
             index::local_sections::SectionEdit::Create { session_ids, .. }
@@ -2770,11 +2771,10 @@ pub async fn edit_local_section(
                     | index::local_sections::SectionEdit::SetState { .. }
                     | index::local_sections::SectionEdit::SetCompact { .. }
                     | index::local_sections::SectionEdit::SetQuotaShare { .. }
-                    | index::local_sections::SectionEdit::Revert { .. }
             );
         let saved = index::local_sections::edit_checked(edit, || {
             if is_role_edit && !is_main_window {
-                anyhow::bail!("Workstream manager assignments may only be changed from the main window.");
+                anyhow::bail!("Workstream manager assignments and global reverts may only be run from the main window.");
             }
             if is_portfolio_edit && !store::settings::load().experimental.portfolio {
                 anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
@@ -4260,30 +4260,12 @@ pub async fn send_message(
 ) -> CmdResult<SendOutcome> {
     let m = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
-        if require_live_portfolio_manager.unwrap_or(false) {
-            index::with_transaction_lock(|| {
-                if !store::settings::load().experimental.portfolio {
-                    anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
-                }
-                let reports = store::workstreams::load_reports()?;
-                if reports.portfolio_manager_session_id.as_deref() != Some(session_id.as_str()) {
-                    anyhow::bail!("Portfolio Manager changed before the request could be delivered.");
-                }
-                let (live_sessions, _) = index::load_sessions_and_sections_uncached()?;
-                let Some(entry) = live_sessions.iter().find(|s| s.id == session_id) else {
-                    anyhow::bail!("Portfolio Manager session no longer exists.");
-                };
-                if entry.archived {
-                    anyhow::bail!("Portfolio Manager session is archived and cannot receive Portfolio requests.");
-                }
-                Ok(())
-            })
-            .map_err(err)?;
-        }
         let files = files.unwrap_or_default();
         if confirm_delivery.unwrap_or(false) {
             if !files.is_empty() { return Err(err("A handoff cannot carry attached files.")); }
             m.send_confirmed(&session_id, &tab_id, text).map_err(err)
+        } else if require_live_portfolio_manager.unwrap_or(false) {
+            m.send_portfolio_manager(&session_id, &tab_id, text, images.unwrap_or_default(), pressed_at, files, prompt_request_id).map_err(err)
         } else {
             m.send_pressed(&session_id, &tab_id, text, images.unwrap_or_default(), pressed_at, files, prompt_request_id).map_err(err)
         }

@@ -53,6 +53,7 @@ vi.mock("@/lib/api", () => ({
   agent: {
     ensureStarted: (...args: unknown[]) => mocks.agentEnsureStarted(...args),
     send: (...args: unknown[]) => mocks.agentSend(...args),
+    sendToPortfolioManager: (...args: unknown[]) => mocks.agentSend(...args),
   },
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));

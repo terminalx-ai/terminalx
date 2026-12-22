@@ -49,6 +49,7 @@ vi.mock("@/lib/api", () => ({
   agent: {
     ensureStarted: mocks.ensureStarted,
     send: mocks.send,
+    sendToPortfolioManager: mocks.send,
   },
 }));
 

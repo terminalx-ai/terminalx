@@ -535,13 +535,16 @@ struct CameFrom<'a> {
     resumes: Option<&'a str>,
     /// The Autopilot run whose own request it is, by its id. Never a person's.
     pipeline: Option<&'a str>,
+    /// Revalidate at runtime admission that Portfolio is enabled and the target
+    /// session is still the live, non-archived Portfolio Manager before admitting.
+    require_live_portfolio_manager: bool,
 }
 
 /// A phone's message and a shared session's guest's are a person's by where
 /// they come in. Every other way in has to say so.
 impl From<crate::recovery_log::Origin> for CameFrom<'_> {
     fn from(origin: crate::recovery_log::Origin) -> Self {
-        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None }
+        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None, require_live_portfolio_manager: false }
     }
 }
 
@@ -7752,6 +7755,41 @@ impl SessionManager {
         })
     }
 
+    /// Guarded send for Portfolio Manager briefings and pacing instructions:
+    /// revalidates Portfolio enablement, active Portfolio Manager designation,
+    /// and non-archived live session state inside the per-tab admission lock.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_for_portfolio_manager(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        text: String,
+        images: Vec<ImageInput>,
+        pressed_at: Option<i64>,
+        files: Vec<FileRef>,
+        request_id: Option<uuid::Uuid>,
+        by_person: bool,
+    ) -> Result<SendOutcome> {
+        let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
+        crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
+            self.send_pressed_inner(
+                session_id,
+                tab_id,
+                text,
+                images,
+                pressed_at,
+                files,
+                request_id,
+                None,
+                CameFrom {
+                    by_person,
+                    require_live_portfolio_manager: true,
+                    ..crate::recovery_log::Origin::Programmatic.into()
+                },
+            )
+        })
+    }
+
     /// [`Self::send`] for another session's agent, through the CLI or MCP: it
     /// does not restart an interrupted conflict resolver either.
     pub(crate) fn send_from_agent(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
@@ -7830,6 +7868,30 @@ impl SessionManager {
         self.prepare_baseline(session_id, tab_id);
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let admitted = received.at.elapsed();
+        if from.require_live_portfolio_manager {
+            let check = crate::store::index::with_transaction_lock(|| {
+                if !crate::store::settings::load().experimental.portfolio {
+                    anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+                }
+                let reports = crate::store::workstreams::load_reports()?;
+                if reports.portfolio_manager_session_id.as_deref() != Some(session_id) {
+                    anyhow::bail!("Portfolio Manager changed before the request could be delivered.");
+                }
+                let (live_sessions, _) = crate::store::index::load_sessions_and_sections_uncached()?;
+                let Some(entry) = live_sessions.iter().find(|s| s.id == session_id) else {
+                    anyhow::bail!("Portfolio Manager session no longer exists.");
+                };
+                if entry.archived {
+                    anyhow::bail!("Portfolio Manager session is archived and cannot receive Portfolio requests.");
+                }
+                Ok(())
+            });
+            if let Err(err) = check {
+                drop(admission);
+                self.forget_baseline(session_id, tab_id);
+                return Err(err);
+            }
+        }
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
             if from.resumes.is_some() {

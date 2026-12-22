@@ -409,9 +409,15 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
             let images = serde_json::from_value(params.get("images").cloned().unwrap_or_else(|| json!([])))?;
             let files = serde_json::from_value(params.get("files").cloned().unwrap_or_else(|| json!([])))?;
             let request = serde_json::from_value(params["promptRequestId"].clone())?;
+            let require_live_pm = params["requireLivePortfolioManager"].as_bool().unwrap_or(false);
             let (text, pressed_at) = (string(&params, "text")?.to_string(), params["pressedAt"].as_i64());
-            serde_json::to_value(if by_person { manager.send_from_person(session, tab, text, images, pressed_at, files, request) }
-                else { manager.send_pressed_with_request(session, tab, text, images, pressed_at, files, request) }?)?
+            serde_json::to_value(if require_live_pm {
+                manager.send_for_portfolio_manager(session, tab, text, images, pressed_at, files, request, by_person)
+            } else if by_person {
+                manager.send_from_person(session, tab, text, images, pressed_at, files, request)
+            } else {
+                manager.send_pressed_with_request(session, tab, text, images, pressed_at, files, request)
+            }?)?
         }
         "terminalViewReport" => { manager.note_terminal_view(session, tab, &serde_json::from_value(params["report"].clone())?)?; Value::Null }
         "incidentUi" => { manager.note_incident_ui(session, tab, &serde_json::from_value(params["report"].clone())?)?; Value::Null }

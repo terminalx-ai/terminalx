@@ -509,6 +509,17 @@ impl Sessions {
         self.tab("send", session, tab, params)
     }
 
+    /// Guarded send for Portfolio Manager briefings/pacing: forwards
+    /// `requireLivePortfolioManager: true` to runtime admission so concurrent
+    /// manager replacement, archival, or feature disable refuses delivery cleanly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_portfolio_manager(&self, session: &str, tab: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<crate::events::FileRef>, prompt_request_id: Option<uuid::Uuid>) -> Result<SendOutcome> {
+        let mut params = json!({"text":text,"images":images,"pressedAt":pressed_at,"requireLivePortfolioManager":true});
+        if !files.is_empty() { params["files"] = json!(files); }
+        if let Some(id) = prompt_request_id { params["promptRequestId"] = json!(id); }
+        self.tab("send", session, tab, params)
+    }
+
     /// The window drew a sent message (`SessionManager::note_shown`).
     pub fn note_shown(&self, session: &str, tab: &str, seq: u64, timings: &crate::session::SendShown) -> Result<()> {
         self.quick_tab("sendShown", session, tab, json!({"seq":seq,"timings":{

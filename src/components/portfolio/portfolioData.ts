@@ -796,11 +796,7 @@ export async function sendPromptToPortfolioManager(
   if (!postStartSession || postStartSession.archived) {
     throw new Error("Portfolio Manager session was archived before the request could be delivered.");
   }
-  if (typeof agent.sendToPortfolioManager === "function") {
-    await agent.sendToPortfolioManager(sessionId, tabId, trimmed);
-  } else {
-    await agent.send(sessionId, tabId, trimmed);
-  }
+  await agent.sendToPortfolioManager(sessionId, tabId, trimmed);
   openPortfolioThread(sessionId);
 }
 
