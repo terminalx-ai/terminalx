@@ -1961,6 +1961,12 @@ impl StructuredChatEngine {
         self.driver(session_id, tab_id).is_some_and(|d| d.is_alive())
     }
 
+    /// The process a structured session runs in, while it is alive.
+    #[cfg(unix)]
+    pub(crate) fn child_pid(&self, session_id: &str, tab_id: &str) -> Option<u32> {
+        self.driver(session_id, tab_id)?.child_pid()
+    }
+
     /// Returns whether this structured session carries an in-memory credential
     /// redaction snapshot or has active scoped credential handles. Such sessions
     /// MUST NEVER be handed over across `exec()`.
