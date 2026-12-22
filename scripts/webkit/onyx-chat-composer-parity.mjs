@@ -1,6 +1,6 @@
 // WebKit parity & regression check for the TerminalX Onyx Chat Timeline,
 // TurnChanges Summary Bar, Running Background Tasks & Watchers, Pinned Running Steps Box,
-// Secret Request Card, Rich Composer, Model Loadouts, Chat Find, and Voice Mode Bar
+// Secret Request Card, Rich Composer, Model Picker, Chat Find, and Voice Mode Bar
 // across Dark & Light themes and narrow viewports.
 
 import { launch, open, report, serve, sidebar } from "./harness.mjs";
@@ -260,7 +260,7 @@ const browser = await launch();
 let failed = 0;
 
 try {
-  // 1. Dark & Light wide verification (1280x820): Timeline + RunningStepsBox + SecretRequestCard + Composer + VoiceMode + Loadouts + ChatFind
+  // 1. Dark & Light wide verification (1280x820): Timeline + RunningStepsBox + SecretRequestCard + Composer + VoiceMode + ModelPicker + ChatFind
   for (const mode of ["dark", "light"]) {
     const pageErrors = [];
     const page = await open(
@@ -295,7 +295,16 @@ try {
       const toggleRect = toggle.getBoundingClientRect();
       return { hasBoth: true, overlapPx: Math.max(0, lastRect.bottom - toggleRect.top) };
     });
-    const tasksBefore = await tasksToggle.boundingBox();
+    // Its place at rest: in view, and the same in two readings, so the transcript settling is not read as a hover shift.
+    await tasksToggle.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    let tasksBefore = await tasksToggle.boundingBox();
+    for (let still = false; !still;) {
+      await settle(page, 150);
+      const next = await tasksToggle.boundingBox();
+      still = JSON.stringify(next) === JSON.stringify(tasksBefore);
+      tasksBefore = next;
+    }
     await tasksToggle.hover();
     await settle(page, 80);
     const tasksAfter = await tasksToggle.boundingBox();
@@ -443,14 +452,15 @@ try {
     await page.getByTestId("voice-mode-close").click();
     await settle(page, 80);
 
-    // Open Model picker -> Loadouts submenu -> verify 5 slots render cleanly
+    // Open the Model picker: Favourites above the agent, model and effort panes (866b66997 replaced the loadouts with one Favourites list)
     await page.getByTestId("model-picker").click();
-    await page.getByTestId("model-picker-loadouts").hover();
-    await page.getByTestId("model-loadouts-picker").waitFor({ timeout: 5000 }).catch(async () => {
-      await page.getByTestId("model-picker-loadouts").click();
-      await page.getByTestId("model-loadouts-picker").waitFor();
+    await page.getByTestId("model-picker-three-pane").waitFor();
+    const picker = await page.evaluate(() => {
+      const box = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
+      const menu = document.querySelector('[data-testid="model-picker-three-pane"]').closest('[role="menu"]');
+      const [favourites, panes] = [box("model-picker-favourites"), box("model-picker-three-pane")];
+      return { stacked: !!favourites && !!panes && favourites.height > 0 && panes.height > 0 && favourites.bottom <= panes.top + 1, overflows: menu.scrollWidth > menu.clientWidth + 1 };
     });
-    const loadoutSlots = await page.locator('[data-testid^="loadout-slot-"]').count();
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await settle(page, 80);
@@ -503,7 +513,7 @@ try {
           !surfaceMetrics.composerOverflowX && !surfaceMetrics.docOverflowX,
         "turn-fold has 0px hover shift and expands cleanly": foldShift <= 0.5 && foldExpanded,
         "VoiceModeBar opens with zero overflow": !voiceOverflow,
-        "ModelLoadoutsPicker renders 5 keyboard slots": loadoutSlots >= 5,
+        "the model picker stacks Favourites above its panes, without overflow": picker.stacked && !picker.overflows,
         "ChatFind Onyx checkbox toggles Tool output cleanly":
           findCheckboxCheckedBefore === true && findCheckboxCheckedAfter === false,
         "screen reader announcer mounts when enabled": mode !== "dark" || surfaceMetrics.hasSrAnnouncer,
@@ -520,7 +530,7 @@ try {
         foldShift,
         foldExpanded,
         voiceOverflow,
-        loadoutSlots,
+        picker,
         findCheckboxCheckedBefore,
         findCheckboxCheckedAfter,
       },

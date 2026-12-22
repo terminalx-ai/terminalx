@@ -11,7 +11,7 @@
 // the edit this checks is never made.
 //
 //   pnpm build && npx playwright install webkit && node scripts/webkit/dictation-hold-to-talk.mjs
-import { launch, open, openConversation, report, serve, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, report, serve } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -56,7 +56,7 @@ async function composer(page, selector) {
 async function sessionComposer() {
   const page = await app({ cloud: false, localProjects: 1, localSession: true });
   await openConversation(page, "Local long session");
-  await tab(page, "gemini tab").click();
+  await openAgentTab(page, "gemini tab");
   return { page, field: await composer(page, "textarea[data-composer]") };
 }
 

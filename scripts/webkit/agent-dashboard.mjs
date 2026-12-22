@@ -180,7 +180,7 @@ try {
         const layout = await checkColumn(column, expectedCount, `${context}, ${labels[index]}`);
         assert.equal(layout.heading, `${labels[index]}${count * 2}`, `${context}: heading/count`);
         if (!count) {
-          await column.getByText(["None", "Nothing running.", "Nothing finished yet.", "No chats waiting to start."][index], { exact: true }).waitFor();
+          await column.getByText(["None", "Nothing running.", "Nothing finished yet.", "No sessions waiting to start."][index], { exact: true }).waitFor();
           continue;
         }
         // Wheel events exercise the actual scroll owner: the column in wide

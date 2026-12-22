@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, openRightPanelTab, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openRightPanelTab, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.BRANCH_TOASTS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -56,8 +56,8 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     await sidebar(page);
     await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /^detached at 3f2a91c/ }).first().click();
-    await page.getByRole("tablist", { name: "Workspace tabs" }).waitFor();
-    await tab(page, "gemini tab").click();
+    await page.locator('main header [data-testid="session-title"]').first().waitFor();
+    await openAgentTab(page, "gemini tab");
     const header = page.locator("main header").first();
     await header.getByTestId("session-title").filter({ hasText: "Show the diff inside edit approvals" }).waitFor();
 

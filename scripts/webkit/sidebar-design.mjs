@@ -98,7 +98,14 @@ try {
         sectionIcon: sectionHeader ? sectionHeader.firstElementChild?.textContent : null,
         sectionChevronFirst: !!sectionHeader?.firstElementChild?.querySelector("svg.lucide-chevron-down, [data-icon='ChevronDown']"),
         sectionLabel: sectionHeader?.getAttribute("aria-label"),
-        sectionTitlesWhole: sectionTitles.length > 0 && sectionTitles.every((title) => title.scrollWidth <= title.clientWidth + 1 && box(title).width >= box(title.closest("[data-row-sessions]")).width * 0.5),
+        // Whole, or cut only where the row's state and time begin: the agent's icon (f04a33859) takes the room of a few letters.
+        sectionTitlesWhole: sectionTitles.length > 0 && sectionTitles.every((title) => {
+          const row = title.closest("[data-row-sessions]");
+          // What the row draws after the title: a state's mark, then the time.
+          const after = [...row.querySelectorAll("[data-row-meta], [data-testid^='row-']")].map((node) => box(node)).filter((rect) => rect.width > 0 && rect.left >= box(title).right - 1).map((rect) => rect.left);
+          const reaches = after.length > 0 && Math.min(...after) - box(title).right <= 12;
+          return (title.scrollWidth <= title.clientWidth + 1 || reaches) && box(title).width >= box(row).width * 0.5;
+        }),
         sectionLocation: section ? /terminalx ·|raccoon\//.test(section.textContent) : null,
         headings: headings.map((heading) => heading.textContent),
         headingsStyled: headings.length > 0 && headings.every((heading) => style(heading).fontSize === "12px" && Number(style(heading).fontWeight) >= 500),

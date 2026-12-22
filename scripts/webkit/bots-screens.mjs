@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // WebKit layout check for the Bots screens (PRO-467): the sidebar's Bots
-// section, the first-bot page (23.11), Hire a bot (23.03) and the team page
-// (23.02), with Settings → Experimental → Bots on. Hires from 23.11 and from
-// 23.03 through the stubbed `bot_create`, then measures each screen at the
+// section, the first-bot page (23.11), the page of roles (23.03), the New bot
+// dialog and the team page (23.02), with Settings → Experimental → Bots on. Hires from
+// 23.11 and from the dialog through the stubbed `bot_create`, then measures each screen at the
 // designed 1440×900 and at narrower windows: nothing spills past the main slot
 // or sideways off the page, header buttons do not overlap, and the team table
 // scrolls inside its own box. With the switch off, no Bots entry shows. A bot whose
 // session is in a turn says so in its sidebar row and in Doing now (PRO-515).
 //
 //   pnpm build && node scripts/webkit/bots-screens.mjs
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar, openBotsPage } from "./harness.mjs";
 
 const extra = (on) => `(() => {
   const stub = window.__PW_STUB__;
@@ -155,8 +155,7 @@ try {
   }
 
   const page = await open(browser, server.url, { cloud: false, localProjects: 2 }, viewports[0], { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${extra(true)}` });
-  const rail = await sidebar(page);
-  await rail.getByTestId("destination-list").getByRole("button", { name: "Bots", exact: true }).click();
+  const rail = await openBotsPage(page);
   const main = page.locator("main");
 
   // 23.11
@@ -170,13 +169,9 @@ try {
   }
   await page.setViewportSize(viewports[0]);
   await shot(page, "2311-first");
-  await main.getByRole("button", { name: "Hire CTO" }).click();
-  await rail.locator("[data-testid=bot-row]").first().waitFor();
-  await page.getByTestId("bot-back-team").click();
-  await main.locator("[data-testid=bots-team]").waitFor();
 
-  // 23.03
-  await main.getByTestId("bots-hire").click();
+  // 23.03: the page of every role, from the first-bot page's All roles.
+  await main.getByTestId("bots-all-roles").click();
   await main.getByRole("button", { name: /Security auditor/ }).click();
   await main.getByTestId("bots-hire-name").fill(LONG_NAME);
   for (const viewport of viewports) {
@@ -187,15 +182,43 @@ try {
   }
   await page.setViewportSize(viewports[0]);
   await shot(page, "2303-hire");
-  await main.getByTestId("bots-hire-submit").click();
-  await page.getByTestId("bot-back-team").waitFor();
+  await main.getByTestId("bots-hire-back").click();
+  await main.getByRole("button", { name: "Hire CTO" }).click();
+  await rail.locator("[data-testid=bot-row]").first().waitFor();
+  await page.getByTestId("bot-back-team").click();
+  await main.locator("[data-testid=bots-team]").waitFor();
+
+  // The team page's New Bot opens a dialog since bad3aeae5: a role from its templates, a name, Create.
+  const modal = page.getByTestId("new-bot-modal");
+  await main.getByTestId("bots-hire").click();
+  await modal.getByTestId("new-bot-template-trigger").click();
+  await page.getByTestId("bot-template-row-security-auditor").click();
+  await page.getByTestId("bot-template-detail").getByRole("button", { name: /Use template/ }).click();
+  await modal.getByTestId("new-bot-applied-template").waitFor();
+  await modal.getByTestId("bots-hire-name").fill(LONG_NAME);
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    const dialog = await modal.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const submit = element.querySelector("[data-testid=bots-hire-submit]").getBoundingClientRect();
+      return { sideways: element.scrollWidth > element.clientWidth + 1, box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom }, submit: { left: submit.left, top: submit.top, right: submit.right, bottom: submit.bottom } };
+    });
+    failed += report(`new bot dialog ${viewport.width}x${viewport.height}`, {
+      "is inside the window": dialog.box.left >= 0 && dialog.box.top >= 0 && dialog.box.right <= viewport.width && dialog.box.bottom <= viewport.height && !dialog.sideways,
+      "Create is inside the dialog": dialog.submit.left >= dialog.box.left && dialog.submit.right <= dialog.box.right && dialog.submit.top >= dialog.box.top && dialog.submit.bottom <= dialog.box.bottom,
+    }, dialog);
+  }
+  await page.setViewportSize(viewports[0]);
+  await shot(page, "new-bot-dialog");
+  await modal.getByTestId("bots-hire-submit").click();
+  await modal.waitFor({ state: "detached" });
   await page.getByTestId("bot-back-team").click();
   await main.locator("[data-testid=bots-team]").waitFor();
   for (const name of ["Iris", "Argus"]) {
     await main.getByTestId("bots-hire").click();
-    await main.getByTestId("bots-hire-name").fill(name);
-    await main.getByTestId("bots-hire-submit").click();
-    await page.getByTestId("bot-back-team").waitFor();
+    await modal.getByTestId("bots-hire-name").fill(name);
+    await modal.getByTestId("bots-hire-submit").click();
+    await modal.waitFor({ state: "detached" });
     await page.getByTestId("bot-back-team").click();
     await main.locator("[data-testid=bots-team]").waitFor();
   }

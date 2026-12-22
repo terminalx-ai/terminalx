@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// PRO-291: a chat tab that would not open or close says so, in WebKit, light
-// and dark. A close whose agent did not stop within 10 seconds leaves the tab
-// in the strip and raises "Couldn't close the chat. Try again." naming it; a
+// PRO-291: a chat that would not open or close says so, in WebKit, light and
+// dark, closed with ⌘W and opened with ⌘T. A close whose agent did not stop
+// within 10 seconds leaves the chat on screen and raises "Couldn't close the chat. Try again." naming it; a
 // new tab whose agent exited while starting is gone again and raises
 // "Couldn't open a new Claude Code tab: …" with the agent's own line in
 // monospace, Try again and Open settings.json. The two stack in the toast
@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, openConversation, report, serve, tab } from "./harness.mjs";
+import { launch, open, openConversation, report, serve } from "./harness.mjs";
 
 const shots = process.env.TAB_ERRORS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -55,22 +55,25 @@ try {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await openConversation(page, "Local long session");
-    const strip = page.getByRole("tablist", { name: "Workspace tabs" });
+    // The session's chats, each a panel of the centre with one in front; the app draws no tab for a chat (3a43c2eda).
+    const chats = () => page.evaluate(() => [...document.querySelectorAll('main [role="tabpanel"][id^="session-agent-panel-"]')].map((panel) => ({ id: panel.id.replace("session-agent-panel-", ""), front: panel.getAttribute("aria-hidden") === "false" })));
     const alerts = page.locator('[role="alert"][data-error-toast]');
 
-    // Close the claude tab from its menu: its agent will not stop.
-    await tab(page, "claude tab").click({ button: "right" });
-    await page.getByRole("menuitem", { name: /^Close tab( |$)/ }).click();
+    // Close the claude chat, the one in front, with ⌘W: its agent will not stop.
+    const front = (await chats()).find((chat) => chat.front).id;
+    await page.keyboard.press("Meta+w");
+    // The agent waits for an answer, so the app asks before it stops it.
+    const ask = page.getByRole("dialog", { name: /^Close “claude tab”/ }).or(page.getByRole("alertdialog", { name: /^Close “claude tab”/ }));
+    await ask.getByRole("button", { name: "Stop and close", exact: true }).click();
+    await ask.waitFor({ state: "detached" });
     const closing = alerts.filter({ hasText: "Couldn't close the chat" });
     await closing.waitFor();
     const closeText = (await closing.textContent()) ?? "";
-    const stillOpen = (await tab(page, "claude tab").count()) === 1;
-    // PRO-381 (03.29): the tab whose close failed has its × in red.
-    const redClose = await strip.locator('[data-close-failed="true"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
+    const stillOpen = (await chats()).some((chat) => chat.id === front && chat.front);
     const closeButtons = await closing.getByRole("button").allTextContents();
 
     // A new Claude Code tab whose agent exits while starting.
-    await page.getByRole("button", { name: "New tab" }).click();
+    await page.keyboard.press("Meta+t");
     await page.getByRole("menuitem", { name: "Claude Code chat" }).click();
     const opening = alerts.filter({ hasText: "Couldn't open a new Claude Code tab" });
     await opening.waitFor();
@@ -78,7 +81,7 @@ try {
     const mono = await opening.getByText(LINE, { exact: true }).evaluate((node) => getComputedStyle(node).fontFamily);
     const bodyFont = await opening.evaluate((node) => getComputedStyle(node).fontFamily);
     const openButtons = await opening.getByRole("button").allTextContents();
-    const tabsAfterOpen = await strip.getByRole("tab").count();
+    const tabsAfterOpen = (await chats()).length;
 
     // Hover the clubbed bottom-right deck so both error toasts fan out cleanly for inspection and actions.
     const noticeStack = page.locator("[data-notice-stack]");
@@ -119,19 +122,17 @@ try {
     await page.evaluate(() => { window.__FAIL__.close = false; window.__FAIL__.start = false; });
     await closing.getByRole("button", { name: "Try again" }).click();
     await closing.waitFor({ state: "detached" });
-    const closedNow = (await tab(page, "claude tab").count()) === 0;
+    const closedNow = !(await chats()).some((chat) => chat.id === front);
     await opening.getByRole("button", { name: "Try again" }).click();
     await opening.waitFor({ state: "detached" });
     const opened = await page.evaluate(() => window.__ASKED__.started.filter((id) => id.startsWith("new-")));
-    // Open settings.json added a file tab beside the chats (PRO-402); count the agent tabs.
-    const tabsAtEnd = (await strip.getByRole("tab").allInnerTexts()).filter((name) => !name.includes("settings.json")).length;
+    const tabsAtEnd = (await chats()).length;
 
     failed += report(`tab errors, ${colorScheme}`, {
       "a close that timed out says so, names the tab, and leaves it open": closeText.includes("Couldn't close the chat. Try again.") && closeText.includes("Claude Code didn't stop within 10 seconds, so “claude tab” is still open.") && stillOpen,
       "a tab that failed to start says why, with the agent's line in monospace": openText.includes("Couldn't open a new Claude Code tab: claude exited while starting") && openText.includes(LINE) && /mono/i.test(mono) && mono !== bodyFont,
       "it offers Try again and Open settings.json, and no Copy error (03.29)": ["Try again", "Open settings.json"].every((label) => openButtons.includes(label)) && !openButtons.includes("Copy error"),
       "the close toast offers Try again alone": closeButtons.filter((label) => label.trim()).join("|") === "Try again",
-      "the tab whose close failed shows its × in red": redClose.length === 1 && redClose[0] === "Close claude tab (closing failed)",
       "each toast keeps its actions on one row": layout.oneRow,
       "no empty tab is left behind": tabsAfterOpen === 2,
       "the two toasts sit inside the window, apart, and clip nothing": layout.count === 2 && layout.inView && !layout.overlap && layout.contained && layout.buttonsApart,
@@ -139,7 +140,7 @@ try {
       "Try again closes the tab once it can, and its toast goes": closedNow,
       "Try again opens the tab once its agent starts, and its toast goes": opened.length >= 2 && tabsAtEnd === 2,
       "no browser errors": errors.length === 0,
-    }, { closeText, stillOpen, redClose, closeButtons, openText, mono, bodyFont, openButtons, tabsAfterOpen, layout, inspected, keptAfterOpen, closedNow, opened, tabsAtEnd, errors });
+    }, { closeText, stillOpen, closeButtons, openText, mono, bodyFont, openButtons, tabsAfterOpen, layout, inspected, keptAfterOpen, closedNow, opened, tabsAtEnd, errors });
     await page.close();
   }
 } finally {

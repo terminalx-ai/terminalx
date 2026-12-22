@@ -134,7 +134,7 @@ try {
 
     await go("General");
     const general = await page.evaluate(() => [...document.querySelectorAll("[data-setting-id]")].map((row) => row.dataset.settingId));
-    failed += report(`General (${scheme})`, { "has the rows Appearance gave up": ["general.textSize", "general.transcriptLayout", "general.customOrder", "general.tabBar", "general.statusBar", "general.usageRefresh"].every((id) => general.includes(id)) }, general);
+    failed += report(`General (${scheme})`, { "has the rows Appearance gave up": ["general.textSize", "general.transcriptLayout", "general.customOrder", "general.statusBar", "general.usageRefresh"].every((id) => general.includes(id)) }, general);
 
     await go("Shortcuts");
     await page.locator('[data-testid="shortcuts-tab"]').waitFor();

@@ -114,7 +114,7 @@ try {
     });
     if (shots) await page.screenshot({ path: join(shots, `review-threads-footer-${mode}.png`) });
 
-    // A row opens its file's centre diff with the thread inline on its lines.
+    // A row opens its file in the side panel's review with the thread inline on its lines.
     await openRightPanelTab(page, "branch");
     await list.getByRole("button", { name: "Go to review thread src/slug.js:2-4 (head)", exact: true }).click();
     const card = page.locator('.diff-pane article[data-review-thread="t-open"]:visible');

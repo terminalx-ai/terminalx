@@ -6,7 +6,7 @@
 //
 // pnpm build && pnpm exec playwright install webkit && pnpm test:webkit-chat-tables
 import assert from "node:assert/strict";
-import { launch, open, openConversation, serve, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, serve } from "./harness.mjs";
 
 const prose = "Moves the session's launch settings into one component, so New Session, issue start and handoff agree on the model.";
 const hash = "9f29b53a".repeat(16);
@@ -42,7 +42,7 @@ try {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, floating }, { width, height: 800 }, { extra });
     if (!floating) {
       await openConversation(page, "Local long session");
-      await tab(page, "gemini tab").click();
+      await openAgentTab(page, "gemini tab");
     }
     await page.locator("[data-chat-scroller] table:visible").first().waitFor();
     await page.evaluate(() => document.fonts.ready);

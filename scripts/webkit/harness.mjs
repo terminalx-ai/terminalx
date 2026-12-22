@@ -185,6 +185,18 @@ export async function openConversation(page, title) {
   await page.locator('main header [data-testid="session-title"], [role="tablist"][aria-label="Workspace tabs"]').first().waitFor();
 }
 
+/**
+ * Open the Bots page by its shortcut (⇧⌘J). Bots is not among the sidebar's destinations since bad3aeae5: the sidebar
+ * has the section of bots alone, whose rows open a bot, not the page.
+ */
+export async function openBotsPage(page) {
+  const rail = await sidebar(page);
+  await rail.locator('[data-testid="bots-sidebar-section"]').waitFor();
+  await page.keyboard.press("Meta+Shift+J");
+  await page.locator('main [data-testid="bots-header"]').waitFor();
+  return rail;
+}
+
 /** Init script snippet enabling legacy sidebar destinations and row extras for feature checks. */
 export const LEGACY_SIDEBAR_SCRIPT = `localStorage.setItem("terminalx.sidebar.visibility", ${JSON.stringify(JSON.stringify({
   showOverview: true,
@@ -314,8 +326,50 @@ export async function openComposerPlus(page, scope = page) {
   return popover;
 }
 
-/** A tab in the title bar's row of tabs, by its label. */
-export const tab = (page, label) => page.getByRole("tab", { name: label, exact: true });
+/**
+ * Bring the open session's conversation named `label` to the front. The centre column has had no row of tabs since
+ * 3a43c2eda, and the sidebar lists a local session once, whatever its tabs (695cf9be7): a conversation other than the
+ * one in front is reached from the command palette, which lists it as "<session> › <label>". Resolves once
+ * the palette has closed and a conversation is on screen.
+ */
+export async function openAgentTab(page, label) {
+  await page.keyboard.press("Meta+K");
+  const palette = page.getByRole("dialog");
+  await palette.locator("input").fill(label);
+  await palette.getByRole("option", { name: new RegExp(`› ${escapeRegExp(label)}`) }).first().click();
+  await palette.waitFor({ state: "hidden" });
+  // One chat fills the centre; in a split view each has a pane of its own.
+  await page.locator('main [role="tabpanel"]:not([aria-hidden="true"]), main [data-testid^="split-pane-header-"]').first().waitFor();
+  // Then until it holds still. A chat just brought up lays out its transcript and follows its end, and the focus comes
+  // back from the palette: a scroll made meanwhile is undone, and a key pressed goes elsewhere.
+  await page.waitForFunction(() => {
+    const said = JSON.stringify([...document.querySelectorAll("main [data-chat-scroller]")].map((node) => [node.scrollHeight, node.scrollTop, node.clientHeight]));
+    const last = window.__PW_SETTLED__;
+    if (!last || last.said !== said || last.focus !== document.activeElement) window.__PW_SETTLED__ = { said, focus: document.activeElement, since: performance.now() };
+    return performance.now() - window.__PW_SETTLED__.since >= 400;
+  });
+  await page.evaluate(() => { delete window.__PW_SETTLED__; });
+}
+
+/**
+ * Wait until the panel `locator` finds holds still: its entrance has ended, and its box and its buttons' have kept
+ * their places for 200 ms. Call it before measuring a sheet or drawer that slides in. WebKit moves a running animation
+ * on between two reads of one script, so in a slide a button read later stands further along than one read before it,
+ * and two that are 6 px apart on screen seem to overlap.
+ */
+export async function heldStill(locator) {
+  await locator.evaluate((panel) => new Promise((resolve) => {
+    let last, since;
+    const look = () => {
+      const moving = panel.getAnimations().some((animation) => animation.playState !== "finished" && animation.effect?.getComputedTiming().iterations !== Infinity);
+      const said = JSON.stringify([panel, ...panel.querySelectorAll("button")].map((node) => { const { x, y, width, height } = node.getBoundingClientRect(); return [x, y, width, height]; }));
+      if (moving || said !== last) [last, since] = [said, performance.now()];
+      if (performance.now() - since >= 200) resolve();
+      else setTimeout(look, 50);
+    };
+    look();
+  }));
+}
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
