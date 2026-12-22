@@ -131,10 +131,12 @@ async function fresh(width, options = {}) {
 }
 async function reassign(page) {
   await sidebarShown(page, true);
+  // A row's actions are drawn only while the row is hovered (or holds the focus).
+  const name = page.locator('[data-testid="sidebar-rail"]').getByText("Owned workspace", { exact: true }).first();
+  await name.scrollIntoViewIfNeeded();
+  await name.hover();
   const trigger = page.getByRole("button", { name: "Actions for Owned workspace", exact: true });
-  await trigger.scrollIntoViewIfNeeded();
-  // A row's actions (RowActions) stay visually hidden until the row itself is hovered.
-  await trigger.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " group/row ")][1]').hover();
+  await trigger.waitFor();
   const panel = await menu(page, trigger);
   await panel.getByRole("menuitem", { name: "Reassign to…", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Reassign Owned workspace", exact: true });
