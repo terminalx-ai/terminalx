@@ -6,14 +6,16 @@
 //   down to a 360 px title bar, which leaves them out below that;
 // - it names the workspace (its project, and its branch or the conversation's title), and its actions sit at its right
 //   edge at every width without covering each other;
+// - the session's title can be read at every width: whole, or cut with at least 50 px of it left, however many chats the
+//   session has (62ee1e937, #2067);
 // - Hand off context stays visible in the floating window at its narrowest, clear of the window controls (#590);
 // - the empty part of the title bar drags the window;
 // - the tab shortcuts go between the session's chats.
 //
 // 3a43c2eda removed the row of tabs this check was named for, and with it what was measured of the row itself: equal
 // widths, titles cut and shown whole on hover, the scrolling row and its All tabs menu, dragging a tab to a new place,
-// the arrow keys along it, and the + and its menu. A chat's own menu waits on a decision: `chat-tab-menu` in
-// parked.mjs, checked by context-menus.mjs.
+// the arrow keys along it, and the + and its menu. A chat's own menu is in the header's list of chats now (2c52fed2a,
+// #2060), and context-menus.mjs checks it.
 //
 //   pnpm build && npx playwright install webkit && node scripts/webkit/tab-strip.mjs
 //   Set TAB_STRIP_SHOTS to a directory to also save screenshots.
@@ -24,6 +26,8 @@ import { launch, open, report, serve, sidebar } from "./harness.mjs";
 const stub = `${await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8")}`;
 const shots = process.env.TAB_STRIP_SHOTS;
 const SLACK = 1;
+/** What has to be left of a session's title that does not fit: about seven letters, and the ellipsis. */
+const TITLE_MIN = 50;
 
 /** The app with one worktree that two sessions share, and a session in the project's own checkout. */
 const setup = ({ tabs, prefs }) => {
@@ -174,6 +178,10 @@ const measure = (page) =>
       headerDrags: emptyAt ? drags(emptyAt) : null,
       // #584: the title bar names the workspace again, by its branch or the conversation's title.
       named: ['[data-testid="session-branch"]', '[data-testid="session-title"]', '[data-testid="session-project"]'].some((selector) => visible(header.querySelector(selector))),
+      title: (() => {
+        const title = header.querySelector('[data-testid="session-title"]');
+        return title && { ...rect(title), needs: title.scrollWidth, text: title.textContent };
+      })(),
       paddingRight: Math.round(parseFloat(getComputedStyle(header).paddingRight)),
       issue: visible([...header.querySelectorAll("button")].find((button) => button.textContent.trim() === "#438")),
       automation: visible(header.querySelector('[data-testid="session-automation"]')),
@@ -214,6 +222,8 @@ function fits(layout, { sidebarHidden = false } = {}) {
       : { "a title bar at or under 430 px leaves the issue, automation and pipeline chips out": !layout.issue && !layout.automation && !layout.pipeline }),
     // The crumb gives way to the chips and the actions when the title bar is tight.
     ...(layout.content >= 600 ? { "with room, the title bar names the workspace, by its branch or the conversation's title": layout.named } : {}),
+    // One of the others is not enough: the title says which session this is.
+    "the session's title is whole, or at least 50 px of it is left": !!layout.title && layout.title.width >= Math.min(TITLE_MIN, layout.title.needs) - SLACK && layout.title.left >= layout.header.left - SLACK && layout.title.right <= layout.actions.left + SLACK,
     "calm header actions sit at the right edge": layout.actions.right >= layout.header.right - layout.paddingRight - SLACK && !!sessionActions && !!togglePanel && sessionActions.visible && sessionActions.reachable && togglePanel.visible && togglePanel.reachable,
     "the actions do not overlap each other": layout.actionButtons.every((button, index, buttons) => index === 0 || button.left >= buttons[index - 1].right - SLACK),
     ...(sidebarHidden ? { "the header actions leave the window controls' inset clear": !!sessionActions && sessionActions.left >= 78 - SLACK } : {}),
