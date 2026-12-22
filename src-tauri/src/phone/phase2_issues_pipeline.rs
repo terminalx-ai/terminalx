@@ -106,6 +106,54 @@ pub(super) fn sanitize_pipeline(pipeline: &crate::issue_pipeline::Pipeline) -> R
     Ok(val)
 }
 
+/// The longest pipeline note a session row carries.
+const SUMMARY_NOTE_CHARS: usize = 280;
+
+/// Free text for a phone: no secret, and no path on this computer. A path's
+/// last part stays, since that is what names the thing.
+fn phone_text(raw: &str, roots: &[&str]) -> String {
+    static FOLDERS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(^|[\s'"`(\[=:])(?:~?/(?:[^\s/'"`]+/)+|[A-Za-z]:\\(?:[^\s\\'"`]+\\)+)"#).expect("folder regex")
+    });
+    // Known folders first: their names may have spaces, which the pattern stops at.
+    let text = roots.iter().filter(|root| root.len() > 1).fold(raw.to_string(), |text, root| text.replace(root, "<workspace>"));
+    crate::verify_pr::runner::redact_secrets(&FOLDERS.replace_all(&text, "$1"))
+}
+
+/// Every session's own pipeline, by its author: the newest one made. Empty
+/// when the store cannot be read, and the rows then say what they did before.
+pub(super) fn pipelines_by_author() -> std::collections::HashMap<String, crate::issue_pipeline::Pipeline> {
+    let mut newest = std::collections::HashMap::<String, crate::issue_pipeline::Pipeline>::new();
+    let pipelines = crate::issue_pipeline::store::list().unwrap_or_else(|error| {
+        log::warn!("issue pipelines could not be read for the session list: {error:#}");
+        Vec::new()
+    });
+    for pipeline in pipelines {
+        let session = pipeline.author.session_id.clone();
+        if newest.get(&session).is_none_or(|held| held.created <= pipeline.created) {
+            newest.insert(session, pipeline);
+        }
+    }
+    newest
+}
+
+/// What a session row says of its pipeline: where it stands and why, in the
+/// words the pipeline itself is stored with, and none of its history.
+pub(super) fn pipeline_summary(pipeline: &crate::issue_pipeline::Pipeline, cwd: &str) -> Value {
+    let kind = |reason: &crate::issue_pipeline::StopReason| json!({ "kind": json!(reason)["kind"] });
+    let mut summary = json!({ "state": pipeline.state, "stage": pipeline.stage });
+    if let Some(reason) = &pipeline.reason { summary["reason"] = kind(reason); }
+    if let Some(answered) = &pipeline.answered { summary["answered"] = kind(answered); }
+    if let Some(pr) = &pipeline.pr { summary["pr"] = json!({ "number": pr.number, "url": pr.url }); }
+    if let Some(note) = pipeline.note.as_deref().map(str::trim).filter(|note| !note.is_empty()) {
+        let text = phone_text(note, &[cwd, &pipeline.project_path]);
+        let mut short: String = text.chars().take(SUMMARY_NOTE_CHARS).collect();
+        if short.len() < text.len() { short.push('…'); }
+        summary["note"] = json!(short);
+    }
+    summary
+}
+
 fn sanitize_pipeline_value(mut val: Value) -> Value {
     if let Some(obj) = val.as_object_mut() {
         if let Some(path) = obj.remove("projectPath").and_then(|v| v.as_str().map(str::to_owned)) {
