@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { SessionEntry } from "@/types/session";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
@@ -52,7 +53,7 @@ vi.mock("@/components/ui/menu", () => {
 
 const { backend, FEATURE } = await import("@/test/tabsBackend");
 const { bootSessions, refreshSessions, selectSession, useSessionStore, getSessionStore } = await import("@/lib/sessions");
-const { bootBrowser, refreshBrowserPages } = await import("@/lib/browser");
+const { bootBrowser, isPanelBrowserPage, refreshBrowserPages } = await import("@/lib/browser");
 const { dropSessionTerminals, openTerminal, setSelectedAgent, getTerminalState } = await import("@/lib/terminal");
 const { getTabState, layoutOf, resetTabLayouts } = await import("@/lib/tabLayouts");
 const { useTabRow } = await import("@/lib/sessionTabs");
@@ -67,9 +68,14 @@ const { forgetAgentAccounts, takeAgentAccounts } = await import("@/lib/useSessio
 const flush = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
 
 /** The menu of one tab of the open session's workspace, and which dialog it asked for. */
-function Menu({ tab, readOnlyReason }: { tab: string; readOnlyReason?: string }) {
+function Menu(props: { tab: string; readOnlyReason?: string }) {
   const store = useSessionStore();
-  const session = store.sessions.find((candidate) => candidate.id === store.selectedSessionId)!;
+  const session = store.sessions.find((candidate) => candidate.id === store.selectedSessionId);
+  // Archiving the open session leaves none open.
+  return session ? <SessionTabMenu session={session} {...props} /> : null;
+}
+
+function SessionTabMenu({ session, tab, readOnlyReason }: { session: SessionEntry; tab: string; readOnlyReason?: string }) {
   const row = useTabRow(session);
   const dialogs = useDialogs();
   const target = row.tabs.find((candidate) => candidate.key === tab);
@@ -124,10 +130,13 @@ afterEach(() => {
 
 describe("a tab's right-click menu", () => {
   it.each([["a1", "codex", "Codex"], ["a2", "claude", "Claude Code"], ["b1", "claude", "Claude Code"]])("hands off the clicked tab %s in its own workspace", async (id, harness, name) => {
+    const session = id === "b1" ? "b" : "a";
+    selectSession(session);
+    if (session === "b") setSelectedAgent("b", "b1");
     render(<Menu tab={`agent:${id}`} />);
     await choose(`Hand off to ${name}`);
     const request = asked().handoff;
-    expect(request).toMatchObject({ harness, source: { id }, session: { id: id === "b1" ? "b" : "a", cwd: FEATURE } });
+    expect(request).toMatchObject({ harness, source: { id }, session: { id: session, cwd: FEATURE } });
     expect(backend.callsOf("add_tab")).toEqual([]);
     expect(getTerminalState().selected.a).toEqual({ kind: "agent", id: "a1" });
     await choose(`Hand off to ${name}`);
@@ -147,9 +156,9 @@ describe("a tab's right-click menu", () => {
     { name: "PTY Codex", harness: "codex", transport: "pty" },
     { name: "native Codex", harness: "codex", transport: "experimentalCodexStdio" },
     { name: "Claude", harness: "claude", transport: "pty" },
-  ] as const)("switches an unmounted $name tab in another session and reuses its attachment when opened", async ({ harness, transport }) => {
+  ] as const)("switches an unmounted $name tab and reuses its attachment when opened", async ({ harness, transport }) => {
     noteExperimentalSettings({ nativeCodex: false, experimentalChatTerminalHandoff: true });
-    // Draw the actual menu, but no SessionView or TerminalView for session b.
+    // Draw the actual menu, but no SessionView or TerminalView for the tab.
     const target = backend.sessions.find((entry) => entry.id === "b")!;
     Object.assign(target.tabs[0], { harness, transport });
     await refreshSessions();
@@ -160,7 +169,7 @@ describe("a tab's right-click menu", () => {
     vi.spyOn(agent, "tabPane").mockResolvedValue({ sessionId: "b", tabId: "b1", paneId: "tab:b1", command: harness, harness });
     const handoff = vi.spyOn(agent, "tabToTerminal").mockResolvedValue(true);
     expect(peekInstance("tab:b1")).toBeUndefined();
-    expect(getSessionStore().selectedSessionId).toBe("a");
+    selectSession("b");
     render(<Menu tab="agent:b1" />);
     const view = renderHook(useTabViews);
 
@@ -169,7 +178,7 @@ describe("a tab's right-click menu", () => {
       expect(view.result.current.errors.b1).toBeNull();
       expect(tabViewOf(tab)).toBe("terminal");
     });
-    expect(getSessionStore().selectedSessionId).toBe("a");
+    expect(getSessionStore().selectedSessionId).toBe("b");
     expect(handoff).toHaveBeenCalledTimes(transport === "experimentalCodexStdio" ? 1 : 0);
     expect(backend.callsOf("pty_attach_sized")).toHaveLength(1);
     expect(backend.callsOf("pty_attach_sized")[0].id).toBe("tab:b1");
@@ -301,6 +310,7 @@ describe("a tab's right-click menu", () => {
   });
 
   it("names the session a tab belongs to, and acts on that session", async () => {
+    selectSession("b");
     render(<Menu tab="agent:b1" />);
     expect(offered("Session “Session b”")).toBe(true);
     await choose("Archive");
@@ -460,8 +470,12 @@ describe("a tab's right-click menu", () => {
     await choose("Codex");
     expect(order()[1]).toMatch(/^agent:new-/);
     expect(backend.callsOf("add_tab").at(-1)).toMatchObject({ sessionId: "a", tab: { harness: "codex" } });
+    // A page opens in the right panel, so the row stays as it was.
+    const before = order();
     await choose("New browser tab");
-    expect(order()[1]).toMatch(/^browser:page-new-/);
+    expect(backend.callsOf("browser_open_tab")).toHaveLength(1);
+    expect(isPanelBrowserPage(backend.pages.at(-1)!.id)).toBe(true);
+    expect(order()).toEqual(before);
     // A duplicate sits next to its original.
     cleanup();
     render(<Menu tab="agent:a2" />);
