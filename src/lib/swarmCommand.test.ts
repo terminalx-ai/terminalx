@@ -64,6 +64,8 @@ describe("parseSwarmCommand", () => {
     expect(toggleSwarmSlashPrefix("/swarm")).toBe("");
     expect(toggleSwarmSlashPrefix("/swarm Build auth")).toBe("Build auth");
     expect(toggleSwarmSlashPrefix("  /SWARM  Build auth")).toBe("Build auth");
+    expect(toggleSwarmSlashPrefix("/swarm\n  indented code")).toBe("  indented code");
+    expect(toggleSwarmSlashPrefix("/swarm --workers 3 Build auth")).toBe("Build auth");
   });
 
   it("parses goal plus optional --workers, --model, --target, and --title flags", () => {

@@ -1297,12 +1297,10 @@ export function Composer({
       effectiveConfig: effectiveSwarm,
     });
     if (swarmLaunch !== null) {
-      if (swarmLaunch.explicitCommand) {
-        const problem = swarmCommandProblem(text, !!sendable.length);
-        if (problem) {
-          setSwarmError(problem);
-          return;
-        }
+      const problem = swarmCommandProblem(text, !!sendable.length);
+      if (problem) {
+        setSwarmError(problem);
+        return;
       }
       setSwarmError(null);
       const parsedSwarm = swarmLaunch.parsed;
@@ -1344,13 +1342,11 @@ export function Composer({
             remoteSwarmClient ?? undefined,
           );
           notifySwarmLaunched(snapshot);
-          if (swarmLaunch.explicitCommand) {
-            commitSwarmTaskLaunchToStickyConfig(
-              launchScopeKey,
-              parsedSwarm,
-              remoteSwarmClient ?? undefined,
-            );
-          }
+          commitSwarmTaskLaunchToStickyConfig(
+            launchScopeKey,
+            parsedSwarm,
+            remoteSwarmClient ?? undefined,
+          );
           onSwarmCreated?.(snapshot);
 
           const effectiveRootDir = snapshot.rootDir || (remoteSwarmClient ? explicitRemoteRootDir : localRootDir);
@@ -1796,6 +1792,19 @@ export function Composer({
       setCaret(pos);
     });
   }, [draft, onDraftChange]);
+  const swarmDraftActive =
+    swarmAllowed && parseSwarmCommand(expandPasteChipsForSend(draft, pasteChips)) !== null;
+  const toggleSwarmDraft = useCallback(() => {
+    const next = toggleSwarmSlashPrefix(latestDraft.current);
+    onDraftChange(next);
+    setSwarmError(null);
+    setDismissedToken(null);
+    ref.current?.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      ref.current?.setSelectionRange(next.length, next.length);
+      setCaret(next.length);
+    });
+  }, [onDraftChange]);
   // The model picker's label, and its tooltip: the whole of it when the button has to truncate.
   // An alias reads as the version it is running, once someone has said which.
   const noModelsFound = noModels && modelsLoaded && !retryingModels;
@@ -2275,21 +2284,13 @@ export function Composer({
             planModeActive={pickedMode === "plan"}
             planModeLocked={modeLock}
             onTogglePlanMode={() => (isPlanMode ? exitPlanMode() : chooseMode(tab.harness, "plan", onSetMode))}
-            swarmActive={swarmAllowed && parseSwarmCommand(draft) !== null}
+            swarmActive={swarmDraftActive}
             swarmSummary={
-              swarmAllowed && parseSwarmCommand(draft) !== null
+              swarmDraftActive
                 ? `${effectiveSwarm.workers ? `${effectiveSwarm.workers}w` : "Auto"} · ${effectiveSwarm.workspaceMode === "branch" ? "branch" : effectiveSwarm.workspaceMode === "share" ? "same" : "coord"}`
                 : undefined
             }
-            onToggleSwarm={
-              swarmAllowed
-                ? () => {
-                    const next = toggleSwarmSlashPrefix(latestDraft.current);
-                    onDraftChange(next);
-                    ref.current?.focus({ preventScroll: true });
-                  }
-                : undefined
-            }
+            onToggleSwarm={swarmAllowed ? toggleSwarmDraft : undefined}
             hasSnippets={snippets.length > 0}
             snippetsShortcut={snippetsShortcutHint}
             onOpenSnippets={() => setSnippetsOpen(true)}

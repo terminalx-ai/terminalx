@@ -908,10 +908,24 @@ export function parseSwarmCommand(text: string): ParsedSwarmCommand | null {
  * option visibly opts in or out for the current prompt without hijacking future plain messages.
  */
 export function toggleSwarmSlashPrefix(draft: string): string {
-  if (parseSwarmCommand(draft) !== null) {
-    return draft.replace(/^\s*\/swarm(?:\s+|$)/i, "");
+  const parsed = parseSwarmCommand(draft);
+  if (parsed !== null) {
+    // Strip the leading `/swarm` token (and at most one following horizontal space run or
+    // single newline) while preserving multiline indentation. If inline flags were present,
+    // fall back to the parsed goal text so toggling off never leaves orphaned `--flag` tokens.
+    const hasInlineFlags =
+      parsed.workerCount !== undefined ||
+      parsed.model !== undefined ||
+      parsed.coordinatorModel !== undefined ||
+      parsed.workspaceMode !== undefined ||
+      parsed.machineTarget !== undefined ||
+      parsed.title !== undefined ||
+      parsed.rootDir !== undefined ||
+      parsed.once === true;
+    if (hasInlineFlags) return parsed.goal;
+    return draft.replace(/^\s*\/swarm(?:[ \t]+|\r?\n)?/i, "");
   }
-  const rest = draft.trimStart();
+  const rest = draft.replace(/^[ \t]+/, "");
   return rest ? `/swarm ${rest}` : "/swarm ";
 }
 
