@@ -915,6 +915,11 @@ export const SessionView = memo(function SessionView({
   // PRO-209: an agent driving the cloud desktop's browser, rendered inside the Right Sidebar Desktop tab.
   const desktopAgent = useCloudDesktopAgent(desktopScope && cloud ? cloud.client : null,
     desktopScope && cloud ? cloudWorkspaceKey(cloud.orgId, cloud.workspaceId) : null);
+  // The chat on screen takes a screenshot of the desktop, else the one used last.
+  const terminals = useTerminals();
+  const pickedTab = terminals.selected[session.id];
+  const desktopChatTab = pickedTab?.kind === "agent" && session.tabs.some((tab) => tab.id === pickedTab.id)
+    ? pickedTab.id : session.activeTab ?? session.tabs[0]?.id ?? null;
   const renderSideBySideDesktop = useMemo(() => {
     if (!desktopScope || !cloud) return undefined;
     return () => (
@@ -926,6 +931,8 @@ export const SessionView = memo(function SessionView({
         visible
         agent={desktopAgent?.driving ?? null}
         workspaceName={cloud.workspaceName}
+        sessionId={session.id}
+        tabId={desktopChatTab}
         compact
         expanded={false}
         onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })}
@@ -936,6 +943,8 @@ export const SessionView = memo(function SessionView({
   }, [
     desktopScope,
     cloud,
+    session.id,
+    desktopChatTab,
     desktopAgent?.driving,
     startWorkspace,
     startingWorkspace,
@@ -992,7 +1001,6 @@ export const SessionView = memo(function SessionView({
   // A cloud session's account is not this computer's to say; calm headers hide the badge so skip the IPC.
   const identityPath = cloud || calmHeader || optimistic ? null : (session.link?.path ?? (isGit ? session.cwd : null));
   const githubIdentity = useGithubIdentity(identityPath);
-  const terminals = useTerminals();
   // A shell an agent was started in is that agent's tab (#437), drawn by its tab view and not as a shell beside it.
   const shellPanes = terminals.panes.filter((pane) => pane.sessionId === session.id && !pane.hidden && !session.tabs.some((tab) => tab.pane === pane.id));
   const cloudTerminals = cloud?.terminals ?? [];

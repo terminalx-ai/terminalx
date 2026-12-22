@@ -398,6 +398,7 @@ export async function sendBrowserNotesToComposer({
 export async function sendBrowserScreenshotToComposer({
   sessionId,
   tabId,
+  attachOnly = false,
   pageUrl,
   pageTitle,
   imageSrc,
@@ -405,6 +406,8 @@ export async function sendBrowserScreenshotToComposer({
 }: {
   sessionId: string;
   tabId?: string | null;
+  /** Attach the picture without saving a file here: the agent runs somewhere else and cannot read its path. */
+  attachOnly?: boolean;
   pageUrl: string;
   pageTitle?: string | null;
   imageSrc: string;
@@ -420,7 +423,7 @@ export async function sendBrowserScreenshotToComposer({
   };
 
   let storedPath: string | null = null;
-  if (rendered.base64) {
+  if (rendered.base64 && !attachOnly) {
     try {
       const stored = await attachmentsApi.store(sessionId, [fileInput]);
       storedPath = stored[0]?.path ?? null;

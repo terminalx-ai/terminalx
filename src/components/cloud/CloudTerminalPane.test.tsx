@@ -201,3 +201,31 @@ describe("a file dropped on a cloud terminal", () => {
     expect(dragDropListener).not.toHaveBeenCalled();
   });
 });
+
+describe("a shell that ended", () => {
+  const base = (): TerminalInstance => ({ el: document.createElement("div"), term: { options: {}, focus: vi.fn(), dispose: vi.fn(), paste: vi.fn(), onData: vi.fn(), onBinary: vi.fn(), onResize: vi.fn(), cols: 80, rows: 24 }, fit: {} }) as never;
+  const pane = (item: CloudTerminal, onRestart?: () => Promise<void>) =>
+    render(<CloudTerminalPane workspace="w1" terminal={item} client={{} as never} connected manage base={base} onRestart={onRestart} />);
+
+  beforeEach(() => {
+    dragDropListener.mockResolvedValue(vi.fn());
+    disposeInstance("cloud:w1:pty1");
+  });
+  afterEach(cleanup);
+
+  it("offers a new one in its place", async () => {
+    const restart = vi.fn(async () => undefined);
+    pane(terminal({ exited: true, exitCode: 1 }), restart);
+    expect(screen.getByTestId("cloud-terminal-notice").textContent).toBe("The shell exited with code 1.");
+    await act(async () => screen.getByRole("button", { name: "Restart shell" }).click());
+    expect(restart).toHaveBeenCalledOnce();
+  });
+
+  it("offers nothing to someone who cannot open one, or while the shell runs", () => {
+    pane(terminal({ exited: true }));
+    expect(screen.queryByRole("button", { name: "Restart shell" })).toBeNull();
+    cleanup();
+    pane(terminal(), vi.fn(async () => undefined));
+    expect(screen.queryByRole("button", { name: "Restart shell" })).toBeNull();
+  });
+});

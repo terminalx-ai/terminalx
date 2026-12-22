@@ -22,7 +22,7 @@ const clampHeight = (h: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h))
 export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionModel; onHideDock?: () => void }) {
   const prefs = usePrefs();
   const open = prefs.panelTerminalOpen;
-  const { selected } = useCloudTerminals(cloud.workspaceKey);
+  const { selected, listed } = useCloudTerminals(cloud.workspaceKey);
   const terminals = cloud.terminals;
   const current: CloudTerminal | undefined = terminals.find((terminal) => terminal.id === selected) ?? terminals.at(-1);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +48,13 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
     } finally {
       setStarting(false);
     }
+  };
+
+  /** A new shell in place of one that ended; the ended one stays until the new one is open. */
+  const restart = async () => {
+    const ended = current;
+    await cloud.openTerminal();
+    if (ended) await closeCloudTerminal(cloud.workspaceKey, cloud.client, ended.id);
   };
 
   const canCreate = !starting && !cloud.backend.readOnlyReason && (cloud.connected ? cloud.manage : cloud.canWakeForTerminal);
@@ -225,7 +232,15 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
           )}
           {cloud.connected && !terminals.length && (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-xs text-muted-foreground" data-testid="cloud-terminal-dock-empty">
-              <span>{canCreate ? "No terminals open yet." : "No terminals open in this workspace (view-only access)."}</span>
+              <span role={starting || !listed ? "status" : undefined}>
+                {starting
+                  ? "Opening a terminal…"
+                  : !listed
+                    ? "Loading terminals…"
+                    : canCreate
+                      ? "No terminals open yet."
+                      : "No terminals open in this workspace (view-only access)."}
+              </span>
               {canCreate && (
                 <Button size="xs" variant="secondary" disabled={starting} onClick={() => void add()}>
                   <Plus className="size-3" aria-hidden /> New terminal
@@ -246,6 +261,7 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
               base={cloud.terminalBase}
               visible={open}
               focused={open}
+              onRestart={cloud.manage ? restart : undefined}
             />
           )}
         </div>

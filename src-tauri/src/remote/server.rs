@@ -777,6 +777,7 @@ impl WorkspaceRpc {
     }
 
     fn serving(scope: Scope, generation: u64, sink: Arc<dyn EventSink>, terminals: Arc<Terminals>, sessions: Option<SessionManager>) -> Arc<Self> {
+        let hosted = matches!(scope, Scope::Workspace { .. });
         let workspace_identity = match &scope {
             Scope::Workspace { project, .. } => format!("workspace:{}", project.root.to_string_lossy()),
             Scope::Machine { identity, .. } => format!("machine:{}", identity.machine_id),
@@ -816,7 +817,7 @@ impl WorkspaceRpc {
             swarm_event_seq: AtomicU64::new(0),
             wake_reconnect: super::wake_reconnect::WakeReconnectCoordinator::new(),
             peers: Mutex::new(HashMap::new()),
-            ports: Arc::new(super::ports::Ports::default()),
+            ports: Arc::new(super::ports::Ports::hosted(hosted)),
             #[cfg(any(target_os = "linux", all(test, unix)))]
             desktop_ports: Arc::new(super::ports::Ports::desktop()),
             #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -2871,7 +2872,9 @@ impl WorkspaceRpc {
         let lease = if take_over {
             self.collab.claim(&tab_id, user, now, busy, true)
         } else {
-            self.collab.acquire_idle(&tab_id, user, now, busy)
+            // Another person connected who may drive the tab as well.
+            let others = self.live_peers().iter().any(|other| other.user_id.as_deref().is_some_and(|id| id != user) && self.access(other).can_drive());
+            self.collab.acquire_idle(&tab_id, user, now, busy, others)
         }
         .map_err(lease_refusal)?;
         Ok(json!({ "lease": lease }))
