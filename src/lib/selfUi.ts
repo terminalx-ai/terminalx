@@ -24,6 +24,13 @@ interface Panel {
   snapshot(): SelfUiSnapshot;
   click(request: SelfUiRequest): Promise<void>;
 }
+/**
+ * What only a person may do, refused to an agent. The native side passes no text of this window on to an agent, so it is
+ * told the `code`, and says its own sentence for it.
+ */
+export class SelfUiRefusal extends Error {
+  constructor(readonly code: "personTurnsOnMerge", message: string) { super(message); }
+}
 const panels = new Map<string, Panel>();
 const folds = new Map<string, () => void>();
 export function registerSelfUiPanel(sessionId: string, panel: Panel) {
@@ -98,8 +105,8 @@ export async function bootSelfUi() {
         const request = await invoke<SelfUiRequest>("self_ui_claim", { id });
         const snapshot = await operateSelfUi(request);
         await invoke("self_ui_reply", { id, snapshot, error: null });
-      } catch {
-        await invoke("self_ui_reply", { id, snapshot: null, error: "unavailable" }).catch(() => {});
+      } catch (cause) {
+        await invoke("self_ui_reply", { id, snapshot: null, error: cause instanceof SelfUiRefusal ? cause.code : "unavailable" }).catch(() => {});
       }
     });
   } catch { booted = false; }

@@ -1,6 +1,6 @@
-import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
+import { automates, usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { ThisComputer } from "@/lib/platform";
-import { pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
+import { inTrial, pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
 import { issuePipelines } from "@/lib/api";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import { continuationWorkspaces, containingWorkspace, continuationDefaultProject, type ContainingWorkspace } from "@/lib/continuation-destination";
@@ -73,7 +73,7 @@ function hereQuickCwd(session: SessionEntry, context: ContinuationContext): stri
  */
 function withoutPipeline(settings: LaunchSettings): LaunchSettings {
   const { pipeline, ...rest } = settings;
-  return pipeline && (pipeline.autoMerge || pipeline.resolveConflicts) ? { ...rest, pipeline } : rest;
+  return automates(pipeline) ? { ...rest, pipeline } : rest;
 }
 
 /** Every message can be handed over: the source's transcript, the conversation written out, or its record in the history. */
@@ -181,7 +181,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   // history and is not handed on; with none, they start at the project's
   // defaults for a session, as automation is not what is being started here.
   const held = sameSession ? pipelineForSession(pipelines, session.id) : null;
-  const carried = held?.role === "author" && held.pipeline.state !== "merged" ? { autoMerge: held.pipeline.autoMerge, resolveConflicts: held.pipeline.resolveConflicts ?? false } : "session";
+  const carried = held?.role === "author" && held.pipeline.state !== "merged" ? { autoMerge: held.pipeline.autoMerge, resolveConflicts: held.pipeline.resolveConflicts ?? false, ...(inTrial(held.pipeline) ? { trial: true } : {}) } : "session";
   // Continuing in this chat's own project starts a real new session beside it, in the same
   // workspace, so this chat stays its own row. Only the runtime knows for sure whether an
   // automation pipeline is bound to this session; when one is (or that cannot be told), the
@@ -211,7 +211,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   const accountProject = sameSession ? (session.kind === "quick" ? null : session.projectPath ?? null) : project?.path ?? null;
   const selection = useSessionAgent(providers, true, null, value ? { value, onChange: setChosen } : undefined, undefined, accountProject);
   const settings = value && selection.harness
-    ? { harness: selection.harness.id, model: selection.modelId, effort: selection.effort, permissionMode: selection.mode, ...(selection.accountId ? { account: selection.accountId } : {}), ...(!hasPrompt && (sameSession || pipelineLaunch.value.autoMerge || pipelineLaunch.value.resolveConflicts) ? { pipeline: pipelineLaunch.value } : {}) }
+    ? { harness: selection.harness.id, model: selection.modelId, effort: selection.effort, permissionMode: selection.mode, ...(selection.accountId ? { account: selection.accountId } : {}), ...(!hasPrompt && (sameSession || automates(pipelineLaunch.value)) ? { pipeline: pipelineLaunch.value } : {}) }
     : null;
 
   useEffect(() => {

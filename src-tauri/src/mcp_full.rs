@@ -216,9 +216,9 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                     "cwd": { "type": "string", "description": "Optional working directory (quick chats only)." },
                     "issue": { "type": "string", "description": "Issue number, key, or URL to start working on." },
                     "provider": { "type": "string", "enum": ["github", "linear", "jira"], "description": "Issue tracker provider." },
-                    "autoMerge": { "type": "boolean", "description": "Enable/disable issue pipeline auto-merge." },
-                    "resolveConflicts": { "type": "boolean", "description": "Enable/disable automatic conflict resolution in issue pipeline." },
-                    "noPipeline": { "type": "boolean", "description": "Start from an issue without attaching an issue pipeline." },
+                    "autoMerge": { "type": "boolean", "description": "Autopilot: merge when green. Turning it on is refused unless the project already starts sessions with it on." },
+                    "resolveConflicts": { "type": "boolean", "description": "Enable/disable Autopilot's automatic conflict resolution." },
+                    "noPipeline": { "type": "boolean", "description": "Start from an issue without Autopilot." },
                     "parent": { "type": "string", "description": "Optional parent session id." },
                     "noParent": { "type": "boolean", "description": "Record no parent session." },
                     "report": { "type": "boolean", "description": "Request a structured worker report on completion." },
@@ -599,7 +599,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
         }),
         json!({
             "name": "pipelines_manage",
-            "description": "List, inspect, start, or control TerminalX issue pipelines (`list`, `show`, `start`, `autoMerge`, `resolveConflicts`, `stop`, `resume`, `advance`, `review`, `merge`, `refresh`, `resolve`).",
+            "description": "List, inspect, start, or control TerminalX Autopilot runs (`list`, `show`, `start`, `autoMerge`, `resolveConflicts`, `stop`, `resume`, `advance`, `review`, `merge`, `refresh`, `resolve`).",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],

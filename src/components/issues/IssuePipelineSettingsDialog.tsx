@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
 import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
-import { cloudPipelineSettings, pipelineSettings, switchChoiceOf, switchDefaultOf, type SwitchDefault } from "@/lib/issuePipeline";
+import { cloudPipelineSettings, pipelineMode, pipelineModePatch, pipelineSettings, switchChoiceOf, switchDefaultOf, trialSessionsOf, trialSummary, useIssuePipelines, type PipelineMode, type SwitchDefault } from "@/lib/issuePipeline";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useModels } from "@/lib/models";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
-import { updateProject } from "@/lib/sessions";
+import { leaveProjectTrial, updateProject } from "@/lib/sessions";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
 import type { CloudProject } from "@/types/target";
@@ -74,6 +75,25 @@ function ReviewerChoice({ settings, disabled, save }: { settings: IssuePipelineS
   );
 }
 
+const MODE_LABEL = "When a run is ready to merge";
+const MODE_WORDS: Record<PipelineMode, string> = {
+  off: "It stops at Ready to merge, for you to merge.",
+  trial: "Trial records what Auto would have done, then stops at Ready to merge. A project you add starts in Trial, also one you removed and added again.",
+  auto: "It merges once reviewed, with its checks passed.",
+};
+const TRIAL_PROJECT_HELD = "This project is in Trial. Leave Trial first.";
+
+/** A titled group of the dialog's rows. */
+function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="mt-5">
+      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+      {description && <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>}
+      <div className="flex flex-col">{children}</div>
+    </section>
+  );
+}
+
 /** One pattern or name per line; commas work too, since a check name has none. */
 function lines(text: string, alsoCommas: boolean): string[] {
   return text
@@ -111,7 +131,15 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
     setError(null);
   }, [open, project.path]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const save = async (patch: Partial<IssuePipelineSettings>): Promise<boolean> => {
+  // The saves not answered yet, for leaving Trial to wait on.
+  const saves = useRef(new Set<Promise<boolean>>());
+  const save = (patch: Partial<IssuePipelineSettings>): Promise<boolean> => {
+    const sent = send(patch);
+    saves.current.add(sent);
+    void sent.finally(() => saves.current.delete(sent));
+    return sent;
+  };
+  const send = async (patch: Partial<IssuePipelineSettings>): Promise<boolean> => {
     const next = { ...(intent.current ?? stored), ...patch };
     intent.current = next;
     setDraft(next);
@@ -142,6 +170,33 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
     return save({ protected: { ...current.protected, paths: nextPaths }, ignoredChecks: nextIgnored, ...(localCommand.trim() !== (current.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) });
   };
   const off = !settings.enabled;
+  const mode = pipelineMode(settings);
+  const pipelines = useIssuePipelines();
+  const [leaving, setLeaving] = useState(false);
+  // Its own command, not a save: a save without Trial is what an older app sends, and must not end it.
+  const leaveTrial = async () => {
+    setLeaving(true);
+    try {
+      // A change still being saved could put the project back in Trial after it left, and the click that leaves a text
+      // box saves it first. One that could not be saved is said, and the project stays as it is.
+      while (saves.current.size) if (!(await Promise.all(saves.current)).every(Boolean)) return;
+      setError(null);
+      await leaveProjectTrial(project.path);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setLeaving(false);
+    }
+  };
+  const chooseMode = (next: PipelineMode) => {
+    if (next === mode) return;
+    // Off is where leaving Trial lands.
+    if (mode === "trial") {
+      if (next === "off") void leaveTrial();
+      return;
+    }
+    void save(pipelineModePatch(settings, next));
+  };
   const hasLocalCommand = localCommand.trim().length > 0;
 
   return (
@@ -157,44 +212,83 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
         });
       }}
     >
-      <DialogContent width="max-w-[36rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
+      <DialogContent width="max-w-[40rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
-          <DialogTitle className="text-sm font-semibold">Issue pipeline · {project.name}</DialogTitle>
+          <DialogTitle className="text-sm font-semibold">Autopilot · {project.name}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            What happens after a session started from an issue reports its work done: a pull request, a review by a second session, and a merge.
+            What happens after a session reports its work done: a pull request, a review by a second session, and a merge.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col divide-y divide-hairline">
+        <div className="flex flex-col">
           <SettingRow
             label="Open a pull request and review it"
             description="Off leaves a session started from an issue as it was: the agent writes code and nothing follows."
             control={<Switch aria-label="Open a pull request and review it" checked={settings.enabled} onCheckedChange={(enabled) => void save({ enabled })} />}
           />
-          <SettingRow disabled={off} label="Resolve conflicts automatically by default" description="Wait for idle conversations, merge the base, run checks and review the new head. Which new sessions start with it on."
-            control={<SwitchDefaultControl aria-label="Resolve conflicts automatically by default" disabled={off} choice={settings.resolveConflicts} onChange={(resolveConflicts) => void save({ resolveConflicts })} />} />
-          <SettingRow disabled={off} label="Conflict resolution limit" description="Stop for a person after this many attempts per pull request."
-            control={<Segmented aria-label="Conflict resolution limit" disabled={off} value={String(settings.maxResolutions ?? 3)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => void save({ maxResolutions: Number(value) })} />} />
+
+          <Section title="Merging">
+            <SettingRow
+              disabled={off || settings.requirePerson}
+              label={MODE_LABEL}
+              description={settings.requirePerson ? "“A person does the merge” is on below, so every run stops at Ready to merge." : MODE_WORDS[mode]}
+              control={<Segmented<PipelineMode> aria-label={MODE_LABEL} disabled={off || settings.requirePerson || leaving} value={mode} onChange={chooseMode}
+                options={[
+                  { value: "off", label: "Off" },
+                  { value: "trial", label: "Trial" },
+                  { value: "auto", label: "Auto", disabled: mode === "trial", title: mode === "trial" ? TRIAL_PROJECT_HELD : undefined },
+                ]} />}
+            />
+            {mode === "trial" && (
+              <div className="py-2.5">
+                <div data-testid="project-trial" className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium">This project is in Trial</div>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{trialSummary(pipelines, project.path)} Leave Trial first to choose Auto. Runs already in Trial stay in it until you leave it on each.</p>
+                  </div>
+                  <Button size="sm" variant="outline" className="shrink-0" disabled={leaving} onClick={() => void leaveTrial()}>Leave Trial</Button>
+                </div>
+              </div>
+            )}
+            <SettingRow
+              disabled={off || settings.requirePerson || mode === "off"}
+              label="Which new sessions start with it"
+              description="Each session keeps its own switch."
+              control={<Segmented<SwitchDefault> aria-label="Which new sessions start with it" disabled={off || settings.requirePerson || mode === "off"}
+                value={mode === "trial" ? trialSessionsOf(settings) : switchDefaultOf(settings.autoMerge)}
+                onChange={(value) => void save(mode === "trial" ? { trialSessions: value } : { autoMerge: switchChoiceOf(value) })} options={SWITCH_DEFAULTS} />}
+            />
+            <SettingRow
+              disabled={off}
+              label="A person does the merge"
+              description="For a repository that deploys from its default branch. Overrides the mode above."
+              control={<Switch aria-label="A person does the merge" disabled={off} checked={settings.requirePerson} onCheckedChange={(requirePerson) => save({ requirePerson })} />}
+            />
           <SettingRow
             disabled={off}
-            label="Merge automatically by default"
-            description="Which new sessions start with “Merge when green” on. Each keeps its own switch."
-            control={<SwitchDefaultControl aria-label="Merge automatically by default" disabled={off || settings.requirePerson} choice={settings.requirePerson ? false : settings.autoMerge} onChange={(autoMerge) => void save({ autoMerge })} />}
+            label="Merge method"
+            description="How TerminalX merges. The repository must allow it; branch protection is never bypassed."
+            control={
+              <Segmented<IssuePipelineSettings["mergeMethod"]>
+                aria-label="Merge method"
+                disabled={off}
+                value={settings.mergeMethod}
+                onChange={(mergeMethod) => save({ mergeMethod })}
+                options={[
+                  { value: "merge", label: "Merge commit" },
+                  { value: "squash", label: "Squash" },
+                  { value: "rebase", label: "Rebase" },
+                ]}
+              />
+            }
           />
-          <SettingRow disabled={off} label="Local check command" description="TerminalX runs this command on the final reviewed head, with a 30-minute timeout. Leave empty to use hosted checks."
-            control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
-          <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="Required GitHub checks and repository rules still apply. Requires a local check command."
-            control={<Switch aria-label="Use local checks instead of optional hosted checks" disabled={off || !hasLocalCommand} checked={settings.localChecksOnly ?? false} onCheckedChange={(localChecksOnly) => void save({ localChecksOnly, ...(localCommand.trim() !== (settings.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) })} />} />
-          <SettingRow
-            disabled={off}
-            label="A person does the merge"
-            description="For a repository that deploys from its default branch. Every issue stops at Ready to merge, whatever its switch says."
-            control={<Switch aria-label="A person does the merge" disabled={off} checked={settings.requirePerson} onCheckedChange={(requirePerson) => save({ requirePerson })} />}
-          />
+          </Section>
+
+          <Section title="Fixing and reviewing">
           <SettingRow
             disabled={off}
             label="Review rounds"
-            description="How many reviews a pull request gets before the open findings are left to you."
+            description="Then open findings are left to you."
             control={
               <Segmented
                 aria-label="Review rounds"
@@ -214,29 +308,38 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               control={<ReviewerChoice settings={settings} disabled={off} save={save} />}
             />
           )}
-          <SettingRow
-            disabled={off}
-            label="Merge method"
-            description="How TerminalX merges. The repository must allow it; branch protection is never bypassed."
-            control={
-              <Segmented<IssuePipelineSettings["mergeMethod"]>
-                aria-label="Merge method"
-                disabled={off}
-                value={settings.mergeMethod}
-                onChange={(mergeMethod) => save({ mergeMethod })}
-                options={[
-                  { value: "merge", label: "Merge commit" },
-                  { value: "squash", label: "Squash" },
-                  { value: "rebase", label: "Rebase" },
-                ]}
-              />
-            }
-          />
+            <SettingRow disabled={off} label="Resolve conflicts automatically" description="Waits for idle conversations, merges the base, runs checks and reviews the new head. Which new sessions start with it on."
+              control={<SwitchDefaultControl aria-label="Resolve conflicts automatically" disabled={off} choice={settings.resolveConflicts} onChange={(resolveConflicts) => void save({ resolveConflicts })} />} />
+            <SettingRow disabled={off} label="Conflict resolution limit" description="Attempts per pull request, then the run stops and asks you."
+              control={<Segmented aria-label="Conflict resolution limit" disabled={off} value={String(settings.maxResolutions ?? 3)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => void save({ maxResolutions: Number(value) })} />} />
+          </Section>
 
-          <div className="py-2">
-            <div className="text-xs font-medium">Always left for a person</div>
-            <p className="text-xs leading-relaxed text-muted-foreground">A pull request that touches any of these is reviewed and checked like the rest, and then waits at Ready to merge.</p>
-            <div className="mt-1 flex flex-col">
+          <Section title="Before the merge">
+          <SettingRow disabled={off} label="Local check command" description="TerminalX runs this command on the final reviewed head, with a 30-minute timeout. Leave empty to use hosted checks."
+            control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
+          <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="Required GitHub checks and repository rules still apply. Requires a local check command."
+            control={<Switch aria-label="Use local checks instead of optional hosted checks" disabled={off || !hasLocalCommand} checked={settings.localChecksOnly ?? false} onCheckedChange={(localChecksOnly) => void save({ localChecksOnly, ...(localCommand.trim() !== (settings.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) })} />} />
+          <label className="flex flex-col gap-1 py-2 text-xs">
+            <span className="text-xs font-medium">Checks that never hold a merge</span>
+            <span className="leading-relaxed text-muted-foreground">
+              A part of the check’s name, one per line: for a job with no runner, say. Only for checks branch protection does not require; a required check always has to pass.
+            </span>
+            <textarea
+              aria-label="Checks that never hold a merge"
+              rows={2}
+              disabled={off}
+              value={ignored}
+              spellCheck={false}
+              placeholder="windows-latest"
+              onChange={(event) => setIgnored(event.target.value)}
+              onBlur={saveLists}
+              className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
+            />
+          </label>
+          </Section>
+
+          <Section title="Always left for a person" description="A pull request that touches any of these is reviewed and checked, then waits at Ready to merge.">
+            <div className="flex flex-col">
               {(
                 [
                   ["migrations", "Database migrations", "Migration directories, .sql files, schema files."],
@@ -267,26 +370,9 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
                 className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
               />
             </label>
-          </div>
+          </Section>
 
-          <label className="flex flex-col gap-1 py-2 text-xs">
-            <span className="text-xs font-medium">Checks that never hold a merge</span>
-            <span className="leading-relaxed text-muted-foreground">
-              A part of the check’s name, one per line: for a job with no runner, say. Only for checks branch protection does not require; a required check always has to pass.
-            </span>
-            <textarea
-              aria-label="Checks that never hold a merge"
-              rows={2}
-              disabled={off}
-              value={ignored}
-              spellCheck={false}
-              placeholder="windows-latest"
-              onChange={(event) => setIgnored(event.target.value)}
-              onBlur={saveLists}
-              className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
-            />
-          </label>
-          <p className="text-xs text-muted-foreground">
+          <p className="mt-4 text-xs text-muted-foreground">
             GitHub and Linear issue updates run without additional approval. Only deleting an issue requires explicit human approval.
           </p>
         </div>
@@ -336,7 +422,7 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
     >
       <DialogContent width="max-w-[36rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
-          <DialogTitle className="text-sm font-semibold">Issue pipeline · {project.fullName}</DialogTitle>
+          <DialogTitle className="text-sm font-semibold">Autopilot · {project.fullName}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             A session started from an issue in this project's cloud workspaces is carried on to a pull request and a review by a second session there, and stops at Ready to merge. You merge it from the issue page, with your own GitHub sign-in. These settings are kept on this computer and go to the workspace with each issue session started from here.
           </DialogDescription>
@@ -347,8 +433,8 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
             description="Off leaves a session started from an issue as it was: the agent writes code and nothing follows."
             control={<Switch aria-label="Open a pull request and review it" checked={settings.enabled} onCheckedChange={(enabled) => save({ enabled })} />}
           />
-          <SettingRow disabled={off} label="Resolve conflicts automatically by default" description="A resolver waits for idle conversations and reviews each changed head. Cloud merges still require a person. Which new sessions start with it on."
-            control={<SwitchDefaultControl aria-label="Resolve conflicts automatically by default" disabled={off} choice={settings.resolveConflicts} onChange={(resolveConflicts) => save({ resolveConflicts })} />} />
+          <SettingRow disabled={off} label="Resolve conflicts automatically" description="A resolver waits for idle conversations and reviews each changed head. Cloud merges still require a person. Which new sessions start with it on."
+            control={<SwitchDefaultControl aria-label="Resolve conflicts automatically" disabled={off} choice={settings.resolveConflicts} onChange={(resolveConflicts) => save({ resolveConflicts })} />} />
           <SettingRow disabled={off} label="Conflict resolution limit" description="Stop for a person after this many attempts."
             control={<Segmented aria-label="Conflict resolution limit" disabled={off} value={String(settings.maxResolutions ?? 3)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => save({ maxResolutions: Number(value) })} />} />
           <SettingRow disabled={off} label="Local check command" description="The runtime runs this command on the final reviewed head with a 30-minute timeout."

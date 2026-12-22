@@ -57,6 +57,21 @@ export interface PipelineStopReason {
   [detail: string]: unknown;
 }
 
+/**
+ * What Auto would have done with one commit of a run in Trial, and what became
+ * of the pull request. Strings a newer build may add to: one not known is read as unknown.
+ */
+export interface PipelineTrialDecision {
+  commit: string;
+  at: string;
+  /** `merge` or `wait`. */
+  would: string;
+  /** Why it would have waited; `text` is a whole sentence. */
+  reason?: { kind: string; text: string } | null;
+  /** `merged` as it was, `mergedAfterChanges`, or `closed`; absent while the pull request is open. */
+  outcome?: string | null;
+}
+
 export interface IssuePipeline {
   id: string;
   projectPath: string;
@@ -68,6 +83,8 @@ export interface IssuePipeline {
   reviewer?: PipelineSessionRef | null;
   /** "Merge automatically when the review is addressed", for this issue. Never on in a cloud workspace. */
   autoMerge: boolean;
+  /** The record of a run that is in Trial, or was until a person left it at `leftAt`. Only `inTrial` says which. */
+  trial?: { decisions?: PipelineTrialDecision[]; leftAt?: string | null } | null;
   resolveConflicts?: boolean;
   resolutions?: number;
   /** Carried by a cloud workspace's runtime, which stops at Ready to merge: the merge is made here, with the reader's own `gh`. */
@@ -153,7 +170,7 @@ export type CloudMerge =
   | { outcome: "notMerged"; reason: string };
 
 /** What a person can do to a pipeline from the issue page. */
-export type PipelineAction = "stop" | "resume" | "advance" | "review" | "merge" | "refresh" | "restartResolve";
+export type PipelineAction = "stop" | "resume" | "advance" | "review" | "merge" | "refresh" | "restartResolve" | "leaveTrial";
 
 export interface StartedIssuePipeline {
   pipeline: IssuePipeline;
@@ -170,6 +187,10 @@ export interface IssuePipelineSettings {
    * issue starts with it on and any other with it off (`pipelineLaunchDefaults`).
    */
   autoMerge?: boolean;
+  /** The project is in Trial; `autoMerge` is then stored off, so a build that does not know Trial never merges. Only leaving Trial clears it. */
+  trial?: boolean;
+  /** Which new sessions start in Trial; absent or unknown is "issues". */
+  trialSessions?: string;
   /** The same for "Resolve conflicts automatically". */
   resolveConflicts?: boolean;
   maxResolutions?: number;

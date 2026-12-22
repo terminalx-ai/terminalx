@@ -387,7 +387,29 @@ describe("the checks a merge waits on (#881)", () => {
     ]);
   });
 
-  it("offers only the run where the author session is not here, or the failure is not an Actions run", () => {
+  it.each([
+    ["other CI", [check("ci/legacy", "failure", { url: "https://ci.example.com/3", summary: "3 of 210 tests failed" })], "Send the author session what the failed checks report: name, text and link", false],
+    ["both", [check("check", "failure", { url: RUN(5), actions: { runId: 90, jobId: 5 } }), check("ci/legacy", "failure", { summary: "3 of 210 tests failed" })], "Send the author session the failed check logs, and the name, text and link of the checks without one", true],
+  ])("sends a failure of %s to the author, and says what is sent", async (_, checks, title, logs) => {
+    const names = checks.map(({ name }) => name);
+    // An optional check's failure is not what the merge stopped on, and is not sent.
+    const failed = waiting([...checks, check("optional", "failure", { summary: "not needed" })], names, { state: "needsYou", reason: { kind: "checksFailed", names } });
+    invoke.mockImplementation(async (command: string) => command === "pr_check_authority" ? { owner: "native", epoch: 0 } : command === "pr_check_fix_attachment" ? { path: "/tmp/logs/check.log", truncated: false } : command === "send_message" ? { events: [], queued: false } : failed);
+    render(<IssuePipelinePanel pipeline={failed} />);
+    const send = screen.getByRole("button", { name: "Send the failure to the author" }) as HTMLButtonElement;
+    expect([send.disabled, send.title]).toEqual([false, title]);
+    expect((screen.getByRole("button", { name: "Re-run check" }) as HTMLButtonElement).disabled).toBe(!logs);
+    fireEvent.click(send);
+    expect(await screen.findByText("Sent the failure to the author session.")).toBeTruthy();
+    const messages = invoke.mock.calls.filter(([command]) => command === "send_message");
+    expect(messages).toHaveLength(1);
+    const { text } = messages[0][1] as { text: string };
+    expect(text).toContain("check: ci/legacy\n  text: 3 of 210 tests failed\n");
+    expect(text.includes("/tmp/logs/check.log")).toBe(logs);
+    expect(text).not.toContain("optional");
+  });
+
+  it("offers only the run where the author session is not here", () => {
     sessionStore.sessions = [];
     const failed = waiting([check("ci/legacy", "failure", { url: "https://ci.example.com/3" })], ["ci/legacy"], { state: "needsYou", reason: { kind: "checksFailed", names: ["ci/legacy"] } });
     render(<IssuePipelinePanel pipeline={failed} />);
@@ -428,5 +450,42 @@ describe("the checks a merge waits on (#881)", () => {
     expect(panel.getByRole("status").textContent).toBe("Waiting for checks on 1111111111: check.");
     expect(panel.queryByTestId("pipeline-checks")).toBeNull();
     expect(panel.queryByTestId("pipeline-checks-count")).toBeNull();
+  });
+});
+
+describe("a run in Trial", () => {
+  const decision = { commit: C1, at: "2026-10-12T10:06:00.000Z", would: "merge" };
+
+  it("says what Autopilot would have done, refuses automatic merge, and is left by a person", async () => {
+    render(<IssuePipelinePanel pipeline={pipeline({ trial: { decisions: [decision] } })} />);
+    expect(screen.getByTestId("pipeline-trial").textContent).toBe("Trial: would have merged 1111111111.");
+    expect(screen.getByText("This run is in Trial. Leave Trial first.")).toBeTruthy();
+    const merge = screen.getByRole("switch", { name: MERGE_SWITCH });
+    expect([merge.hasAttribute("disabled"), merge.getAttribute("aria-checked")]).toEqual([true, "false"]);
+    // The person's own Merge stays.
+    expect(screen.getByRole("button", { name: "Merge" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Leave Trial" }));
+    await waitFor(() => expect(acts()).toEqual([["issue_pipeline_act", { id: "p1", action: "leaveTrial" }]]));
+  });
+
+  it("gives the switch back once left, and tells what became of it when the pull request ended", () => {
+    const left = { decisions: [decision], leftAt: "2026-10-12T10:07:00.000Z" };
+    const view = render(<IssuePipelinePanel pipeline={pipeline({ trial: left })} />);
+    expect(screen.queryByTestId("pipeline-trial")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Leave Trial" })).toBeNull();
+    expect(screen.getByRole("switch", { name: MERGE_SWITCH }).hasAttribute("disabled")).toBe(false);
+    view.rerender(<IssuePipelinePanel pipeline={pipeline({ state: "merged", trial: { ...left, decisions: [{ ...decision, outcome: "merged" }] } })} />);
+    expect(screen.getByTestId("pipeline-trial").textContent).toBe("Trial: would have merged 1111111111. It was merged as it was.");
+  });
+
+  it("keeps the refusal where the leaving time cannot be read", () => {
+    render(<IssuePipelinePanel pipeline={pipeline({ trial: { decisions: [], leftAt: "soon" } })} />);
+    expect(screen.getByRole("switch", { name: MERGE_SWITCH }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByTestId("pipeline-trial").textContent).toContain("This run is in Trial.");
+  });
+
+  it("does not list the checks again at Ready to merge, where the count has said them", () => {
+    render(<IssuePipelinePanel pipeline={pipeline({ checks: { commit: C1, checks: [{ name: "build", state: "success" }], required: ["build"], limitMinutes: 60 } })} />);
+    expect(screen.queryByTestId("pipeline-checks-count")).toBeNull();
   });
 });

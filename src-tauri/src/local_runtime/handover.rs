@@ -169,7 +169,7 @@ impl Moments for Watched<'_> {
                 });
             }
             let waiting = if crate::issue_pipeline::engine::steps_running() != 0 {
-                Some("An issue pipeline step is under way".to_string())
+                Some("An Autopilot step is under way".to_string())
             } else if !crate::issue_pipeline::admission::free() {
                 Some("A prompt or an agent's start is being admitted".to_string())
             } else {
@@ -581,7 +581,7 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
     let _bridge_thaw = BridgeThawGuard(&runtime.bridge);
     // No pipeline step starts, and none is running.
     let Some(_steps) = crate::issue_pipeline::engine::pause_steps(settle) else {
-        return Err(Unsettled("An issue pipeline step is under way".into()).into());
+        return Err(Unsettled("An Autopilot step is under way".into()).into());
     };
     // No turn, start or send is admitted. Whatever holds admission is not
     // waited on for longer than the rest: every hook is held meanwhile.
