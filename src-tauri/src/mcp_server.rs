@@ -31,7 +31,7 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
 ];
 
 /// Canonical names of the built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 33] = [
+pub const TOOL_NAMES: [&str; 34] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -65,6 +65,7 @@ pub const TOOL_NAMES: [&str; 33] = [
     "memory_search",
     "memory_write",
     "memory_delete",
+    "sections_list",
 ];
 
 /// The tools that only read what `terminalx` lists: each is one control
@@ -72,15 +73,16 @@ pub const TOOL_NAMES: [&str; 33] = [
 /// under its own name, so the app holds it to the rules it holds
 /// `terminalx projects list` and the rest to when a tab's agent runs them.
 /// An argument that is not listed is dropped, not forwarded.
-const LISTING_TOOLS: [(&str, &str, &[&str]); 5] = [
+const LISTING_TOOLS: [(&str, &str, &[&str]); 6] = [
     ("projects_list", "projects.list", &[]),
     ("sessions_list", "sessions.list", &["project", "archived", "quick"]),
     ("sessions_show", "sessions.show", &["session"]),
     ("worktrees_list", "worktrees.list", &["project"]),
     ("issues_list", "issues.list", &["project", "provider", "assignedToMe", "team", "search"]),
+    ("sections_list", "sections.list", &[]),
 ];
 
-/// Tools that start, prompt, rename or archive sessions. They are offered only
+/// Tools that start, prompt, rename, organize or archive sessions. They are offered only
 /// while Settings › Experimental › "Let agents start and prompt sessions" is
 /// on (`agent_session_tools_mcp`). Like the listing tools, each is one control
 /// command sent under its own name with only the arguments named here, so the
@@ -89,11 +91,14 @@ const LISTING_TOOLS: [(&str, &str, &[&str]); 5] = [
 /// runs none of them, and a run's worker cannot start or archive sessions.
 /// Left out on purpose: the permission mode, the account and the folder of a
 /// new session, who started it, and the issue pipeline's merge switches.
-const SESSION_TOOLS: [(&str, &str, &[&str]); 4] = [
+const SESSION_TOOLS: [(&str, &str, &[&str]); 7] = [
     ("sessions_create", "sessions.create", &["project", "quick", "agent", "prompt", "title", "useWorktree", "model", "effort", "issue", "provider"]),
     ("send_prompt", "send", &["target", "text"]),
     ("sessions_rename", "sessions.rename", &["session", "title"]),
     ("sessions_archive", "sessions.archive", &["sessions"]),
+    ("sections_manage", "sections.manage", &["action", "id", "name", "emoji", "sessionIds", "sectionId", "by", "priority", "basis", "managerSessionIds", "state", "compactSidebar", "editId"]),
+    ("sessions_status", "sessions.status", &["session", "status"]),
+    ("sessions_pin", "sessions.pin", &["session", "pinned"]),
 ];
 
 /// What the server reads from the tab's environment: which session and tab
@@ -109,7 +114,7 @@ pub const TAB_ENV_VARS: [&str; 5] = [
 ];
 
 /// Number of session tools added when the setting is on.
-pub const SESSION_TOOL_COUNT: u32 = 4;
+pub const SESSION_TOOL_COUNT: u32 = 7;
 
 /// The tools `tools/list` offers with the session tools on or off.
 pub fn tool_count(session_tools: bool) -> u32 {
@@ -277,6 +282,60 @@ pub fn session_tool_definitions() -> Vec<Value> {
                 "required": ["sessions"],
                 "properties": {
                     "sessions": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The sessions' ids, or the start of each." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sections_manage",
+            "description": "Manage unified sidebar workstream sections (`create`, `rename`, `emoji`, `reorder`, `set_priority`, `set_managers`, `set_state`, `set_compact`, `move_sessions`, `delete`, `revert`). Role-scoped: workstream managers may curate their own section; Portfolio Manager has global scope. Every edit is undoable.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "rename", "emoji", "reorder", "set_priority", "set_managers", "set_state", "set_compact", "move_sessions", "delete", "revert"],
+                        "description": "Sidebar section action."
+                    },
+                    "id": { "type": "string", "description": "Section id for rename, emoji, reorder, set_priority, set_managers, set_state, set_compact, or delete." },
+                    "name": { "type": "string", "description": "Section name for create or rename." },
+                    "emoji": { "type": ["string", "null"], "description": "Optional emoji mark for create or emoji (null clears)." },
+                    "sessionIds": { "type": "array", "items": { "type": "string" }, "description": "Session ids for create or move_sessions." },
+                    "sectionId": { "type": ["string", "null"], "description": "Target section id for move_sessions (null ungroups back to project)." },
+                    "by": { "type": "integer", "enum": [-1, 1], "description": "Direction (-1 up, 1 down) for reorder." },
+                    "priority": { "type": ["integer", "null"], "minimum": 1, "description": "Standing priority rank (1 = highest, null clears) for set_priority." },
+                    "basis": { "type": ["string", "null"], "description": "Short rationale for set_priority." },
+                    "managerSessionIds": { "type": "array", "items": { "type": "string" }, "description": "Manager session ids for set_managers." },
+                    "state": { "type": "string", "enum": ["active", "paused", "completed", "queued"], "description": "Workstream state for set_state." },
+                    "compactSidebar": { "type": "boolean", "description": "Fold idle/done worker rows in sidebar for set_compact." },
+                    "editId": { "type": "string", "description": "Prior sidebar edit id for revert." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sessions_status",
+            "description": "Set a session's manual workflow status (`backlog`, `in_progress`, `in_review`, `done`, or `canceled`).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session", "status"],
+                "properties": {
+                    "session": { "type": "string", "description": "The session's id, or the start of it." },
+                    "status": { "type": "string", "enum": ["backlog", "in_progress", "in_review", "done", "canceled"], "description": "Workflow status to set." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sessions_pin",
+            "description": "Pin or unpin a TerminalX session in the sidebar.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session"],
+                "properties": {
+                    "session": { "type": "string", "description": "The session's id, or the start of it." },
+                    "pinned": { "type": "boolean", "description": "True to pin (default), false to unpin." }
                 },
                 "additionalProperties": false
             }
@@ -1110,6 +1169,12 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "sections_list",
+            "description": "List local sidebar sections and workstream metadata (priority, state, managers, compact mode, member sessions). Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
     ]
 }
 
@@ -1941,6 +2006,7 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "sections_list", "arguments": {}}}).to_string(),
         ]
         .join("\n")
             + "\n";
@@ -2051,6 +2117,7 @@ mod tests {
         );
         // Arguments that are not an object are no arguments.
         assert_eq!(sent("projects_list", json!("everything")), ("projects.list".to_string(), json!({})));
+        assert_eq!(sent("sections_list", json!({"extra": 1})), ("sections.list".to_string(), json!({})));
     }
 
     #[test]
@@ -2103,7 +2170,7 @@ mod tests {
         assert_eq!(on.len() as u32, tool_count(true));
         assert_eq!(tool_count(true), TOOL_COUNT + SESSION_TOOL_COUNT);
         assert_eq!(&on[..TOOL_COUNT as usize], &TOOL_NAMES[..]);
-        assert_eq!(&on[TOOL_COUNT as usize..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive"]);
+        assert_eq!(&on[TOOL_COUNT as usize..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive", "sections_manage", "sessions_status", "sessions_pin"]);
 
         // Off, a call to one is refused before it reaches the app, and says how to turn it on.
         for (tool, _, _) in SESSION_TOOLS {
@@ -2157,6 +2224,18 @@ mod tests {
         assert_eq!(sent("send_prompt", json!({"target": "s2", "text": "go on", "tab": "t9"})), ("send".to_string(), json!({"target": "s2", "text": "go on"})));
         assert_eq!(sent("sessions_rename", json!({"session": "s2", "title": "New"})), ("sessions.rename".to_string(), json!({"session": "s2", "title": "New"})));
         assert_eq!(sent("sessions_archive", json!({"sessions": ["s2", "s3"]})), ("sessions.archive".to_string(), json!({"sessions": ["s2", "s3"]})));
+        assert_eq!(
+            sent("sections_manage", json!({"action": "set_priority", "id": "sec-1", "priority": 2, "basis": "P2", "rogue": true})),
+            ("sections.manage".to_string(), json!({"action": "set_priority", "id": "sec-1", "priority": 2, "basis": "P2"})),
+        );
+        assert_eq!(
+            sent("sessions_status", json!({"session": "s2", "status": "in_review"})),
+            ("sessions.status".to_string(), json!({"session": "s2", "status": "in_review"})),
+        );
+        assert_eq!(
+            sent("sessions_pin", json!({"session": "s2", "pinned": false})),
+            ("sessions.pin".to_string(), json!({"session": "s2", "pinned": false})),
+        );
     }
 
     /// Only the tab's own scoped token holds a request to the tab's permission

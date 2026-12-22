@@ -1,0 +1,628 @@
+//! Role-scoped control handlers for unified sidebar sections & workstreams (`sections.list`, `sections.manage`).
+//!
+//! Every agent mutation through `sections.manage` records a bounded reversible
+//! snapshot (`section-edit-history.json`), emits both `local_sections_changed`
+//! and `sections_changed`, and appends a `sidebar_edit` JSONL entry to
+//! `$TERMINALX_HOME/workstreams/changelog.jsonl`.
+
+use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde_json::{json, Value};
+
+use crate::control::ControlError;
+use crate::hooks::TabCapability;
+use crate::sink::EventSink;
+use crate::store::index::{self, local_sections};
+use local_sections::{LocalSection, SectionEdit, WorkstreamState};
+
+static CHANGELOG_LOCK: Mutex<()> = Mutex::new(());
+
+fn forbidden(message: impl Into<String>) -> ControlError {
+    ControlError::new(
+        "forbidden",
+        message,
+        Some("Only a workstream manager (for its own workstream) or the Portfolio Manager may perform this sidebar edit.".into()),
+    )
+}
+
+fn not_found(message: impl Into<String>) -> ControlError {
+    ControlError::new(
+        "not_found",
+        message,
+        Some("Call sections.list to refresh current section IDs.".into()),
+    )
+}
+
+fn required_str<'a>(params: &'a Value, field: &str) -> Result<&'a str, ControlError> {
+    params
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ControlError::invalid(format!("Missing `{field}`.")))
+}
+
+fn optional_str(params: &Value, field: &str) -> Option<String> {
+    params
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn section_id_arg<'a>(params: &'a Value) -> Result<&'a str, ControlError> {
+    params
+        .get("id")
+        .or_else(|| params.get("sectionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ControlError::invalid("Missing section `id`."))
+}
+
+fn resolve_session_ids(params: &Value, field: &str, required: bool) -> Result<Vec<String>, ControlError> {
+    let Some(raw) = params.get(field) else {
+        return if required {
+            Err(ControlError::invalid(format!("Missing `{field}`.")))
+        } else {
+            Ok(Vec::new())
+        };
+    };
+    let Some(arr) = raw.as_array() else {
+        return Err(ControlError::invalid(format!("`{field}` must be an array of session IDs.")));
+    };
+    let mut resolved = Vec::with_capacity(arr.len());
+    for value in arr {
+        let Some(selector) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(ControlError::invalid(format!("Each entry in `{field}` must be a non-empty string.")));
+        };
+        let entry = crate::control::resolve_session(selector)?;
+        resolved.push(entry.id);
+    }
+    Ok(resolved)
+}
+
+fn reports_path() -> anyhow::Result<PathBuf> {
+    Ok(crate::store::root()?.join("workstreams").join("reports.json"))
+}
+
+fn changelog_path() -> anyhow::Result<PathBuf> {
+    let dir = crate::store::ensure_dir(crate::store::root()?.join("workstreams"))?;
+    Ok(dir.join("changelog.jsonl"))
+}
+
+fn portfolio_manager_session_id() -> Option<String> {
+    let path = reports_path().ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    let doc: Value = serde_json::from_slice(&bytes).ok()?;
+    doc.get("portfolioManagerSessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn is_section_manager(section: &LocalSection, caller_session_id: &str) -> bool {
+    section
+        .workstream
+        .as_ref()
+        .is_some_and(|meta| meta.manager_session_ids.iter().any(|id| id == caller_session_id))
+}
+
+fn append_sidebar_changelog(entry: &Value) -> anyhow::Result<()> {
+    let path = changelog_path()?;
+    let line = serde_json::to_string(entry)?;
+    let _guard = CHANGELOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    writeln!(file, "{line}")?;
+    file.flush()?;
+    Ok(())
+}
+
+fn parse_workstream_state(raw: &str) -> Result<WorkstreamState, ControlError> {
+    match raw {
+        "active" => Ok(WorkstreamState::Active),
+        "paused" => Ok(WorkstreamState::Paused),
+        "completed" => Ok(WorkstreamState::Completed),
+        "queued" => Ok(WorkstreamState::Queued),
+        _ => Err(ControlError::invalid("`state` must be active, paused, completed, or queued.")),
+    }
+}
+
+/// `sections.list` — read-only listing of local sections and workstream metadata.
+pub(crate) fn list() -> Result<Value, ControlError> {
+    let state = local_sections::load().map_err(ControlError::internal)?;
+    serde_json::to_value(state).map_err(ControlError::internal)
+}
+
+/// `sections.manage` — role-scoped mutation of unified sidebar sections & workstreams.
+pub(crate) fn manage(
+    sink: &dyn EventSink,
+    params: Value,
+    cap: Option<&TabCapability>,
+) -> Result<Value, ControlError> {
+    let action = required_str(&params, "action")?;
+
+    // Parse action into a validated SectionEdit + optional target section id for auditing.
+    let (edit, target_section_id): (SectionEdit, Option<String>) = match action {
+        "create" => {
+            let name = required_str(&params, "name")?.to_owned();
+            let emoji = optional_str(&params, "emoji");
+            let session_ids = resolve_session_ids(&params, "sessionIds", false)?;
+            (SectionEdit::Create { name, emoji, session_ids }, None)
+        }
+        "rename" => {
+            let id = section_id_arg(&params)?.to_owned();
+            let name = required_str(&params, "name")?.to_owned();
+            (SectionEdit::Rename { id: id.clone(), name }, Some(id))
+        }
+        "emoji" => {
+            let id = section_id_arg(&params)?.to_owned();
+            let emoji = optional_str(&params, "emoji");
+            (SectionEdit::Emoji { id: id.clone(), emoji }, Some(id))
+        }
+        "reorder" => {
+            let id = section_id_arg(&params)?.to_owned();
+            let by = params
+                .get("by")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| ControlError::invalid("Missing integer `by` (-1 or 1)."))?;
+            (SectionEdit::Reorder { id: id.clone(), by }, Some(id))
+        }
+        "set_priority" => {
+            let id = section_id_arg(&params)?.to_owned();
+            let priority = match params.get("priority") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let num = v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| ControlError::invalid("`priority` must be a positive integer or null."))?;
+                    Some(num)
+                }
+            };
+            let basis = optional_str(&params, "basis");
+            (SectionEdit::SetPriority { id: id.clone(), priority, basis }, Some(id))
+        }
+        "set_managers" => {
+            let id = section_id_arg(&params)?.to_owned();
+            let manager_session_ids = resolve_session_ids(&params, "managerSessionIds", true)?;
+            (SectionEdit::SetManagers { id: id.clone(), manager_session_ids }, Some(id))
+        }
+        "set_state" => {
+            let id = section_id_arg(&params)?.to_owned();
+            let state = parse_workstream_state(required_str(&params, "state")?)?;
+            (SectionEdit::SetState { id: id.clone(), state }, Some(id))
+        }
+        "set_compact" => {
+            let id = section_id_arg(&params)?.to_owned();
+            let compact_sidebar = params
+                .get("compactSidebar")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| ControlError::invalid("Missing boolean `compactSidebar`."))?;
+            (SectionEdit::SetCompact { id: id.clone(), compact_sidebar }, Some(id))
+        }
+        "set_quota_share" => {
+            let id = section_id_arg(&params)?.to_owned();
+            let quota_share_target = match params.get("quotaShareTarget") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let f = v
+                        .as_f64()
+                        .ok_or_else(|| ControlError::invalid("`quotaShareTarget` must be a number between 0 and 1, or null."))?;
+                    Some(f)
+                }
+            };
+            (SectionEdit::SetQuotaShare { id: id.clone(), quota_share_target }, Some(id))
+        }
+        "move_sessions" => {
+            let session_ids = resolve_session_ids(&params, "sessionIds", true)?;
+            if session_ids.is_empty() {
+                return Err(ControlError::invalid("`sessionIds` must contain at least one session."));
+            }
+            let section_id = params
+                .get("sectionId")
+                .or_else(|| params.get("id"))
+                .and_then(|v| if v.is_null() { None } else { v.as_str() })
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            (SectionEdit::Move { session_ids, section_id: section_id.clone() }, section_id)
+        }
+        "delete" => {
+            let id = section_id_arg(&params)?.to_owned();
+            (SectionEdit::Delete { id: id.clone() }, Some(id))
+        }
+        "revert" => {
+            let edit_id = required_str(&params, "editId")?.to_owned();
+            (SectionEdit::Revert { edit_id }, None)
+        }
+        other => {
+            return Err(ControlError::invalid(format!(
+                "Unknown sections.manage action `{other}`."
+            )));
+        }
+    };
+
+    // Role-scoped enforcement for scoped tab tokens.
+    let is_portfolio_manager = match cap {
+        None => true,
+        Some(c) => portfolio_manager_session_id().as_deref() == Some(c.session_id.as_str()),
+    };
+
+    if let Some(c) = cap {
+        if !is_portfolio_manager {
+            authorize_workstream_manager(&c.session_id, &edit)?;
+        }
+    }
+
+    let actor_session_id = cap.map(|c| c.session_id.clone());
+    let actor_label = match cap {
+        Some(c) => index::get(&c.session_id)
+            .ok()
+            .map(|entry| entry.title.trim().to_string())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| {
+                if is_portfolio_manager {
+                    "Portfolio Manager".into()
+                } else {
+                    "Workstream Manager".into()
+                }
+            }),
+        None => optional_str(&params, "actorLabel").unwrap_or_else(|| "TerminalX CLI".into()),
+    };
+
+    if let SectionEdit::Revert { edit_id } = edit {
+        let state = local_sections::revert(&edit_id).map_err(|err| ControlError::invalid(format!("{err:#}")))?;
+        sink.emit("local_sections_changed", &state);
+        let edit_payload = json!({
+            "editId": edit_id,
+            "actorSessionId": actor_session_id,
+            "actorLabel": actor_label,
+            "summary": "Reverted sidebar edit",
+            "revertible": false,
+        });
+        sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
+        let _ = append_sidebar_changelog(&json!({
+            "id": uuid::Uuid::now_v7().to_string(),
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "kind": "sidebar_edit",
+            "editId": edit_id,
+            "action": "revert",
+            "actorSessionId": actor_session_id,
+            "actorLabel": actor_label,
+            "summary": "Reverted sidebar edit",
+            "revertible": false,
+        }));
+        return Ok(json!({ "state": state, "edit": edit_payload, "reverted": true }));
+    }
+
+    let (state, undo) = local_sections::edit_with_undo(edit, actor_session_id.clone(), actor_label.clone())
+        .map_err(|err| ControlError::invalid(format!("{err:#}")))?;
+    let undo = undo.ok_or_else(|| ControlError::internal("Missing undo snapshot after sidebar edit."))?;
+
+    sink.emit("local_sections_changed", &state);
+    let edit_payload = json!({
+        "editId": undo.edit_id,
+        "actorSessionId": undo.actor_session_id,
+        "actorLabel": undo.actor_label,
+        "summary": undo.summary,
+        "revertible": true,
+    });
+    sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
+
+    let _ = append_sidebar_changelog(&json!({
+        "id": uuid::Uuid::now_v7().to_string(),
+        "timestamp": undo.timestamp,
+        "kind": "sidebar_edit",
+        "editId": undo.edit_id,
+        "action": action,
+        "sectionId": target_section_id,
+        "actorSessionId": undo.actor_session_id,
+        "actorLabel": undo.actor_label,
+        "summary": undo.summary,
+        "revertible": true,
+    }));
+
+    Ok(json!({
+        "state": state,
+        "edit": edit_payload,
+    }))
+}
+
+fn authorize_workstream_manager(caller_session_id: &str, edit: &SectionEdit) -> Result<(), ControlError> {
+    let current = local_sections::load().map_err(ControlError::internal)?;
+    match edit {
+        SectionEdit::Create { .. } | SectionEdit::Delete { .. } => {
+            Err(forbidden("Only the Portfolio Manager may create or delete workstream sections."))
+        }
+        SectionEdit::Reorder { .. } => {
+            Err(forbidden("Only the Portfolio Manager may reorder sections globally."))
+        }
+        SectionEdit::SetPriority { .. } => {
+            Err(forbidden("Only the Portfolio Manager may change standing priorities across workstreams."))
+        }
+        SectionEdit::SetManagers { .. } => {
+            Err(forbidden("Only the Portfolio Manager may assign workstream managers."))
+        }
+        SectionEdit::SetQuotaShare { .. } => {
+            Err(forbidden("Only the Portfolio Manager may change quota share targets."))
+        }
+        SectionEdit::Rename { id, .. }
+        | SectionEdit::Emoji { id, .. }
+        | SectionEdit::SetCompact { id, .. }
+        | SectionEdit::SetState { id, .. } => {
+            let section = current
+                .sections
+                .iter()
+                .find(|s| s.id == *id)
+                .ok_or_else(|| not_found("This section no longer exists."))?;
+            if is_section_manager(section, caller_session_id) {
+                Ok(())
+            } else {
+                Err(forbidden("A workstream manager may only update its own workstream section."))
+            }
+        }
+        SectionEdit::Move { session_ids, section_id } => {
+            let managed_ids: HashSet<&str> = current
+                .sections
+                .iter()
+                .filter(|s| is_section_manager(s, caller_session_id))
+                .map(|s| s.id.as_str())
+                .collect();
+            if managed_ids.is_empty() {
+                return Err(forbidden("Only a designated workstream manager or the Portfolio Manager may move sessions."));
+            }
+            if let Some(target_id) = section_id.as_deref() {
+                if !current.sections.iter().any(|s| s.id == target_id) {
+                    return Err(not_found("Target section no longer exists."));
+                }
+                if !managed_ids.contains(target_id) {
+                    return Err(forbidden("A workstream manager may only move sessions into its own workstream section."));
+                }
+            }
+            for sid in session_ids {
+                let current_section_id = current
+                    .sections
+                    .iter()
+                    .find(|s| s.sessions.iter().any(|id| id == sid))
+                    .map(|s| s.id.as_str());
+                let in_managed = current_section_id.is_some_and(|cid| managed_ids.contains(cid));
+                let started_by_caller = index::get(sid)
+                    .ok()
+                    .is_some_and(|entry| entry.started_by(caller_session_id));
+                match section_id.as_deref() {
+                    Some(_) => {
+                        if !(in_managed || (current_section_id.is_none() && started_by_caller)) {
+                            return Err(forbidden(
+                                "A workstream manager may only move sessions already in its workstream or sessions it started.",
+                            ));
+                        }
+                    }
+                    None => {
+                        if !in_managed {
+                            return Err(forbidden(
+                                "A workstream manager may only remove sessions from its own workstream section.",
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        SectionEdit::Revert { edit_id } => {
+            let entry = local_sections::get_undo_entry(edit_id)
+                .map_err(ControlError::internal)?
+                .ok_or_else(|| ControlError::invalid("This sidebar edit can no longer be undone."))?;
+            if entry.actor_session_id.as_deref() == Some(caller_session_id) {
+                Ok(())
+            } else {
+                Err(forbidden("A workstream manager may only revert its own sidebar edits."))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    struct RecordingSink {
+        events: StdMutex<Vec<(String, Value)>>,
+    }
+
+    impl RecordingSink {
+        fn new() -> Self {
+            Self { events: StdMutex::new(Vec::new()) }
+        }
+        fn take(&self) -> Vec<(String, Value)> {
+            std::mem::take(&mut *self.events.lock().unwrap())
+        }
+    }
+
+    impl EventSink for RecordingSink {
+        fn emit_raw(&self, event: &str, payload: Box<serde_json::value::RawValue>) {
+            let value = serde_json::from_str(payload.get()).unwrap_or(Value::Null);
+            self.events.lock().unwrap().push((event.to_string(), value));
+        }
+        fn listen(&self, _event: &str, _handler: crate::sink::Handler) -> crate::sink::ListenerId {
+            crate::sink::ListenerId::Event(0)
+        }
+        fn unlisten(&self, _id: crate::sink::ListenerId) {}
+    }
+
+    fn make_session(id: &str, title: &str, parent_session: Option<&str>) -> index::SessionEntry {
+        let parent = parent_session.map(|p| json!({ "sessionId": p, "tabId": format!("{p}-tab") }));
+        serde_json::from_value(json!({
+            "id": id,
+            "projectPath": "/repo",
+            "cwd": "/repo",
+            "title": title,
+            "parent": parent,
+            "created": "2026-12-01T00:00:00Z",
+            "modified": "2026-12-01T00:00:00Z",
+            "archived": false,
+            "tabs": [{ "id": format!("{id}-tab"), "harness": "claude", "model": "", "permissionMode": "auto", "status": "idle", "created": "", "modified": "" }]
+        }))
+        .unwrap()
+    }
+
+    fn tab_cap(session_id: &str) -> TabCapability {
+        TabCapability {
+            session_id: session_id.into(),
+            tab_id: format!("{session_id}-tab"),
+            launch_id: "launch-1".into(),
+            permission_mode: "auto".into(),
+            bot_id: None,
+            bot_access: None,
+            orchestration_role: "standard".into(),
+        }
+    }
+
+    #[test]
+    fn portfolio_manager_can_create_prioritize_assign_reorder_delete_and_revert_with_events_and_changelog() {
+        let _home = crate::store::temp_home();
+        index::save(&[
+            make_session("pm-1", "Portfolio Manager", None),
+            make_session("wm-1", "Schema v3 Manager", None),
+            make_session("worker-1", "Migration worker", Some("wm-1")),
+        ])
+        .unwrap();
+        let reports_dir = crate::store::ensure_dir(crate::store::root().unwrap().join("workstreams")).unwrap();
+        crate::store::write_json(
+            &reports_dir.join("reports.json"),
+            &json!({ "portfolioManagerSessionId": "pm-1" }),
+        )
+        .unwrap();
+
+        let sink = RecordingSink::new();
+        let pm_cap = tab_cap("pm-1");
+
+        let created = manage(
+            &sink,
+            json!({ "action": "create", "name": "Schema v3", "sessionIds": ["wm-1"] }),
+            Some(&pm_cap),
+        )
+        .unwrap();
+        let sec_a = created["state"]["sections"][0]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["edit"]["actorLabel"], "Portfolio Manager");
+        assert_eq!(created["edit"]["revertible"], true);
+
+        let events = sink.take();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].0, "local_sections_changed");
+        assert_eq!(events[1].0, "sections_changed");
+        assert_eq!(events[1].1["edit"]["revertible"], true);
+
+        let created_b = manage(&sink, json!({ "action": "create", "name": "Translation" }), Some(&pm_cap)).unwrap();
+        let sec_b = created_b["state"]["sections"][1]["id"].as_str().unwrap().to_owned();
+
+        manage(
+            &sink,
+            json!({ "action": "set_priority", "id": sec_a, "priority": 1, "basis": "Wave 3 blocker" }),
+            Some(&pm_cap),
+        )
+        .unwrap();
+        manage(
+            &sink,
+            json!({ "action": "set_managers", "id": sec_a, "managerSessionIds": ["wm-1"] }),
+            Some(&pm_cap),
+        )
+        .unwrap();
+        manage(&sink, json!({ "action": "reorder", "id": sec_b, "by": -1 }), Some(&pm_cap)).unwrap();
+
+        let listed = list().unwrap();
+        assert_eq!(listed["sections"][0]["id"], sec_b);
+        assert_eq!(listed["sections"][1]["workstream"]["priority"], 1);
+        assert_eq!(listed["sections"][1]["workstream"]["managerSessionIds"], json!(["wm-1"]));
+
+        // Delete section A, then revert via editId.
+        let deleted = manage(&sink, json!({ "action": "delete", "id": sec_a }), Some(&pm_cap)).unwrap();
+        assert_eq!(deleted["state"]["sections"].as_array().unwrap().len(), 1);
+        let delete_edit_id = deleted["edit"]["editId"].as_str().unwrap().to_owned();
+
+        let reverted = manage(&sink, json!({ "action": "revert", "editId": delete_edit_id }), Some(&pm_cap)).unwrap();
+        assert_eq!(reverted["reverted"], true);
+        assert_eq!(reverted["state"]["sections"].as_array().unwrap().len(), 2);
+
+        // Verify changelog JSONL has valid lines with kind=sidebar_edit.
+        let log_raw = std::fs::read_to_string(changelog_path().unwrap()).unwrap();
+        let entries: Vec<Value> = log_raw
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid jsonl line"))
+            .collect();
+        assert!(entries.len() >= 6);
+        assert!(entries.iter().all(|e| e["kind"] == "sidebar_edit"));
+    }
+
+    #[test]
+    fn workstream_manager_is_scoped_to_own_section_and_started_by_children() {
+        let _home = crate::store::temp_home();
+        index::save(&[
+            make_session("wm-1", "Schema v3 Manager", None),
+            make_session("wm-2", "Translation Manager", None),
+            make_session("child-1", "Schema worker", Some("wm-1")),
+            make_session("unrelated-1", "Unrelated session", None),
+        ])
+        .unwrap();
+
+        let sink = RecordingSink::new();
+        // Master token sets up two workstreams.
+        let s1 = manage(&sink, json!({ "action": "create", "name": "Schema v3", "sessionIds": ["wm-1"] }), None).unwrap();
+        let sec1 = s1["state"]["sections"][0]["id"].as_str().unwrap().to_owned();
+        let s2 = manage(&sink, json!({ "action": "create", "name": "Translation", "sessionIds": ["wm-2"] }), None).unwrap();
+        let sec2 = s2["state"]["sections"][1]["id"].as_str().unwrap().to_owned();
+        manage(&sink, json!({ "action": "set_managers", "id": sec1, "managerSessionIds": ["wm-1"] }), None).unwrap();
+        manage(&sink, json!({ "action": "set_managers", "id": sec2, "managerSessionIds": ["wm-2"] }), None).unwrap();
+
+        let wm1_cap = tab_cap("wm-1");
+        let unrelated_cap = tab_cap("unrelated-1");
+
+        // Allowed for wm-1 on own workstream: rename, set_compact, set_state, move child-1 in & out.
+        manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Schema v3 Core" }), Some(&wm1_cap)).unwrap();
+        manage(&sink, json!({ "action": "set_compact", "id": sec1, "compactSidebar": true }), Some(&wm1_cap)).unwrap();
+        manage(&sink, json!({ "action": "set_state", "id": sec1, "state": "paused" }), Some(&wm1_cap)).unwrap();
+        let moved_in = manage(
+            &sink,
+            json!({ "action": "move_sessions", "sessionIds": ["child-1"], "sectionId": sec1 }),
+            Some(&wm1_cap),
+        )
+        .unwrap();
+        assert_eq!(moved_in["state"]["sections"][0]["sessions"], json!(["wm-1", "child-1"]));
+        let moved_out = manage(
+            &sink,
+            json!({ "action": "move_sessions", "sessionIds": ["child-1"], "sectionId": null }),
+            Some(&wm1_cap),
+        )
+        .unwrap();
+        assert_eq!(moved_out["state"]["sections"][0]["sessions"], json!(["wm-1"]));
+
+        // Forbidden for wm-1: create, delete, reorder, set_priority, set_managers, modify sec2, move unrelated session.
+        for disallowed in [
+            json!({ "action": "create", "name": "Rogue" }),
+            json!({ "action": "delete", "id": sec1 }),
+            json!({ "action": "reorder", "id": sec1, "by": 1 }),
+            json!({ "action": "set_priority", "id": sec1, "priority": 1 }),
+            json!({ "action": "set_managers", "id": sec1, "managerSessionIds": ["wm-1"] }),
+            json!({ "action": "rename", "id": sec2, "name": "Hijacked" }),
+            json!({ "action": "set_compact", "id": sec2, "compactSidebar": true }),
+            json!({ "action": "move_sessions", "sessionIds": ["unrelated-1"], "sectionId": sec1 }),
+            json!({ "action": "move_sessions", "sessionIds": ["child-1"], "sectionId": sec2 }),
+            json!({ "action": "move_sessions", "sessionIds": ["wm-2"], "sectionId": null }),
+        ] {
+            let err = manage(&sink, disallowed, Some(&wm1_cap)).unwrap_err();
+            assert_eq!(err.code, "forbidden");
+        }
+
+        // Unrelated session is completely forbidden from mutating sections.
+        let err = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Nope" }), Some(&unrelated_cap)).unwrap_err();
+        assert_eq!(err.code, "forbidden");
+    }
+}

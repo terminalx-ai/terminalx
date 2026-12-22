@@ -1063,6 +1063,8 @@ impl ControlService {
                 Ok(json!({ "project": project, "archivedSessions": open }))
             }
             "sessions.list" => self.sessions_list(params),
+            "sections.list" => crate::sections_control::list(),
+            "sections.manage" => crate::sections_control::manage(self.sink.as_ref(), params, crate::hooks::caller_capability().as_ref()),
             "sessions.show" => {
                 let selector = required_string(&params, "session")?;
                 let mut session = resolve_session(&selector)?;
@@ -1101,7 +1103,11 @@ impl ControlService {
             }
             "sessions.pin" | "sessions.unpin" => {
                 let session = resolve_session(&required_string(&params, "session")?)?;
-                let pinned = command == "sessions.pin";
+                let pinned = if command == "sessions.unpin" {
+                    false
+                } else {
+                    params.get("pinned").and_then(Value::as_bool).unwrap_or(true)
+                };
                 if session.pinned != pinned {
                     let patch = crate::session_ops::SessionPatch { pinned: Some(pinned), ..Default::default() };
                     let updated = crate::session_ops::update_session_meta(&session.id, &patch).map_err(ControlError::internal)?;
@@ -3930,6 +3936,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "sessions.usage",
     "sessions.report",
     "sessions.children",
+    "sections.list",
     "tabs.list",
     "read",
     "wait",
@@ -4012,7 +4019,15 @@ const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
 
 /// The commands behind the MCP session tools (`mcp_server::SESSION_TOOLS`):
 /// only a tab in auto or bypass-permissions mode runs them.
-const SESSION_TOOL_COMMANDS: &[&str] = &["sessions.create", "send", "sessions.rename", "sessions.archive"];
+const SESSION_TOOL_COMMANDS: &[&str] = &[
+    "sessions.create",
+    "send",
+    "sessions.rename",
+    "sessions.archive",
+    "sections.manage",
+    "sessions.status",
+    "sessions.pin",
+];
 
 fn permission_mode_rank(mode: &str) -> u8 {
     match mode {
@@ -4563,6 +4578,7 @@ impl Caller {
                     | "sessions.archive"
                     | "sessions.unarchive"
                     | "sessions.create"
+                    | "sections.manage"
                     | "runs.create"
                     | "runs.start"
                     | "runs.stop"

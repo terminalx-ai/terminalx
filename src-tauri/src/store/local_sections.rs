@@ -4,8 +4,42 @@ use super::{load_file, update_file, IndexFile, SessionEntry};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+const MAX_HISTORY_SNAPSHOTS: usize = 100;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkstreamState {
+    #[default]
+    Active,
+    Paused,
+    Completed,
+    Queued,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkstreamMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_priority: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority_basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority_updated_at: Option<String>,
+    #[serde(default)]
+    pub manager_session_ids: Vec<String>,
+    #[serde(default)]
+    pub state: WorkstreamState,
+    #[serde(default)]
+    pub compact_sidebar: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_share_target: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSection {
     pub id: String,
@@ -14,11 +48,13 @@ pub struct LocalSection {
     pub emoji: Option<String>,
     #[serde(default)]
     pub sessions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream: Option<WorkstreamMeta>,
     #[serde(flatten, default)]
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SectionState {
     pub revision: u64,
@@ -26,7 +62,26 @@ pub struct SectionState {
     pub sections: Vec<LocalSection>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionUndoEntry {
+    pub edit_id: String,
+    pub timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_session_id: Option<String>,
+    pub actor_label: String,
+    pub summary: String,
+    pub prior_sections: Vec<LocalSection>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SectionEditHistory {
+    #[serde(default)]
+    entries: Vec<SectionUndoEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SectionEdit {
     Create { name: String, emoji: Option<String>, #[serde(default)] session_ids: Vec<String> },
@@ -35,6 +90,12 @@ pub enum SectionEdit {
     Delete { id: String },
     Reorder { id: String, by: i32 },
     Move { session_ids: Vec<String>, section_id: Option<String> },
+    SetPriority { id: String, #[serde(default)] priority: Option<u32>, #[serde(default)] basis: Option<String> },
+    SetManagers { id: String, #[serde(default)] manager_session_ids: Vec<String> },
+    SetState { id: String, state: WorkstreamState },
+    SetCompact { id: String, compact_sidebar: bool },
+    SetQuotaShare { id: String, #[serde(default)] quota_share_target: Option<f64> },
+    Revert { edit_id: String },
 }
 
 fn snapshot(file: &IndexFile) -> SectionState {
@@ -43,6 +104,54 @@ fn snapshot(file: &IndexFile) -> SectionState {
 
 pub fn load() -> Result<SectionState> {
     Ok(snapshot(&load_file()?))
+}
+
+fn history_path() -> Result<PathBuf> {
+    Ok(crate::store::root()?.join("section-edit-history.json"))
+}
+
+fn load_history() -> Result<SectionEditHistory> {
+    let path = history_path()?;
+    if !path.exists() {
+        return Ok(SectionEditHistory::default());
+    }
+    let bytes = std::fs::read(&path)?;
+    match serde_json::from_slice::<SectionEditHistory>(&bytes) {
+        Ok(history) => Ok(history),
+        Err(_) => Ok(SectionEditHistory::default()),
+    }
+}
+
+fn save_history(history: &SectionEditHistory) -> Result<()> {
+    let path = history_path()?;
+    crate::store::write_json(&path, history)
+}
+
+fn append_history_entry(entry: SectionUndoEntry) -> Result<SectionUndoEntry> {
+    let path = history_path()?;
+    let _guard = crate::store::write_lock_for(&path).lock().unwrap_or_else(|e| e.into_inner());
+    let mut history = if path.exists() {
+        std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<SectionEditHistory>(&bytes).ok())
+            .unwrap_or_default()
+    } else {
+        SectionEditHistory::default()
+    };
+    history.entries.push(entry.clone());
+    if history.entries.len() > MAX_HISTORY_SNAPSHOTS {
+        let drop_count = history.entries.len() - MAX_HISTORY_SNAPSHOTS;
+        history.entries.drain(0..drop_count);
+    }
+    let bytes = serde_json::to_vec_pretty(&history)?;
+    drop(_guard);
+    crate::store::write_atomic(&path, &bytes)?;
+    Ok(entry)
+}
+
+pub fn get_undo_entry(edit_id: &str) -> Result<Option<SectionUndoEntry>> {
+    let history = load_history()?;
+    Ok(history.entries.into_iter().find(|entry| entry.edit_id == edit_id))
 }
 
 fn name(value: String) -> Result<String> {
@@ -57,6 +166,14 @@ fn emoji(value: Option<String>) -> Result<Option<String>> {
     let value = value.map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
     if value.as_ref().is_some_and(|value| value.chars().count() > 32 || value.chars().any(char::is_control)) {
         bail!("Choose a short emoji without line breaks.");
+    }
+    Ok(value)
+}
+
+fn basis(value: Option<String>) -> Result<Option<String>> {
+    let value = value.map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+    if value.as_ref().is_some_and(|value| value.chars().count() > 500 || value.chars().any(|ch| ch.is_control() && ch != '\n')) {
+        bail!("Priority basis must be at most 500 characters.");
     }
     Ok(value)
 }
@@ -79,35 +196,193 @@ fn move_sessions(file: &mut IndexFile, ids: &[String], target: Option<&str>) -> 
     Ok(())
 }
 
-pub fn edit(edit: SectionEdit) -> Result<SectionState> {
-    update_file(|file| {
-        match edit {
-            SectionEdit::Create { name: value, emoji: mark, session_ids } => {
-                let id = uuid::Uuid::now_v7().to_string();
-                file.local_sections.push(LocalSection { id: id.clone(), name: name(value)?, emoji: emoji(mark)?, sessions: vec![], unknown: BTreeMap::new() });
-                move_sessions(file, &session_ids, Some(&id))?;
-            }
-            SectionEdit::Rename { id, name: value } => {
-                let at = position(file, &id)?;
-                file.local_sections[at].name = name(value)?;
-            }
-            SectionEdit::Emoji { id, emoji: mark } => {
-                let at = position(file, &id)?;
-                file.local_sections[at].emoji = emoji(mark)?;
-            }
-            SectionEdit::Delete { id } => { let at = position(file, &id)?; file.local_sections.remove(at); }
-            SectionEdit::Reorder { id, by } => {
-                if ![-1, 1].contains(&by) { bail!("Move a section one place up or down."); }
-                let at = position(file, &id)?;
-                let to = at as i64 + i64::from(by);
-                if to >= 0 && (to as usize) < file.local_sections.len() { file.local_sections.swap(at, to as usize); }
-            }
-            SectionEdit::Move { session_ids, section_id } => move_sessions(file, &session_ids, section_id.as_deref())?,
+fn describe_edit(file: &IndexFile, edit: &SectionEdit) -> String {
+    let section_name = |id: &str| {
+        file.local_sections
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.as_str())
+            .unwrap_or("section")
+    };
+    match edit {
+        SectionEdit::Create { name, .. } => format!("Created section \"{}\"", name.trim()),
+        SectionEdit::Rename { id, name } => format!("Renamed \"{}\" to \"{}\"", section_name(id), name.trim()),
+        SectionEdit::Emoji { id, .. } => format!("Updated emoji for \"{}\"", section_name(id)),
+        SectionEdit::Delete { id } => format!("Removed section \"{}\"", section_name(id)),
+        SectionEdit::Reorder { id, by } => format!("Moved \"{}\" {}", section_name(id), if *by < 0 { "up" } else { "down" }),
+        SectionEdit::Move { session_ids, section_id } => match section_id.as_deref() {
+            Some(target) => format!("Moved {} session(s) to \"{}\"", session_ids.len(), section_name(target)),
+            None => format!("Ungrouped {} session(s)", session_ids.len()),
+        },
+        SectionEdit::SetPriority { id, priority, .. } => match priority {
+            Some(p) => format!("Set \"{}\" priority to P{p}", section_name(id)),
+            None => format!("Cleared priority on \"{}\"", section_name(id)),
+        },
+        SectionEdit::SetManagers { id, manager_session_ids } => {
+            format!("Updated managers ({}) for \"{}\"", manager_session_ids.len(), section_name(id))
         }
+        SectionEdit::SetState { id, state } => {
+            let label = match state {
+                WorkstreamState::Active => "active",
+                WorkstreamState::Paused => "paused",
+                WorkstreamState::Completed => "completed",
+                WorkstreamState::Queued => "queued",
+            };
+            format!("Set \"{}\" to {label}", section_name(id))
+        }
+        SectionEdit::SetCompact { id, compact_sidebar } => {
+            format!("{} compact sidebar for \"{}\"", if *compact_sidebar { "Enabled" } else { "Disabled" }, section_name(id))
+        }
+        SectionEdit::SetQuotaShare { id, quota_share_target } => match quota_share_target {
+            Some(share) => format!("Set quota share for \"{}\" to {:.0}%", section_name(id), share * 100.0),
+            None => format!("Cleared quota share for \"{}\"", section_name(id)),
+        },
+        SectionEdit::Revert { .. } => "Reverted sidebar edit".into(),
+    }
+}
+
+fn apply_edit_in_place(file: &mut IndexFile, edit: SectionEdit) -> Result<()> {
+    match edit {
+        SectionEdit::Create { name: value, emoji: mark, session_ids } => {
+            let id = uuid::Uuid::now_v7().to_string();
+            file.local_sections.push(LocalSection {
+                id: id.clone(),
+                name: name(value)?,
+                emoji: emoji(mark)?,
+                sessions: vec![],
+                workstream: None,
+                unknown: BTreeMap::new(),
+            });
+            move_sessions(file, &session_ids, Some(&id))?;
+        }
+        SectionEdit::Rename { id, name: value } => {
+            let at = position(file, &id)?;
+            file.local_sections[at].name = name(value)?;
+        }
+        SectionEdit::Emoji { id, emoji: mark } => {
+            let at = position(file, &id)?;
+            file.local_sections[at].emoji = emoji(mark)?;
+        }
+        SectionEdit::Delete { id } => {
+            let at = position(file, &id)?;
+            file.local_sections.remove(at);
+        }
+        SectionEdit::Reorder { id, by } => {
+            if ![-1, 1].contains(&by) { bail!("Move a section one place up or down."); }
+            let at = position(file, &id)?;
+            let to = at as i64 + i64::from(by);
+            if to >= 0 && (to as usize) < file.local_sections.len() { file.local_sections.swap(at, to as usize); }
+        }
+        SectionEdit::Move { session_ids, section_id } => move_sessions(file, &session_ids, section_id.as_deref())?,
+        SectionEdit::SetPriority { id, priority, basis: reason } => {
+            if priority == Some(0) {
+                bail!("Priority must be a positive integer.");
+            }
+            let cleaned_basis = basis(reason)?;
+            let at = position(file, &id)?;
+            let meta = file.local_sections[at].workstream.get_or_insert_with(WorkstreamMeta::default);
+            if meta.priority != priority {
+                meta.previous_priority = meta.priority;
+            }
+            meta.priority = priority;
+            meta.priority_basis = cleaned_basis;
+            meta.priority_updated_at = Some(chrono::Utc::now().to_rfc3339());
+        }
+        SectionEdit::SetManagers { id, manager_session_ids } => {
+            if manager_session_ids.iter().any(|sid| !file.sessions.iter().any(|session| &session.id == sid)) {
+                bail!("One of these manager sessions no longer exists.");
+            }
+            let mut deduped = Vec::new();
+            let mut seen = HashSet::new();
+            for sid in manager_session_ids {
+                if seen.insert(sid.clone()) {
+                    deduped.push(sid);
+                }
+            }
+            let at = position(file, &id)?;
+            let meta = file.local_sections[at].workstream.get_or_insert_with(WorkstreamMeta::default);
+            meta.manager_session_ids = deduped;
+        }
+        SectionEdit::SetState { id, state } => {
+            let at = position(file, &id)?;
+            let meta = file.local_sections[at].workstream.get_or_insert_with(WorkstreamMeta::default);
+            meta.state = state;
+        }
+        SectionEdit::SetCompact { id, compact_sidebar } => {
+            let at = position(file, &id)?;
+            let meta = file.local_sections[at].workstream.get_or_insert_with(WorkstreamMeta::default);
+            meta.compact_sidebar = compact_sidebar;
+        }
+        SectionEdit::SetQuotaShare { id, quota_share_target } => {
+            if let Some(share) = quota_share_target {
+                if !share.is_finite() || !(0.0..=1.0).contains(&share) {
+                    bail!("Quota share target must be between 0.0 and 1.0.");
+                }
+            }
+            let at = position(file, &id)?;
+            let meta = file.local_sections[at].workstream.get_or_insert_with(WorkstreamMeta::default);
+            meta.quota_share_target = quota_share_target;
+        }
+        SectionEdit::Revert { .. } => unreachable!("Revert handled before apply_edit_in_place"),
+    }
+    Ok(())
+}
+
+pub fn edit(edit: SectionEdit) -> Result<SectionState> {
+    if let SectionEdit::Revert { edit_id } = edit {
+        return revert(&edit_id);
+    }
+    update_file(|file| {
+        apply_edit_in_place(file, edit)?;
         prune(file);
         file.local_sections_revision += 1;
         Ok(snapshot(file))
     })
+}
+
+pub fn edit_with_undo(
+    edit: SectionEdit,
+    actor_session_id: Option<String>,
+    actor_label: impl Into<String>,
+) -> Result<(SectionState, Option<SectionUndoEntry>)> {
+    if let SectionEdit::Revert { edit_id } = edit {
+        return Ok((revert(&edit_id)?, None));
+    }
+    let actor_label = actor_label.into();
+    let (state, prior_sections, summary) = update_file(|file| {
+        let prior_sections = file.local_sections.clone();
+        let summary = describe_edit(file, &edit);
+        apply_edit_in_place(file, edit)?;
+        prune(file);
+        file.local_sections_revision += 1;
+        Ok((snapshot(file), prior_sections, summary))
+    })?;
+    let entry = SectionUndoEntry {
+        edit_id: uuid::Uuid::now_v7().to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        actor_session_id,
+        actor_label,
+        summary,
+        prior_sections,
+    };
+    let saved_entry = append_history_entry(entry)?;
+    Ok((state, Some(saved_entry)))
+}
+
+pub fn revert(edit_id: &str) -> Result<SectionState> {
+    let mut history = load_history()?;
+    let Some(idx) = history.entries.iter().position(|entry| entry.edit_id == edit_id) else {
+        bail!("This sidebar edit can no longer be undone.");
+    };
+    let entry = history.entries.remove(idx);
+    let state = update_file(|file| {
+        file.local_sections = entry.prior_sections.clone();
+        prune(file);
+        file.local_sections_revision += 1;
+        Ok(snapshot(file))
+    })?;
+    save_history(&history)?;
+    Ok(state)
 }
 
 /// Create the session and its membership in one commit. If its destination
@@ -132,6 +407,11 @@ pub(super) fn prune(file: &mut IndexFile) {
         let before = section.sessions.len();
         section.sessions.retain(|id| live.contains(id.as_str()) && placed.insert(id.clone()));
         changed |= before != section.sessions.len();
+        if let Some(meta) = &mut section.workstream {
+            let mgr_before = meta.manager_session_ids.len();
+            meta.manager_session_ids.retain(|id| live.contains(id.as_str()));
+            changed |= mgr_before != meta.manager_session_ids.len();
+        }
     }
     if changed { file.local_sections_revision += 1; }
 }
@@ -159,6 +439,10 @@ mod tests {
         assert_eq!(reopened.sessions, [entry]);
         assert_eq!(reopened.unknown["future"], 7);
         assert_eq!(reopened.local_sections[0].sessions, ["old"]);
+        assert_eq!(reopened.local_sections[0].workstream, None);
+        // Plain sections omit `workstream` when serialized.
+        let serialized = serde_json::to_value(&reopened.local_sections[0]).unwrap();
+        assert!(serialized.get("workstream").is_none());
     }
 
     #[test]
@@ -195,6 +479,10 @@ mod tests {
             SectionEdit::Move { session_ids: vec!["one".into()], section_id: Some("gone".into()) },
             SectionEdit::Move { session_ids: vec!["one".into(), "gone".into()], section_id: None },
             SectionEdit::Rename { id: before.sections[0].id.clone(), name: "x".repeat(61) },
+            SectionEdit::SetPriority { id: before.sections[0].id.clone(), priority: Some(0), basis: None },
+            SectionEdit::SetManagers { id: before.sections[0].id.clone(), manager_session_ids: vec!["gone".into()] },
+            SectionEdit::SetQuotaShare { id: before.sections[0].id.clone(), quota_share_target: Some(1.5) },
+            SectionEdit::SetQuotaShare { id: before.sections[0].id.clone(), quota_share_target: Some(-0.1) },
         ] { assert!(super::edit(edit).is_err()); assert_eq!(load().unwrap(), before); }
         super::super::update(|entries| { entries.clear(); Ok(()) }).unwrap();
         let after = load().unwrap();
@@ -212,5 +500,74 @@ mod tests {
         insert_session(&session("two", false), Some(&id)).unwrap();
         assert_eq!(super::super::load_file().unwrap().sessions.len(), 2);
         assert!(load().unwrap().sections.is_empty());
+    }
+
+    #[test]
+    fn workstream_metadata_edits_persist_priority_history_managers_state_compact_and_quota() {
+        let _home = crate::store::temp_home();
+        super::super::save(&[session("mgr-1", false), session("w-1", false)]).unwrap();
+        let id = create("Schema v3", &["mgr-1", "w-1"]).sections[0].id.clone();
+
+        edit(SectionEdit::SetPriority { id: id.clone(), priority: Some(2), basis: Some("Initial ranking".into()) }).unwrap();
+        edit(SectionEdit::SetPriority { id: id.clone(), priority: Some(1), basis: Some("Critical blocker".into()) }).unwrap();
+        edit(SectionEdit::SetManagers { id: id.clone(), manager_session_ids: vec!["mgr-1".into(), "mgr-1".into()] }).unwrap();
+        edit(SectionEdit::SetState { id: id.clone(), state: WorkstreamState::Paused }).unwrap();
+        edit(SectionEdit::SetCompact { id: id.clone(), compact_sidebar: true }).unwrap();
+        edit(SectionEdit::SetQuotaShare { id: id.clone(), quota_share_target: Some(0.35) }).unwrap();
+
+        let loaded = load().unwrap();
+        let ws = loaded.sections[0].workstream.as_ref().expect("workstream meta");
+        assert_eq!(ws.priority, Some(1));
+        assert_eq!(ws.previous_priority, Some(2));
+        assert_eq!(ws.priority_basis.as_deref(), Some("Critical blocker"));
+        assert!(ws.priority_updated_at.is_some());
+        assert_eq!(ws.manager_session_ids, vec!["mgr-1"]);
+        assert_eq!(ws.state, WorkstreamState::Paused);
+        assert!(ws.compact_sidebar);
+        assert_eq!(ws.quota_share_target, Some(0.35));
+    }
+
+    #[test]
+    fn edit_with_undo_and_revert_restores_prior_sections_and_bounds_history_at_100() {
+        let _home = crate::store::temp_home();
+        super::super::save(&[session("s1", false)]).unwrap();
+        let initial = create("Alpha", &["s1"]);
+        let id = initial.sections[0].id.clone();
+
+        let (after_rename, undo) = edit_with_undo(
+            SectionEdit::Rename { id: id.clone(), name: "Beta".into() },
+            Some("s1".into()),
+            "Portfolio Manager",
+        ).unwrap();
+        let undo = undo.expect("undo entry");
+        assert_eq!(after_rename.sections[0].name, "Beta");
+        assert_eq!(undo.actor_label, "Portfolio Manager");
+        assert!(undo.summary.contains("Alpha"));
+
+        let reverted = edit(SectionEdit::Revert { edit_id: undo.edit_id.clone() }).unwrap();
+        assert_eq!(reverted.sections[0].name, "Alpha");
+        assert!(reverted.revision > after_rename.revision);
+        // Re-reverting the same edit_id fails cleanly.
+        assert!(revert(&undo.edit_id).is_err());
+
+        // Bounded history at 100 snapshots.
+        let mut first_id = String::new();
+        let mut last_id = String::new();
+        for idx in 0..105 {
+            let (_, entry) = edit_with_undo(
+                SectionEdit::Rename { id: id.clone(), name: format!("Step {idx}") },
+                None,
+                "Manager",
+            ).unwrap();
+            let eid = entry.unwrap().edit_id;
+            if idx == 0 {
+                first_id = eid.clone();
+            }
+            last_id = eid;
+        }
+        let history = load_history().unwrap();
+        assert_eq!(history.entries.len(), MAX_HISTORY_SNAPSHOTS);
+        assert!(get_undo_entry(&first_id).unwrap().is_none());
+        assert!(get_undo_entry(&last_id).unwrap().is_some());
     }
 }

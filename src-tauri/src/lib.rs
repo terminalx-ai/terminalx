@@ -125,6 +125,7 @@ mod organization_workspace_config;
 #[cfg(feature = "desktop")]
 pub mod computer;
 mod control;
+mod sections_control;
 mod cloud_control;
 mod machine_control;
 #[cfg(windows)]
