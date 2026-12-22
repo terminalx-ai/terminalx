@@ -24,6 +24,7 @@ import { getPrefs } from "@/lib/prefs";
 import { defaultLaunchForAgent, launchDefaults } from "@/lib/useSessionAgent";
 import { sendHeldFirstMessage } from "@/lib/sessionBackend";
 import { getSessionStore, selectSession, upsertSession } from "@/lib/sessions";
+import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
 import { whenSessionsLoaded } from "@/lib/tabDeepLink";
 import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
 import type { NewSessionLink } from "@/lib/desktopLinks";
@@ -197,6 +198,7 @@ export async function startLinkSession(shownId: number): Promise<void> {
       return first;
     }) : first;
     set(null);
+    prepareNewSessionOverview(session.id);
     selectSession(session.id);
     void sendHeldFirstMessage(session.id, tab.id, launched).catch((cause) => console.error("first send failed", cause));
   } catch (cause) {

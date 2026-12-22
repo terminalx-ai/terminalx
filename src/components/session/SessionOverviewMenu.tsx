@@ -1,6 +1,6 @@
 import { basename, dirName, fileName } from "@/lib/paths";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
@@ -44,7 +44,8 @@ import { openExternalWebUrl } from "@/lib/externalUrl";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { useLocalArtifacts, type LocalArtifactRecord } from "@/lib/localArtifacts";
-import { isOptimisticSessionId } from "@/lib/optimisticSession";
+import { isOptimisticSessionId, stableSessionKey } from "@/lib/optimisticSession";
+import { consumeNewSessionOverview, onNewSessionOverview } from "@/lib/newSessionOverview";
 import { showRunView, useRun } from "@/lib/orchestration";
 import { showPanelBackgroundTask, showPanelTab, type PanelTab } from "@/lib/panelTab";
 import { onPrLinksChanged } from "@/lib/prLinks";
@@ -571,15 +572,40 @@ export function SessionOverviewMenu({
   const titleId = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const autoOpenedRef = useRef(false);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
   const setOpen = useCallback(
-    (next: boolean) => {
+    (next: boolean, options?: { auto?: boolean }) => {
+      autoOpenedRef.current = next ? Boolean(options?.auto) : false;
       if (controlledOpen === undefined) setUncontrolledOpen(next);
       onOpenChange?.(next);
     },
     [controlledOpen, onOpenChange],
   );
+  const handleOpenChange = useCallback((next: boolean) => setOpen(next), [setOpen]);
+
+  // Auto-open in the clicked state when arriving at a newly started session,
+  // preserving state across optimistic -> real reconciliation and closing if
+  // the view switches to another existing session.
+  const stableId = stableSessionKey(session.id);
+  const prevStableIdRef = useRef(stableId);
+  useLayoutEffect(() => {
+    const prev = prevStableIdRef.current;
+    prevStableIdRef.current = stableId;
+    if (controlledOpen !== undefined) return;
+    const activate = () => setOpen(true, { auto: true });
+    if (consumeNewSessionOverview(session.id)) {
+      activate();
+    } else if (prev !== stableId) {
+      setOpen(false);
+    }
+    return onNewSessionOverview((targetId) => {
+      if (targetId === session.id && consumeNewSessionOverview(session.id)) {
+        activate();
+      }
+    });
+  }, [session.id, stableId, controlledOpen, setOpen]);
 
   // Close reliably on outside pointer/mouse clicks (including environments without delayed pointer listeners).
   useEffect(() => {
@@ -631,6 +657,14 @@ export function SessionOverviewMenu({
   }, [open, session.id]);
 
   const prefs = usePrefs();
+  const prevPanelOpenRef = useRef(prefs.panelOpen);
+  useEffect(() => {
+    const wasOpen = prevPanelOpenRef.current;
+    prevPanelOpenRef.current = prefs.panelOpen;
+    if (!wasOpen && prefs.panelOpen && open && autoOpenedRef.current) {
+      setOpen(false);
+    }
+  }, [prefs.panelOpen, open, setOpen]);
   const optimistic = isOptimisticSessionId(session.id);
   const effectiveTabId = activeTabId ?? session.activeTab ?? session.tabs[0]?.id ?? "";
   const log = useTabLogEvents(logSessionId ?? session.id, effectiveTabId);
@@ -1116,7 +1150,7 @@ export function SessionOverviewMenu({
     uploads.length > 0;
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <WithTooltip label="Session overview">
         <Popover.Trigger asChild>
           <Button
@@ -1143,7 +1177,17 @@ export function SessionOverviewMenu({
       </WithTooltip>
 
       <Popover.Portal>
-        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
+        <Popover.Content
+          onCloseAutoFocus={returnFocusAfterKeyboardOnly}
+          onOpenAutoFocus={(event) => {
+            if (autoOpenedRef.current) event.preventDefault();
+          }}
+          onFocusCapture={() => {
+            autoOpenedRef.current = false;
+          }}
+          onFocusOutside={(event) => {
+            if (autoOpenedRef.current) event.preventDefault();
+          }}
           ref={contentRef}
           align="end"
           side="bottom"

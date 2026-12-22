@@ -45,7 +45,8 @@ vi.mock("@/components/chat/Composer", () => ({ Composer: () => <div data-testid=
 
 const { backend, FEATURE, session: sessionEntry, tab } = await import("@/test/tabsBackend");
 const { bootSessions, refreshEverything, getSessionStore } = await import("@/lib/sessions");
-const { setPrefs } = await import("@/lib/prefs");
+const { getPrefs, setPrefs } = await import("@/lib/prefs");
+const { clearNewSessionOverview, prepareNewSessionOverview } = await import("@/lib/newSessionOverview");
 const { runShortcut } = await import("@/lib/hotkeys");
 const { SessionView } = await import("./SessionView");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
@@ -70,6 +71,7 @@ async function show() {
 
 beforeEach(() => {
   localStorage.clear();
+  clearNewSessionOverview();
   backend.reset();
   // One agent tab and nothing else: the strip hides itself.
   backend.pages = [];
@@ -78,7 +80,7 @@ beforeEach(() => {
   setPrefs({ tabStrip: true, panelOpen: false, zenMode: false, shortcuts: {} });
 });
 
-afterEach(() => { cleanup(); resetExperimentalSettingsForTests(); });
+afterEach(() => { clearNewSessionOverview(); cleanup(); resetExperimentalSettingsForTests(); });
 
 describe("the calm local header", () => {
   it("draws no Git pill, yet the commit and push key and the palette row open the commit dialog and run the step", async () => {
@@ -282,5 +284,24 @@ describe("the calm local header", () => {
     expect(zenItem.textContent).toContain("Zen mode");
     fireEvent.click(zenItem);
     expect(getPrefs().zenMode).toBe(true);
+  });
+
+  it("keeps the right panel closed and opens Session Overview in the clicked state for a newly started session", async () => {
+    // Even if the right sidebar was open in an earlier session, starting a new session closes it
+    // and presents the Session Overview popover instead.
+    setPrefs({ panelOpen: true });
+    prepareNewSessionOverview("calm");
+
+    await show();
+
+    expect(getPrefs().panelOpen).toBe(false);
+    expect(document.querySelector("[data-right-panel]")).toBeNull();
+
+    const overviewBtn = screen.getByTestId("session-overview-menu-button");
+    expect(overviewBtn.getAttribute("aria-expanded")).toBe("true");
+    const popover = await screen.findByTestId("session-overview-menu");
+    expect(within(popover).getByTestId("overview-action-review")).toBeTruthy();
+    expect(within(popover).getByTestId("overview-action-files")).toBeTruthy();
+    expect(within(popover).getByTestId("overview-action-terminal")).toBeTruthy();
   });
 });

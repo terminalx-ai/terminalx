@@ -34,6 +34,7 @@ import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { atLimit, RUNNING_LIMIT_CODE } from "@/lib/runningLimit";
 import { idleSuspendChoices } from "@/lib/idleSuspend";
 import { getSessionStore, selectCloudSession } from "@/lib/sessions";
+import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
 import { cloudSessionKey, type CloudProject, type CloudWorkspaceNode } from "@/types/target";
 
 /**
@@ -235,7 +236,10 @@ export async function startInWorkspace(
     // The list follows `session.sessions` on session/2 runtimes; read it now either way so the row is there.
     void refreshCloudSessions(target, client).catch(() => undefined);
     const key = cloudSessionKey(orgId, workspaceId, sessionId);
-    if (options.select !== false) selectCloudSession(key);
+    if (options.select !== false) {
+      prepareNewSessionOverview(key);
+      selectCloudSession(key);
+    }
     return key;
   } finally {
     lease.release();
@@ -541,7 +545,11 @@ export function followLaunch(orgId: string, workspaceId: string, projectKey: str
     const phase = phaseOf(item);
     if (sessionId) {
       stop();
-      if (getSessionStore().cloudSessionPreset?.projectKey === projectKey) selectCloudSession(cloudSessionKey(orgId, workspaceId, sessionId));
+      if (getSessionStore().cloudSessionPreset?.projectKey === projectKey) {
+        const key = cloudSessionKey(orgId, workspaceId, sessionId);
+        prepareNewSessionOverview(key);
+        selectCloudSession(key);
+      }
     } else if (phase === "failed" || phase === "canceled") {
       stop();
     }
