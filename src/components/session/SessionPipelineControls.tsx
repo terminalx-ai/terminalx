@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync } from "react-dom";
-import { registerSelfUiPanel } from "@/lib/selfUi";
+import { registerSelfUiPanel, SelfUiRefusal } from "@/lib/selfUi";
 import { getIssuePipelines, upsertPipeline } from "@/lib/issuePipeline";
 import type { StartedIssuePipeline } from "@/types/issuePipeline";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -11,6 +11,9 @@ import { PipelineLaunchControls } from "./PipelineLaunchControls";
 import { automates, pipelineSettings, preparePipelineLaunch, usePipelineLaunch } from "@/lib/pipelineLaunch";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry } from "@/types/session";
+
+/** As the engine says it (`PERSON_TURNS_ON` in issue_pipeline/engine.rs). */
+const PERSON_TURNS_ON = "Only a person can turn on automatic merge: in the project's Autopilot settings, or on the issue page in TerminalX.";
 
 /** Enable the same launch contract later, without interrupting an active turn. */
 export function SessionPipelineControls({ session, project, tabId, pipeline, plain = false }: { session: SessionEntry; project?: Project; tabId?: string; pipeline?: IssuePipeline; plain?: boolean }) {
@@ -56,7 +59,11 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
         ] };
       },
       click: async (request) => {
-        if (request.action === "toggle-merge") flushSync(() => launch.change({ autoMerge: !launch.value.autoMerge }));
+        if (request.action === "toggle-merge") {
+          // An agent may only turn it off: a person who then starts the run would take over a choice they did not make.
+          if (!launch.value.autoMerge) throw new SelfUiRefusal("personTurnsOnMerge", PERSON_TURNS_ON);
+          flushSync(() => launch.change({ autoMerge: false }));
+        }
         else if (request.action === "toggle-conflicts") flushSync(() => launch.change({ resolveConflicts: !launch.value.resolveConflicts }));
         else if (request.action === "start-autopilot" || request.action === "adopt-pr") {
           flushSync(() => setBusy(true));
