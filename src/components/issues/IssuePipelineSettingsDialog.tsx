@@ -9,7 +9,6 @@ import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useModels } from "@/lib/models";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { leaveProjectTrial, updateProject } from "@/lib/sessions";
-import { cn } from "@/lib/cn";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
 import type { CloudProject } from "@/types/target";
@@ -82,8 +81,6 @@ const MODE_WORDS: Record<PipelineMode, string> = {
   trial: "Trial records what Auto would have done, then stops at Ready to merge. A project you add starts in Trial, also one you removed and added again.",
   auto: "It merges once reviewed, with its checks passed.",
 };
-/** Held at once, dimmed only when the save takes longer than most: an ordinary one must not flicker. */
-const DIM_LATE = "transition-opacity delay-300";
 const TRIAL_PROJECT_HELD = "This project is in Trial. Leave Trial first.";
 
 /** A titled group of the dialog's rows. */
@@ -134,7 +131,15 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
     setError(null);
   }, [open, project.path]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const save = async (patch: Partial<IssuePipelineSettings>): Promise<boolean> => {
+  // The saves not answered yet, for leaving Trial to wait on.
+  const saves = useRef(new Set<Promise<boolean>>());
+  const save = (patch: Partial<IssuePipelineSettings>): Promise<boolean> => {
+    const sent = send(patch);
+    saves.current.add(sent);
+    void sent.finally(() => saves.current.delete(sent));
+    return sent;
+  };
+  const send = async (patch: Partial<IssuePipelineSettings>): Promise<boolean> => {
     const next = { ...(intent.current ?? stored), ...patch };
     intent.current = next;
     setDraft(next);
@@ -171,8 +176,11 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
   // Its own command, not a save: a save without Trial is what an older app sends, and must not end it.
   const leaveTrial = async () => {
     setLeaving(true);
-    setError(null);
     try {
+      // A change still being saved could put the project back in Trial after it left, and the click that leaves a text
+      // box saves it first. One that could not be saved is said, and the project stays as it is.
+      while (saves.current.size) if (!(await Promise.all(saves.current)).every(Boolean)) return;
+      setError(null);
       await leaveProjectTrial(project.path);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -180,8 +188,6 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
       setLeaving(false);
     }
   };
-  // A change still being saved could put the project back in Trial after it left.
-  const savingInTrial = mode === "trial" && draft != null;
   const chooseMode = (next: PipelineMode) => {
     if (next === mode) return;
     // Off is where leaving Trial lands.
@@ -226,7 +232,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               disabled={off || settings.requirePerson}
               label={MODE_LABEL}
               description={settings.requirePerson ? "“A person does the merge” is on below, so every run stops at Ready to merge." : MODE_WORDS[mode]}
-              control={<Segmented<PipelineMode> aria-label={MODE_LABEL} disabled={off || settings.requirePerson || leaving || savingInTrial} className={cn(savingInTrial && DIM_LATE)} value={mode} onChange={chooseMode}
+              control={<Segmented<PipelineMode> aria-label={MODE_LABEL} disabled={off || settings.requirePerson || leaving} value={mode} onChange={chooseMode}
                 options={[
                   { value: "off", label: "Off" },
                   { value: "trial", label: "Trial" },
@@ -240,7 +246,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
                     <div className="text-xs font-medium">This project is in Trial</div>
                     <p className="text-xs leading-relaxed text-muted-foreground">{trialSummary(pipelines, project.path)} Leave Trial first to choose Auto. Runs already in Trial stay in it until you leave it on each.</p>
                   </div>
-                  <Button size="sm" variant="outline" className="shrink-0" disabled={leaving || savingInTrial} onClick={() => void leaveTrial()}>Leave Trial</Button>
+                  <Button size="sm" variant="outline" className="shrink-0" disabled={leaving} onClick={() => void leaveTrial()}>Leave Trial</Button>
                 </div>
               </div>
             )}

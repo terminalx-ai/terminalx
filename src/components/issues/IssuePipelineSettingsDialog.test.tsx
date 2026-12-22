@@ -291,41 +291,41 @@ describe("Trial", () => {
     expect(updateProject).not.toHaveBeenCalled();
   });
 
-  it("waits for a change still being saved before it can be left, and says when leaving failed", async () => {
-    let finish: () => void = () => {};
-    updateProject.mockImplementationOnce(() => new Promise<Project>((resolve) => (finish = () => resolve(project(trial)))));
-    render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
-    const leave = screen.getByRole("button", { name: "Leave Trial" }) as HTMLButtonElement;
-    fireEvent.click(screen.getByRole("radio", { name: "Squash" }));
-    expect(leave.disabled).toBe(true);
-    fireEvent.click(option(MODE, "Off"));
-    expect(leaveProjectTrial).not.toHaveBeenCalled();
-    await act(async () => finish());
-    expect(leave.disabled).toBe(false);
-    leaveProjectTrial.mockRejectedValueOnce("projects.json is read-only");
-    fireEvent.click(leave);
-    expect(await screen.findByText("projects.json is read-only")).toBeTruthy();
-    expect(shown(MODE)).toBe("Trial");
-    expect(leaveProjectTrial).toHaveBeenCalledTimes(1);
-  });
-
-  it("holds the mode choice while another change is being saved, and dims it only if that takes long", async () => {
+  it.each(["button", "Off"])("is left by one click that also leaves a text box: saved first, then left (%s)", async (way) => {
     let finish: () => void = () => {};
     updateProject.mockImplementationOnce(() => new Promise<Project>((resolve) => (finish = () => resolve(project(trial)))));
     leaveProjectTrial.mockResolvedValue(project({ ...defaults, autoMerge: false }));
     render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
-    const modes = screen.getByRole("radiogroup", { name: MODE });
-    fireEvent.click(screen.getByRole("radio", { name: "Squash" }));
-    expect(modes.getAttribute("aria-disabled")).toBe("true");
-    expect(option(MODE, "Off").disabled).toBe(true);
-    expect(modes.className).toContain("delay-300");
-    fireEvent.keyDown(modes, { key: "ArrowLeft" });
+    const paths = screen.getByRole("textbox", { name: "Protected paths" });
+    fireEvent.change(paths, { target: { value: "billing/" } });
+    fireEvent.blur(paths);
+    expect(saved()?.protected.paths).toEqual(["billing/"]);
+    const target = way === "Off" ? option(MODE, "Off") : (screen.getByRole("button", { name: "Leave Trial" }) as HTMLButtonElement);
+    expect(target.disabled).toBe(false);
+    fireEvent.click(target);
+    expect(target.disabled).toBe(true);
+    await act(async () => {});
     expect(leaveProjectTrial).not.toHaveBeenCalled();
     await act(async () => finish());
-    expect(modes.getAttribute("aria-disabled")).toBeNull();
-    expect(modes.className).not.toContain("delay-300");
-    fireEvent.click(option(MODE, "Off"));
-    await waitFor(() => expect(leaveProjectTrial).toHaveBeenCalledExactlyOnceWith("/repo"));
+    expect(leaveProjectTrial).toHaveBeenCalledExactlyOnceWith("/repo");
+    expect(updateProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not left when the change before it could not be saved, and says when leaving failed", async () => {
+    updateProject.mockRejectedValueOnce("projects.json is locked");
+    render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
+    const leave = screen.getByRole("button", { name: "Leave Trial" }) as HTMLButtonElement;
+    fireEvent.click(screen.getByRole("radio", { name: "Squash" }));
+    fireEvent.click(leave);
+    expect(await screen.findByText("projects.json is locked")).toBeTruthy();
+    await waitFor(() => expect(leave.disabled).toBe(false));
+    expect(leaveProjectTrial).not.toHaveBeenCalled();
+    leaveProjectTrial.mockRejectedValueOnce("projects.json is read-only");
+    fireEvent.click(leave);
+    expect(await screen.findByText("projects.json is read-only")).toBeTruthy();
+    expect(screen.queryByText("projects.json is locked")).toBeNull();
+    expect(shown(MODE)).toBe("Trial");
+    expect(leaveProjectTrial).toHaveBeenCalledTimes(1);
   });
 });
 
