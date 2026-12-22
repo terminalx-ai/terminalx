@@ -18,7 +18,7 @@ import { chooseInApp } from "@/lib/confirm";
 import { openReviewStack } from "@/lib/editors";
 import { localGitSource } from "@/lib/gitSource";
 import { hasActionsLog, sendFailedChecks } from "@/lib/fixCheckErrors";
-import { actOnAnyPipeline, actOnPipeline, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, fixChecksOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineFixChecks, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
+import { actOnAnyPipeline, actOnPipeline, canFixChecks, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, fixChecksOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineFixChecks, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { CiFix, CiFixAction, FindingSeverity, IssuePipeline, PipelineAction, PipelineFinding } from "@/types/issuePipeline";
@@ -166,7 +166,7 @@ function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
   return (
     <section aria-label="CI fixes" data-testid="pipeline-ci-fixes" className="min-w-0 rounded-lg bg-well text-xs">
       <div className="flex items-baseline justify-between gap-2 px-3 py-2"><span className="font-medium">CI fixes</span><span className="text-2xs text-muted-foreground">{used} of {ciFix.maxRounds} used</span></div>
-      <ol className="divide-y divide-hairline border-t border-hairline">
+      {(made.length > 0 || current) && <ol className="divide-y divide-hairline border-t border-hairline">
         {made.map((fix) => (
           <li key={fix.round} className="flex min-w-0 items-baseline gap-2 px-3 py-2">
             <span className="shrink-0 tabular-nums text-faint">{fix.round}</span>
@@ -179,7 +179,7 @@ function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
           <span className="min-w-0 flex-1 truncate">For {namesOf(ciFix.checks.map((name) => ({ name })))}</span>
           <span className="shrink-0 text-muted-foreground">In progress</span>
         </li>}
-      </ol>
+      </ol>}
     </section>
   );
 }
@@ -448,7 +448,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           onCheckedChange={(value) => void run("resolveConflicts", () => place ? setCloudPipelineResolveConflicts(pipeline, value) : setPipelineResolveConflicts(pipeline.id, value))} />
       </label>}
 
-      {!done && !place && <label className="flex items-center justify-between gap-3 rounded-lg bg-well px-3 py-2 text-xs">
+      {!done && !place && canFixChecks(project?.issuePipeline) && <label className="flex items-center justify-between gap-3 rounded-lg bg-well px-3 py-2 text-xs">
         <span className="min-w-0">
           <span className="block font-medium">Fix failed checks</span>
           <span className="text-faint">Up to {fixLimit} {fixLimit === 1 ? "fix" : "fixes"} for this pull request. Each uses the author's and the reviewer's agent.</span>

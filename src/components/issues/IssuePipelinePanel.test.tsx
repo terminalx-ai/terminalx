@@ -577,6 +577,12 @@ describe("fixing failed checks", () => {
   it("keeps the manual way while fixing is off, and turns fixing on for this run", async () => {
     const off = waiting(failing, ["build", "e2e"], { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] } });
     invoke.mockImplementation(async () => ({ ...off, fixChecks: true }));
+    // An engine that cannot fix checks sends no such setting: "absent" is not "off", and nothing is offered.
+    const { unmount } = render(<IssuePipelinePanel pipeline={off} />);
+    expect(screen.queryByRole("switch", { name: "Fix failed checks" })).toBeNull();
+    expect(buttons()).toEqual(["Send the failure to the author", "Re-run check"]);
+    unmount();
+    sessionStore.projects = [{ path: "/repo", name: "Widgets", issuePipeline: settings({ fixChecks: { enabled: false, maxRounds: 3, rerunFirst: true } }) }];
     render(<IssuePipelinePanel pipeline={off} />);
     expect(buttons()).toEqual(["Send the failure to the author", "Re-run check"]);
     expect(screen.queryByTestId("pipeline-ci-fixes")).toBeNull();
