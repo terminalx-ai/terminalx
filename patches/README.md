@@ -33,3 +33,27 @@ reachability guards. The original six-case run produced4 pass/2 failures with
 passed all six selected cases (seven unrelated cases excluded by the filter).
 Full project checks remain outstanding. No native memory reduction or acceptance
 follows from this patch.
+
+# Patched copy of ureq 2.12.1
+
+`src-tauri/vendor/ureq` is the crate ureq 2.12.1 as published on crates.io
+(SHA256 02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d) with
+`ureq@2.12.1.patch` applied. `[patch.crates-io]` in src-tauri/Cargo.toml selects
+it for the desktop and for terminalx-serve. Both licences are in the copy; its
+examples, tests and repository files are left out.
+
+Why: macOS refuses to change the timeouts of a socket once the server has closed
+it with part of the request unread. ureq resets them after it has read an
+answer, and panicked when that failed. Release builds abort on a panic, so one
+answer could end the app. The two changed places drop the connection instead of
+pooling it, and still hand over the complete answer.
+
+ureq knows the fault: https://github.com/algesten/ureq/issues/1219. It is
+repaired for 3.x in their #1220, released in 3.5.1; 2.12.1 is the last 2.x. The
+copy goes when the app moves to ureq 3.5.1 or later.
+
+What the copy differs in, and that it differs in nothing else:
+
+    scripts/check-vendored-ureq.sh
+
+The regression test is src-tauri/tests/ureq_closed_socket.rs.

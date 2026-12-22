@@ -1,0 +1,34 @@
+diff --git a/src/response.rs b/src/response.rs
+index 1cc48e9..9e39d28 100644
+--- a/src/response.rs
++++ b/src/response.rs
+@@ -383,10 +383,12 @@ impl Response {
+                     None => {
+                         debug!("zero-length body returning stream directly to pool");
+                         let stream: Stream = stream.into();
+-                        // TODO: This expect can actually panic if we get an error when
+-                        // returning the stream to the pool. We reset the read timeouts
+-                        // when we do that, and since that's a syscall it can fail.
+-                        stream.return_to_pool().expect("returning stream to pool");
++                        // Resetting the timeouts is a syscall, and macOS refuses it once
++                        // the server has closed. The response is complete all the same:
++                        // the stream is dropped instead of pooled.
++                        if let Err(e) = stream.return_to_pool() {
++                            debug!("not returning stream to pool: {}", e);
++                        }
+                         Box::new(std::io::empty())
+                     }
+                     Some(len) => {
+@@ -876,7 +878,11 @@ impl<R: Read + Sized + Into<Stream>> Read for LimitedRead<R> {
+             Ok(amount) => {
+                 self.position += amount;
+                 if self.remaining() == 0 {
+-                    self.return_stream_to_pool()?;
++                    // All bytes of the body are here. A stream that cannot go back
++                    // to the pool is dropped, and does not lose them.
++                    if let Err(e) = self.return_stream_to_pool() {
++                        debug!("not returning stream to pool: {}", e);
++                    }
+                 }
+                 Ok(amount)
+             }
