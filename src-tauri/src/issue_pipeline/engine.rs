@@ -58,6 +58,12 @@ const HEAD_CATCH_UP_TRIES: u32 = 5;
 /// How often the pull requests pipelines wait on are looked at.
 pub const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The step a push of the pipeline's branch is reported under.
+const PUSHING_BRANCH: &str = "Pushing the branch";
+
+/// The step a CI fix that was not pushed is reported under.
+const PUSHING_CI_FIX: &str = "Pushing the CI fix";
+
 /// The longest issue text kept with a pipeline for its reviewer.
 const ISSUE_BODY_LIMIT: usize = 16 * 1024;
 
@@ -497,6 +503,8 @@ struct Step<'a> {
     /// The part of the stage in hand, for the reason if it fails.
     doing: &'static str,
     background: bool,
+    /// Only looking at GitHub: a timer pass, or the issue page being opened.
+    looking: bool,
     /// The pipeline came to an end in this step: its conversations are told
     /// once the step's work is done.
     ended: Option<Ending>,
@@ -533,7 +541,7 @@ fn run_with(host: &dyn Host, id: &str, even_if_stopped: bool, on_error: OnError,
         Ok(settings) => (settings, None),
         Err(error) => (IssuePipelineSettings::default(), Some(format!("{error:#}"))),
     };
-    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, ended: None };
+    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, looking: on_error != OnError::NeedsYou, ended: None };
     if follow {
         step.follow_session();
     }
@@ -712,7 +720,11 @@ impl Step<'_> {
             }
         }
         if self.p.stage == Stage::Merge && self.p.state != State::Merged {
-            return self.evaluate(Merger::Pipeline);
+            // A person sent the author the failed checks, and it says they are
+            // fixed: the fix is still only in the checkout, since the author
+            // is told not to push. Any other turn here only looks again.
+            let fixed = matches!(self.p.answered, Some(StopReason::ChecksFailed { .. })) && matches!(&report, AuthorReport::Done { checks, .. } if *checks != LocalChecks::Failed);
+            return if fixed { self.push_ci_fix() } else { self.evaluate(Merger::Pipeline) };
         }
 
         // A pull request that could not be opened (uncommitted files, a
@@ -1618,7 +1630,7 @@ impl Step<'_> {
         if self.halted() {
             return Ok(());
         }
-        self.doing = "Pushing the branch";
+        self.doing = PUSHING_BRANCH;
         self.host.push(&self.cwd)?;
         self.doing = "Opening the pull request";
         let issue = self.p.issue.clone();
@@ -1987,11 +1999,64 @@ impl Step<'_> {
         if self.halted() {
             return Ok(());
         }
-        self.doing = "Pushing the branch";
+        self.doing = PUSHING_BRANCH;
         self.host.push(&self.cwd)?;
         let pushed = format!("Pushed {}.", short(&workspace.head));
         self.record("pushed", pushed).commit = Some(workspace.head);
         self.request_review(false)
+    }
+
+    /// The author reports the failed checks a person sent it fixed: push the
+    /// new commit and have it reviewed. Whatever is in doubt stops for a
+    /// person with nothing pushed, and stays at the merge stage, where a
+    /// later turn of the author only looks at the pull request again: at the
+    /// address stage its next "done" would push past everything asked here.
+    fn push_ci_fix(&mut self) -> Result<()> {
+        let link = self.p.pr.clone().context("There is no pull request yet.")?;
+        self.doing = "Reading the pull request";
+        let pr = self.host.pull_request(&self.cwd, link.number)?;
+        let failed = self.p.verdict.as_ref().map(|verdict| verdict.commit.clone()).filter(|commit| pr.state == "OPEN" && same_commit(commit, &pr.head_sha));
+        // Merged or closed meanwhile, or its head moved: the author pushed the
+        // fix itself, or someone else pushed.
+        let Some(failed) = failed else { return self.evaluate_snapshot(pr, Merger::Pipeline) };
+        self.doing = "Reading the workspace";
+        let head = self.host.workspace(&self.cwd)?.head;
+        if same_commit(&head, &failed) || self.local_checks_failed(&head) {
+            return self.evaluate_snapshot(pr, Merger::Pipeline);
+        }
+        if self.clean_workspace()?.is_none() {
+            return Ok(());
+        }
+        self.doing = PUSHING_CI_FIX;
+        if let Some(error) = &self.settings_error {
+            bail!("the project's settings could not be read, so what it protects is not known: {error}");
+        }
+        // A pushed workflow runs at once, so the merge gate would be too late to ask.
+        let diff = self.host.diff(&self.cwd, &failed, &head)?;
+        let protected = categories::unpushable(&self.settings.protected, &diff.paths);
+        if !protected.is_empty() {
+            bail!("it changes {}. Review and push it yourself, or press Check again and ask the author for a different fix.", gate::some(&protected));
+        }
+        // The push sends whatever the checkout is at: only what was just read.
+        let Some(workspace) = self.clean_workspace()? else { return Ok(()) };
+        self.doing = PUSHING_CI_FIX;
+        if !same_commit(&workspace.head, &head) {
+            bail!("the checkout moved from {} to {} while the fix was being read. Review and push it yourself.", short(&head), short(&workspace.head));
+        }
+        if self.halted() {
+            return Ok(());
+        }
+        let author = self.p.author.session_id.clone();
+        self.record("workDone", "The author session reports the failed checks fixed.").session_id = Some(author);
+        self.enter(Stage::Address, "Pushing the fix for the failed checks.");
+        let result = self.push_and_review();
+        if self.p.stage == Stage::Address {
+            self.p.stage = Stage::Merge;
+        }
+        if result.is_err() && self.doing == PUSHING_BRANCH {
+            self.doing = PUSHING_CI_FIX;
+        }
+        result
     }
 
     // ---- the merge gate --------------------------------------------------
@@ -2242,6 +2307,13 @@ impl Step<'_> {
                     let required = gate::gating_names(&pr, &self.settings.ignored_checks);
                     if names.iter().any(|name| required.contains(name)) {
                         self.note_checks(&pr, previous_checks, waited_since, false);
+                    }
+                    // The checks still fail because the fix was not pushed, and
+                    // why it was not is what the person needs to read: neither
+                    // the poller nor opening the issue page takes it away.
+                    // Check again, there an advance, does.
+                    if self.looking && matches!(&self.p.reason, Some(StopReason::Failed { step, .. }) if step == PUSHING_CI_FIX) {
+                        return Ok(());
                     }
                 }
                 self.needs_you(reason);

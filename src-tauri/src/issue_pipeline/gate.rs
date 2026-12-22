@@ -128,7 +128,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// A list a sentence can hold: the first few, then how many more.
-fn some(items: &[String]) -> String {
+pub(super) fn some(items: &[String]) -> String {
     const SHOWN: usize = 4;
     let mut text = items.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
     if items.len() > SHOWN {

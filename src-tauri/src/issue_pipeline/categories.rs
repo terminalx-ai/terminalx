@@ -98,6 +98,24 @@ pub fn protected_hits(categories: &ProtectedCategories, changed_paths: &[String]
     hits
 }
 
+/// Files a CI service runs as soon as they are pushed.
+fn is_workflow(path: &str) -> bool {
+    let path = lower(path);
+    [".github/workflows/", ".github/actions/", ".circleci/", ".buildkite/"].iter().any(|prefix| path.starts_with(prefix))
+        || matches!(file_name(&path), ".gitlab-ci.yml" | "jenkinsfile" | "azure-pipelines.yml" | "action.yml" | "action.yaml")
+}
+
+/// The changed paths that keep a fix for a failed check from being pushed
+/// without a person: those in a category the project protects, and CI
+/// workflows whatever it protects, since a pushed one runs.
+pub fn unpushable(categories: &ProtectedCategories, changed_paths: &[String]) -> Vec<String> {
+    let mut paths: Vec<String> = protected_hits(categories, changed_paths, None).into_iter().flat_map(|hit| hit.evidence).collect();
+    paths.extend(changed_paths.iter().filter(|path| is_workflow(path)).cloned());
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 struct Area {
     name: &'static str,
     /// Words in a changed path.
