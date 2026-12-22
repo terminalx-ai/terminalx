@@ -406,11 +406,14 @@ describe("LiveSwarmBoard", () => {
       const thread = await screen.findByTestId("swarm-overview-thread-th-ok");
       expect(thread.textContent).toContain("waiting for your go");
 
+      // The thread is on screen a moment before React's effects have run, and only they give the store's subscription
+      // the workers just read. A change made in between is seen when they run, not within `act`.
+      const said = () => screen.getByTestId("swarm-overview-thread-th-ok").textContent;
       act(() => patchTab("sess-ask", "tab-ask", { status: "waiting" }));
-      expect(screen.getByTestId("swarm-overview-thread-th-ok").textContent).toContain("Needs you");
+      await waitFor(() => expect(said()).toContain("Needs you"));
 
       act(() => patchTab("sess-ask", "tab-ask", { status: "in_progress" }));
-      expect(screen.getByTestId("swarm-overview-thread-th-ok").textContent).toContain("waiting for your go");
+      await waitFor(() => expect(said()).toContain("waiting for your go"));
     } finally {
       removeSessions(["sess-ask"]);
     }
