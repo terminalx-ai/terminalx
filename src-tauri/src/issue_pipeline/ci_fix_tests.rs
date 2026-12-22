@@ -667,6 +667,11 @@ fn a_report_that_comes_during_a_look_is_still_taken() {
 /// it at once, and nobody is made to wait for the author.
 #[test]
 fn what_a_person_does_while_a_report_is_awaited_wins_at_once() {
+    // At the very first look that finds the author idle: the two minutes have only begun.
+    let run = fixing();
+    run.host.world().pr.as_mut().unwrap().head_sha = C3.into();
+    assert!(matches!(run.poll().reason, Some(StopReason::HeadMoved { .. })) && run.fix().phase.is_none());
+    drop(run);
     let awaited = || { let run = fixing(); run.poll(); assert!(run.fix().is("fixing")); run };
     // A push of somebody else's, and a pull request that ended.
     let run = awaited();
