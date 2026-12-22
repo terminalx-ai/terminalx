@@ -971,7 +971,7 @@ fn a_new_pr_head_clears_a_stale_stop_and_protected_stop_rechecks_newer_local_com
     run.host.world().diff_against.insert(C1.into(), Diff { paths: vec!["src/app.rs".into()], patch: String::new() });
     run.checks(vec![job("lint", "failure")]);
     run.poll();
-    assert!(run.pipeline().stage == Stage::Review || run.fix().stop.is_none());
+    assert!(run.fix().stop.is_none());
 }
 
 #[test]
