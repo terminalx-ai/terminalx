@@ -16580,13 +16580,23 @@ impl SessionManager {
     /// this launch unknown for Everyone until a managed replacement; a delayed
     /// provider report from before the raw write cannot make it safe again.
     pub(crate) fn with_raw_terminal_input<T>(&self, pane: &str, write: impl FnOnce() -> Result<T>) -> Result<T> {
-        let runtimes: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
-        for runtime in runtimes {
+        let entries: Vec<(String, Arc<Mutex<TabRuntime>>)> = self
+            .tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, runtime) in entries {
             let mut rt = runtime.lock().unwrap();
             if let Engine::Cli(cli) = &rt.engine {
                 if cli.pane_id == pane {
                     rt.collaboration_raw = Some(cli.tail.clone());
+                    rt.turn_local_owner_generation = None;
                     drop(rt);
+                    if let Some((sid, tid)) = key.rsplit_once('/') {
+                        let _ = self.auto_resume.cancel(sid, tid, "superseded");
+                    }
                     return write();
                 }
             }

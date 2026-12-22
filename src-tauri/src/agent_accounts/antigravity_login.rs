@@ -20,7 +20,6 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -288,33 +287,58 @@ fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path) -> bool {
     })
 }
 
+/// Process-wide lock serializing Antigravity OAuth credential cleanup in `sign_out`
+/// with isolated usage-home token staging in `status/usage/antigravity.rs`.
+pub(crate) fn profile_credential_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn remove_file_if_present(path: &std::path::Path, label: &str) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(anyhow::Error::new(err)
+            .context(format!("remove {label} {}", path.display()))),
+    }
+}
+
 /// Sign out of Antigravity for `account_key`: cancels any active login flow,
-/// removes saved profile OAuth credentials (including ACP tokens and staged usage copies),
-/// propagates deletion errors before acknowledging sign-out, and clears cached models.
+/// removes saved OAuth credentials from the exact credential store selected by
+/// the active `auth_method` (either isolated profile + staged usage token, or
+/// host `~/.gemini` for local personal OAuth), propagates all non-NotFound
+/// filesystem errors, and clears cached models.
 pub fn sign_out(account_key: &str) -> anyhow::Result<AntigravitySignInStatus> {
     let key = normalized_key(account_key);
     let _ = cancel_sign_in();
-    let profile_dir = default_antigravity_profile_dir(key);
-    for rel in OAUTH_CREDENTIAL_FILES {
-        let p = profile_dir.join(rel);
-        if p.exists() || p.symlink_metadata().is_ok() {
-            std::fs::remove_file(&p)
-                .with_context(|| format!("remove Antigravity OAuth credential {}", p.display()))?;
+    let cfg = load_auth_config(key);
+    {
+        let _cred_guard = profile_credential_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if uses_isolated_profile(key, cfg.auth_method.as_str()) {
+            let profile_dir = default_antigravity_profile_dir(key);
+            for rel in OAUTH_CREDENTIAL_FILES {
+                let p = profile_dir.join(rel);
+                remove_file_if_present(&p, "Antigravity OAuth credential")?;
+            }
+            // Also remove any staged usage-reader OAuth token copy under `usage-home`.
+            let staged_token = profile_dir
+                .join("usage-home")
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token");
+            remove_file_if_present(&staged_token, "staged Antigravity usage OAuth token")?;
+        } else {
+            let home = dirs::home_dir().ok_or_else(|| {
+                anyhow::anyhow!("cannot determine home directory to remove Antigravity OAuth credentials")
+            })?;
+            let host_gemini_dir = home.join(".gemini");
+            for rel in OAUTH_CREDENTIAL_FILES {
+                let p = host_gemini_dir.join(rel);
+                remove_file_if_present(&p, "Antigravity host OAuth credential")?;
+            }
         }
-    }
-    // Also remove any staged usage-reader OAuth token copy under `usage-home`.
-    let staged_token = profile_dir
-        .join("usage-home")
-        .join(".gemini")
-        .join("antigravity-cli")
-        .join("antigravity-oauth-token");
-    if staged_token.exists() || staged_token.symlink_metadata().is_ok() {
-        std::fs::remove_file(&staged_token).with_context(|| {
-            format!(
-                "remove staged Antigravity usage OAuth token {}",
-                staged_token.display()
-            )
-        })?;
     }
     invalidate_cache(&ProviderKind::Antigravity);
     let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());

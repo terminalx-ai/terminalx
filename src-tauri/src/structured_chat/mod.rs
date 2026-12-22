@@ -311,12 +311,17 @@ impl StructuredChatEngine {
         for (sid, tid) in doomed_sessions {
             let _ = self.stop_session(&sid, &tid);
         }
-        if provider == "codex" && !matching_pool_keys.is_empty() {
-            for srv in self
-                .codex_pool
-                .drain_matching(|k| matching_pool_keys.contains(k))
-            {
+        if provider == "codex" {
+            for srv in self.codex_pool.drain_lent_grant(provider, grant_id) {
                 srv.retire_sync(Duration::from_millis(200));
+            }
+            if !matching_pool_keys.is_empty() {
+                for srv in self
+                    .codex_pool
+                    .drain_matching(|k| matching_pool_keys.contains(k))
+                {
+                    srv.retire_sync(Duration::from_millis(200));
+                }
             }
         }
     }
@@ -1071,75 +1076,54 @@ impl StructuredChatEngine {
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
         }
         let key = tab_key(&config.session_id, &config.tab_id);
-        // Atomically bind lent grant identity on BOTH the session entry and registry
-        // BEFORE spawning any child process so revocation during startup always finds it.
-        {
-            let mut lg_map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
-            match &lent_binding {
-                Some((provider, gid, pool_key)) => {
-                    lg_map.insert(
-                        key.clone(),
-                        (
-                            config.session_id.clone(),
-                            config.tab_id.clone(),
-                            provider.clone(),
-                            gid.clone(),
-                            pool_key.clone(),
-                        ),
-                    );
-                }
-                None => {
-                    lg_map.remove(&key);
-                }
-            }
-        }
-        let entry = {
-            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = map
-                .entry(key.clone())
-                .or_insert_with(|| {
-                    Arc::new(StructuredSessionEntry {
-                        config: Mutex::new(config.clone()),
-                        driver: Mutex::new(None),
-                        spool: Arc::new(ProviderRelaySpool::default()),
-                        callback: Mutex::new(on_event.clone()),
-                        last_activity: Mutex::new(Instant::now()),
-                        has_redaction_snapshot: AtomicBool::new(false),
-                        stopped: AtomicBool::new(false),
-                        active_sidekick_cancel: Mutex::new(None),
-                        lent_grant: Mutex::new(lent_binding.clone()),
-                    })
-                })
-                .clone();
-            if on_event.is_some() {
-                *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
-            }
-            *entry.config.lock().unwrap_or_else(|e| e.into_inner()) = config.clone();
-            *entry.lent_grant.lock().unwrap_or_else(|e| e.into_inner()) = lent_binding.clone();
-            entry
-        };
 
-        // Fast path: reuse existing live driver if already started and no fresh
-        // explicit secret handles need to be injected into a new child.
+        // Fast path: reuse an existing live driver ONLY if it is not stopped,
+        // has no fresh explicit secret handles to inject, and its bound lent-grant
+        // identity matches `lent_binding` (never relabelling a live driver across grants).
         if secret_handle_ids.is_empty() {
-            if let Some(info) = Self::live_info(&key, &entry) {
-                if let Some(mode) = config.permission_mode.as_deref() {
-                    if let Some(driver) = entry
-                        .driver
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                    {
-                        let _ = driver.set_permission_mode(mode);
+            let existing_entry = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .cloned();
+            if let Some(entry) = existing_entry {
+                let binding_matches = {
+                    let cur = entry.lent_grant.lock().unwrap_or_else(|e| e.into_inner());
+                    *cur == lent_binding
+                };
+                if binding_matches && !entry.stopped.load(Ordering::SeqCst) {
+                    if let Some((ref provider, ref gid, _)) = lent_binding {
+                        if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
+                            let _ = self.stop_session(&config.session_id, &config.tab_id);
+                            anyhow::bail!(
+                                "Temporary lent credential for {provider} has expired or been revoked."
+                            );
+                        }
+                    }
+                    if let Some(info) = Self::live_info(&key, &entry) {
+                        if on_event.is_some() {
+                            *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
+                        }
+                        if let Some(mode) = config.permission_mode.as_deref() {
+                            if let Some(driver) = entry
+                                .driver
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone()
+                            {
+                                let _ = driver.set_permission_mode(mode);
+                            }
+                        }
+                        return Ok(info);
                     }
                 }
-                return Ok(info);
             }
         }
 
         // Single-flight gate per tab key: if another thread (e.g. tab-open
         // pre-warm) is currently spawning this tab's driver, wait for it and
-        // reuse the resulting live driver instead of spawning a duplicate.
+        // reuse the resulting live driver ONLY if its lent grant identity matches.
         let gate = loop {
             let existing_gate = {
                 let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
@@ -1158,8 +1142,34 @@ impl StructuredChatEngine {
                     done = cvar.wait(done).unwrap_or_else(|e| e.into_inner());
                 }
                 if secret_handle_ids.is_empty() {
-                    if let Some(info) = Self::live_info(&key, &entry) {
-                        return Ok(info);
+                    let existing_entry = self
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&key)
+                        .cloned();
+                    if let Some(entry) = existing_entry {
+                        let binding_matches = {
+                            let cur = entry.lent_grant.lock().unwrap_or_else(|e| e.into_inner());
+                            *cur == lent_binding
+                        };
+                        if binding_matches && !entry.stopped.load(Ordering::SeqCst) {
+                            if let Some((ref provider, ref gid, _)) = lent_binding {
+                                if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
+                                    let _ = self.stop_session(&config.session_id, &config.tab_id);
+                                    anyhow::bail!(
+                                        "Temporary lent credential for {provider} has expired or been revoked."
+                                    );
+                                }
+                            }
+                            if let Some(info) = Self::live_info(&key, &entry) {
+                                if on_event.is_some() {
+                                    *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        on_event;
+                                }
+                                return Ok(info);
+                            }
+                        }
                     }
                 }
             }
@@ -1193,13 +1203,12 @@ impl StructuredChatEngine {
         if self.handover_frozen.load(Ordering::SeqCst) {
             anyhow::bail!("structured chat engine is frozen for handover");
         }
+        if self.shutting_down.load(Ordering::Acquire) {
+            anyhow::bail!("structured chat engine is shutting down");
+        }
 
-        // Re-check after acquiring the single-flight gate.
-        if secret_handle_ids.is_empty() {
-            if let Some(info) = Self::live_info(&key, &entry) {
-                return Ok(info);
-            }
-        } else {
+        // Re-check inside single-flight gate before creating or replacing the entry.
+        if !secret_handle_ids.is_empty() {
             // Fail closed on invalid/expired/consumed/wrong-scope explicit handles
             // BEFORE retiring an existing healthy driver.
             self.secret_handles
@@ -1210,50 +1219,179 @@ impl StructuredChatEngine {
                     current_unix_ms(),
                 )
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
-            // Retire any existing live driver before spawning the replacement so old
-            // stdout/stderr reader threads cannot keep emitting events concurrently.
-            if let Some(prev) = entry
+        } else {
+            let existing_entry = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .cloned();
+            if let Some(entry) = existing_entry {
+                let binding_matches = {
+                    let cur = entry.lent_grant.lock().unwrap_or_else(|e| e.into_inner());
+                    *cur == lent_binding
+                };
+                if binding_matches && !entry.stopped.load(Ordering::SeqCst) {
+                    if let Some((ref provider, ref gid, _)) = lent_binding {
+                        if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
+                            let _ = self.stop_session(&config.session_id, &config.tab_id);
+                            anyhow::bail!(
+                                "Temporary lent credential for {provider} has expired or been revoked."
+                            );
+                        }
+                    }
+                    if let Some(info) = Self::live_info(&key, &entry) {
+                        if on_event.is_some() {
+                            *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
+                        }
+                        return Ok(info);
+                    }
+                }
+            }
+        }
+
+        // Retire any existing live driver BEFORE updating `entry.lent_grant` / `self.lent_grants`
+        // so an old driver launched under grant A can never be relabelled as grant B.
+        let prev_entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some(prev) = prev_entry {
+            if let Some(old_driver) = prev
                 .driver
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
             {
-                let _ = prev.close_sync(Duration::from_millis(200));
+                let _ = old_driver.close_sync(Duration::from_millis(200));
             }
         }
 
-        let driver = self.spawn_driver(&key, &config, &secret_handle_ids, &entry)?;
-        if self.shutting_down.load(Ordering::Acquire) {
-            let _ = driver.close_sync(Duration::from_millis(200));
-            anyhow::bail!("structured chat engine is shutting down");
-        }
-        // Revalidate lent grant liveness immediately BEFORE publishing the new driver
-        // so revocation or expiry racing during `spawn_driver` retires it immediately.
-        if let Some((ref provider, ref gid, ref pool_key)) = lent_binding {
-            if entry.stopped.load(Ordering::SeqCst)
-                || !crate::remote::auth_relay::is_lent_grant_active(provider, gid)
-            {
-                let _ = driver.close_sync(Duration::from_millis(200));
-                let _ = self.stop_session(&config.session_id, &config.tab_id);
-                if let Some(pk) = pool_key {
-                    for srv in self.codex_pool.drain_matching(|k| k == pk) {
-                        srv.retire_sync(Duration::from_millis(200));
-                    }
+        // Atomically bind lent grant identity on BOTH the session entry and registry
+        // under the single-flight gate BEFORE spawning any child process so concurrent
+        // revocation during startup always finds this entry and sets `entry.stopped = true`.
+        let entry = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let need_fresh = map
+                .get(&key)
+                .is_none_or(|e| e.stopped.load(Ordering::SeqCst));
+            let entry = if need_fresh {
+                let fresh = Arc::new(StructuredSessionEntry {
+                    config: Mutex::new(config.clone()),
+                    driver: Mutex::new(None),
+                    spool: Arc::new(ProviderRelaySpool::default()),
+                    callback: Mutex::new(on_event.clone()),
+                    last_activity: Mutex::new(Instant::now()),
+                    has_redaction_snapshot: AtomicBool::new(false),
+                    stopped: AtomicBool::new(false),
+                    active_sidekick_cancel: Mutex::new(None),
+                    lent_grant: Mutex::new(lent_binding.clone()),
+                });
+                map.insert(key.clone(), Arc::clone(&fresh));
+                fresh
+            } else {
+                let existing = Arc::clone(map.get(&key).expect("checked above"));
+                if on_event.is_some() {
+                    *existing.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
                 }
+                *existing.config.lock().unwrap_or_else(|e| e.into_inner()) = config.clone();
+                *existing
+                    .lent_grant
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = lent_binding.clone();
+                existing
+            };
+            entry
+        };
+        {
+            let mut lg_map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
+            match &lent_binding {
+                Some((provider, gid, pool_key)) => {
+                    lg_map.insert(
+                        key.clone(),
+                        (
+                            config.session_id.clone(),
+                            config.tab_id.clone(),
+                            provider.clone(),
+                            gid.clone(),
+                            pool_key.clone(),
+                        ),
+                    );
+                }
+                None => {
+                    lg_map.remove(&key);
+                }
+            }
+        }
+        // Dekker re-check after publishing `entry` + `lent_grants`: if revocation raced
+        // before we registered above, `is_lent_grant_active` is already false.
+        if let Some((ref provider, ref gid, _)) = lent_binding {
+            if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
+                let _ = self.stop_session(&config.session_id, &config.tab_id);
                 anyhow::bail!(
-                    "Temporary lent credential for {provider} was revoked or expired during session start."
+                    "Temporary lent credential for {provider} has expired or been revoked before spawn."
                 );
             }
         }
+
+        let driver = self.spawn_driver(
+            &key,
+            &config,
+            &secret_handle_ids,
+            &entry,
+            lent_binding.is_some(),
+        )?;
         let caps = driver.capabilities();
         let provider_session_id = driver
             .provider_session_id()
             .or_else(|| config.provider_session_id.clone());
-        let replaced = entry
-            .driver
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(driver);
+
+        // Atomic validation & publication synchronized under `entry.driver` lock with
+        // `stop_session` / `retire_lent_grant`:
+        // - If retirement already ran, `stop_session` set `entry.stopped = true` under
+        //   `entry.driver` lock (and removed the grant in `auth_relay`), so we refuse
+        //   publication and immediately close & kill the newly spawned driver.
+        // - If retirement runs after we release `entry.driver`, `entry` is registered in
+        //   `self.sessions` with `entry.lent_grant` set and `entry.driver == Some(driver)`,
+        //   so `retire_lent_grant` -> `stop_session` is guaranteed to take and close it.
+        let replaced = {
+            let mut driver_guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+            let grant_still_active = match &lent_binding {
+                Some((provider, gid, _)) => {
+                    crate::remote::auth_relay::is_lent_grant_active(provider, gid)
+                }
+                None => true,
+            };
+            if self.shutting_down.load(Ordering::Acquire)
+                || entry.stopped.load(Ordering::SeqCst)
+                || !grant_still_active
+            {
+                drop(driver_guard);
+                let _ = driver.close_sync(Duration::from_millis(200));
+                let _ = self.stop_session(&config.session_id, &config.tab_id);
+                if let Some((ref provider, ref gid, ref pool_key)) = lent_binding {
+                    if provider == "codex" {
+                        for srv in self.codex_pool.drain_lent_grant(provider, gid) {
+                            srv.retire_sync(Duration::from_millis(200));
+                        }
+                        if let Some(pk) = pool_key {
+                            for srv in self.codex_pool.drain_matching(|k| k == pk) {
+                                srv.retire_sync(Duration::from_millis(200));
+                            }
+                        }
+                    }
+                }
+                if self.shutting_down.load(Ordering::Acquire) {
+                    anyhow::bail!("structured chat engine is shutting down");
+                }
+                anyhow::bail!(
+                    "Temporary lent credential was revoked or expired during session start."
+                );
+            }
+            driver_guard.replace(driver)
+        };
         if let Some(prev) = replaced {
             let _ = prev.close_sync(Duration::from_millis(200));
         }
@@ -1297,6 +1435,7 @@ impl StructuredChatEngine {
         config: &StructuredSessionConfig,
         secret_handle_ids: &[String],
         entry: &Arc<StructuredSessionEntry>,
+        has_lent_grant: bool,
     ) -> anyhow::Result<Arc<dyn StructuredProvider>> {
         let now_ms = current_unix_ms();
         // Always validate explicit handles BEFORE selecting pooled vs dedicated Codex server.
@@ -1309,11 +1448,15 @@ impl StructuredChatEngine {
                 now_ms,
             )
             .map_err(|err| anyhow::anyhow!("{err}"))?;
-        let has_secrets_for_codex = config.provider == ProviderKind::Codex && has_handles_for_tab;
+        // Lent-grant Codex sessions run on a dedicated unpooled server (just like
+        // secret-injected sessions) so closing/stopping or revoking the grant
+        // immediately terminates the process instead of leaving credentials in an idle pool.
+        let use_dedicated_codex =
+            config.provider == ProviderKind::Codex && (has_handles_for_tab || has_lent_grant);
 
         let mut prepared_cmd = match &config.provider {
             ProviderKind::Claude => Some(build_claude_command(config)),
-            ProviderKind::Codex if has_secrets_for_codex => {
+            ProviderKind::Codex if use_dedicated_codex => {
                 Some(build_codex_app_server_command(config))
             }
             ProviderKind::Codex => None,
@@ -1812,8 +1955,21 @@ impl StructuredChatEngine {
             }
             let needs_spawn = guard.as_ref().is_none_or(|d| !d.is_alive());
             if needs_spawn {
+                let lent_binding = entry
+                    .lent_grant
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some((ref provider, ref gid, _)) = lent_binding {
+                    if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
+                        anyhow::bail!(
+                            "Temporary lent credential for {provider} has expired or been revoked."
+                        );
+                    }
+                }
                 let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let fresh = self.spawn_driver(&key, &cfg, &[], &entry)?;
+                let fresh =
+                    self.spawn_driver(&key, &cfg, &[], &entry, lent_binding.is_some())?;
                 *guard = Some(Arc::clone(&fresh));
                 fresh
             } else {

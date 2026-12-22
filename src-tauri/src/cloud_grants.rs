@@ -546,24 +546,45 @@ pub fn open(secret: &StaticSecret, sealed: &SealedGrant) -> Result<Zeroizing<Vec
     Ok(Zeroizing::new(plaintext))
 }
 
+fn random_bytes_32() -> Zeroizing<[u8; 32]> {
+    use rand_core::RngCore as _;
+    let w0 = OsRng.next_u64().to_le_bytes();
+    let w1 = OsRng.next_u64().to_le_bytes();
+    let w2 = OsRng.next_u64().to_le_bytes();
+    let w3 = OsRng.next_u64().to_le_bytes();
+    Zeroizing::new([
+        w0[0], w0[1], w0[2], w0[3], w0[4], w0[5], w0[6], w0[7],
+        w1[0], w1[1], w1[2], w1[3], w1[4], w1[5], w1[6], w1[7],
+        w2[0], w2[1], w2[2], w2[3], w2[4], w2[5], w2[6], w2[7],
+        w3[0], w3[1], w3[2], w3[3], w3[4], w3[5], w3[6], w3[7],
+    ])
+}
+
+fn random_nonce_12() -> [u8; 12] {
+    use rand_core::RngCore as _;
+    let w0 = OsRng.next_u32().to_le_bytes();
+    let w1 = OsRng.next_u32().to_le_bytes();
+    let w2 = OsRng.next_u32().to_le_bytes();
+    [
+        w0[0], w0[1], w0[2], w0[3],
+        w1[0], w1[1], w1[2], w1[3],
+        w2[0], w2[1], w2[2], w2[3],
+    ]
+}
+
 /// Seal a grant payload for `recipient_public` using X25519-HKDF-SHA256 /
 /// A256GCM-KW / A256GCM with the full [`GrantHeader`] bound as AAD.
 pub fn seal(recipient_public: &[u8; 32], header: GrantHeader, plaintext: &[u8]) -> Result<SealedGrant> {
-    use rand_core::RngCore as _;
     if [&header.workspace_id, &header.provider, &header.credential_id, &header.key_thumbprint, &header.grant_id]
         .iter()
         .any(|field| field.contains('\n'))
     {
         bail!("the grant header has a newline in a field");
     }
-    let mut ephemeral = Zeroizing::new([0u8; 32]);
-    let mut content_material = Zeroizing::new([0u8; 32]);
-    let mut wrap_iv = [0u8; 12];
-    let mut iv = [0u8; 12];
-    OsRng.fill_bytes(&mut ephemeral[..]);
-    OsRng.fill_bytes(&mut content_material[..]);
-    OsRng.fill_bytes(&mut wrap_iv);
-    OsRng.fill_bytes(&mut iv);
+    let ephemeral = random_bytes_32();
+    let content_material = random_bytes_32();
+    let wrap_iv = random_nonce_12();
+    let iv = random_nonce_12();
     let ephemeral_dh = StaticSecret::from(*ephemeral);
     let shared = ephemeral_dh.diffie_hellman(&PublicKey::from(*recipient_public));
     if !shared.was_contributory() {

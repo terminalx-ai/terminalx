@@ -1072,9 +1072,13 @@ fn spawn_independent_expiry_cleanup(ttl_secs: u64, grant_dir: &Path) -> Result<(
         .ok_or_else(|| anyhow!("missing system rm binary for independent expiry enforcement"))?;
     let bounded_secs = ttl_secs.clamp(1, MAX_LENT_GRANT_TTL_SECS);
     let mut cmd = std::process::Command::new("/bin/sh");
+    // Verify BOTH absolute binaries execute cleanly (`sleep 0` and `rm -f` probe),
+    // start the real countdown timer in the background and confirm its PID is alive,
+    // and ONLY THEN print `READY` so any failing timer fails closed before credentials
+    // are materialized.
     cmd.args([
         "-c",
-        r#"[ -x "$2" ] && [ -x "$3" ] || exit 127; printf 'READY\n'; exec >/dev/null 2>&1; "$2" "$1" && "$3" -rf -- "$4""#,
+        r#""$2" 0 >/dev/null 2>&1 || exit 1; "$3" -f -- "$4/.tx-expiry-probe" >/dev/null 2>&1 || exit 1; "$2" "$1" >/dev/null 2>&1 & spid=$!; kill -0 "$spid" 2>/dev/null || exit 1; printf 'READY\n'; exec >/dev/null 2>&1; wait "$spid" && "$3" -rf -- "$4""#,
         "tx-grant-ttl",
     ])
     .arg(bounded_secs.to_string())
@@ -1573,7 +1577,6 @@ impl EphemeralGrantStore {
             _ => unreachable!("filtered by supports_ephemeral_grant"),
         };
 
-        guard.highest_epoch.insert(provider, header.epoch);
         let active = ActiveLentGrant {
             provider,
             credential_id: header.credential_id.clone(),
@@ -1586,19 +1589,14 @@ impl EphemeralGrantStore {
             tmpfs_file,
             isolated_codex_home,
         };
-        // Replacing an older grant drops its unique immutable files via ActiveLentGrant::drop
-        // without touching the newly created grant's files, and retires running agents using it.
-        if let Some(old) = guard.active.insert(provider, active) {
-            retire_after_unlock.0.push((provider, old.grant_id.clone()));
-        }
+
+        // Schedule the proactive wall-clock expiry reaper BEFORE publishing `active`
+        // into `guard.active` (while still holding `guard` so no concurrent launch can
+        // observe the grant before the reaper exists, and if thread spawn fails, `active`
+        // is never exposed and drops cleanly while `retire_after_unlock` still fires
+        // after `guard` unlocks).
         let expires_at_abs = header.expires_at;
         let grant_id_for_reaper = header.grant_id.clone();
-        drop(guard);
-        drop(retire_after_unlock);
-
-        // Schedule proactive wall-clock expiration removal so idle or suspended runtimes
-        // never leave expired credential files readable on tmpfs past TTL; fail closed if
-        // the reaper thread cannot be spawned.
         let weak_state = Arc::downgrade(&self.state);
         if let Err(err) = std::thread::Builder::new()
             .name("tx-grant-expiry-reaper".into())
@@ -1642,18 +1640,22 @@ impl EphemeralGrantStore {
                 }
             })
         {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if guard
-                .active
-                .get(&provider)
-                .is_some_and(|g| g.grant_id == header.grant_id)
-            {
-                guard.active.remove(&provider);
-            }
+            drop(active);
+            drop(guard);
+            drop(retire_after_unlock);
             return Err(RpcError::internal(format!(
                 "failed to schedule ephemeral grant expiry reaper: {err}"
             )));
         }
+
+        guard.highest_epoch.insert(provider, header.epoch);
+        // Replacing an older grant drops its unique immutable files via ActiveLentGrant::drop
+        // without touching the newly created grant's files, and retires running agents using it.
+        if let Some(old) = guard.active.insert(provider, active) {
+            retire_after_unlock.0.push((provider, old.grant_id.clone()));
+        }
+        drop(guard);
+        drop(retire_after_unlock);
 
         Ok(AppliedGrantSummary {
             provider: provider.id().to_string(),
