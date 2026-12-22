@@ -377,7 +377,7 @@ describe("the status picker beside a running pipeline", () => {
   it("still changes the state, and says the pipeline may move the issue when it reaches review", async () => {
     pipelineStore.pipelines = [pipelineOn()];
     await openPicker(await openIssue("linear", "Fix login timeout", "In Progress"));
-    expect(screen.getByText("The issue pipeline may move this issue to review when its pull request opens.")).toBeTruthy();
+    expect(screen.getByText("Autopilot may move this issue to review when its pull request opens.")).toBeTruthy();
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Done" }));
     await screen.findByRole("button", { name: "Status: Done" });
     expect(tracker.issue("linear", "8a1c2e9e-0000-4000-8000-000000000042").state).toBe("Done");
