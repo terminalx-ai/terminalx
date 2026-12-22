@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "@/types/session";
 import { mouseClick } from "@/test/press";
@@ -717,6 +717,82 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       await waitFor(() => expect(pendingHandoff("tab-codex")).toBeTruthy());
       expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", { sessionId: session.id, tabId: session.tabs[0].id });
       expect(pendingHandoff("tab-codex")).not.toBe(HELD);
+    });
+  });
+
+  describe("switching before the conversation has been read", () => {
+    beforeEach(() => {
+      resetPendingHandoffs();
+      setPrefs({ favourites: [], favouritesMigrated: true });
+      addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+      addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+    });
+    const pickCodex = async () => {
+      await waitFor(() => expect(document.querySelector("[data-composer]")).toBeTruthy());
+      fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+    };
+    const said = () => [{ id: "ev-1", seq: 1, ts: "2026-12-01T10:00:00.000Z", sessionId: session.id, tabId: session.tabs[0].id, harness: "claude", payload: { type: "user_message", text: "Hello there", queued: false } }];
+
+    it("waits for a local chat still loading, then continues it and leaves its tab open", async () => {
+      let read!: (events: unknown[]) => void;
+      const loading = new Promise<unknown[]>((resolve) => { read = resolve; });
+      historyInvoke({ load_tab_events: () => loading, add_tab: newCodexTab, remove_tab: () => null });
+      render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+      await pickCodex();
+      expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
+      await act(async () => read(said()));
+      await waitFor(() => expect(pendingHandoff("tab-codex")).toContain("Continue work from the prior TerminalX conversation"));
+      expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+    });
+
+    it("continues a local chat that could not be read, and leaves its tab open", async () => {
+      historyInvoke({ load_tab_events: () => { throw new Error("log is locked"); }, add_tab: newCodexTab, remove_tab: () => null });
+      render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+      await screen.findAllByText(/log is locked/);
+      await pickCodex();
+      await waitFor(() => expect(pendingHandoff("tab-codex")).toBeTruthy());
+      expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+    });
+
+    const remoteTab = (tab: Partial<SessionEntry["tabs"][number]>, historyError: string | null = null) => {
+      const addSessionTab = vi.fn(async () => ({ tabId: "remote-tab-2" }));
+      const open = vi.fn(async (_: { agent: string; prompt: string }) => ({ tabId: "remote-tab-2", startError: null }));
+      const agent = (id: string, name: string) => ({ id, name, models: MULTI_PROVIDER_MODELS.filter((m) => m.harness === id) });
+      const backend = {
+        key: "cloud:org-1:ws-1", generation: 1, logSessionId: session.id,
+        caps: { local: false, write: true, files: true, recovery: false, steer: false },
+        modelClient: { connection: { state: "connected" }, onState: () => () => {}, hasCapability: () => true, addSessionTab, listRuntimeAgents: async () => [agent("claude", "Claude Code"), agent("codex", "Codex")] },
+        handoff: { open, context: async () => ({ sessionId: session.id, tabId: session.tabs[0].id, title: "Work", cwd: "/w", provider: "claude", providerSessionId: null, sourceActive: false, transcriptPath: "/w/t.jsonl", fullUnavailableReason: null, lastPrompt: "Hello there", lastUpdate: null, partialCapture: null }) },
+        historyError: () => historyError,
+        openTab: () => () => {}, send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), setPermissionMode: vi.fn(), setTabStatus: vi.fn(),
+        patchTab: vi.fn(), respondPermission: vi.fn(), answerQuestion: vi.fn(), resendUnsent: vi.fn(), markRead: vi.fn(),
+      } as unknown as SessionBackend;
+      const shown = { ...session.tabs[0], ...tab };
+      render(<TooltipProvider><TabView session={{ ...session, tabs: [shown] }} tab={shown} backend={backend} active /></TooltipProvider>);
+      return { addSessionTab, open };
+    };
+
+    it.each([
+      ["still connecting", { historyRead: false, loadingHistory: true, hasMessages: true }, null],
+      ["that does not say whether it has messages", { historyRead: false, loadingHistory: true }, null],
+      ["that could not be read", { historyRead: false, hasMessages: true }, "connection lost"],
+    ])("continues a VM chat %s instead of replacing its tab", async (_, tab, error) => {
+      const { addSessionTab, open } = remoteTab(tab, error);
+      await pickCodex();
+      await waitFor(() => expect(open).toHaveBeenCalledOnce());
+      expect(open.mock.calls[0][0]).toMatchObject({ agent: "codex" });
+      expect(open.mock.calls[0][0].prompt).toContain("/w/t.jsonl");
+      expect(addSessionTab).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["read and empty", { historyRead: true }],
+      ["new, with nothing in it by the runtime's word", { historyRead: false, loadingHistory: true, hasMessages: false }],
+    ])("still replaces a VM tab that is %s", async (_, tab) => {
+      const { addSessionTab, open } = remoteTab(tab);
+      await pickCodex();
+      await waitFor(() => expect(addSessionTab).toHaveBeenCalledOnce());
+      expect(open).not.toHaveBeenCalled();
     });
   });
 

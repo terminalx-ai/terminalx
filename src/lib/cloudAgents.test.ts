@@ -32,6 +32,7 @@ import {
   markCloudAgentRead,
   setCloudAgentsAccess,
   denyCloudAgentsWorkspace,
+  readCloudAgentTab,
   reconcileCloudAgents,
   refreshFromCheckpoint,
   resetCloudAgents,
@@ -368,6 +369,32 @@ describe("cloud agent tabs store", () => {
     expect([busy!.historyRead, empty!.historyRead]).toEqual([false, true]);
     await attachCloudAgentTab(scope, "t-1", fakeClient());
     expect(getCloudAgents(scope).tabs[0]!.historyRead).toBe(true);
+  });
+
+  it("reads another tab's conversation from what was saved, then live, without a second feed or a wake", async () => {
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 4 })]);
+    const client = fakeClient();
+    const unsubscribe = vi.fn();
+    client.subscribeSession.mockResolvedValue(unsubscribe);
+    const stop = readCloudAgentTab(scope, "t-1", client);
+    await vi.waitFor(() => expect(client.subscribeSession).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(getCloudAgents(scope).tabs[0]!.historyRead).toBe(true));
+    // Reading is not looking at it: nothing is marked as read on the runtime.
+    expect(client.markAgentTabRead).not.toHaveBeenCalled();
+    // It is live already, so another reader adds no feed.
+    const second = readCloudAgentTab(scope, "t-1", client);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(client.subscribeSession).toHaveBeenCalledOnce();
+    second();
+    expect(unsubscribe).not.toHaveBeenCalled();
+    stop();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    // A stopped workspace is read from its checkpoint only.
+    const asleep = fakeClient(false);
+    const reads = backend.count("cloud_agent_checkpoint");
+    readCloudAgentTab(scope, "t-1", asleep)();
+    await vi.waitFor(() => expect(backend.count("cloud_agent_checkpoint")).toBe(reads + 1));
+    expect(asleep.subscribeSession).not.toHaveBeenCalled();
   });
 
   it("attaches a tab opened before its session was known as soon as it is", async () => {

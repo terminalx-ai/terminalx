@@ -1097,6 +1097,30 @@ function attachWhenKnown(scope: CloudAgentScope, tabId: string, client: Workspac
   };
 }
 
+/**
+ * Read a tab's conversation for another tab that goes on from it: from its
+ * checkpoint, then live while the runtime is up. Unlike opening it, this does
+ * not count as looking at it, wakes nothing, and adds no feed to one that is
+ * live already. Returns the cleanup.
+ */
+export function readCloudAgentTab(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient | null): () => void {
+  let ended = false;
+  let stop: (() => void) | null = null;
+  const read = async () => {
+    await refreshFromCheckpoint(scope, tabId).catch(() => false);
+    if (ended || client?.connection.state !== "connected" || store(scope).tabs.get(tabId)?.live) return;
+    const unsubscribe = await attachCloudAgentTab(scope, tabId, client);
+    if (ended) unsubscribe();
+    else stop = unsubscribe;
+  };
+  // One that cannot be read is simply not drawn; opened itself, its tab says why.
+  void read().catch(() => undefined);
+  return () => {
+    ended = true;
+    stop?.();
+  };
+}
+
 const viewed = new Set<string>();
 function isViewed(scope: CloudAgentScope, tabId: string) {
   return viewed.has(`${cloudAgentsKey(scope)}/${tabId}`);

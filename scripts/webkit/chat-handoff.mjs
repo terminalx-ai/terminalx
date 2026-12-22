@@ -8,9 +8,12 @@
 // Switching again before a message is sent (to another agent and back) keeps
 // the conversation in view, and the first message still carries its history.
 //
+// In a cloud workspace the earlier conversation is drawn above the new agent's
+// too, and a chat whose history is still on its way is continued, not closed.
+//
 // pnpm build && pnpm exec playwright install webkit && node scripts/webkit/chat-handoff.mjs
 // Set WEBKIT_LAYOUT_SCREENSHOTS to a directory to also save a picture of each theme.
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { launch, open, openCloudSession, openConversation, report, serve } from "./harness.mjs";
 
 const capture = Array.from({ length: 40 }, (_, i) => `Assistant: finding ${i + 1}. The settings page saves twice.`).join("\n");
 const handoff = [
@@ -154,6 +157,39 @@ try {
       "the first message carries the history": sent.includes("Continue work from the prior TerminalX conversation") && sent.includes("/repos/sample/transcript.jsonl") && sent.endsWith("Now add a test for it"),
     }, { ...shown, sent: sent.slice(0, 120) });
     await again.close();
+
+    for (const loading of [false, true]) {
+      const favourites = [["claude", "claude-opus-5-5"], ["codex", "gpt-5.4"]].map(([provider, model]) => ({ provider, model, effort: "high", fast: false }));
+      const extra = `localStorage.setItem("raccoon.prefs", ${JSON.stringify(JSON.stringify({ sidebarOpen: true, favourites, favouritesMigrated: true }))}); window.__PW_STUB__.answers.experimental_settings = { nativeCodex: false };`;
+      const vm = await open(browser, server.url, { session: { title: "Project scripts", lines: 3, handoff: true, ...(loading ? { replayDelayMs: 3000 } : {}) } }, { width: 1000, height: 800 }, { extra, colorScheme });
+      await openCloudSession(vm, "Project scripts");
+      const chat = () => vm.evaluate(() => {
+        const scroller = [...document.querySelectorAll("[data-chat-scroller]")].find((el) => el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility === "visible");
+        return scroller?.innerText.replace(/\s+/g, " ").trim() ?? "";
+      });
+      if (!loading) await vm.getByText("chunk 3 of 3").filter({ visible: true }).waitFor();
+      else await vm.locator("[data-composer]").filter({ visible: true }).first().waitFor();
+      const before = await chat();
+      // The connection's agents may still be on their way: press until the switch is taken.
+      for (let i = 0; i < 20 && !(await vm.evaluate(() => window.__PW_RUNTIME__.asked.length)); i++) {
+        await vm.keyboard.press("Meta+Control+Digit2");
+        await vm.waitForTimeout(100);
+      }
+      await vm.waitForTimeout(loading ? 3600 : 800);
+      const asked = await vm.evaluate(() => window.__PW_RUNTIME__.asked);
+      const after = await chat();
+      const name = `chat-switched-vm${loading ? "-loading" : ""}`;
+      if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await vm.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/${name}-${colorScheme}.png` });
+      failed += report(`${name} ${colorScheme}`, {
+        ...(loading ? { "the switch came before the history": !before.includes("chunk 3 of 3") } : {}),
+        "the chat is handed over once, with its history": asked.filter((call) => call.method === "session.handoff" && call.prompt.includes("conv-1.jsonl")).length === 1,
+        "no tab is closed": !asked.some((call) => call.method === "session.close"),
+        "the earlier conversation stays in view": after.includes("hello from Alice") && after.includes("chunk 3 of 3"),
+        "the new agent's answer follows it": after.indexOf("I have the history") > after.indexOf("chunk 3 of 3"),
+        "one line says the agent changed": (after.match(/Switched from Claude/g) ?? []).length === 1,
+      }, { before: before.slice(0, 200), after: after.slice(0, 400), asked: asked.map(({ method, tabId, agent }) => ({ method, tabId, agent })) });
+      await vm.close();
+    }
   }
 } finally {
   await browser?.close();

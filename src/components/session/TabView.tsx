@@ -14,8 +14,8 @@ import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
-import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
-import type { Transcript } from "@/lib/transcript";
+import { applyEvent, getTabLog, lastSeq, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
+import { buildTranscript, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { useConversationView } from "@/lib/conversationView";
@@ -456,6 +456,8 @@ export function TabView({
   const backendRef = useRef(backend);
   backendRef.current = backend;
   useEffect(() => backendRef.current.openTab(tab.id, (e) => setError(safeError(e))) ?? undefined, [backend.key, backend.generation, tab.id]);
+  // Read again whenever what a tab attaches to changes, as the tab itself is.
+  const readEarlierTab = useCallback((tabId: string) => backendRef.current.readTab?.(tabId), [backend.key, backend.generation]);
 
   // A PTY-first tab is its CLI, so opening the tab starts it. Idempotent, and
   // the pane it lands in is adopted from the backend's own event.
@@ -1320,8 +1322,8 @@ export function TabView({
 
   // Unified model switch handler (P6 / P7 / P8):
   // - same agent: switches model/effort/fast live;
-  // - another agent on a tab with history (or a turn running): continues the chat in it here at once; asks only when that
-  //   cannot be done or did not start (retry, or a new empty tab);
+  // - another agent on a tab with history (or a turn running, or a history not read yet): continues the chat in it
+  //   here at once; asks only when that cannot be done or did not start (retry, or a new empty tab);
   // - another agent on a tab with no turns yet: replaces the empty tab in place, local or remote.
   const switchModel = useCallback(
     async (req: ModelSwitchRequest) => {
@@ -1413,8 +1415,20 @@ export function TabView({
         fast: provider === "claude" && req.fast === true,
       };
 
-      if (transcript.turns.length > 0 || live) {
-        if (crossAgentBusyRef.current) return;
+      if (crossAgentBusyRef.current) return;
+      // Nothing on screen is not nothing said: a chat still loading, or that could not be read, is never replaced.
+      let mayHoldMessages = transcript.turns.length > 0 || live;
+      if (!mayHoldMessages && local) {
+        // A local history is read in a moment, so what it holds is known before anything is decided.
+        crossAgentBusyRef.current = true;
+        await loadTab(backend.logSessionId, tab.id).catch(() => {});
+        crossAgentBusyRef.current = false;
+        const read = getTabLog(backend.logSessionId, tab.id);
+        mayHoldMessages = !read.loaded || !!read.loadError || buildTranscript(read.events, false).turns.length > 0;
+      } else if (!mayHoldMessages) {
+        mayHoldMessages = tab.hasMessages !== false && (tab.historyRead === false || !!backend.historyError?.(tab.id));
+      }
+      if (mayHoldMessages) {
         setCrossAgentError(null);
         crossAgentRequestIdRef.current = null;
         crossAgentLaunchedRef.current = undefined;
@@ -1455,6 +1469,8 @@ export function TabView({
       tab.effort,
       tab.fastMode,
       tab.harness,
+      tab.hasMessages,
+      tab.historyRead,
       tab.id,
       tab.model,
       transcript.turns.length,
@@ -2412,17 +2428,23 @@ export function TabView({
       turnSettings={turnSettings}
       agent={chatAgent}
       emptyState={emptyState}
-      beforeTurns={local ? (
+      beforeTurns={
         <EarlierConversation
-          sessionId={session.id}
+          // A handoff names the session by the id it has where it runs.
+          sessionId={local ? session.id : backend.logSessionId}
           logSessionId={backend.logSessionId}
           tabs={session.tabs}
           currentTabId={tab.id}
           firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? transcript.turns[0]?.prompt?.text}
-          cwd={session.cwd}
+          cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
+          remote={!local}
+          fileSourceKey={fileSourceKey}
+          fileRoot={fileRoot}
+          gitSourceKey={gitSource?.key}
+          read={readEarlierTab}
           waitingFor={waitingHandoff && !handoffTurnPrompt ? { agent: tab.harness, model: tab.model } : undefined}
         />
-      ) : undefined}
+      }
       hideEmptyState={!!waitingHandoff && !transcript.turns.length}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Payload } from "@/types/events";
 import type { TabEntry } from "@/types/session";
@@ -11,7 +11,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { applyEvent } from "@/lib/agentEvents";
 import { EarlierConversation, handoffSource } from "./EarlierConversation";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(cleanup);
 
@@ -65,6 +69,28 @@ describe("the conversation before a switch", () => {
     // Read-only: a conversation that is over can be copied from, not edited, retried or reset.
     expect(screen.queryAllByRole("button", { name: /Edit message|Retry|Undo|Reset|Send again/ })).toHaveLength(0);
     expect(screen.getAllByRole("button", { name: "Copy answer" }).length).toBeGreaterThan(0);
+  });
+
+  it("reads a remote session's earlier chat through its own reader, and keeps the runtime's paths out of it", async () => {
+    mocks.invoke.mockClear();
+    const stop = vi.fn();
+    const read = vi.fn((tabId: string) => {
+      for (const saved of turn(tabId, "claude", "Where is the config?", "In config/app.toml")) {
+        applyEvent({ ...saved, sessionId: "runtime-1", ...(saved.payload.type === "user_message" ? { payload: { ...saved.payload, images: [{ url: "/home/vm/shot.png", name: "shot.png" }] } } : {}) } as AgentEvent);
+      }
+      return stop;
+    });
+    const remote = [tab("vm-first", "claude"), tab("vm-now", "codex")];
+    const handoff = handoffFrom("vm-first", "claude").replace(`"workspaceId": "${SESSION}"`, '"workspaceId": "runtime-1"');
+    const { unmount } = render(<EarlierConversation sessionId="runtime-1" logSessionId="runtime-1" tabs={remote} currentTabId="vm-now" firstPrompt={handoff} cwd="/w" remote read={read} />);
+    const earlier = await screen.findByTestId("earlier-conversation");
+    await waitFor(() => expect(earlier.textContent).toContain("In config/app.toml"));
+    expect(read).toHaveBeenCalledExactlyOnceWith("vm-first");
+    // This computer has no log of it, and cannot load a picture by the runtime's path.
+    expect(mocks.invoke).not.toHaveBeenCalledWith("load_tab_events", expect.anything());
+    expect(earlier.querySelector("img[src*='/home/vm']")).toBeNull();
+    unmount();
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it("draws nothing when the conversation did not come from a switch in this session", () => {
