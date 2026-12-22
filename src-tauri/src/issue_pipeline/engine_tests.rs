@@ -5353,6 +5353,40 @@ fn a_long_parked_pipeline_is_looked_at_once_a_day_until_it_ends() {
     assert_eq!(run.poll().state, State::Merged);
     drop(run);
 
+    // Left for weeks, it only ends: checks someone reran and a branch that moved
+    // start nothing, even with automatic merge on.
+    let host = FakeHost::new(&github_issue());
+    host.world().checks = vec![check("test", "failure")];
+    let run = Run::start_in(host, true);
+    assert_eq!(run.to_gate().reason, Some(test_failed()));
+    untouched_for(&run, 20);
+    let left = run.pipeline();
+    let sent = run.host.world().sent.len();
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("test", "success")];
+    run.host.world().now += TimeDelta::days(2);
+    assert_eq!(run.poll(), left);
+    run.host.commit(C2);
+    run.host.world().pr.as_mut().unwrap().head_sha = C2.into();
+    run.host.world().now += TimeDelta::days(2);
+    assert_eq!(run.poll(), left);
+    assert!(run.merges().is_empty());
+    assert_eq!(run.host.world().sent.len(), sent);
+    // Merged on GitHub, it ends.
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    run.host.world().now += TimeDelta::days(2);
+    assert_eq!(run.poll().state, State::Merged);
+    assert!(run.merges().is_empty(), "merged by someone else");
+    drop(run);
+    // Asking for a look is another matter: that is the whole look, as ever.
+    let host = FakeHost::new(&github_issue());
+    host.world().checks = vec![check("test", "failure")];
+    let run = Run::start_in(host, true);
+    run.to_gate();
+    untouched_for(&run, 20);
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("test", "success")];
+    assert_eq!(act(&run.host, &run.id, Action::Refresh).unwrap().state, State::Merged);
+    drop(run);
+
     // Closed long ago, it waits for nobody and is not asked about for ever.
     let run = Run::start(&github_issue(), false);
     run.to_gate();

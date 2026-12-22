@@ -3300,7 +3300,8 @@ pub fn note_tracker(host: &dyn Host, id: &str, message: &str) -> Result<Pipeline
 /// merge made elsewhere or a head that moved.
 const PARKED_EVERY_MINUTES: i64 = 5;
 /// A parked pipeline nobody has touched for this long is looked at once every
-/// [`LONG_PARKED_EVERY_MINUTES`], so one merged or closed meanwhile still ends.
+/// [`LONG_PARKED_EVERY_MINUTES`], and only for whether its pull request was
+/// merged or closed meanwhile. Check again takes the whole look.
 const PARKED_FOR_DAYS: i64 = 14;
 const LONG_PARKED_EVERY_MINUTES: i64 = 24 * 60;
 /// Parked pipelines looked at per pass, so a long list is not one burst of calls.
@@ -3340,6 +3341,8 @@ pub fn poll(host: &dyn Host) {
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && (pipeline.pr.is_some() || pipeline.resolve_conflicts)) {
         if host.startup_blocker(&pipeline, false).ok().flatten().is_some() { continue; }
         let at_gate = pipeline.stage == Stage::Merge;
+        // Left alone for so long that only its end is looked for.
+        let mut left = false;
         let due = match pipeline.state {
             // A resolver at work is watched for its pull request merging or
             // closing, even with the switch turned off since it started.
@@ -3355,6 +3358,7 @@ pub fn poll(host: &dyn Host) {
                 let wanted = recent || super::needs_person(&pipeline);
                 let due = resolving || (wanted && parked < PARKED_PER_PASS && looked.is_none_or(|looked| (now - looked).num_minutes() >= every));
                 parked += usize::from(due);
+                left = !recent && !resolving;
                 due
             }
             State::Merged | State::Stopped => false,
@@ -3365,6 +3369,9 @@ pub fn poll(host: &dyn Host) {
         LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(pipeline.id.clone(), now);
         // GitHub being unreachable for a pass changes nothing and is tried again.
         let look = |step: &mut Step<'_>| {
+            // Checks someone reran weeks later must not merge it, nor a branch
+            // that moved start a review: nobody is waiting for either.
+            if left { return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) }; }
             if review_overdue(&step.p, step.host.now()) { return step.look_at_overdue_review(); }
             if waits_on_moved_head(&step.p) { return step.look_at_moved_head(false); }
             // The author is at work on a person's answer: its turn's end
