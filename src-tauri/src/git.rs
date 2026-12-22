@@ -5246,18 +5246,22 @@ git lfs post-checkout "$@"
     fn worktree_and_checkout_skip_hanging_lfs_filter_and_stock_lfs_post_checkout_hook() {
         use std::os::unix::fs::PermissionsExt;
         let _home = crate::store::temp_home();
-        // This computer's own `git lfs install` must not answer for the filters set here.
-        struct NoGlobalConfig(Option<std::ffi::OsString>);
-        impl Drop for NoGlobalConfig {
+        // This computer's own `git lfs install`, for its user or for everyone,
+        // must not answer for the filters set here.
+        struct OwnConfigOnly([(&'static str, Option<std::ffi::OsString>); 2]);
+        impl Drop for OwnConfigOnly {
             fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => std::env::set_var("GIT_CONFIG_GLOBAL", value),
-                    None => std::env::remove_var("GIT_CONFIG_GLOBAL"),
+                for (name, value) in &mut self.0 {
+                    match value.take() {
+                        Some(value) => std::env::set_var(name, value),
+                        None => std::env::remove_var(name),
+                    }
                 }
             }
         }
-        let _config = NoGlobalConfig(std::env::var_os("GIT_CONFIG_GLOBAL"));
+        let _config = OwnConfigOnly(["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"].map(|name| (name, std::env::var_os(name))));
         std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         let dir = repo();
         let p = dir.path();
         let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
