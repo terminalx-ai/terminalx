@@ -1463,6 +1463,15 @@
           "description": "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
           "type": "boolean"
         },
+        "onboardingStatus": {
+          "description": "Run the 60-second guided setup to check coding agents, discover SSH hosts, and choose starter model defaults.",
+          "enum": [
+            "pending",
+            "completed",
+            "dismissed"
+          ],
+          "type": "string"
+        },
         "openPrIn": {
           "description": "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
           "enum": [
