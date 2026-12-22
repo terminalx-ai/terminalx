@@ -195,7 +195,8 @@ const measure = (page) =>
 /** The title bar is in one piece: nothing over the window controls, nothing off the edge. */
 function fits(layout, { sidebarHidden = false } = {}) {
   const sessionActions = layout.actionButtons.find((button) => button.name === "Session actions");
-  const togglePanel = layout.actionButtons.find((button) => /^(Show|Hide) panel$/.test(button.name));
+  // With the side panel open its toggle is in the panel's own header, and the chat's maximize ends this one.
+  const togglePanel = layout.actionButtons.find((button) => /^(Show|Hide) panel$/.test(button.name)) ?? layout.actionButtons.find((button) => button.name === "Zen mode");
   return {
     "the header does not overflow the window": !layout.headerOverflows && layout.actions.right <= layout.window + SLACK,
     "every action is inside the header": layout.actionButtons.length >= 2 && layout.actionButtons.every((button) => button.left >= layout.header.left - SLACK && button.right <= layout.header.right + SLACK),

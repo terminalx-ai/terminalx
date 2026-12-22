@@ -1757,7 +1757,8 @@ export const SessionView = memo(function SessionView({
                 hasPorts={!!cloud?.ports.offered}
                 cloudTerminals={cloudTerminals}
                 onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
-                className={cn(calmHeader && HEADER_ICON_BUTTON, !calmHeader && cloud && HEADER_TIGHT)}
+                // In a tight cloud header it gives way to the title: the open side panel has the same overview.
+                className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT)}
               />
             )}
             {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
