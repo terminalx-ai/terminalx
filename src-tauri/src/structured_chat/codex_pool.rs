@@ -676,6 +676,11 @@ pub struct CodexProtocol {
     messages: indexmap::IndexMap<String, CodexMessage>,
     pending_requests: HashMap<String, (Value, String, Value)>,
     initialized: bool,
+    /// Set atomically under `protocol` lock by `PooledCodexDriver::close_internal`
+    /// when a `turn/start` was submitted on a pooled server before `active_turn_id`
+    /// arrived, so the EXISTING listener catches the `turnId` with zero gap, sends
+    /// `turn/interrupt`, and self-unsubscribes.
+    interrupt_on_turn_start: bool,
 }
 
 impl CodexProtocol {
@@ -704,6 +709,7 @@ impl CodexProtocol {
             messages: indexmap::IndexMap::new(),
             pending_requests: HashMap::new(),
             initialized: false,
+            interrupt_on_turn_start: false,
         }
     }
 
@@ -770,6 +776,7 @@ impl CodexProtocol {
             messages: snap.messages.into_iter().collect(),
             pending_requests: snap.pending_requests,
             initialized: snap.initialized,
+            interrupt_on_turn_start: false,
         }
     }
 
@@ -1925,8 +1932,10 @@ impl PooledCodexDriver {
         let open_thread_frame = proto.build_open_thread(None);
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
+        let listener_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let proto_for_cb = Arc::clone(&protocol);
         let closed_for_cb = Arc::clone(&closed);
+        let slot_for_cb = Arc::clone(&listener_slot);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
 
@@ -1936,8 +1945,37 @@ impl PooledCodexDriver {
                 let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
                 // Synchronize outbound callback frames with `close()` under the
                 // protocol lock so a Stop racing with `thread/start` completion
-                // can never transmit a queued `turn/start` after close.
+                // can never transmit a queued `turn/start` after close, while an
+                // already-submitted early `turn/start` is interrupted with zero gap.
                 if closed_for_cb.load(Ordering::SeqCst) {
+                    if p.interrupt_on_turn_start {
+                        let Some(val) = frame else {
+                            p.interrupt_on_turn_start = false;
+                            if let Some(id) =
+                                slot_for_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
+                            {
+                                server_for_cb.unsubscribe(id);
+                            }
+                            return;
+                        };
+                        if let Some((thread_id, turn_id)) = Self::extract_early_turn_id(&p, val) {
+                            p.interrupt_on_turn_start = false;
+                            let req_id = server_for_cb.rpc_id_counter().fetch_add(1, Ordering::Relaxed);
+                            let _ = server_for_cb.send(&json!({
+                                "id": req_id,
+                                "method": "turn/interrupt",
+                                "params": {
+                                    "threadId": thread_id,
+                                    "turnId": turn_id,
+                                }
+                            }));
+                            if let Some(id) =
+                                slot_for_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
+                            {
+                                server_for_cb.unsubscribe(id);
+                            }
+                        }
+                    }
                     return;
                 }
                 let parsed = p.receive(frame, now_ms);
@@ -1950,6 +1988,7 @@ impl PooledCodexDriver {
                 on_event(ev);
             }
         }));
+        *listener_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener_id);
 
         // Eagerly open/resume the tab's thread right away (queued behind
         // `initialize` if the server is still booting) so the thread is
@@ -1981,8 +2020,10 @@ impl PooledCodexDriver {
         let proto = CodexProtocol::from_snapshot(snapshot, Some(lease.server.rpc_id_counter()));
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
+        let listener_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let proto_for_cb = Arc::clone(&protocol);
         let closed_for_cb = Arc::clone(&closed);
+        let slot_for_cb = Arc::clone(&listener_slot);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
 
@@ -1991,6 +2032,34 @@ impl PooledCodexDriver {
             let events = {
                 let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
                 if closed_for_cb.load(Ordering::SeqCst) {
+                    if p.interrupt_on_turn_start {
+                        let Some(val) = frame else {
+                            p.interrupt_on_turn_start = false;
+                            if let Some(id) =
+                                slot_for_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
+                            {
+                                server_for_cb.unsubscribe(id);
+                            }
+                            return;
+                        };
+                        if let Some((thread_id, turn_id)) = Self::extract_early_turn_id(&p, val) {
+                            p.interrupt_on_turn_start = false;
+                            let req_id = server_for_cb.rpc_id_counter().fetch_add(1, Ordering::Relaxed);
+                            let _ = server_for_cb.send(&json!({
+                                "id": req_id,
+                                "method": "turn/interrupt",
+                                "params": {
+                                    "threadId": thread_id,
+                                    "turnId": turn_id,
+                                }
+                            }));
+                            if let Some(id) =
+                                slot_for_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
+                            {
+                                server_for_cb.unsubscribe(id);
+                            }
+                        }
+                    }
                     return;
                 }
                 let parsed = p.receive(frame, now_ms);
@@ -2003,6 +2072,7 @@ impl PooledCodexDriver {
                 on_event(ev);
             }
         }));
+        *listener_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener_id);
 
         Self {
             pool,
@@ -2036,111 +2106,74 @@ impl PooledCodexDriver {
         }
     }
 
+    fn extract_early_turn_id(p: &CodexProtocol, val: &Value) -> Option<(String, String)> {
+        let thread_id = p.thread_id.as_deref()?;
+        let turn_id = if val
+            .get("id")
+            .and_then(Value::as_u64)
+            .is_some_and(|rid| p.pending_turn_req_ids.contains(&rid))
+        {
+            val.get("result")
+                .and_then(|r| {
+                    r.pointer("/turn/id")
+                        .or_else(|| r.get("turnId"))
+                        .or_else(|| r.get("turn_id"))
+                })
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else if val.get("method").and_then(Value::as_str) == Some("turn/started") {
+            let params = val.get("params");
+            let tid_matches = params
+                .and_then(|pr| {
+                    pr.get("threadId")
+                        .or_else(|| pr.get("thread_id"))
+                        .or_else(|| pr.pointer("/thread/id"))
+                })
+                .and_then(Value::as_str)
+                .is_none_or(|t| t == thread_id);
+            if tid_matches {
+                params
+                    .and_then(|pr| {
+                        pr.pointer("/turn/id")
+                            .or_else(|| pr.get("turnId"))
+                            .or_else(|| pr.get("turn_id"))
+                    })
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        } else {
+            None
+        }?;
+        Some((thread_id.to_string(), turn_id))
+    }
+
     fn close_internal(&self, sync_grace: Option<Duration>) -> anyhow::Result<()> {
-        let (interrupt_frame, pending_early_turn) = {
+        let (interrupt_frame, keep_listener_for_early_interrupt) = {
             let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
             if self.closed.swap(true, Ordering::SeqCst) {
                 return Ok(());
             }
             p.pending_prompt = None;
             let interrupt = p.build_turn_interrupt();
-            let pending = if interrupt.is_none()
+            let keep_listener = interrupt.is_none()
                 && !self.dedicated
                 && (p.awaiting_completion || !p.pending_turn_req_ids.is_empty())
-            {
-                p.thread_id
-                    .clone()
-                    .map(|tid| (tid, p.pending_turn_req_ids.clone()))
-            } else {
-                None
-            };
-            (interrupt, pending)
+                && p.thread_id.is_some();
+            if keep_listener {
+                // Armed atomically under `self.protocol` lock with `self.closed = true`
+                // on the ALREADY-SUBSCRIBED listener: zero gap for `turn/started` frames!
+                p.interrupt_on_turn_start = true;
+            }
+            (interrupt, keep_listener)
         };
         if let Some(frame) = interrupt_frame {
             let _ = self.lease.server.send(&frame);
-        } else if let Some((thread_id, pending_req_ids)) = pending_early_turn {
-            // A `turn/start` was submitted on a shared pooled server, but Stop arrived
-            // before `active_turn_id` came back. Attach a one-shot listener to interrupt
-            // the turn the instant Codex announces its `turnId`, then self-unsubscribe.
-            let srv = Arc::clone(&self.lease.server);
-            let fired = Arc::new(AtomicBool::new(false));
-            let fired_cb = Arc::clone(&fired);
-            let slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
-            let slot_cb = Arc::clone(&slot);
-            let srv_cb = Arc::clone(&srv);
-            let watch_id = srv.subscribe(Arc::new(move |frame| {
-                let Some(val) = frame else {
-                    if let Some(id) = slot_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        srv_cb.unsubscribe(id);
-                    }
-                    return;
-                };
-                if fired_cb.load(Ordering::SeqCst) {
-                    return;
-                }
-                let turn_id = if val
-                    .get("id")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|rid| pending_req_ids.contains(&rid))
-                {
-                    val.get("result")
-                        .and_then(|r| {
-                            r.pointer("/turn/id")
-                                .or_else(|| r.get("turnId"))
-                                .or_else(|| r.get("turn_id"))
-                        })
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                } else if val.get("method").and_then(Value::as_str) == Some("turn/started") {
-                    let params = val.get("params");
-                    let tid_matches = params
-                        .and_then(|p| {
-                            p.get("threadId")
-                                .or_else(|| p.get("thread_id"))
-                                .or_else(|| p.pointer("/thread/id"))
-                        })
-                        .and_then(Value::as_str)
-                        .is_none_or(|t| t == thread_id);
-                    if tid_matches {
-                        params
-                            .and_then(|p| {
-                                p.pointer("/turn/id")
-                                    .or_else(|| p.get("turnId"))
-                                    .or_else(|| p.get("turn_id"))
-                            })
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                if let Some(tid) = turn_id {
-                    if !fired_cb.swap(true, Ordering::SeqCst) {
-                        let req_id = srv_cb.rpc_id_counter().fetch_add(1, Ordering::Relaxed);
-                        let _ = srv_cb.send(&json!({
-                            "id": req_id,
-                            "method": "turn/interrupt",
-                            "params": {
-                                "threadId": thread_id,
-                                "turnId": tid,
-                            }
-                        }));
-                        if let Some(id) = slot_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                            srv_cb.unsubscribe(id);
-                        }
-                    }
-                }
-            }));
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(watch_id);
-            if fired.load(Ordering::SeqCst) {
-                if let Some(id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    srv.unsubscribe(id);
-                }
-            }
         }
-        self.lease.server.unsubscribe(self.listener_id);
+        if !keep_listener_for_early_interrupt {
+            self.lease.server.unsubscribe(self.listener_id);
+        }
         if self.dedicated {
             match sync_grace {
                 Some(grace) => self.lease.server.retire_sync(grace),

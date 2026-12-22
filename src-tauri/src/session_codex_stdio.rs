@@ -151,8 +151,17 @@ fn native_launch(grant: &crate::cloud_grants::LaunchGrant, config: &crate::cloud
     let mut unset = Vec::new();
     for (name, value) in &grant.env {
         match value {
-            Some(value) => env.push((name.clone(), value.clone())),
-            None => unset.push(name.clone()),
+            Some(value) => {
+                unset.retain(|u| u != name);
+                env.retain(|(k, _)| k != name);
+                env.push((name.clone(), value.clone()));
+            }
+            None => {
+                env.retain(|(k, _)| k != name);
+                if !unset.iter().any(|u| u == name) {
+                    unset.push(name.clone());
+                }
+            }
         }
     }
     NativeLaunch { args, env, unset, model: route.and_then(|route| route.model.clone()), notice: route.and_then(|route| route.notice.clone()) }
@@ -755,6 +764,10 @@ impl SessionManager {
             false
         };
         env.extend(native.env);
+        // Strip every variable explicitly requested for removal by `native.unset`
+        // (e.g. OPENAI_API_KEY / CODEX_API_KEY from launch or workspace env) so
+        // `host.spawn` (which applies `unset` before `env`) never restores them.
+        env.retain(|(key, _)| !native.unset.iter().any(|u| u == key));
         // An added account's grant names its terminal home, whose hooks a
         // native tab cannot answer: native Codex runs in the account's
         // hook-free native home instead (#980). Skip for isolated lent grants.

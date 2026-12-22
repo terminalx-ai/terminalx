@@ -2823,6 +2823,17 @@ impl SessionManager {
         effort: Option<String>,
         account_key: Option<String>,
     ) -> crate::structured_chat::provider::StructuredSessionConfig {
+        self.prepare_claude_prewarm_config_with_lent(cwd, model, permission_mode, effort, account_key).0
+    }
+
+    fn prepare_claude_prewarm_config_with_lent(
+        &self,
+        cwd: &str,
+        model: Option<String>,
+        permission_mode: Option<String>,
+        effort: Option<String>,
+        account_key: Option<String>,
+    ) -> (crate::structured_chat::provider::StructuredSessionConfig, bool) {
         use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
 
         let provider = ProviderKind::Claude;
@@ -2867,6 +2878,7 @@ impl SessionManager {
             },
         )
         .unwrap_or_default();
+        let is_lent_grant = grant.lent_grant_id.is_some();
         let mut env_unset: Vec<String> = Vec::new();
         for (name, value) in &grant.env {
             match value {
@@ -2931,33 +2943,37 @@ impl SessionManager {
             env.entry(name)
                 .or_insert_with(|| crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string());
         }
-        StructuredSessionConfig {
-            session_id: "prewarm".to_string(),
-            tab_id: "standby".to_string(),
-            provider,
-            cwd: PathBuf::from(cwd),
-            binary: resolved_binary,
-            model: effective_model,
-            effort: normalized_effort,
-            permission_mode: Some(permission_mode),
-            provider_session_id: None,
-            fork_from: None,
-            account_key: resolved_account_key,
-            env,
-            extra_args,
-            ollama: None,
-            custom_route: None,
-            auth_method: None,
-            api_key: None,
-            gcp_project: None,
-            gcp_location: None,
-            system_prompt_append,
-            mcp_servers: Vec::new(),
-        }
+        (
+            StructuredSessionConfig {
+                session_id: "prewarm".to_string(),
+                tab_id: "standby".to_string(),
+                provider,
+                cwd: PathBuf::from(cwd),
+                binary: resolved_binary,
+                model: effective_model,
+                effort: normalized_effort,
+                permission_mode: Some(permission_mode),
+                provider_session_id: None,
+                fork_from: None,
+                account_key: resolved_account_key,
+                env,
+                extra_args,
+                ollama: None,
+                custom_route: None,
+                auth_method: None,
+                api_key: None,
+                gcp_project: None,
+                gcp_location: None,
+                system_prompt_append,
+                mcp_servers: Vec::new(),
+            },
+            is_lent_grant,
+        )
     }
 
     /// Pre-warm a standby Claude process inside this [`SessionManager`]'s
     /// owning [`crate::structured_chat::StructuredChatEngine`].
+    /// Never parks an ephemeral lent credential (`auth-relay/1`) in a background standby slot.
     pub fn prewarm_claude_standby(
         &self,
         cwd: &str,
@@ -2969,8 +2985,19 @@ impl SessionManager {
         crate::structured_chat::claude_prewarm::PrewarmOutcome,
         crate::structured_chat::claude_prewarm::ClaudePrewarmStats,
     )> {
-        let cfg =
-            self.prepare_claude_prewarm_config(cwd, model, permission_mode, effort, account_key);
+        let (cfg, is_lent_grant) = self.prepare_claude_prewarm_config_with_lent(
+            cwd,
+            model,
+            permission_mode,
+            effort,
+            account_key,
+        );
+        if is_lent_grant {
+            return Ok((
+                crate::structured_chat::claude_prewarm::PrewarmOutcome::Cancelled,
+                self.structured_chat.claude_prewarm_stats(),
+            ));
+        }
         let outcome = self.structured_chat.prewarm_claude_standby(&cfg)?;
         Ok((outcome, self.structured_chat.claude_prewarm_stats()))
     }
@@ -3238,12 +3265,10 @@ impl SessionManager {
                 codex_home.to_string_lossy().into_owned(),
             );
         }
-        // Record lent grant ID on TabRuntime; StructuredChatEngine binds it atomically
-        // inside `start_session_with_lent_grant` before spawning any driver.
+        // Return `lent_grant_id` to callers; `TabRuntime.lent_grant_id` is updated ONLY
+        // after `start_session_with_lent_grant` succeeds so a stale preparation can never
+        // overwrite a newer replacement grant's runtime association.
         let lent_grant_id = grant.lent_grant_id.clone();
-        if let Ok(mut rt) = rt_arc.lock() {
-            rt.lent_grant_id = lent_grant_id.clone();
-        }
         let mut env_unset: Vec<String> = Vec::new();
         for (name, value) in &grant.env {
             match value {
@@ -3956,8 +3981,9 @@ impl SessionManager {
                 log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
-        let queued_send_error = next_queued.and_then(|next| {
-            self.dispatch_structured_queued(rt_arc, session_id, tab_id, next).err()
+        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen)| {
+            self.dispatch_structured_queued(rt_arc, session_id, tab_id, next, expected_turn_gen)
+                .err()
         });
         if let Some(message) = queued_send_error {
             self.observer.automation_failed(session_id, tab_id, &message);
@@ -4070,7 +4096,7 @@ impl SessionManager {
                     };
                 match mgr
                     .structured_chat
-                    .start_session_with_lent_grant(config, Some(on_event), lent_grant_id)
+                    .start_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
                 {
                     Ok(info) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
@@ -4099,6 +4125,7 @@ impl SessionManager {
                         if !rt.stopping
                             && !mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire)
                         {
+                            rt.lent_grant_id = lent_grant_id;
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
                                     state.provider_session_id.clone()
@@ -4171,7 +4198,7 @@ impl SessionManager {
                 };
             let info = match self
                 .structured_chat
-                .start_session_with_lent_grant(config, Some(on_event), lent_grant_id)
+                .start_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
             {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
@@ -4236,6 +4263,7 @@ impl SessionManager {
                     None
                 }
             });
+            rt.lent_grant_id = lent_grant_id;
             rt.engine = Engine::StructuredStdio(TabStructuredState {
                 session_key,
                 provider,
@@ -7690,6 +7718,7 @@ impl SessionManager {
         // revoked, replaced, or expired, retire it immediately and refuse further input.
         if let Some(ref lent_gid) = rt.lent_grant_id {
             if !crate::remote::auth_relay::is_lent_grant_active(&tab.harness, lent_gid) {
+                let expired_gid = lent_gid.clone();
                 let pane_id = match &rt.engine {
                     Engine::Cli(p) => Some(p.pane_id.clone()),
                     _ => None,
@@ -7697,7 +7726,7 @@ impl SessionManager {
                 let had_child = rt.child.take().is_some();
                 rt.lent_grant_id = None;
                 drop(rt);
-                let _ = self.structured_chat.stop_session(session_id, tab_id);
+                self.structured_chat.retire_lent_grant(&tab.harness, &expired_gid);
                 if let Some(pid) = pane_id {
                     let _ = self.terminals.kill(&pid);
                 }
@@ -8729,7 +8758,7 @@ impl SessionManager {
     }
 
     /// Pop the next `StructuredStdio` queued message and mark its turn started.
-    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<PendingMessage> {
+    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<(PendingMessage, u64)> {
         if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
             return None;
         }
@@ -8750,30 +8779,47 @@ impl SessionManager {
             None,
         );
         rt.open_turn();
+        let expected_turn_gen = rt.turn_generation;
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
-        Some(next)
+        Some((next, expected_turn_gen))
     }
 
     /// Dispatch a previously claimed `StructuredStdio` queued prompt outside
     /// `Mutex<TabRuntime>`. Auto-starts the structured driver if the session
-    /// entry is missing and the tab exists in `index`.
+    /// entry is missing and the tab exists in `index`, while fencing against
+    /// concurrent Stop via `expected_turn_gen` and `rt.turn_open`.
     fn dispatch_structured_queued(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
         session_id: &str,
         tab_id: &str,
         next: PendingMessage,
+        expected_turn_gen: u64,
     ) -> std::result::Result<(), String> {
+        // Fence against Stop that completed after `claim_next_structured_queued` released `rt`.
+        {
+            let rt = rt_arc.lock().unwrap();
+            if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+                return Ok(());
+            }
+        }
         if !self.structured_chat.is_alive(session_id, tab_id) {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
                     let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
                         self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab)
                             .map_err(|err| format!("{err:#}"))?;
+                    // Re-check before spawning so a Stop during launch prep never starts a driver.
+                    {
+                        let rt = rt_arc.lock().unwrap();
+                        if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+                            return Ok(());
+                        }
+                    }
                     match self
                         .structured_chat
-                        .start_session_with_lent_grant(config, Some(on_event), lent_grant_id)
+                        .start_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
                     {
                         Ok(info) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
@@ -8785,6 +8831,12 @@ impl SessionManager {
                                 });
                             }
                             let mut rt = rt_arc.lock().unwrap();
+                            if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+                                drop(rt);
+                                let _ = self.structured_chat.stop_session(session_id, tab_id);
+                                return Ok(());
+                            }
+                            rt.lent_grant_id = lent_grant_id;
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
                                     state.provider_session_id.clone()
@@ -8801,6 +8853,9 @@ impl SessionManager {
                         Err(err) => {
                             let message = err.to_string();
                             let mut rt = rt_arc.lock().unwrap();
+                            if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+                                return Ok(());
+                            }
                             self.publish(
                                 &mut rt,
                                 Payload::TurnCompleted {
@@ -8820,6 +8875,13 @@ impl SessionManager {
                         }
                     }
                 }
+            }
+        }
+        // Final Stop fence immediately before delivering the prompt to the driver.
+        {
+            let rt = rt_arc.lock().unwrap();
+            if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+                return Ok(());
             }
         }
         let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
@@ -8912,8 +8974,8 @@ impl SessionManager {
                     if !rt.turn_open {
                         let next = self.claim_next_structured_queued(&mut rt);
                         drop(rt);
-                        if let Some(next) = next {
-                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next) {
+                        if let Some((next, expected_turn_gen)) = next {
+                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next, expected_turn_gen) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
                         }
@@ -8943,8 +9005,8 @@ impl SessionManager {
                                 None
                             }
                         };
-                        if let Some(next) = next {
-                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next) {
+                        if let Some((next, expected_turn_gen)) = next {
+                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next, expected_turn_gen) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
                         }
@@ -16641,7 +16703,19 @@ impl SessionManager {
                     if let Some((sid, tid)) = key.rsplit_once('/') {
                         let _ = self.auto_resume.cancel(sid, tid, "superseded");
                     }
-                    return write();
+                    let result = write();
+                    // Re-invalidate AFTER the raw write completes so a desktop sender
+                    // that snapshotted `non_local_input_rev` before `write()` finished
+                    // cannot establish local-only recovery ownership over this turn.
+                    {
+                        let mut rt = runtime.lock().unwrap();
+                        rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+                        rt.turn_local_owner_generation = None;
+                    }
+                    if let Some((sid, tid)) = key.rsplit_once('/') {
+                        let _ = self.auto_resume.cancel(sid, tid, "superseded");
+                    }
+                    return result;
                 }
             }
         }

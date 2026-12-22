@@ -355,6 +355,9 @@ impl StructuredChatEngine {
                 srv.retire_sync(Duration::from_millis(200));
             }
         }
+        if provider == "claude" {
+            let _ = self.claude_prewarm.cancel_all();
+        }
     }
 
     pub fn sidekick(&self) -> &Arc<sidekick::SidekickCoordinator> {
@@ -1285,6 +1288,17 @@ impl StructuredChatEngine {
             }
         }
 
+        // Revalidate incoming lent grant inside the single-flight gate BEFORE
+        // closing any existing mismatched driver so a delayed startup for an
+        // expired/revoked grant A can never terminate a healthy replacement grant B.
+        if let Some((ref provider, ref gid)) = lent_binding {
+            if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
+                anyhow::bail!(
+                    "Temporary lent credential for {provider} has expired or been revoked before session start."
+                );
+            }
+        }
+
         // Retire any existing live driver BEFORE installing the replacement entry;
         // if `lent_grant` changed (ordinary <-> lent or grant A -> grant B), mark the
         // old entry `stopped = true` under its driver lock so no concurrent respawn on
@@ -2001,6 +2015,25 @@ impl StructuredChatEngine {
                 let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let fresh =
                     self.spawn_driver(&key, &cfg, &[], &entry, entry.lent_grant.is_some())?;
+                // Revalidate grant liveness and entry lifecycle AFTER `spawn_driver`
+                // while still holding `entry.driver` so revocation racing during spawn
+                // closes `fresh` immediately instead of publishing and delivering a prompt.
+                let revoked_during_spawn = entry.lent_grant.as_ref().is_some_and(|(p, gid)| {
+                    !crate::remote::auth_relay::is_lent_grant_active(p, gid)
+                });
+                if self.shutting_down.load(Ordering::Acquire)
+                    || entry.stopped.load(Ordering::SeqCst)
+                    || revoked_during_spawn
+                {
+                    drop(guard);
+                    let _ = fresh.close_sync(Duration::from_millis(200));
+                    if let Some((ref provider, ref gid)) = entry.lent_grant {
+                        self.stop_session_if_lent_grant(session_id, tab_id, provider, gid);
+                    }
+                    anyhow::bail!(
+                        "Temporary lent credential was revoked or session stopped during respawn."
+                    );
+                }
                 *guard = Some(Arc::clone(&fresh));
                 fresh
             } else {
