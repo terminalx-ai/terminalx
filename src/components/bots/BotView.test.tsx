@@ -182,6 +182,9 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     view();
     const header = screen.getByTestId("bot-header");
     expect(within(header).getByRole("heading", { name: "Atlas" })).toBeTruthy();
+    // A top-level pane header sits on the titlebar row, at the titlebar's height.
+    expect(header.className).toContain("h-(--titlebar-h)");
+    expect(header.className).not.toMatch(/\bh-(9|10|12)\b/);
     expect(within(header).getByTestId("bot-avatar").dataset.role).toBe("cto");
     expect(within(header).getByTestId("bot-header-session").textContent).toBe("Home");
 

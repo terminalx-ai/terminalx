@@ -234,6 +234,31 @@ describe("StatusGroups", () => {
     expect(visibleRows()).toHaveLength(10);
   });
 
+  it("reveals every idle match past the first 10 while a filter is on, with no Show more", () => {
+    const { container } = render(<ul><StatusGroups sessions={idleMany(13)} filtered>{(row) => <Row key={row.id} row={row} />}</StatusGroups></ul>);
+    expect(visibleRows()).toHaveLength(13);
+    expect(container.querySelector("[data-testid='status-group-more-rows']")?.hasAttribute("inert")).toBe(false);
+    expect(screen.queryByRole("button", { name: /^Show \d+ more$/ })).toBeNull();
+  });
+
+  it("stills the fold chevron when motion is off in the app or the system", () => {
+    setPrefs({ animations: false });
+    try {
+      mountIdle();
+      expect(screen.getByTestId("status-group-fold").getAttribute("class")).not.toContain("transition");
+    } finally {
+      setPrefs({ animations: true });
+    }
+    cleanup();
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} }));
+    try {
+      mountIdle();
+      expect(screen.getByTestId("status-group-fold").getAttribute("class")).not.toContain("transition");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("has no Show more for 10 idle rows or fewer, and none in the other groups", () => {
     render(<ul><StatusGroups sessions={[...idleMany(10), ...Array.from({ length: 12 }, (_, i) => session(`run-${i}`, { tabs: [tab("in_progress")] }))]}>{(row) => <Row key={row.id} row={row} />}</StatusGroups></ul>);
     expect(screen.queryByRole("button", { name: /^Show \d+ more$/ })).toBeNull();

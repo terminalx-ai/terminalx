@@ -423,7 +423,7 @@ function BotHeader({
     <header
       data-tauri-drag-region="deep"
       data-testid="bot-header"
-      className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-chat pr-2.5"
+      className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline bg-chat pr-2.5"
       style={{ paddingLeft: sidebarOpen ? 10 : unscaledTitlebarInset(titlebarInset) }}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1.5">

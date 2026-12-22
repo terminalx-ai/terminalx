@@ -57,6 +57,9 @@
   --color-veil-card: var(--veil-card);
   --color-veil-raised: var(--veil-raised);
   --color-veil-strong: var(--veil-strong);
+  --color-scrim-surface: var(--scrim-surface);
+  --color-on-scrim: var(--on-scrim);
+  --color-on-scrim-muted: var(--on-scrim-muted);
 
   /* Calm workbench chrome, inset sheets, grouped surfaces, borders, and status pills. */
   --color-shell: var(--surface-shell);

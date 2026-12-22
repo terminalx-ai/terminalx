@@ -9,12 +9,14 @@ import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
+import { FoldBody } from "@/components/ui/Fold";
+import { UnreadDot } from "@/components/ui/UnreadDot";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { UpdateButton } from "./UpdateNotice";
 import { showPanelTab } from "@/lib/panelTab";
@@ -62,7 +64,6 @@ import { agent, errorMessage } from "@/lib/api";
 import { reportError, showError } from "@/lib/errorToasts";
 import { effectiveSidebarGroupBy, getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { openWorkspaceSplitPane } from "@/lib/workspaceSplitTree";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import { branchSessionsAsTabs } from "@/lib/tabLayouts";
 import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout";
 import { showDetachedRename } from "@/lib/branchToasts";
@@ -1538,7 +1539,6 @@ function ProjectGroup({
   const [sharedMemoryOpen, setSharedMemoryOpen] = useState(false);
   const menu = useRowMenu();
   const prefs = usePrefs();
-  const reduced = useReducedMotion();
   // Show a checkbox per conversation while picking. A single branch row
   // otherwise represents every tab, including tabs that aren't visible.
   const tabbedBranch = branchSessionsAsTabs(prefs);
@@ -1809,13 +1809,7 @@ function ProjectGroup({
         )}
       </DropdownMenu>
       {/* The branches slide open and closed: a grid row that grows from nothing to its content's height, which a height alone cannot animate. */}
-      <div
-        className={cn("grid", !reduced && "transition-[grid-template-rows,opacity] duration-200 ease-out", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
-        aria-hidden={!open}
-        inert={!open}
-        data-testid="project-branches"
-      >
-        <div className="min-h-0 overflow-hidden">
+      <FoldBody open={open} testId="project-branches">
       {/* Rows are inset and rounded; their content is indented by `--indent` under the project's name. */}
       <RunFamiliesContext.Provider value={families}>
       <ul className="flex flex-col [--indent:10px] [--indent-2:24px]">
@@ -1839,8 +1833,7 @@ function ProjectGroup({
         )}
       </ul>
       </RunFamiliesContext.Provider>
-        </div>
-      </div>
+      </FoldBody>
       {renaming !== null && (
         <RenameBranchDialog
           key={renaming}
@@ -1875,7 +1868,7 @@ export function RemovedWorkspaces({ id, count, opened, children }: { id: string;
         <span className="min-w-0 truncate">Removed workspaces ({count})</span>
         <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")} />
       </button>
-      {expanded && <ul className="flex flex-col">{children}</ul>}
+      <FoldBody open={expanded}><ul className="flex flex-col">{children}</ul></FoldBody>
     </li>
   );
 }
@@ -1901,7 +1894,7 @@ export function ArchivedSessions({ id, count, opened, children }: { id: string; 
         <span className="min-w-0 truncate">Archived ({count})</span>
         <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")} />
       </button>
-      {expanded && <ul className="flex flex-col">{children}</ul>}
+      <FoldBody open={expanded}><ul className="flex flex-col">{children}</ul></FoldBody>
     </li>
   );
 }
@@ -2322,7 +2315,7 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
 
       <Sub>
         <SubTrigger>
-          <Ellipsis /> More
+          <EllipsisVertical /> More
         </SubTrigger>
         <SubContent className="w-56 rounded-xl p-1.5">
           <MoveToLocalSectionItems sessionIds={ids} home={projectName ?? undefined} contextMenu={contextMenu} />
@@ -2627,7 +2620,7 @@ export function ConversationRow({
     : worker ? <WorkerTier piece={piece} found={found} session={session} />
     : <SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />;
   // Unread is the title in the foreground colour and this dot, never bold: bold widens the text and re-truncates it.
-  const unreadDot = unread ? <span aria-hidden data-testid="row-unread-dot" className={cn("size-1.5 shrink-0 rounded-full bg-info", yieldsToRowActions)} /> : null;
+  const unreadDot = unread ? <UnreadDot className={yieldsToRowActions} /> : null;
   // Without marks or pills, one quiet pinwheel says the row works, needs you or failed.
   const calmDot = calmMark && quietSignal?.state !== "offline" ? (() => {
     const pinwheelState = pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone];

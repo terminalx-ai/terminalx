@@ -2,6 +2,7 @@ import { createContext, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, Circle, CircleAlert, CircleDot, Plus } from "@/icons";
 import { WorkingIcon, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { FoldBody } from "@/components/ui/Fold";
 import { useSessionRowFacts, type StatusSession } from "@/lib/sessionRowStatus";
 import {
   groupSessionsByStatus,
@@ -11,7 +12,6 @@ import {
 } from "@/lib/sidebarView";
 import { isLocalKey } from "@/types/target";
 import { actionRow } from "./RowActions";
-import { useReducedMotion } from "@/lib/reducedMotion";
 import { cn } from "@/lib/cn";
 import { useFold } from "./useFold";
 
@@ -106,21 +106,6 @@ export function ActivityList<T extends SidebarStatusSession>({ sessions, childre
 const yieldsToAdd = "transition-opacity duration-100 group-hover/row:opacity-0 group-focus-within/row:opacity-0";
 const revealsOnRow = "invisible opacity-0 transition-opacity duration-100 group-hover/row:visible group-hover/row:opacity-100 group-focus-within/row:visible group-focus-within/row:opacity-100";
 
-/** A grid row that grows from nothing to its content's height with the panel's soft motion, which a height alone cannot animate. */
-function Fold({ open, children, testId }: { open: boolean; children: ReactNode; testId: string }) {
-  const reduced = useReducedMotion();
-  return (
-    <div
-      className={cn("grid", !reduced && "transition-[grid-template-rows,opacity] duration-(--duration-panel) ease-(--ease-out-soft)", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
-      aria-hidden={!open}
-      inert={!open}
-      data-testid={testId}
-    >
-      <div className="min-h-0 overflow-hidden">{children}</div>
-    </div>
-  );
-}
-
 /** A status's header (its fold chevron, icon and name, then its count in a fixed slot) and its rows below. */
 function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, filtered, sessions, activeId, draw }: { status: SidebarStatusGroup; scope: string; onAdd?: () => void; filtered: boolean; sessions: T[]; activeId: string | null; draw: (rows: T[]) => ReactNode }) {
   const [stored, toggle] = useFold(`status:${scope}:${status}`, true);
@@ -148,12 +133,12 @@ function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, fil
       {onAdd && <Button variant="ghost" size="icon-xs" aria-label={`New session (${label})`} onClick={onAdd} className={cn("absolute top-1 right-2.5 size-6", revealsOnRow)}><Plus /></Button>}
     </div>
     {kept && <ul className="flex flex-col [--indent:10px]">{draw([kept])}</ul>}
-    <Fold open={open} testId="status-group-rows">
+    <FoldBody open={open} testId="status-group-rows">
       <ul className="flex flex-col [--indent:10px]">{draw(shown)}</ul>
       {capped && <>
-        <Fold open={more} testId="status-group-more-rows">
+        <FoldBody open={more} testId="status-group-more-rows">
           <ul className="flex flex-col [--indent:10px]">{draw(rest)}</ul>
-        </Fold>
+        </FoldBody>
         <button
           type="button"
           aria-expanded={more}
@@ -163,6 +148,6 @@ function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, fil
           {more ? "Show less" : `Show ${rest.length} more`}
         </button>
       </>}
-    </Fold>
+    </FoldBody>
   </SidebarRowShapeContext.Provider></StatusGroupContext.Provider></li>;
 }

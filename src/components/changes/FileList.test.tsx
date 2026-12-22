@@ -70,7 +70,8 @@ describe("FileList", () => {
 
     fireEvent.click(srcFolder);
     expect(srcFolder.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("RightPanel.tsx")).toBeNull();
+    // Folded files ease away but stay in the page, out of reach.
+    expect(screen.getByText("RightPanel.tsx").closest("[inert][aria-hidden='true']")).not.toBeNull();
 
     expect(sumChanges(FILES)).toEqual({ additions: 36, deletions: 14 });
   });

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, ChevronDown, Ellipsis, Folder, FolderInput, FolderMinus, FolderPlus, Layers, Plus } from "@/icons";
+import { Check, ChevronDown, EllipsisVertical, Folder, FolderInput, FolderMinus, FolderPlus, Layers, Plus } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuItemText } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -126,7 +126,7 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
         handle={drag.handle}
         actions={<>
           <Button variant="ghost" size="icon-xs" aria-label={`New session in ${section.name}`} onClick={() => startSessionInSection(section.id)}><Plus /></Button>
-          <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><Ellipsis /></Button></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
         </>}
       />
       <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} onCloseAutoFocus={keepFocusForNameField}>

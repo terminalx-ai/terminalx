@@ -2421,3 +2421,16 @@ it("names quick-chat scratch files in the real bulk flow and cancels stale archi
   await act(async () => answer(true));
   expect(mocks.invoke.mock.calls.some(([command]) => command === "delete_session")).toBe(false);
 });
+
+it("folds a project's archived conversations away out of reach instead of unmounting them", async () => {
+  const { ArchivedSessions } = await import("./SessionSidebar");
+  render(<ul><ArchivedSessions id="fold-check" count={1} opened={false}><li><button type="button">Talk kept</button></li></ArchivedSessions></ul>);
+  const toggle = screen.getByRole("button", { name: /^Archived \(1\)/ });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("button", { name: "Talk kept" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Talk kept", hidden: true }).closest("[inert][aria-hidden='true']")).not.toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: "Talk kept" })).toBeTruthy();
+});

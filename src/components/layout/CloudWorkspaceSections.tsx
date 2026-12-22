@@ -5,6 +5,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { ArrowDown, ArrowUp, ChevronDown, Check, EllipsisVertical, Folder, FolderPlus, GripVertical, Pencil, Plus, Trash2 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { FoldBody } from "@/components/ui/Fold";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { RowActions, actionRow, yieldsToRowActions } from "./RowActions";
@@ -200,7 +201,7 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
         </DropdownMenuContent>
       </DropdownMenu></RowActions>}
     </div>
-    {open && <div className="min-w-0">{children}</div>}
+    <FoldBody open={open} className="min-w-0">{children}</FoldBody>
   </section>;
 }
 

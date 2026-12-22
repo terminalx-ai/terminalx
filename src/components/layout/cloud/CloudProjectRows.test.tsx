@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render as baseRender, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceListItem } from "@/lib/api";
 import type { CloudProject } from "@/types/target";
@@ -223,7 +223,31 @@ describe("flat cloud session rows and authorized owner identity", () => {
 });
 
 describe("cloud sidebar row parity, focus rings, pointer blur, unread emphasis & treeitem navigation", () => {
-  it("renders bold unread title without duplicate dot, trailing StatusPinwheel, gates leading StatusMarkIcon by useSidebarVisibility, and blurs on pointer click", () => {
+  it("opens the local rows' hover card on a cloud session row, with lines only for what the row knows", () => {
+    vi.useFakeTimers();
+    try {
+      const value = project(false);
+      value.workspaces[0].item.workspace.launch = null;
+      const base = loadedSidebarSessions();
+      checkpointRows.value = [{ ...base[0], branch: "fix-login", tabs: [{ tabId: "t1", harness: "claude", title: null, status: "completed", unread: true, pendingApprovals: 0, live: false }] }];
+      render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
+      const trigger = screen.getAllByTestId("cloud-session-row")[0].querySelector<HTMLElement>("button[data-row-trigger]")!;
+      fireEvent.pointerMove(trigger);
+      act(() => void vi.advanceTimersByTime(600));
+      const card = document.querySelector<HTMLElement>("[data-testid='session-hover']")!;
+      expect(card).toBeTruthy();
+      expect(within(card).getByText("Review fix")).toBeTruthy();
+      const facts = [...card.querySelectorAll("[data-card-fact]")].map((fact) => fact.getAttribute("data-card-fact"));
+      expect(facts).toEqual(["runs", "branch", "agent", "status"]);
+      expect(within(card).getByText("Cloud workspace One")).toBeTruthy();
+      expect(within(card).getByText("fix-login")).toBeTruthy();
+      expect(card.querySelector("[data-card-fact='project']")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("marks unread with the foreground title and the local row's dot (no weight change), trailing StatusPinwheel, gates leading StatusMarkIcon by useSidebarVisibility, and blurs on pointer click", () => {
     const value = project(false);
     value.workspaces[0].item.workspace.launch = null;
     const base = loadedSidebarSessions();
@@ -238,7 +262,12 @@ describe("cloud sidebar row parity, focus rings, pointer blur, unread emphasis &
     );
     const rows = screen.getAllByTestId("cloud-session-row");
     expect(within(rows[0]).queryByRole("img", { name: "Unread" })).toBeNull();
-    expect(rows[0].querySelector("[data-row-title]")?.className).toContain("font-semibold");
+    // Unread never changes the title's weight (it would re-truncate); it is the foreground colour and the local row's dot.
+    const unreadTitle = rows[0].querySelector("[data-row-title]")!;
+    expect(unreadTitle.className).not.toMatch(/font-(semibold|bold|medium)/);
+    expect(unreadTitle.className).toContain("text-foreground");
+    expect(rows[0].querySelectorAll('[data-testid="row-unread-dot"]')).toHaveLength(1);
+    expect(rows[1].querySelector('[data-testid="row-unread-dot"]')).toBeNull();
     expect(rows[1].querySelector('[data-testid="row-status-dot"] [data-status-pinwheel="needs-you"]')).toBeTruthy();
     expect(rows[0].querySelector('[data-testid="status-none"]')).toBeNull();
 

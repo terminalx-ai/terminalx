@@ -13,6 +13,8 @@ import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
+import { UnreadDot } from "@/components/ui/UnreadDot";
+import { SessionHoverCard, cloudSessionCardFacts } from "../SessionHoverCard";
 import {
   AsyncContextMenu,
   AsyncDropdownMenu,
@@ -751,6 +753,10 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const calmPinwheel = !visibility.showStatusPills && !visibility.showStatusMarks ? pinwheelState : null;
   const unread = status === "completed";
   const mentioned = useMentionMarked(row.key);
+  const { harnesses } = useSessionStore();
+  // The local rows' hover card, with the lines a cloud row has (read when it opens); the workspace's own card follows as notes.
+  const cardFacts = () => cloudSessionCardFacts(row, { workspace: node.item.workspace.name, harnesses, frontTabId, status: rowStatus.label, unread });
+  const cardNotes = workspaceCard(node.item, activity).split("\n").slice(1).filter(Boolean);
   const menu = useRowMenu();
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(row.title);
@@ -820,7 +826,6 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
         "relative flex min-h-8 items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] py-1 pr-2 transition-colors duration-150",
         highlightRow ? "bg-selected text-foreground" : activity.tone === "stopped" ? "text-muted-foreground hover:bg-surface-hover" : "text-foreground/85 hover:bg-surface-hover",
       )}
-      title={[row.branch ? `${row.branch} · ${row.title}` : row.title, workspaceCard(node.item, activity)].join("\n")}
       data-testid="cloud-session-row"
       data-session={row.key}
       {...(manage ? menu.surface : {})}
@@ -851,6 +856,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
             onSelectRow={() => selectCloudSession(row.key)}
           />
         )}
+        <SessionHoverCard title={row.title} facts={cardFacts} notes={cardNotes}>
         <button
           type="button"
           data-row-trigger
@@ -871,7 +877,8 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
           {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
           <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
           {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
-          <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "font-semibold text-foreground")}>{row.title}</span>
+          <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "text-foreground")}>{row.title}</span>
+          {unread && <UnreadDot className={yieldsToRowActions} />}
           {mentioned && (
             // 13.16: a teammate mentioned you here and it is not read yet.
             <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-mention/15 text-mention">
@@ -907,6 +914,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
             <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}><RowTime at={row.modified} className="text-xs" yields={false} /></span>
           )}
         </button>
+        </SessionHoverCard>
         </>
       )}
       <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet className={yieldsToRowActions} />

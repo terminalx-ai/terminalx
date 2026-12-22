@@ -2420,7 +2420,7 @@ function PluginCommandModal({
         showClose={false}
         layout="pinned"
         width="max-w-[44rem]"
-        overlayClassName="bg-black/65 backdrop-blur-[2px]"
+        overlayClassName="bg-(--scrim) backdrop-blur-[2px]"
         data-testid="plugin-command-modal"
         className="flex max-h-[82vh] flex-col overflow-hidden rounded-2xl border border-hairline bg-popover p-0 shadow-2xl"
       >
@@ -3111,7 +3111,7 @@ function PluginDetailPage({
                 )}
                 {detail.ruleTokens > 0 && (
                   <div
-                    className="h-full bg-[#a78bfa] transition-all"
+                    className="h-full bg-thinking transition-all"
                     style={{ width: `${Math.min(100 - Math.min(100, skillPctNum), Math.max(1.5, rulePctNum))}%` }}
                   />
                 )}
@@ -3167,7 +3167,7 @@ function PluginDetailPage({
                 <>
                   <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
                     <span className="inline-flex items-center gap-2 text-muted-foreground">
-                      <span aria-hidden className="size-2 rounded-full bg-[#a78bfa]" />
+                      <span aria-hidden className="size-2 rounded-full bg-thinking" />
                       <span>Rules</span>
                       <span className="tabular-nums text-faint">
                         ({detail.ruleTokens.toLocaleString()} tokens) {rulePctLabel}%

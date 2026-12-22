@@ -7,6 +7,7 @@ import { ActivityList, StatusGroups } from "./StatusGroups";
 import { conversationTitle, useSessionSelector } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 import { GripVertical } from "@/icons";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import { saveSidebarOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { editLocalSection, useLocalSections } from "@/lib/localSections";
@@ -370,12 +371,14 @@ export function useSidebarSortable(id: string) {
   const overlaid = list.rowDrag && sortable.isDragging;
   const style: CSSProperties = { transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition, position: "relative", zIndex: sortable.isDragging ? 10 : undefined, opacity: overlaid ? 0.4 : undefined };
   const handle = item && list.custom ? (
+    <WithTooltip label="Drag to reorder, or press Space">
     <button type="button" ref={sortable.setActivatorNodeRef} {...sortable.attributes} {...sortable.listeners}
-      aria-label={`Reorder ${item.name}`} title="Drag to reorder, or press Space"
+      aria-label={`Reorder ${item.name}`}
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
       className="flex size-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 active:cursor-grabbing">
       <GripVertical className="size-3" />
     </button>
+    </WithTooltip>
   ) : null;
   return { ref, style, handle };
 }
@@ -413,12 +416,14 @@ export function useSidebarSectionDrag(section: { id: string; name: string }, sor
   const headerRef = usePointerDrag(!!scope && sortable, sort.listeners, () => {});
   const style: CSSProperties = { transform: CSS.Translate.toString(sort.transform), transition: sort.transition, position: "relative", zIndex: sort.isDragging ? 10 : undefined, opacity: sort.isDragging ? 0.4 : undefined };
   const handle = scope && sortable ? (
+    <WithTooltip label="Drag to reorder sections, or press Space">
     <button type="button" ref={sort.setActivatorNodeRef} {...sort.attributes} {...sort.listeners}
-      aria-label={`Reorder section ${section.name}`} title="Drag to reorder sections, or press Space"
+      aria-label={`Reorder section ${section.name}`}
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
       className="flex size-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-faint opacity-0 outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 active:cursor-grabbing group-hover/row:opacity-100">
       <GripVertical className="size-3" />
     </button>
+    </WithTooltip>
   ) : null;
   return { ref, headerRef, style, handle, over: isOver };
 }

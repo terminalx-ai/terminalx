@@ -133,6 +133,11 @@
   --switch-thumb: oklch(0.98 0 0);
   /* What dims the app behind a dialog. */
   --scrim: oklch(0 0 0 / 45%);
+  /* The image viewer's dark stage, the same in both modes: the scrim it sits on, its chips, and the ink on them. */
+  --scrim-strong: oklch(0 0 0 / 90%);
+  --scrim-surface: oklch(0.205 0 0);
+  --on-scrim: oklch(1 0 0);
+  --on-scrim-muted: oklch(1 0 0 / 50%);
   --surface-chat: color-mix(in oklab, var(--surface-page) 88%, black);
   /* Near black in the dark: a terminal reads as a terminal at a glance, apart from the chat. */
   --surface-terminal: oklch(0.13 0 0);
@@ -169,6 +174,11 @@
   --switch-off: oklch(0 0 0 / 22%);
   --switch-thumb: oklch(1 0 0);
   --scrim: oklch(0 0 0 / 45%);
+  /* The image viewer's dark stage, the same in both modes: the scrim it sits on, its chips, and the ink on them. */
+  --scrim-strong: oklch(0 0 0 / 90%);
+  --scrim-surface: oklch(0.205 0 0);
+  --on-scrim: oklch(1 0 0);
+  --on-scrim-muted: oklch(1 0 0 / 50%);
   --surface-thumb: var(--surface-card);
   --shadow-surface: 0 1px 2px oklch(0 0 0 / 10%), 0 0 0 1px oklch(0 0 0 / 4%);
   --shadow-card: 0 1px 3px oklch(0 0 0 / 6%);

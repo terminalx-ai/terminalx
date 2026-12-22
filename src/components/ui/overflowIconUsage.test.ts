@@ -17,9 +17,6 @@ const ALLOWLIST = new Map<string, string>([
   ["icons/index.ts", "exports the icon set"],
   // "Edit…": the dots extend the word, as a text ellipsis would; the button is labelled, not an icon-only overflow.
   ["components/settings/DefaultModelsSettings.tsx", "text ellipsis after a labelled button"],
-  // Sidebar files that another change owns at the moment; their triggers move to ⋮ with that change.
-  ["components/layout/SessionSidebar.tsx", "pending sidebar change"],
-  ["components/layout/LocalSidebarSections.tsx", "pending sidebar change"],
 ]);
 
 const HORIZONTAL = /<(Ellipsis|MoreHorizontal|More)(Icon)?\b(?!Vertical)/g;

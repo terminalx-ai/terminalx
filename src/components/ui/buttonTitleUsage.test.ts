@@ -11,14 +11,7 @@ import { describe, expect, it } from "vitest";
 const SRC = join(__dirname, "..", "..");
 
 /** Files that are not covered by this guard, with the reason. */
-const ALLOWLIST = new Map<string, string>([
-  ["components/layout/StatusGroups.tsx", "converted separately"],
-  ["components/layout/SidebarSort.tsx", "converted separately"],
-  ["components/layout/LocalSidebarSections.tsx", "converted separately"],
-  ["components/layout/ChatListSidebar.tsx", "converted separately"],
-  ["components/layout/SessionSidebar.tsx", "converted separately"],
-  ["components/layout/RunRows.tsx", "converted separately"],
-]);
+const ALLOWLIST = new Map<string, string>([]);
 
 /** Native icon-only buttons are checked in these files. */
 const NATIVE_BUTTON_FILES = new Set([
@@ -31,12 +24,20 @@ const NATIVE_BUTTON_FILES = new Set([
   "components/editor/EditorToolbar.tsx",
   "components/editor/DiffEditorPane.tsx",
   "components/chat/TurnBlock.tsx",
+  "components/layout/StatusGroups.tsx",
+  "components/layout/SidebarSort.tsx",
+  "components/layout/LocalSidebarSections.tsx",
+  "components/layout/ChatListSidebar.tsx",
+  "components/layout/SessionSidebar.tsx",
+  "components/layout/RunRows.tsx",
 ]);
 
 /** Buttons whose label is text, not an icon: the title there is a longer hint. Keyed by file, then a fragment of the tag. */
 const TEXT_BUTTONS = new Map<string, string[]>([
   ["components/changes/PrChecks.tsx", ["title={thread.path}"]],
   ["components/orchestration/RunView.tsx", ["Change this run's budget and window level", "The ${fromKind} come from the routing table"]],
+  // A list heading: its visible name is the button's label.
+  ["components/layout/SessionSidebar.tsx", ["id={`list-${id}`}"]],
 ]);
 
 function sourceFiles(dir: string): string[] {

@@ -6,6 +6,7 @@ import { modelLabel } from "@/lib/models";
 import { ThisComputer } from "@/lib/platform";
 import { ago } from "@/lib/time";
 import { isLocalKey } from "@/types/target";
+import type { CloudSessionRow } from "@/lib/cloudSessions";
 import type { SessionEntry } from "@/types/session";
 import { besideSidebar } from "./RunRows";
 
@@ -51,10 +52,44 @@ export function sessionCardFacts(
     const agent = harnesses.find((harness) => harness.id === tab.harness)?.name ?? tab.harness;
     facts.push({ key: "agent", label: "Agent", value: tab.model ? `${agent} · ${modelLabel(tab.harness, tab.model)}` : agent });
   }
-  const at = conversationTime(session);
+  const state = stateFact(status, unread, conversationTime(session), now);
+  if (state) facts.push(state);
+  return facts;
+}
+
+/** The status line: the row's label, unread, and how long ago its conversation last moved. */
+function stateFact(status: string, unread: boolean, at: string, now: number): SessionCardFact | null {
   const when = at && Number.isFinite(Date.parse(at)) ? ago(Date.parse(at), now) : "";
   const state = [status, unread ? "Unread" : "", when].filter(Boolean).join(" · ");
-  if (state) facts.push({ key: "status", label: "Status", value: state });
+  return state ? { key: "status", label: "Status", value: state } : null;
+}
+
+/**
+ * A cloud session row's card lines, from what the row itself knows: the cloud workspace it runs in, its branch, the
+ * agent in front (a cloud tab carries no model), and its status with its last activity. It has no local project
+ * link, so it has no Project line; any other missing line is left out, never guessed.
+ */
+export function cloudSessionCardFacts(
+  row: CloudSessionRow,
+  { workspace, harnesses, frontTabId, status, unread, now = Date.now() }: {
+    /** The name of the cloud workspace the session runs in. */
+    workspace: string;
+    harnesses: readonly { id: string; name: string }[];
+    /** The agent tab in front of the row, when known. */
+    frontTabId: string | null;
+    status: string;
+    unread: boolean;
+    now?: number;
+  },
+): SessionCardFact[] {
+  const facts: SessionCardFact[] = [];
+  if (workspace) facts.push({ key: "runs", label: "Runs on", value: `Cloud workspace ${workspace}` });
+  const branch = row.branch ?? row.rowStatus?.branch ?? null;
+  if (branch) facts.push({ key: "branch", label: "Branch", value: branch });
+  const tab = row.tabs.find((entry) => entry.tabId === frontTabId) ?? row.tabs[0];
+  if (tab?.harness) facts.push({ key: "agent", label: "Agent", value: harnesses.find((harness) => harness.id === tab.harness)?.name ?? tab.harness });
+  const state = stateFact(status, unread, conversationTime(row), now);
+  if (state) facts.push(state);
   return facts;
 }
 

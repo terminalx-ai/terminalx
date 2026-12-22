@@ -159,6 +159,9 @@ it("shows 200 activities as one line each, opens and folds long comments, and pe
   fireEvent.click(screen.getByRole("button", { name: "Show more" }));
   expect(screen.getByText("x".repeat(1800))).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+  // Folding the row eases its comment away; it stays drawn, out of reach.
+  fireEvent.click(within(screen.getAllByTestId("pr-activity-item")[0]).getByRole("button", { expanded: true }));
+  expect(screen.getAllByTestId("markdown").at(-1)!.closest("[inert][aria-hidden='true']")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Activity order" }));
   expect(screen.getAllByTestId("pr-activity-item")[0].textContent).toContain("person-0");
   expect(getPrefs().prActivityOrder).toBe("oldest");

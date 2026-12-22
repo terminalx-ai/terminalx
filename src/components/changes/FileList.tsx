@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ChevronRight } from "@/icons";
 import { useReviewComments } from "./ReviewComments";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
+import { FoldBody } from "@/components/ui/Fold";
 import { cn } from "@/lib/cn";
 import { dirName, fileName } from "@/lib/paths";
 import type { ChangedFile } from "@/types/session";
@@ -118,7 +119,7 @@ function Folder({ name, path, expandAll, children }: { name: string; path: strin
       <ChevronRight className={cn("size-3 shrink-0 transition-transform", expanded && "rotate-90")} />
       <FileTypeIcon name={name} isDir size={14} /><span className="truncate">{name}</span>
     </button>
-    {expanded && <div className="ml-3 border-l border-hairline">{children}</div>}
+    <FoldBody open={expanded} className="ml-3 border-l border-hairline">{children}</FoldBody>
   </div>;
 }
 

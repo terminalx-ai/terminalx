@@ -158,6 +158,8 @@ it("offers conversation-preserving cleanup in the list view and marks kept histo
   mount();
   // Set apart from the live chats under its fold (#696).
   expect(screen.queryByRole("button", { name: /^Talk kept/ })).toBeNull();
+  // Folded, it stays in the page out of reach, so it can ease open.
+  expect(screen.getByRole("button", { name: /^Talk kept/, hidden: true }).closest("[inert]")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
   const kept = screen.getByRole("button", { name: "Talk kept (workspace removed)" });
   expect(within(kept).getByText("removed")).toBeTruthy();

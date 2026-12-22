@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { SessionEntry } from "@/types/session";
 import { ThisComputer } from "@/lib/platform";
-import { SessionCardBody, SessionHoverCard, sessionCardFacts } from "./SessionHoverCard";
+import type { CloudSessionRow } from "@/lib/cloudSessions";
+import { SessionCardBody, SessionHoverCard, cloudSessionCardFacts, sessionCardFacts } from "./SessionHoverCard";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue({}) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -65,6 +66,35 @@ describe("sessionCardFacts", () => {
   it("falls back to the agent's id when its name is not known", () => {
     const facts = sessionCardFacts(session(), { ...context, harnesses: [], status: "Idle", unread: false });
     expect(facts.find((fact) => fact.key === "agent")?.value).toBe("claude");
+  });
+});
+
+describe("cloudSessionCardFacts", () => {
+  const cloudRow = (extra: Partial<CloudSessionRow> = {}): CloudSessionRow => ({
+    key: "cloud:org:ws:s1", orgId: "org", workspaceId: "ws", sessionId: "s1", title: "Review fix", branch: "fix-login", worktreeName: null,
+    created: "2026-10-10T11:00:00Z", modified: "2026-10-10T11:00:00Z", lastMessageAt: "2026-10-10T11:55:00Z", pinned: false, archived: false,
+    tabs: [
+      { tabId: "a", harness: "codex", title: null, status: "idle", unread: false, pendingApprovals: 0, live: false },
+      { tabId: "b", harness: "claude", title: null, status: "completed", unread: true, pendingApprovals: 0, live: false },
+    ],
+    source: "live",
+    ...extra,
+  });
+
+  it("lists the cloud workspace it runs in, its branch, the agent in front and its status, from the row's own data", () => {
+    const facts = cloudSessionCardFacts(cloudRow(), { workspace: "One", harnesses: [{ id: "claude", name: "Claude" }], frontTabId: "b", status: "Done", unread: true, now: NOW });
+    expect(facts.map((fact) => [fact.key, fact.value])).toEqual([
+      ["runs", "Cloud workspace One"],
+      ["branch", "fix-login"],
+      ["agent", "Claude"],
+      ["status", "Done · Unread · 5m ago"],
+    ]);
+  });
+
+  it("takes the branch from the row's status when the row names none, and omits what it does not know", () => {
+    expect(cloudSessionCardFacts(cloudRow({ branch: null, rowStatus: { tabs: [], branch: "fix" } as CloudSessionRow["rowStatus"] }), { workspace: "One", harnesses: [], frontTabId: null, status: "", unread: false, now: NOW })
+      .map((fact) => [fact.key, fact.value])).toEqual([["runs", "Cloud workspace One"], ["branch", "fix"], ["agent", "codex"], ["status", "5m ago"]]);
+    expect(cloudSessionCardFacts(cloudRow({ branch: null, tabs: [], lastMessageAt: null, created: "" }), { workspace: "", harnesses: [], frontTabId: null, status: "", unread: false, now: NOW })).toEqual([]);
   });
 });
 
