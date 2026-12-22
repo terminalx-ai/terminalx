@@ -12,6 +12,9 @@ const strings = (node) => ts.isUnionTypeNode(node) && node.types.every((type) =>
 it("keeps every migrated preference enum in sync with its TypeScript type", () => {
   const defaults = JSON.parse(read("src/lib/userPreferenceDefaults.json"));
   const expected = {};
+  /** Preferences whose types are theme.ts's: read there, below. */
+  const themeTypes = [["theme", "ThemeId"], ["mode", "Mode"], ["accent", "AccentId"], ["colourVision", "ColourVisionMode"], ["contrast", "ContrastLevel"]];
+  const unread = [];
   const source = ast("src/lib/prefs.ts").statements;
   // A union written in place, or under a name of its own in the same file.
   const union = (type) => ts.isTypeReferenceNode(type)
@@ -22,15 +25,21 @@ it("keeps every migrated preference enum in sync with its TypeScript type", () =
   for (const member of prefs.members) {
     if (!ts.isPropertySignature(member) || !member.type || !(member.name.getText() in defaults)) continue;
     const values = union(member.type);
-    if (values) expected[member.name.getText()] = values;
+    const key = member.name.getText();
+    if (values) expected[key] = values;
+    // A choice this cannot read must not pass as if it had been compared.
+    else if (typeof defaults[key] === "string" && member.type.kind !== ts.SyntaxKind.StringKeyword && !themeTypes.some(([name]) => name === key)) {
+      unread.push(`${key}: ${member.type.getText()}`);
+    }
   }
   const theme = ast("src/lib/theme.ts");
-  for (const [key, name] of [["theme", "ThemeId"], ["mode", "Mode"], ["accent", "AccentId"], ["colourVision", "ColourVisionMode"], ["contrast", "ContrastLevel"]]) {
+  for (const [key, name] of themeTypes) {
     const alias = theme.statements.find((node) => ts.isTypeAliasDeclaration(node) && node.name.text === name);
     expect(alias).toBeDefined();
     expected[key] = strings(alias.type);
     expect(expected[key]).not.toBeNull();
   }
+  expect(unread, "types this check cannot follow").toEqual([]);
   const actual = Object.fromEntries([...read("src-tauri/src/store/settings/schema.rs").matchAll(/one_of\("preferences\.([^"]+)", &\[([^\]]+)\]\)/g)]
     .map(([, key, values]) => [key, JSON.parse(`[${values}]`).sort()]));
   expect(actual).toEqual(expected);
