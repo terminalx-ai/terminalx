@@ -219,6 +219,7 @@ export async function refreshPortfolioReports(options?: {
 }): Promise<WorkstreamReportsState> {
   const seq = ++reportsRequestSeq;
   setReportsStore({ loading: true, error: null });
+  let selfPromise: Promise<ReportsRefreshOutcome> | null = null;
   const outcomePromise = (async (): Promise<ReportsRefreshOutcome> => {
     try {
       const raw = await invoke<WorkstreamReportsState | null>("workstreams_reports_get");
@@ -234,10 +235,9 @@ export async function refreshPortfolioReports(options?: {
         setReportsStore({ data, loaded: true, loading: false, error: null, updatedAt: new Date().toISOString() });
         return outcome;
       }
-      // Superseded by a newer refresh: await its outcome (or use its completed outcome)
-      // so both fresh data and refresh errors propagate accurately in either completion order.
-      return activeReportsOutcome
-        ? await activeReportsOutcome
+      const next = activeReportsOutcome;
+      return next && next !== selfPromise
+        ? await next
         : (latestReportsOutcome ?? { ok: true, data: reportsStore.data });
     } catch (cause) {
       if (seq === reportsRequestSeq) {
@@ -246,8 +246,9 @@ export async function refreshPortfolioReports(options?: {
         setReportsStore({ loaded: true, loading: false, error: errorMessage(cause) });
         return outcome;
       }
-      return activeReportsOutcome
-        ? await activeReportsOutcome
+      const next = activeReportsOutcome;
+      return next && next !== selfPromise
+        ? await next
         : (latestReportsOutcome ?? { ok: false, cause });
     } finally {
       if (seq === reportsRequestSeq) {
@@ -255,6 +256,7 @@ export async function refreshPortfolioReports(options?: {
       }
     }
   })();
+  selfPromise = outcomePromise;
   activeReportsOutcome = outcomePromise;
   const finalOutcome = await outcomePromise;
   if (!finalOutcome.ok) {
@@ -536,6 +538,9 @@ function teardownQuotaSubscriptions() {
     clearTimeout(quotaResetTimer);
     quotaResetTimer = null;
   }
+  // Drop cached quota state on disable/unmount so re-enabling Portfolio always fetches fresh data.
+  quotaPaceCache.clear();
+  quotaRequestSeq.clear();
 }
 
 function acquireQuotaSubscription(): () => void {
@@ -706,6 +711,20 @@ export async function updateWorkstreamPriority(sectionId: string, priority: numb
 export async function updateWorkstreamManagers(sectionId: string, managerSessionIds: string[]): Promise<void> {
   await invoke("edit_local_section", {
     edit: { kind: "setManagers", id: sectionId, managerSessionIds },
+  });
+  await refreshLocalSections().catch(() => {});
+}
+
+export async function addWorkstreamManager(sectionId: string, sessionId: string): Promise<void> {
+  await invoke("edit_local_section", {
+    edit: { kind: "addManager", id: sectionId, sessionId },
+  });
+  await refreshLocalSections().catch(() => {});
+}
+
+export async function removeWorkstreamManager(sectionId: string, sessionId: string): Promise<void> {
+  await invoke("edit_local_section", {
+    edit: { kind: "removeManager", id: sectionId, sessionId },
   });
   await refreshLocalSections().catch(() => {});
 }

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { agent, api, errorMessage, invoke } from "@/lib/api";
 import { getPrefs } from "@/lib/prefs";
+import { getSessionStore } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 
 export type WorkstreamMilestoneStatus =
@@ -270,6 +271,7 @@ function toQueryArg(filter?: ChangelogFilter): Record<string, unknown> | null {
 export async function refreshWorkstreamReports(): Promise<WorkstreamReportsState> {
   const seq = ++reportsRequestSeq;
   setReportsState({ loading: true });
+  let selfPromise: Promise<WorkstreamReportsOutcome> | null = null;
   const outcomePromise = (async (): Promise<WorkstreamReportsOutcome> => {
     try {
       const saved = await invoke<WorkstreamReportsState>("workstreams_reports_get");
@@ -283,8 +285,9 @@ export async function refreshWorkstreamReports(): Promise<WorkstreamReportsState
         setReportsState({ ...next, loaded: true, loading: false, error: null });
         return outcome;
       }
-      return activeReportsOutcome
-        ? await activeReportsOutcome
+      const newer = activeReportsOutcome;
+      return newer && newer !== selfPromise
+        ? await newer
         : (latestReportsOutcome ?? {
             ok: true,
             data: {
@@ -299,8 +302,9 @@ export async function refreshWorkstreamReports(): Promise<WorkstreamReportsState
         setReportsState({ loading: false, error: errorMessage(cause) });
         return outcome;
       }
-      return activeReportsOutcome
-        ? await activeReportsOutcome
+      const newer = activeReportsOutcome;
+      return newer && newer !== selfPromise
+        ? await newer
         : (latestReportsOutcome ?? { ok: false, cause });
     } finally {
       if (seq === reportsRequestSeq) {
@@ -308,6 +312,7 @@ export async function refreshWorkstreamReports(): Promise<WorkstreamReportsState
       }
     }
   })();
+  selfPromise = outcomePromise;
   activeReportsOutcome = outcomePromise;
   const finalOutcome = await outcomePromise;
   if (!finalOutcome.ok) {
@@ -474,29 +479,52 @@ export async function publishWorkstreamReport(
   input: PublishWorkstreamReportInput,
 ): Promise<WorkstreamReport> {
   const seq = ++reportsRequestSeq;
-  try {
-    const saved = await invoke<WorkstreamReport>("workstreams_report_publish", { input });
-    if (seq === reportsRequestSeq) {
-      setReportsState({
+  let savedReport!: WorkstreamReport;
+  const outcomePromise = (async (): Promise<WorkstreamReportsOutcome> => {
+    try {
+      const saved = await invoke<WorkstreamReport>("workstreams_report_publish", { input });
+      savedReport = saved;
+      const nextData: WorkstreamReportsState = {
+        portfolioManagerSessionId: reportsState.portfolioManagerSessionId,
         reports: {
           ...reportsState.reports,
           [saved.sectionId]: saved,
         },
-        loaded: true,
-        loading: false,
-        error: null,
-      });
-    } else {
+      };
+      if (seq === reportsRequestSeq) {
+        const outcome: WorkstreamReportsOutcome = { ok: true, data: nextData };
+        latestReportsOutcome = outcome;
+        setReportsState({
+          reports: nextData.reports,
+          loaded: true,
+          loading: false,
+          error: null,
+        });
+        return outcome;
+      }
       void refreshWorkstreamReports().catch(() => {});
+      return { ok: true, data: nextData };
+    } catch (cause) {
+      if (seq === reportsRequestSeq) {
+        const outcome: WorkstreamReportsOutcome = { ok: false, cause };
+        latestReportsOutcome = outcome;
+        setReportsState({ loading: false, error: errorMessage(cause) });
+        return outcome;
+      }
+      return { ok: false, cause };
+    } finally {
+      if (seq === reportsRequestSeq) {
+        activeReportsOutcome = null;
+      }
     }
-    refreshActiveChangelogs();
-    return saved;
-  } catch (cause) {
-    if (seq === reportsRequestSeq) {
-      setReportsState({ loading: false, error: errorMessage(cause) });
-    }
-    throw cause;
+  })();
+  activeReportsOutcome = outcomePromise;
+  const outcome = await outcomePromise;
+  if (!outcome.ok) {
+    throw outcome.cause;
   }
+  refreshActiveChangelogs();
+  return savedReport;
 }
 
 export async function appendWorkstreamChangelog(
@@ -512,29 +540,44 @@ export async function setPortfolioManager(
   options?: { onlyIfNoLiveManager?: boolean },
 ): Promise<WorkstreamReportsState> {
   const seq = ++reportsRequestSeq;
-  try {
-    const payload = options?.onlyIfNoLiveManager
-      ? { sessionId, onlyIfNoLiveManager: true }
-      : { sessionId };
-    const saved = await invoke<WorkstreamReportsState>("workstreams_portfolio_manager_set", payload);
-    const next: WorkstreamReportsState = {
-      portfolioManagerSessionId: saved?.portfolioManagerSessionId ?? null,
-      reports: saved?.reports ?? reportsState.reports,
-    };
-    if (seq === reportsRequestSeq) {
-      latestReportsOutcome = { ok: true, data: next };
-      setReportsState({ ...next, loaded: true, loading: false, error: null });
-    } else {
+  const outcomePromise = (async (): Promise<WorkstreamReportsOutcome> => {
+    try {
+      const payload = options?.onlyIfNoLiveManager
+        ? { sessionId, onlyIfNoLiveManager: true }
+        : { sessionId };
+      const saved = await invoke<WorkstreamReportsState>("workstreams_portfolio_manager_set", payload);
+      const next: WorkstreamReportsState = {
+        portfolioManagerSessionId: saved?.portfolioManagerSessionId ?? null,
+        reports: saved?.reports ?? reportsState.reports,
+      };
+      if (seq === reportsRequestSeq) {
+        const outcome: WorkstreamReportsOutcome = { ok: true, data: next };
+        latestReportsOutcome = outcome;
+        setReportsState({ ...next, loaded: true, loading: false, error: null });
+        return outcome;
+      }
       void refreshWorkstreamReports().catch(() => {});
+      return { ok: true, data: next };
+    } catch (cause) {
+      if (seq === reportsRequestSeq) {
+        const outcome: WorkstreamReportsOutcome = { ok: false, cause };
+        latestReportsOutcome = outcome;
+        setReportsState({ loading: false, error: errorMessage(cause) });
+        return outcome;
+      }
+      return { ok: false, cause };
+    } finally {
+      if (seq === reportsRequestSeq) {
+        activeReportsOutcome = null;
+      }
     }
-    return next;
-  } catch (cause) {
-    if (seq === reportsRequestSeq) {
-      latestReportsOutcome = { ok: false, cause };
-      setReportsState({ loading: false, error: errorMessage(cause) });
-    }
-    throw cause;
+  })();
+  activeReportsOutcome = outcomePromise;
+  const outcome = await outcomePromise;
+  if (!outcome.ok) {
+    throw outcome.cause;
   }
+  return outcome.data;
 }
 
 async function resolveDefaultHarness(explicit?: string): Promise<string> {
@@ -597,6 +640,13 @@ export async function createPortfolioManagerThread(
     const latest = await refreshWorkstreamReports();
     if (latest.portfolioManagerSessionId !== session.id) {
       throw new Error("Portfolio Manager changed before the briefing could be delivered.");
+    }
+    const liveSession =
+      typeof getSessionStore === "function"
+        ? getSessionStore().sessions.find((s) => s.id === session.id)
+        : undefined;
+    if (liveSession?.archived) {
+      throw new Error("Portfolio Manager session was archived before the briefing could be delivered.");
     }
     await agent.send(session.id, firstTab.id, prompt);
   }

@@ -2748,6 +2748,8 @@ pub async fn edit_local_section(app: AppHandle, edit: index::local_sections::Sec
             edit,
             index::local_sections::SectionEdit::SetPriority { .. }
                 | index::local_sections::SectionEdit::SetManagers { .. }
+                | index::local_sections::SectionEdit::AddManager { .. }
+                | index::local_sections::SectionEdit::RemoveManager { .. }
                 | index::local_sections::SectionEdit::SetState { .. }
                 | index::local_sections::SectionEdit::SetCompact { .. }
                 | index::local_sections::SectionEdit::SetQuotaShare { .. }
@@ -2771,7 +2773,13 @@ pub async fn edit_local_section(app: AppHandle, edit: index::local_sections::Sec
 pub async fn workstreams_reports_get() -> CmdResult<store::workstreams::WorkstreamReportsState> {
     tauri::async_runtime::spawn_blocking(|| {
         require_portfolio_cmd_enabled()?;
-        store::workstreams::load_reports().map_err(err)
+        let mut state = store::workstreams::load_reports().map_err(err)?;
+        if let Some(ref pm_id) = state.portfolio_manager_session_id {
+            if index::get(pm_id).is_ok_and(|entry| entry.archived) {
+                state.portfolio_manager_session_id = None;
+            }
+        }
+        Ok(state)
     })
     .await
     .map_err(err)?

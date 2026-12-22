@@ -220,14 +220,14 @@ describe("WorkstreamDetailView", () => {
     fireEvent.change(screen.getByLabelText("Choose manager thread"), { target: { value: "w-needs" } });
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
-        edit: { kind: "setManagers", id: "ws-schema", managerSessionIds: ["mgr-1", "w-needs"] },
+        edit: { kind: "addManager", id: "ws-schema", sessionId: "w-needs" },
       }),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Remove Schema v3 Program Manager as manager" }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
-        edit: { kind: "setManagers", id: "ws-schema", managerSessionIds: [] },
+        edit: { kind: "removeManager", id: "ws-schema", sessionId: "mgr-1" },
       }),
     );
     expect(onRefresh).toHaveBeenCalledTimes(2);

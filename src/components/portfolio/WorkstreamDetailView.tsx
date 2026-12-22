@@ -12,12 +12,13 @@ import {
 } from "@/icons";
 import { cn } from "@/lib/cn";
 import {
+  addWorkstreamManager,
   archiveFinishedWorkstreamThreads,
   formatAgentHours,
   formatDurationHours,
   formatRelativeTime,
   openPortfolioThread,
-  updateWorkstreamManagers,
+  removeWorkstreamManager,
   updateWorkstreamState,
   type UnifiedPortfolioSession,
   type WorkstreamMilestoneStatus,
@@ -108,7 +109,7 @@ export function WorkstreamDetailView({
     if (!sessionId) return;
     setBusyAction("manager");
     try {
-      await updateWorkstreamManagers(workstream.id, [...workstream.managers.map((m) => m.sessionId), sessionId]);
+      await addWorkstreamManager(workstream.id, sessionId);
       setAssigningManager(false);
       onRefresh();
     } finally {
@@ -119,10 +120,7 @@ export function WorkstreamDetailView({
   const handleRemoveManager = async (sessionId: string) => {
     setBusyAction("manager");
     try {
-      await updateWorkstreamManagers(
-        workstream.id,
-        workstream.managers.map((m) => m.sessionId).filter((id) => id !== sessionId),
-      );
+      await removeWorkstreamManager(workstream.id, sessionId);
       onRefresh();
     } finally {
       setBusyAction(null);

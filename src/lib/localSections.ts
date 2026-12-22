@@ -49,6 +49,8 @@ export type LocalSectionEdit =
   | { kind: "move"; sessionIds: string[]; sectionId: string | null }
   | { kind: "setPriority"; id: string; priority: number | null; basis?: string | null }
   | { kind: "setManagers"; id: string; managerSessionIds: string[] }
+  | { kind: "addManager"; id: string; sessionId: string }
+  | { kind: "removeManager"; id: string; sessionId: string }
   | { kind: "setState"; id: string; state: WorkstreamState }
   | { kind: "setCompact"; id: string; compactSidebar: boolean }
   | { kind: "setQuotaShare"; id: string; quotaShareTarget: number | null }

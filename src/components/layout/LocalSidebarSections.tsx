@@ -346,10 +346,11 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
                     role="menuitemcheckbox"
                     aria-checked={isMgr}
                     onSelect={() => {
-                      const next = isMgr
-                        ? workstream.managerSessionIds.filter((id) => id !== session.id)
-                        : [...workstream.managerSessionIds, session.id];
-                      runSectionEdit({ kind: "setManagers", id: section.id, managerSessionIds: next });
+                      runSectionEdit(
+                        isMgr
+                          ? { kind: "removeManager", id: section.id, sessionId: session.id }
+                          : { kind: "addManager", id: section.id, sessionId: session.id },
+                      );
                     }}
                   >
                     <span className="min-w-0 flex-1 truncate">{conversationTitle(session)}</span>

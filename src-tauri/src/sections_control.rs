@@ -627,7 +627,9 @@ fn authorize_workstream_manager_locked(
         SectionEdit::SetPriority { .. } => {
             Err(forbidden("Only the Portfolio Manager may change standing priorities across workstreams."))
         }
-        SectionEdit::SetManagers { .. } => {
+        SectionEdit::SetManagers { .. }
+        | SectionEdit::AddManager { .. }
+        | SectionEdit::RemoveManager { .. } => {
             Err(forbidden("Only the Portfolio Manager may assign workstream managers."))
         }
         SectionEdit::SetQuotaShare { .. } => {

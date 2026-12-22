@@ -111,6 +111,8 @@ pub enum SectionEdit {
     Move { session_ids: Vec<String>, section_id: Option<String> },
     SetPriority { id: String, #[serde(default)] priority: Option<u32>, #[serde(default)] basis: Option<String> },
     SetManagers { id: String, #[serde(default)] manager_session_ids: Vec<String> },
+    AddManager { id: String, session_id: String },
+    RemoveManager { id: String, session_id: String },
     SetState { id: String, state: WorkstreamState },
     SetCompact { id: String, compact_sidebar: bool },
     SetQuotaShare { id: String, #[serde(default)] quota_share_target: Option<f64> },
@@ -137,6 +139,8 @@ fn edit_scope_meta(file: &IndexFile, edit: &SectionEdit) -> (Vec<String>, bool, 
         SectionEdit::Reorder { id, .. } => (vec![id.clone()], true, "reorder"),
         SectionEdit::SetPriority { id, .. } => (vec![id.clone()], true, "setPriority"),
         SectionEdit::SetManagers { id, .. } => (vec![id.clone()], true, "setManagers"),
+        SectionEdit::AddManager { id, .. } => (vec![id.clone()], true, "addManager"),
+        SectionEdit::RemoveManager { id, .. } => (vec![id.clone()], true, "removeManager"),
         SectionEdit::SetQuotaShare { id, .. } => (vec![id.clone()], true, "setQuotaShare"),
         SectionEdit::Rename { id, .. } => (vec![id.clone()], false, "rename"),
         SectionEdit::Emoji { id, .. } => (vec![id.clone()], false, "emoji"),
@@ -253,6 +257,12 @@ fn describe_edit(file: &IndexFile, edit: &SectionEdit) -> String {
         SectionEdit::SetManagers { id, manager_session_ids } => {
             format!("Updated managers ({}) for \"{}\"", manager_session_ids.len(), section_name(id))
         }
+        SectionEdit::AddManager { id, .. } => {
+            format!("Assigned manager for \"{}\"", section_name(id))
+        }
+        SectionEdit::RemoveManager { id, .. } => {
+            format!("Removed manager from \"{}\"", section_name(id))
+        }
         SectionEdit::SetState { id, state } => {
             let label = match state {
                 WorkstreamState::Active => "active",
@@ -334,6 +344,22 @@ fn apply_edit_in_place(file: &mut IndexFile, edit: SectionEdit) -> Result<()> {
             let at = position(file, &id)?;
             let meta = file.local_sections[at].workstream.get_or_insert_with(WorkstreamMeta::default);
             meta.manager_session_ids = deduped;
+        }
+        SectionEdit::AddManager { id, session_id } => {
+            if !file.sessions.iter().any(|session| session.id == session_id) {
+                bail!("This manager session no longer exists.");
+            }
+            let at = position(file, &id)?;
+            let meta = file.local_sections[at].workstream.get_or_insert_with(WorkstreamMeta::default);
+            if !meta.manager_session_ids.iter().any(|sid| sid == &session_id) {
+                meta.manager_session_ids.push(session_id);
+            }
+        }
+        SectionEdit::RemoveManager { id, session_id } => {
+            let at = position(file, &id)?;
+            if let Some(meta) = file.local_sections[at].workstream.as_mut() {
+                meta.manager_session_ids.retain(|sid| sid != &session_id);
+            }
         }
         SectionEdit::SetState { id, state } => {
             let at = position(file, &id)?;
@@ -682,6 +708,22 @@ mod tests {
         // Subsequent index write runs prune() and must keep remote workstream memberships.
         super::super::update(|_| Ok(())).unwrap();
         assert_eq!(load().unwrap().sections[0].sessions, [remote_machine, remote_cloud]);
+
+        // Atomic AddManager / RemoveManager deltas never resurrect a concurrently revoked manager.
+        super::super::update(|entries| {
+            entries.push(session("m1", false));
+            entries.push(session("m2", false));
+            Ok(())
+        })
+        .unwrap();
+        let sec_id = load().unwrap().sections[0].id.clone();
+        super::edit(SectionEdit::AddManager { id: sec_id.clone(), session_id: "m1".into() }).unwrap();
+        super::edit(SectionEdit::RemoveManager { id: sec_id.clone(), session_id: "m1".into() }).unwrap();
+        let after_add_m2 = super::edit(SectionEdit::AddManager { id: sec_id, session_id: "m2".into() }).unwrap();
+        assert_eq!(
+            after_add_m2.sections[0].workstream.as_ref().unwrap().manager_session_ids,
+            ["m2"]
+        );
     }
 
     #[test]
