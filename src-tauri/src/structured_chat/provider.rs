@@ -20,9 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Condvar;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-#[cfg(unix)]
-use std::time::Instant;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -1120,13 +1118,23 @@ pub struct WriteRequest {
 #[derive(Clone)]
 pub struct TimeoutStdin {
     sender: Arc<Mutex<Option<mpsc::Sender<WriteRequest>>>>,
+    closed: Arc<AtomicBool>,
     timeout: Duration,
 }
 
 impl TimeoutStdin {
     pub fn new(sender: mpsc::Sender<WriteRequest>, timeout: Duration) -> Self {
+        Self::new_with_closed(sender, timeout, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn new_with_closed(
+        sender: mpsc::Sender<WriteRequest>,
+        timeout: Duration,
+        closed: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             sender: Arc::new(Mutex::new(Some(sender))),
+            closed,
             timeout,
         }
     }
@@ -1194,6 +1202,7 @@ impl TimeoutStdin {
     }
 
     pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
         self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
@@ -1226,6 +1235,7 @@ fn write_guarded_nonblocking(
     bytes: &[u8],
     session_id: &str,
     cancelled: &AtomicBool,
+    retired: &AtomicBool,
     timeout: Duration,
 ) -> (std::io::Result<()>, bool) {
     use std::os::unix::io::AsRawFd;
@@ -1239,11 +1249,11 @@ fn write_guarded_nonblocking(
     let mut offset = 0usize;
 
     while offset < bytes.len() {
-        if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+        if cancelled.load(Ordering::Acquire) || retired.load(Ordering::Acquire) || Instant::now() >= deadline {
             return (
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
-                    "Provider stdin write timed out or cancelled before completion",
+                    "Provider stdin write timed out, cancelled, or retired before completion",
                 )),
                 offset == 0,
             );
@@ -1255,10 +1265,10 @@ fn write_guarded_nonblocking(
             });
             match pm {
                 Ok(_pm_guard) => {
-                    if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    if cancelled.load(Ordering::Acquire) || retired.load(Ordering::Acquire) || Instant::now() >= deadline {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
-                            "Provider stdin write timed out or cancelled before completion",
+                            "Provider stdin write timed out, cancelled, or retired before completion",
                         ))
                     } else {
                         file.write(&bytes[offset..])
@@ -1328,6 +1338,7 @@ fn write_guarded_nonblocking_windows(
     bytes: &[u8],
     session_id: &str,
     cancelled: &AtomicBool,
+    retired: &AtomicBool,
     timeout: Duration,
 ) -> (std::io::Result<()>, bool) {
     use std::os::windows::io::AsRawHandle;
@@ -1339,11 +1350,11 @@ fn write_guarded_nonblocking_windows(
     let mut offset = 0usize;
 
     while offset < bytes.len() {
-        if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+        if cancelled.load(Ordering::Acquire) || retired.load(Ordering::Acquire) || Instant::now() >= deadline {
             return (
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
-                    "Provider stdin write timed out or cancelled before completion",
+                    "Provider stdin write timed out, cancelled, or retired before completion",
                 )),
                 offset == 0,
             );
@@ -1355,10 +1366,10 @@ fn write_guarded_nonblocking_windows(
             });
             match pm {
                 Ok(_pm_guard) => {
-                    if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    if cancelled.load(Ordering::Acquire) || retired.load(Ordering::Acquire) || Instant::now() >= deadline {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
-                            "Provider stdin write timed out or cancelled before completion",
+                            "Provider stdin write timed out, cancelled, or retired before completion",
                         ))
                     } else {
                         crate::harness::host::try_write_pipe_nowait(stdin, &bytes[offset..])
@@ -2235,6 +2246,7 @@ impl StdioChild {
         {
             let hold_stdin = Arc::clone(&hold);
             let stdin_slot = Arc::clone(&stdin_file);
+            let retired_for_writer = Arc::clone(&retired);
             thread::Builder::new()
                 .name(format!("tx-structured-stdin-{pid}"))
                 .spawn(move || {
@@ -2246,11 +2258,11 @@ impl StdioChild {
                             hold_stdin.wait_thawed();
                         };
                         let mut non_fatal_refusal = false;
-                        let res = if req.cancelled.load(Ordering::Acquire) {
+                        let res = if req.cancelled.load(Ordering::Acquire) || retired_for_writer.load(Ordering::Acquire) {
                             non_fatal_refusal = true;
                             Err(std::io::Error::new(
                                 std::io::ErrorKind::TimedOut,
-                                "Provider stdin write cancelled after caller timeout",
+                                "Provider stdin write cancelled or retired before delivery",
                             ))
                         } else {
                             let mut guard = stdin_slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -2262,6 +2274,7 @@ impl StdioChild {
                                             &req.bytes,
                                             session_id,
                                             &req.cancelled,
+                                            &retired_for_writer,
                                             STDIN_WRITE_TIMEOUT,
                                         );
                                         non_fatal_refusal = non_fatal;
@@ -2487,7 +2500,7 @@ impl StdioChild {
 
         Ok(Self {
             pid,
-            stdin: TimeoutStdin::new(write_tx, STDIN_WRITE_TIMEOUT),
+            stdin: TimeoutStdin::new_with_closed(write_tx, STDIN_WRITE_TIMEOUT, Arc::clone(&retired)),
             stderr_tail,
             child: child_arc,
             retired,
@@ -2581,17 +2594,19 @@ impl StdioChild {
     {
         let child_arc = Arc::new(Mutex::new(ChildOwner::Spawned(child)));
         let mut cleanup_guard = InitCleanupGuard::new(pid, Arc::clone(&child_arc));
+        let retired = Arc::new(AtomicBool::new(false));
+        let retired_for_writer = Arc::clone(&retired);
         let (write_tx, write_rx) = mpsc::channel::<WriteRequest>();
         thread::Builder::new()
             .name(format!("tx-structured-stdin-{pid}"))
             .spawn(move || {
                 while let Ok(req) = write_rx.recv() {
                     let mut non_fatal_refusal = false;
-                    let res = if req.cancelled.load(Ordering::Acquire) {
+                    let res = if req.cancelled.load(Ordering::Acquire) || retired_for_writer.load(Ordering::Acquire) {
                         non_fatal_refusal = true;
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
-                            "Provider stdin write cancelled after caller timeout",
+                            "Provider stdin write cancelled or retired before delivery",
                         ))
                     } else {
                         match req.portfolio_manager_session_id.as_deref() {
@@ -2603,6 +2618,7 @@ impl StdioChild {
                                         &req.bytes,
                                         session_id,
                                         &req.cancelled,
+                                        &retired_for_writer,
                                         STDIN_WRITE_TIMEOUT,
                                     );
                                     non_fatal_refusal = non_fatal;
@@ -2651,7 +2667,6 @@ impl StdioChild {
 
         let child_for_reader = Arc::clone(&child_arc);
         let tail_for_exit = Arc::clone(&stderr_tail);
-        let retired = Arc::new(AtomicBool::new(false));
         let retired_for_exit = Arc::clone(&retired);
         thread::Builder::new()
             .name(format!("tx-structured-stdout-{pid}"))
@@ -2695,7 +2710,7 @@ impl StdioChild {
 
         Ok(Self {
             pid,
-            stdin: TimeoutStdin::new(write_tx, STDIN_WRITE_TIMEOUT),
+            stdin: TimeoutStdin::new_with_closed(write_tx, STDIN_WRITE_TIMEOUT, Arc::clone(&retired)),
             stderr_tail,
             child: child_arc,
             retired,

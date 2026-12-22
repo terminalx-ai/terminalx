@@ -5720,7 +5720,9 @@ impl SessionManager {
             None
         };
         #[cfg(not(unix))]
-        if pm_guarded && crate::store::workstreams::verify_live_portfolio_manager(&rt.session_id).is_err() {
+        if pm_guarded {
+            // Blocking Windows ConPTY writers cannot enforce atomic nonblocking
+            // Portfolio Manager delivery; refuse retries cleanly.
             return Nudged::Written(false);
         }
         let written = if permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) || pm_guarded {
@@ -14297,6 +14299,12 @@ impl SessionManager {
         auto_resume_dispatch_id: Option<&str>,
         require_live_portfolio_manager: bool,
     ) -> Result<SendOutcome> {
+        #[cfg(not(unix))]
+        if require_live_portfolio_manager {
+            return Err(anyhow::Error::new(PortfolioRefusal(
+                "Guarded Portfolio Manager delivery on Windows requires a structured or stdio agent tab (legacy PTY tabs use blocking ConPTY writes).".into(),
+            )));
+        }
         let tab = entry.tab(&rt.tab_id).ok_or_else(|| anyhow!("tab not found"))?;
         self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
         let (pane, ready, stops) = match &rt.engine {
@@ -17897,8 +17905,8 @@ impl SessionManager {
                             })
                             .transpose()?;
                         #[cfg(not(unix))]
-                        if let Some(session_id) = portfolio_manager {
-                            crate::store::workstreams::verify_live_portfolio_manager(session_id)?;
+                        if portfolio_manager.is_some() {
+                            bail!("Guarded Portfolio Manager delivery requires nonblocking PTY support.");
                         }
                         if !guarded { return self.terminals.write(pane, tui::SUBMIT); }
                         let pid = pid.context("terminal process missing")?;
@@ -17949,8 +17957,8 @@ impl SessionManager {
                     })
                     .transpose()?;
                 #[cfg(not(unix))]
-                if let Some(session_id) = portfolio_manager {
-                    crate::store::workstreams::verify_live_portfolio_manager(session_id)?;
+                if portfolio_manager.is_some() {
+                    bail!("Guarded Portfolio Manager delivery requires nonblocking PTY support.");
                 }
                 self.terminals.try_write_for_process(pane, pid, &bytes[offset..])
             };
