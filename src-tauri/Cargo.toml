@@ -212,6 +212,11 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 transcribe-cpp = { version = "0.2", default-features = false, features = ["metal"], optional = true }
 terminalx-dictation-detector = { path = "src/transcription/native-detector", optional = true }
 
+# ureq 2.12.1 as published, plus the two places of patches/ureq@2.12.1.patch: a
+# server that closes early must not end the app (patches/README.md).
+[patch.crates-io]
+ureq = { path = "vendor/ureq" }
+
 [profile.dev]
 # Enable incremental compilation so small edits rebuild only changed CGUs
 # instead of recompiling the entire crate; `pnpm clean:build` prunes old caches.

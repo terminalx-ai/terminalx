@@ -34,6 +34,7 @@ RELEVANT = (
     "src-tauri/src/relay_e2ee.rs",
     "src-tauri/serve/",
     "src-tauri/Cargo.lock",
+    "src-tauri/vendor/",
     "scripts/machine-e2e/",
     # machine-compat is selected by this list too (ci.yml, macos-rust-changes).
     "scripts/machine-compat/",
