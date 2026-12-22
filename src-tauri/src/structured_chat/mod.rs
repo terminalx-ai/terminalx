@@ -2068,6 +2068,19 @@ impl StructuredChatEngine {
         &self,
         within: Duration,
     ) -> anyhow::Result<handover::FrozenStructuredRuntime> {
+        self.freeze_for_handover_leaving(within, &std::collections::HashSet::new())
+    }
+
+    /// [`Self::freeze_for_handover`], leaving out the sessions named in
+    /// `leave`: idle ones the record must not carry. Nothing about them, nor
+    /// about the pooled server that serves one, is read into the record;
+    /// [`Self::retire_left_behind`] ends them just before the exec.
+    #[cfg(unix)]
+    pub(crate) fn freeze_for_handover_leaving(
+        &self,
+        within: Duration,
+        leave: &std::collections::HashSet<String>,
+    ) -> anyhow::Result<handover::FrozenStructuredRuntime> {
         self.handover_frozen.store(true, Ordering::SeqCst);
 
         let result = (|| -> anyhow::Result<handover::FrozenStructuredRuntime> {
@@ -2083,11 +2096,13 @@ impl StructuredChatEngine {
                 anyhow::bail!("A compatibility-drained structured agent is still finishing");
             }
 
+            let left_pids = self.left_behind_pids(leave);
             let entries: Vec<(String, Arc<StructuredSessionEntry>)> = self
                 .sessions
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
+                .filter(|(k, _)| !leave.contains(*k))
                 .map(|(k, v)| (k.clone(), Arc::clone(v)))
                 .collect();
 
@@ -2129,7 +2144,7 @@ impl StructuredChatEngine {
 
             let outcome = (|| -> anyhow::Result<()> {
                 for (pool_key, server_id, server, _) in &pool_entries {
-                    if !server.is_alive() {
+                    if !server.is_alive() || left_pids.contains(&server.pid()) {
                         continue;
                     }
                     let (pipes, snapshot) = server.freeze_for_handover(pool_key.clone(), within)?;
@@ -2191,6 +2206,62 @@ impl StructuredChatEngine {
             self.handover_frozen.store(false, Ordering::SeqCst);
         }
         result
+    }
+
+    #[cfg(unix)]
+    fn left_behind_drivers(
+        &self,
+        leave: &std::collections::HashSet<String>,
+    ) -> Vec<Arc<dyn StructuredProvider>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(key, _)| leave.contains(*key))
+            .filter_map(|(_, entry)| {
+                entry
+                    .driver
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn left_behind_pids(
+        &self,
+        leave: &std::collections::HashSet<String>,
+    ) -> std::collections::HashSet<u32> {
+        self.left_behind_drivers(leave)
+            .iter()
+            .filter_map(|driver| driver.child_pid())
+            .collect()
+    }
+
+    /// End the idle sessions a handover leaves behind, so none outlives the
+    /// exec holding credentials nothing redacts any more. Each picks up its
+    /// conversation again with its next message. All at once: every tab is
+    /// held still meanwhile.
+    #[cfg(unix)]
+    pub(crate) fn retire_left_behind(
+        &self,
+        leave: &std::collections::HashSet<String>,
+        grace: Duration,
+    ) {
+        let drivers = self.left_behind_drivers(leave);
+        let pids = self.left_behind_pids(leave);
+        let servers = self.codex_pool.snapshot_entries();
+        std::thread::scope(|scope| {
+            for driver in &drivers {
+                scope.spawn(move || {
+                    let _ = driver.close_sync(grace);
+                });
+            }
+            for (_, _, server, _) in servers.iter().filter(|(_, _, server, _)| pids.contains(&server.pid())) {
+                scope.spawn(move || server.retire_sync(grace));
+            }
+        });
     }
 
     /// Resume pipe I/O on all live structured drivers and pooled servers and

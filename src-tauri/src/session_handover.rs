@@ -458,10 +458,12 @@ impl SessionManager {
                         .structured_chat
                         .is_session_handover_eligible(&rt.session_id, &rt.tab_id)
                     {
-                        if rt.structured_work().is_some() || alive {
-                            rt.structured_work().unwrap_or(WorkKind::Processes)
-                        } else {
-                            return None;
+                        // An idle one is left behind instead of asked about, when
+                        // its next message can resume it (`left_behind`).
+                        match rt.structured_work() {
+                            Some(kind) => kind,
+                            None if alive && !Self::resumes_by_itself(rt) => WorkKind::Processes,
+                            None => return None,
                         }
                     } else if alive {
                         // Live, non-credential structured stdio sessions carry their
@@ -486,6 +488,41 @@ impl SessionManager {
             }
         };
         Some(Work::of(kind, rt))
+    }
+
+    /// The live structured sessions a handover leaves out of its record and
+    /// ends: idle, and not to be carried over ([`Self::unadoptable_tab`]).
+    /// One that starts work after this is refused once the tabs are held.
+    #[cfg(unix)]
+    pub(crate) fn left_behind(&self, within: Duration) -> Result<HashSet<String>> {
+        let deadline = Instant::now() + within;
+        let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
+        let mut left = HashSet::new();
+        for tab in &tabs {
+            let rt = take(tab, deadline, "An agent tab")?;
+            let Engine::StructuredStdio(state) = &rt.engine else { continue };
+            if rt.structured_work().is_none() && self.leaves_behind(&rt) && Self::resumes_by_itself(&rt) {
+                left.insert(state.session_key.clone());
+            }
+        }
+        Ok(left)
+    }
+
+    /// Whether the tab's next message picks its conversation up in a new
+    /// process, as after an app restart: its provider's id for it is saved, or
+    /// nothing was said in it yet.
+    #[cfg(unix)]
+    fn resumes_by_itself(rt: &TabRuntime) -> bool {
+        rt.seq == 0
+            || index::get(&rt.session_id)
+                .is_ok_and(|entry| entry.tab(&rt.tab_id).is_some_and(|tab| tab.provider_session_id.is_some()))
+    }
+
+    /// Whether a live structured session must not be carried over.
+    #[cfg(unix)]
+    fn leaves_behind(&self, rt: &TabRuntime) -> bool {
+        self.structured_chat.is_alive(&rt.session_id, &rt.tab_id)
+            && !self.structured_chat.is_session_handover_eligible(&rt.session_id, &rt.tab_id)
     }
 
     /// Hold every tab still, read each, and give `then` what was read; the
@@ -669,7 +706,7 @@ impl SessionManager {
         };
         if let Engine::StructuredStdio(state) = &rt.engine {
             #[cfg(unix)]
-            if self.structured_chat.is_alive(&rt.session_id, &rt.tab_id) {
+            if self.structured_chat.is_alive(&rt.session_id, &rt.tab_id) && !self.leaves_behind(rt) {
                 record.structured = Some(serde_json::to_value(StructuredTabRecord {
                     session_key: state.session_key.clone(),
                     provider: state.provider.clone(),
@@ -1199,6 +1236,105 @@ mod structured_handover_tests {
         assert_eq!(blockers[0].tab_id.as_deref(), Some("t-guard"));
         assert_eq!(blockers[0].kind, WorkKind::Turn);
 
+        manager.structured_chat.shutdown_all();
+    }
+
+    /// Every chat launched with arguments is one the record may not carry.
+    /// Idle, it neither blocks the handover nor is written to it: it is left
+    /// behind and ended. Working, it still refuses the handover.
+    #[test]
+    fn an_idle_chat_that_cannot_be_carried_is_left_behind_and_a_working_one_refuses() {
+        use std::os::unix::fs::PermissionsExt;
+        use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
+        use crate::structured_chat::TabStructuredState;
+
+        let (manager, _home) = test_manager();
+        let dir = store::root().unwrap().join("work");
+        let script = dir.join("fake-structured-claude");
+        std::fs::write(&script, "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-1\"}'\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = StructuredSessionConfig {
+            session_id: "s-struct".into(),
+            tab_id: "t-guard".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.clone(),
+            binary: Some(script),
+            model: None,
+            effort: None,
+            permission_mode: Some("default".into()),
+            provider_session_id: None,
+            fork_from: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: vec!["--append-system-prompt".into(), "Share progress.".into()],
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+        manager.structured_chat.start_session(config, None).unwrap();
+        let runtime = manager.runtime("s-struct", "t-guard").unwrap();
+        let working = |open: bool| {
+            let mut rt = runtime.lock().unwrap();
+            rt.turn_open = open;
+            rt.status = if open { TabStatus::InProgress } else { TabStatus::Idle };
+            rt.engine = Engine::StructuredStdio(TabStructuredState {
+                session_key: "s-struct:t-guard".into(),
+                provider: ProviderKind::Claude,
+                provider_session_id: Some("cl-1".into()),
+            });
+        };
+        let within = Duration::from_secs(10);
+
+        working(true);
+        assert_eq!(manager.unadoptable().iter().map(|work| work.kind).collect::<Vec<_>>(), [WorkKind::Turn]);
+        let left = manager.left_behind(within).unwrap();
+        assert!(left.is_empty(), "a working chat is never left behind");
+        assert!(manager.structured_chat.freeze_for_handover_leaving(within, &left).is_err());
+
+        // Idle, but nothing saved says which conversation it is: its next
+        // message would start another, so it still has to be asked about.
+        working(false);
+        runtime.lock().unwrap().seq = 3;
+        assert_eq!(manager.unadoptable().iter().map(|work| work.kind).collect::<Vec<_>>(), [WorkKind::Processes]);
+        assert!(manager.left_behind(within).unwrap().is_empty());
+        index::update_tab("s-struct", "t-guard", |tab| {
+            tab.provider_session_id = Some("cl-1".into());
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(manager.unadoptable().is_empty(), "an idle chat needs no stopping");
+        let left = manager.left_behind(within).unwrap();
+        assert_eq!(left, HashSet::from(["s-struct:t-guard".to_string()]));
+        let frozen = manager.structured_chat.freeze_for_handover_leaving(within, &left).unwrap();
+        assert!(frozen.sessions.is_empty() && frozen.codex_servers.is_empty());
+
+        // A send that came after it was judged idle: the status is what a send
+        // sets first, before its turn is open. Held still, the tab is read again.
+        runtime.lock().unwrap().status = TabStatus::InProgress;
+        let refused = manager.hold_tabs(within, |held| held.unadoptable.iter().map(|work| work.kind).collect::<Vec<_>>()).unwrap();
+        assert_eq!(refused, [WorkKind::Turn], "the turn about to open is not cut off");
+        runtime.lock().unwrap().status = TabStatus::Idle;
+
+        // What waits for the reader to send it goes over without the process.
+        let waiting: held::Queue = serde_json::from_value(json!({ "items": [{ "id": "h1", "text": "then this", "images": [] }], "paused": true })).unwrap();
+        runtime.lock().unwrap().held_queue = waiting.clone();
+        manager
+            .hold_tabs(within, |held| {
+                assert!(held.unadoptable.is_empty());
+                assert_eq!(held.tabs.len(), 1);
+                assert_eq!(held.tabs[0].held_queue, waiting);
+                assert!(held.tabs[0].structured.is_none() && held.tabs[0].cli.is_none(), "no process of it is recorded");
+                manager.structured_chat.retire_left_behind(&left, Duration::from_secs(2));
+            })
+            .unwrap();
+        assert!(manager.structured_chat.live_pids().is_empty(), "it does not outlive the exec");
+        manager.structured_chat.thaw_after_handover();
         manager.structured_chat.shutdown_all();
     }
 
