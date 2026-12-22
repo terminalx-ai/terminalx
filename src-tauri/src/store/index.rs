@@ -972,6 +972,16 @@ fn with_locked_path<R>(f: impl FnOnce(&Path) -> Result<R>) -> Result<R> {
     transaction::run(&path.with_extension("lock"), TRANSACTION_TIMEOUT, || f(&path))
 }
 
+/// Acquire the cross-process session/section index transaction lock without
+/// rewriting `index.json` or tripping the single-store `ACTIVE` guard, so
+/// cross-store role updates (`set_portfolio_manager`) serialize strictly with
+/// locked section/session authorization checks before taking their own store lock.
+pub(crate) fn with_transaction_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
+    let path = file_path()?;
+    let _lock = transaction::write_lock(&path.with_extension("lock"), TRANSACTION_TIMEOUT)?;
+    f()
+}
+
 #[cfg(test)]
 fn with_file_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
     with_locked_path(|_| f())

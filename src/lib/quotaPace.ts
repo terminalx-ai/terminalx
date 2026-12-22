@@ -97,6 +97,10 @@ const activeRangeRefCounts: Record<QuotaPaceRange, number> = {
 
 let eventListenPromise: Promise<UnlistenFn | null> | null = null;
 let eventUnlisten: UnlistenFn | null = null;
+let usageUnlisten: UnlistenFn | null = null;
+let resetTimer: ReturnType<typeof setTimeout> | null = null;
+
+const MAX_RESET_TIMER_MS = 6 * 3_600_000;
 
 function emitChange() {
   for (const listener of listeners) {
@@ -104,9 +108,64 @@ function emitChange() {
   }
 }
 
+export function pruneExpiredQuotaSnapshot(
+  snapshot: QuotaPaceSnapshot | null,
+  nowMs = Date.now(),
+): QuotaPaceSnapshot | null {
+  if (!snapshot || snapshot.windows.length === 0) return snapshot;
+  const active = snapshot.windows.filter((w) => w.resetsAt == null || w.resetsAt > nowMs);
+  if (active.length === snapshot.windows.length) return snapshot;
+  const overBudgetCount = active.filter((w) => w.status === "over" || w.status === "exhausted").length;
+  return { ...snapshot, windows: active, overBudgetCount };
+}
+
+function scheduleNextResetRefresh() {
+  if (resetTimer !== null) {
+    clearTimeout(resetTimer);
+    resetTimer = null;
+  }
+  const nowMs = Date.now();
+  let earliest: number | null = null;
+  const ranges: QuotaPaceRange[] = ["6h", "24h", "7d"];
+  for (const range of ranges) {
+    const snap = stateByRange[range].snapshot;
+    if (!snap) continue;
+    for (const w of snap.windows) {
+      if (typeof w.resetsAt === "number" && w.resetsAt > nowMs) {
+        if (earliest === null || w.resetsAt < earliest) earliest = w.resetsAt;
+      }
+    }
+  }
+  if (earliest === null) return;
+  const delay = Math.min(Math.max(1_000, earliest - nowMs + 500), MAX_RESET_TIMER_MS);
+  resetTimer = setTimeout(() => {
+    resetTimer = null;
+    const tickNow = Date.now();
+    let changed = false;
+    for (const range of ranges) {
+      const current = stateByRange[range].snapshot;
+      const pruned = pruneExpiredQuotaSnapshot(current, tickNow);
+      if (pruned !== current) {
+        stateByRange[range] = { ...stateByRange[range], snapshot: pruned };
+        changed = true;
+      }
+      if (activeRangeRefCounts[range] > 0) {
+        void refreshQuotaPace(range);
+      }
+    }
+    if (changed) emitChange();
+    scheduleNextResetRefresh();
+  }, delay);
+}
+
 function setRangeState(range: QuotaPaceRange, patch: Partial<QuotaPaceState>) {
-  stateByRange[range] = { ...stateByRange[range], ...patch };
+  const nextSnapshot =
+    patch.snapshot !== undefined ? pruneExpiredQuotaSnapshot(patch.snapshot) : stateByRange[range].snapshot;
+  stateByRange[range] = { ...stateByRange[range], ...patch, snapshot: nextSnapshot };
   emitChange();
+  if (patch.snapshot !== undefined) {
+    scheduleNextResetRefresh();
+  }
 }
 
 function subscribe(listener: () => void): () => void {
@@ -128,6 +187,15 @@ function isFullSnapshot(payload: unknown): payload is QuotaPaceSnapshot {
   );
 }
 
+function refreshActiveRanges() {
+  const ranges: QuotaPaceRange[] = ["6h", "24h", "7d"];
+  for (const range of ranges) {
+    if (activeRangeRefCounts[range] > 0) {
+      void refreshQuotaPace(range);
+    }
+  }
+}
+
 function ensureEventListener() {
   if (eventListenPromise) return;
   eventListenPromise = listen<unknown>("quota_pace_updated", (event) => {
@@ -139,18 +207,20 @@ function ensureEventListener() {
       });
       return;
     }
-    const ranges: QuotaPaceRange[] = ["6h", "24h", "7d"];
-    for (const range of ranges) {
-      if (activeRangeRefCounts[range] > 0) {
-        void refreshQuotaPace(range);
-      }
-    }
+    refreshActiveRanges();
   })
     .then((unlisten) => {
       eventUnlisten = unlisten;
       return unlisten;
     })
     .catch(() => null);
+  void listen<unknown>("status_usage", () => {
+    refreshActiveRanges();
+  })
+    .then((unlisten) => {
+      usageUnlisten = unlisten;
+    })
+    .catch(() => {});
 }
 
 export function refreshQuotaPace(
@@ -223,6 +293,14 @@ export function __resetQuotaPaceForTests() {
   if (eventUnlisten) {
     eventUnlisten();
     eventUnlisten = null;
+  }
+  if (usageUnlisten) {
+    usageUnlisten();
+    usageUnlisten = null;
+  }
+  if (resetTimer !== null) {
+    clearTimeout(resetTimer);
+    resetTimer = null;
   }
   eventListenPromise = null;
   listeners.clear();

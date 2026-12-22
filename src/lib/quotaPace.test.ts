@@ -2,6 +2,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetQuotaPaceForTests,
+  pruneExpiredQuotaSnapshot,
   refreshQuotaPace,
   useQuotaPace,
   type QuotaPaceRange,
@@ -24,8 +25,9 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 function makeSnapshot(range: QuotaPaceRange, overrides: Partial<QuotaPaceSnapshot> = {}): QuotaPaceSnapshot {
+  const now = Date.now();
   return {
-    generatedAt: 1_788_000_000_000,
+    generatedAt: now,
     range,
     reservePct: 5,
     overBudgetCount: 1,
@@ -39,7 +41,7 @@ function makeSnapshot(range: QuotaPaceRange, overrides: Partial<QuotaPaceSnapsho
         windowLabel: "7d",
         usedPercent: 11,
         leftPct: 89,
-        resetsAt: 1_788_561_600_000,
+        resetsAt: now + 156 * 3_600_000,
         hoursToReset: 156,
         burnPctPerHr: 2.27,
         budgetPctPerHr: 0.54,
@@ -47,11 +49,11 @@ function makeSnapshot(range: QuotaPaceRange, overrides: Partial<QuotaPaceSnapsho
         emptyInHours: 39.2,
         emptyBeforeReset: true,
         status: "over",
-        updatedAt: 1_788_000_000_000,
+        updatedAt: now,
         sampleCount: 18,
         sparkline: [
-          { ts: 1_787_998_200_000, xBudget: 1.0, burnPctPerHr: 0.54 },
-          { ts: 1_788_000_000_000, xBudget: 4.2, burnPctPerHr: 2.27 },
+          { ts: now - 1_800_000, xBudget: 1.0, burnPctPerHr: 0.54 },
+          { ts: now, xBudget: 4.2, burnPctPerHr: 2.27 },
         ],
       },
     ],
@@ -186,5 +188,40 @@ describe("quotaPace hook & client", () => {
     invokeMock.mockRejectedValueOnce(new Error("runtime offline"));
     const failed = await refreshQuotaPace("24h");
     expect(failed).toBeNull();
+  });
+
+  it("prunes expired windows and refreshes on status_usage events", async () => {
+    const now = Date.now();
+    const expired = makeSnapshot("6h", {
+      overBudgetCount: 1,
+      windows: [
+        {
+          ...makeSnapshot("6h").windows[0]!,
+          resetsAt: now - 60_000,
+          status: "exhausted",
+        },
+      ],
+    });
+    const pruned = pruneExpiredQuotaSnapshot(expired, now);
+    expect(pruned?.windows).toEqual([]);
+    expect(pruned?.overBudgetCount).toBe(0);
+
+    const first = makeSnapshot("6h", { overBudgetCount: 1 });
+    const updated = makeSnapshot("6h", { overBudgetCount: 0, windows: [] });
+    invokeMock.mockResolvedValueOnce(first).mockResolvedValueOnce(updated);
+
+    const { result } = renderHook(() => useQuotaPace("6h"));
+    await waitFor(() => {
+      expect(result.current.snapshot?.overBudgetCount).toBe(1);
+    });
+
+    const usageListener = listenCallbacks.get("status_usage");
+    expect(usageListener).toBeDefined();
+    await act(async () => {
+      usageListener?.({ payload: {} });
+    });
+    await waitFor(() => {
+      expect(result.current.snapshot?.overBudgetCount).toBe(0);
+    });
   });
 });

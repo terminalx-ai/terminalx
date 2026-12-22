@@ -7460,6 +7460,13 @@ impl SessionManager {
                 crate::status::usage::pace::EVENT,
                 &serde_json::json!({ "revision": revision }),
             );
+        } else if crate::store::settings::load().experimental.portfolio {
+            // Always notify Portfolio subscribers on usage-state changes (account removal,
+            // stale transitions, reset rollovers) even when no new ring-buffer sample was written.
+            self.sink.emit(
+                crate::status::usage::pace::EVENT,
+                &serde_json::json!({ "reason": "usage_changed" }),
+            );
         }
     }
 

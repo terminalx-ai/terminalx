@@ -1111,35 +1111,31 @@ impl ControlService {
             }
             "sessions.pin" | "sessions.unpin" => {
                 let session = resolve_session(&required_string(&params, "session")?)?;
-                crate::sections_control::authorize_session_sidebar_mutation(
-                    sender.agent(),
-                    crate::hooks::caller_capability().as_ref(),
-                    &session.id,
-                )?;
                 let pinned = if command == "sessions.unpin" {
                     false
                 } else {
                     params.get("pinned").and_then(Value::as_bool).unwrap_or(true)
                 };
-                if session.pinned != pinned {
-                    let patch = crate::session_ops::SessionPatch { pinned: Some(pinned), ..Default::default() };
-                    let updated = crate::session_ops::update_session_meta(&session.id, &patch).map_err(ControlError::internal)?;
-                    self.sink.emit("session_updated", &updated);
-                }
+                crate::sections_control::set_session_pinned(
+                    self.sink.as_ref(),
+                    sender.agent(),
+                    crate::hooks::caller_capability().as_ref(),
+                    &session.id,
+                    pinned,
+                )?;
                 Ok(json!({"sessionId": session.id, "pinned": pinned}))
             }
             "sessions.status" => {
                 let status = serde_json::from_value::<index::ManualStatus>(params.get("status").cloned().unwrap_or(Value::Null))
                     .map_err(|_| ControlError::invalid("Status must be backlog, in_progress, in_review, done or canceled."))?;
                 let session = resolve_session(&required_string(&params, "session")?)?;
-                crate::sections_control::authorize_session_sidebar_mutation(
+                let session = crate::sections_control::set_session_manual_status(
+                    self.sink.as_ref(),
                     sender.agent(),
                     crate::hooks::caller_capability().as_ref(),
                     &session.id,
+                    status,
                 )?;
-                let patch = crate::session_ops::SessionPatch { manual_status: Some(status), ..Default::default() };
-                let session = crate::session_ops::update_session_meta(&session.id, &patch).map_err(ControlError::internal)?;
-                self.sink.emit("session_updated", &session);
                 Ok(json!({"sessionId": session.id, "session": session}))
             }
             // The app's own archive (#718): the windows hear of it at once.

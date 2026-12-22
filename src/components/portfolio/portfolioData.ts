@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { needsPerson, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
-import { errorMessage, invoke } from "@/lib/api";
+import { agent, errorMessage, invoke } from "@/lib/api";
 import { openCloudSession, useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
 import { useIssuePipelines } from "@/lib/issuePipeline";
 import { refreshLocalSections, useLocalSections, type LocalSection } from "@/lib/localSections";
@@ -10,11 +10,14 @@ import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import {
   archiveSessions,
   conversationTitle,
-  createChat,
-  openNewSessionWithPrompt,
   selectSession,
+  upsertSession,
   useSessionStore,
 } from "@/lib/sessions";
+import {
+  createPortfolioManagerThread,
+  PORTFOLIO_MANAGER_STARTER_PROMPT,
+} from "@/lib/workstreams";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { SessionEntry } from "@/types/session";
 import { isCloudKey, machineKeyKind } from "@/types/target";
@@ -146,12 +149,7 @@ export interface QuotaPaceSnapshot {
   overBudgetCount: number;
 }
 
-export const PORTFOLIO_MANAGER_STARTER_PROMPT = [
-  "You are the Portfolio Manager for this workspace.",
-  "1. Inspect active workstreams with `sections_list`, structured goals/milestones with `workstream_report_get`, and weekly quota burn with `quota_pace_get`.",
-  "2. Keep standing priorities ranked, rebalance work when any provider exceeds 1.0× budget, and log every decision via `workstream_changelog_append`.",
-  "3. Keep sidebar workstreams crisp using `sections_manage` without deleting any session data.",
-].join("\n");
+export { PORTFOLIO_MANAGER_STARTER_PROMPT };
 
 // ---- Lightweight Reactive Store Caches --------------------------------------
 
@@ -187,6 +185,11 @@ function setReportsStore(patch: Partial<ReportsStoreState>) {
 export function resetPortfolioStoresForTests() {
   reportsStore = { data: EMPTY_REPORTS, loaded: false, loading: false, error: null, updatedAt: null };
   emitReports();
+  if (quotaResetTimer !== null) {
+    clearTimeout(quotaResetTimer);
+    quotaResetTimer = null;
+  }
+  quotaListening = false;
   quotaPaceCache.clear();
   for (const l of quotaListeners) l();
 }
@@ -255,9 +258,67 @@ const DEFAULT_QUOTA_STATE: QuotaRangeState = { snapshot: null, loaded: false, lo
 const quotaPaceCache = new Map<QuotaPaceRange, QuotaRangeState>();
 const quotaListeners = new Set<() => void>();
 let quotaListening = false;
+let quotaResetTimer: ReturnType<typeof setTimeout> | null = null;
+const MAX_QUOTA_RESET_TIMER_MS = 6 * 3_600_000;
 
 function emitQuota() {
   for (const l of quotaListeners) l();
+}
+
+export function pruneExpiredPortfolioQuotaSnapshot(
+  snapshot: QuotaPaceSnapshot | null,
+  nowMs = Date.now(),
+): QuotaPaceSnapshot | null {
+  if (!snapshot || snapshot.windows.length === 0) return snapshot;
+  const activeWindows = snapshot.windows.filter((w) => {
+    if (!w.resetsAt) return true;
+    const ms = Date.parse(w.resetsAt);
+    return !Number.isFinite(ms) || ms > nowMs;
+  });
+  if (activeWindows.length === snapshot.windows.length) return snapshot;
+  const overBudgetCount = activeWindows.filter((w) => w.status === "over" || w.status === "exhausted").length;
+  return {
+    ...snapshot,
+    windows: activeWindows,
+    overBudgetCount,
+  };
+}
+
+function scheduleQuotaResetRefresh() {
+  if (quotaResetTimer !== null) {
+    clearTimeout(quotaResetTimer);
+    quotaResetTimer = null;
+  }
+  const nowMs = Date.now();
+  let earliestMs: number | null = null;
+  for (const entry of quotaPaceCache.values()) {
+    const snap = entry.snapshot;
+    if (!snap) continue;
+    for (const w of snap.windows) {
+      if (!w.resetsAt) continue;
+      const ms = Date.parse(w.resetsAt);
+      if (Number.isFinite(ms) && ms > nowMs && (earliestMs === null || ms < earliestMs)) {
+        earliestMs = ms;
+      }
+    }
+  }
+  if (earliestMs === null) return;
+  const delayMs = Math.min(Math.max(1_000, earliestMs - nowMs + 500), MAX_QUOTA_RESET_TIMER_MS);
+  quotaResetTimer = setTimeout(() => {
+    quotaResetTimer = null;
+    const tickNow = Date.now();
+    let changed = false;
+    for (const [range, entry] of quotaPaceCache.entries()) {
+      const pruned = pruneExpiredPortfolioQuotaSnapshot(entry.snapshot, tickNow);
+      if (pruned !== entry.snapshot) {
+        quotaPaceCache.set(range, { ...entry, snapshot: pruned });
+        changed = true;
+      }
+      void refreshPortfolioQuotaPace(range);
+    }
+    if (changed) emitQuota();
+    scheduleQuotaResetRefresh();
+  }, delayMs);
 }
 
 function getQuotaRangeState(range: QuotaPaceRange): QuotaRangeState {
@@ -266,8 +327,13 @@ function getQuotaRangeState(range: QuotaPaceRange): QuotaRangeState {
 
 function setQuotaRangeState(range: QuotaPaceRange, patch: Partial<QuotaRangeState>) {
   const prev = getQuotaRangeState(range);
-  quotaPaceCache.set(range, { ...prev, ...patch });
+  const nextSnapshot =
+    patch.snapshot !== undefined ? pruneExpiredPortfolioQuotaSnapshot(patch.snapshot) : prev.snapshot;
+  quotaPaceCache.set(range, { ...prev, ...patch, snapshot: nextSnapshot });
   emitQuota();
+  if (patch.snapshot !== undefined) {
+    scheduleQuotaResetRefresh();
+  }
 }
 
 /** Test helper to seed cached quota pace without invoking Tauri. */
@@ -392,11 +458,13 @@ export async function refreshPortfolioQuotaPace(range: QuotaPaceRange = "6h"): P
 function ensureQuotaListener() {
   if (quotaListening) return;
   quotaListening = true;
-  void listen("quota_pace_updated", () => {
+  const refreshAllCached = () => {
     for (const range of quotaPaceCache.keys()) {
       void refreshPortfolioQuotaPace(range);
     }
-  }).catch(() => {});
+  };
+  void listen("quota_pace_updated", refreshAllCached).catch(() => {});
+  void listen("status_usage", refreshAllCached).catch(() => {});
 }
 
 export function usePortfolioQuotaPace(range: QuotaPaceRange = "6h") {
@@ -415,8 +483,9 @@ export function usePortfolioQuotaPace(range: QuotaPaceRange = "6h") {
     }
   }, [range]);
   const refresh = useCallback(() => refreshPortfolioQuotaPace(range), [range]);
+  const snapshot = useMemo(() => pruneExpiredPortfolioQuotaSnapshot(state.snapshot), [state.snapshot]);
   return {
-    snapshot: state.snapshot,
+    snapshot,
     loaded: state.loaded,
     loading: state.loading,
     error: state.error,
@@ -542,21 +611,40 @@ export async function createWorkstreamSection(name: string, emoji: string | null
   await refreshLocalSections().catch(() => {});
 }
 
-export async function createPortfolioManagerSession(initialPrompt?: string): Promise<string | null> {
-  const prompt = initialPrompt?.trim() || PORTFOLIO_MANAGER_STARTER_PROMPT;
-  try {
-    const session = await createChat({ title: "Portfolio Manager" });
-    try {
-      await setPortfolioManagerSession(session.id);
-    } catch {
-      // Backend command may not be active in partial environments; still open the new session.
-    }
-    selectSession(session.id);
-    return session.id;
-  } catch {
-    openNewSessionWithPrompt(prompt, { chat: true });
-    return null;
+export async function createPortfolioManagerSession(initialPrompt?: string): Promise<string> {
+  const trimmed = initialPrompt?.trim();
+  const prompt = trimmed
+    ? `${PORTFOLIO_MANAGER_STARTER_PROMPT}\n\n## Immediate Request\n${trimmed}`
+    : PORTFOLIO_MANAGER_STARTER_PROMPT;
+  const session = await createPortfolioManagerThread(undefined, { prompt });
+  upsertSession(session);
+  await refreshPortfolioReports().catch(() => {});
+  selectSession(session.id);
+  return session.id;
+}
+
+export async function sendPromptToPortfolioManager(
+  sessionId: string,
+  prompt: string,
+  localSessions: readonly SessionEntry[],
+): Promise<void> {
+  const trimmed = prompt.trim();
+  if (!trimmed) {
+    openPortfolioThread(sessionId);
+    return;
   }
+  const session = localSessions.find((s) => s.id === sessionId);
+  const tabId = session?.activeTab || session?.tabs[0]?.id;
+  if (!tabId) {
+    throw new Error("Portfolio Manager session has no active tab to receive the request.");
+  }
+  try {
+    await agent.ensureStarted(sessionId, tabId);
+  } catch {
+    // Headless or already-started harnesses still accept agent.send directly.
+  }
+  await agent.send(sessionId, tabId, trimmed);
+  openPortfolioThread(sessionId);
 }
 
 export function openPortfolioThread(sessionId: string): void {
@@ -1129,12 +1217,15 @@ export function usePortfolioNavIndicator(enabled = true): {
     () => (enabled ? getQuotaRangeState("6h") : DEFAULT_QUOTA_STATE),
     () => DEFAULT_QUOTA_STATE,
   );
+  useEffect(() => {
+    if (enabled) ensureQuotaListener();
+  }, [enabled]);
 
   return useMemo(() => {
     if (!enabled) {
       return { pillText: null, tone: null, statusLabel: null };
     }
-    const snapshot = quotaState.snapshot;
+    const snapshot = pruneExpiredPortfolioQuotaSnapshot(quotaState.snapshot);
     if (snapshot && snapshot.windows.length > 0) {
       const hasExhausted = snapshot.windows.some((w) => w.status === "exhausted");
       let peak = 0;

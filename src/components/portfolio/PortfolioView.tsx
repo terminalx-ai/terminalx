@@ -9,7 +9,9 @@ import {
   Layers,
   LayoutList,
   RefreshCw,
+  X,
 } from "@/icons";
+import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { refreshLocalSections, useLocalSections } from "@/lib/localSections";
 import { setSelectedPortfolioWorkstreamId, useSessionStore } from "@/lib/sessions";
@@ -19,6 +21,7 @@ import {
   formatRelativeTime,
   openPortfolioThread,
   selectWorkstreamRows,
+  sendPromptToPortfolioManager,
   usePortfolioChangelog,
   usePortfolioQuotaPace,
   usePortfolioReports,
@@ -50,6 +53,7 @@ export function PortfolioView() {
   const [changelogKind, setChangelogKind] = useState<ChangelogKind | null>(null);
   const [changelogWorkstreamId, setChangelogWorkstreamId] = useState<string | null>(null);
   const [askingManager, setAskingManager] = useState(false);
+  const [managerError, setManagerError] = useState<string | null>(null);
 
   const changelog = usePortfolioChangelog({
     sectionId: changelogWorkstreamId,
@@ -128,18 +132,33 @@ export function PortfolioView() {
 
   const handleAskManager = useCallback(
     async (prompt?: string) => {
+      setManagerError(null);
       if (hasLivePortfolioManager && portfolioManagerId) {
-        openPortfolioThread(portfolioManagerId);
+        const trimmed = prompt?.trim();
+        if (!trimmed) {
+          openPortfolioThread(portfolioManagerId);
+          return;
+        }
+        setAskingManager(true);
+        try {
+          await sendPromptToPortfolioManager(portfolioManagerId, trimmed, store.sessions);
+        } catch (cause) {
+          setManagerError(errorMessage(cause));
+        } finally {
+          setAskingManager(false);
+        }
         return;
       }
       setAskingManager(true);
       try {
         await createPortfolioManagerSession(prompt);
+      } catch (cause) {
+        setManagerError(errorMessage(cause));
       } finally {
         setAskingManager(false);
       }
     },
-    [hasLivePortfolioManager, portfolioManagerId],
+    [hasLivePortfolioManager, portfolioManagerId, store.sessions],
   );
 
   const overBudget = (quota.snapshot?.overBudgetCount ?? 0) > 0;
@@ -278,6 +297,23 @@ export function PortfolioView() {
             </button>
             {!hasLivePortfolioManager && (
               <div className="mt-1 px-1 text-3xs text-faint">Creates a briefed Portfolio Manager thread</div>
+            )}
+            {managerError && (
+              <div
+                role="alert"
+                data-testid="portfolio-manager-error"
+                className="mt-2 flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-2xs text-destructive"
+              >
+                <span className="min-w-0 flex-1 break-words">{managerError}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss manager error"
+                  onClick={() => setManagerError(null)}
+                  className="shrink-0 rounded-sm p-0.5 text-destructive/80 hover:text-destructive"
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
             )}
             <div className="mt-2 flex items-center justify-between px-1 text-2xs text-faint">
               <span>Updated {lastUpdated ? formatRelativeTime(lastUpdated) : "just now"}</span>

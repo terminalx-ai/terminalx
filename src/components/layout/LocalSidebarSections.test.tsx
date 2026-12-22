@@ -325,10 +325,11 @@ describe("personal local sections", () => {
 
   it("renders workstream priority, running pill, manager crown, compact folding, menu actions, and undoable toast when experimental.portfolio is on", async () => {
     entries = [
-      session("mgr", "/web", { title: "Schema Manager" }),
+      session("mgr", "/web", { title: "Schema Manager", manualStatus: "done" }),
       session("run", "/web", { title: "Active worker", tabs: [{ id: "run-tab", harness: "claude", model: "", permissionMode: "auto", status: "in_progress", created: "", modified: "" }] }),
       session("idle", "/web", { title: "Idle worker" }),
       session("done", "/web", { title: "Done worker", manualStatus: "done" }),
+      session("canceled", "/web", { title: "Canceled worker", manualStatus: "canceled", tabs: [{ id: "canceled-tab", harness: "claude", model: "", permissionMode: "manual", status: "completed", created: "", modified: "" }] }),
       session("unsectioned", "/api", { title: "Regular project session" }),
     ];
     await act(() => store.refreshEverything());
@@ -347,7 +348,7 @@ describe("personal local sections", () => {
     const wsSection: LocalSection = {
       id: "ws-1",
       name: "Schema v3",
-      sessions: ["mgr", "run", "idle", "done"],
+      sessions: ["mgr", "run", "idle", "done", "canceled"],
       workstream: {
         priority: 1,
         managerSessionIds: ["mgr"],
@@ -376,12 +377,18 @@ describe("personal local sections", () => {
     // Regular unsectioned project session below stays untouched.
     expect(screen.getByText("Regular project session")).toBeTruthy();
 
-    // Clicking compact disclosure expands folded worker rows.
+    // Clicking compact disclosure expands folded worker rows (canceled counts as idle, not done; manager is excluded).
     const toggle = wsRegion.querySelector<HTMLButtonElement>('[data-workstream-compact-toggle="ws-1"]')!;
-    expect(toggle.textContent).toBe("1 idle · 1 done");
+    expect(toggle.textContent).toBe("2 idle · 1 done");
     fireEvent.click(toggle);
     expect(within(wsRegion).getByText("Idle worker")).toBeTruthy();
     expect(within(wsRegion).getByText("Done worker")).toBeTruthy();
+    expect(within(wsRegion).getByText("Canceled worker")).toBeTruthy();
+
+    // Menu: Archive finished threads excludes both canceled workers and manager threads.
+    fireEvent.click(screen.getByRole("button", { name: "Menu for section Schema v3" }));
+    expect(await screen.findByRole("menuitem", { name: "Archive 1 finished threads" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 
     // Menu: Open in Portfolio dispatches custom event.
     const opened: string[] = [];

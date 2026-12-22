@@ -488,7 +488,11 @@ fn set_portfolio_manager_in(
 }
 
 pub fn set_portfolio_manager(session_id: Option<String>) -> Result<WorkstreamReportsState> {
-    set_portfolio_manager_in(&workstreams_dir()?, session_id)
+    // Acquire the index transaction lock BEFORE the workstreams lock (matching
+    // sections_control's lock order) so Portfolio Manager assignment/revocation
+    // never races with in-flight sidebar/session authorization transactions.
+    let dir = workstreams_dir()?;
+    crate::store::index::with_transaction_lock(|| set_portfolio_manager_in(&dir, session_id))
 }
 
 fn append_changelog_in(

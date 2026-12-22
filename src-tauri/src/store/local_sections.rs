@@ -75,8 +75,8 @@ pub struct SectionUndoEntry {
     pub summary: String,
     #[serde(default)]
     pub post_revision: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub affected_section_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_section_ids: Vec<String>,
     #[serde(default)]
     pub was_global: bool,
     #[serde(default)]
@@ -84,14 +84,20 @@ pub struct SectionUndoEntry {
     pub prior_sections: Vec<LocalSection>,
 }
 
+impl SectionUndoEntry {
+    pub fn primary_section_id(&self) -> Option<&str> {
+        self.affected_section_ids.first().map(String::as_str)
+    }
+}
+
 /// How a revert operation may restore state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RevertScope {
     /// Portfolio Manager or human: restore full prior snapshot when revision matches.
     Global,
-    /// Workstream Manager: restore only scoped fields of one managed section (never
-    /// manager assignments, standing priorities, or unrelated sections).
-    ScopedSection(String),
+    /// Workstream Manager: restore only scoped fields of the named managed section(s)
+    /// (never manager assignments, standing priorities, or unrelated sections).
+    ScopedSections(Vec<String>),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -124,29 +130,39 @@ pub fn get_undo_entry(edit_id: &str) -> Result<Option<SectionUndoEntry>> {
     Ok(file.local_sections_history.into_iter().find(|entry| entry.edit_id == edit_id))
 }
 
-fn edit_scope_meta(file: &IndexFile, edit: &SectionEdit) -> (Option<String>, bool, &'static str) {
+fn edit_scope_meta(file: &IndexFile, edit: &SectionEdit) -> (Vec<String>, bool, &'static str) {
     match edit {
-        SectionEdit::Create { .. } => (None, true, "create"),
-        SectionEdit::Delete { id } => (Some(id.clone()), true, "delete"),
-        SectionEdit::Reorder { id, .. } => (Some(id.clone()), true, "reorder"),
-        SectionEdit::SetPriority { id, .. } => (Some(id.clone()), true, "setPriority"),
-        SectionEdit::SetManagers { id, .. } => (Some(id.clone()), true, "setManagers"),
-        SectionEdit::SetQuotaShare { id, .. } => (Some(id.clone()), true, "setQuotaShare"),
-        SectionEdit::Rename { id, .. } => (Some(id.clone()), false, "rename"),
-        SectionEdit::Emoji { id, .. } => (Some(id.clone()), false, "emoji"),
-        SectionEdit::SetState { id, .. } => (Some(id.clone()), false, "setState"),
-        SectionEdit::SetCompact { id, .. } => (Some(id.clone()), false, "setCompact"),
+        SectionEdit::Create { .. } => (Vec::new(), true, "create"),
+        SectionEdit::Delete { id } => (vec![id.clone()], true, "delete"),
+        SectionEdit::Reorder { id, .. } => (vec![id.clone()], true, "reorder"),
+        SectionEdit::SetPriority { id, .. } => (vec![id.clone()], true, "setPriority"),
+        SectionEdit::SetManagers { id, .. } => (vec![id.clone()], true, "setManagers"),
+        SectionEdit::SetQuotaShare { id, .. } => (vec![id.clone()], true, "setQuotaShare"),
+        SectionEdit::Rename { id, .. } => (vec![id.clone()], false, "rename"),
+        SectionEdit::Emoji { id, .. } => (vec![id.clone()], false, "emoji"),
+        SectionEdit::SetState { id, .. } => (vec![id.clone()], false, "setState"),
+        SectionEdit::SetCompact { id, .. } => (vec![id.clone()], false, "setCompact"),
         SectionEdit::Move { session_ids, section_id } => {
-            let affected = section_id.clone().or_else(|| {
-                let first = session_ids.first()?;
-                file.local_sections
-                    .iter()
-                    .find(|s| s.sessions.iter().any(|sid| sid == first))
-                    .map(|s| s.id.clone())
-            });
+            let mut affected = Vec::new();
+            let mut seen = HashSet::new();
+            // Record every source section that currently holds any moved session,
+            // plus the target section when moving into one, so scoped revert
+            // restores multi-section moves cleanly without losing membership.
+            for section in &file.local_sections {
+                if section.sessions.iter().any(|sid| session_ids.contains(sid))
+                    && seen.insert(section.id.clone())
+                {
+                    affected.push(section.id.clone());
+                }
+            }
+            if let Some(target_id) = section_id.as_ref() {
+                if seen.insert(target_id.clone()) {
+                    affected.push(target_id.clone());
+                }
+            }
             (affected, false, "move")
         }
-        SectionEdit::Revert { .. } => (None, false, "revert"),
+        SectionEdit::Revert { .. } => (Vec::new(), false, "revert"),
     }
 }
 
@@ -357,7 +373,7 @@ where
         }
         let prior_sections = file.local_sections.clone();
         let summary = describe_edit(file, &edit);
-        let (affected_section_id, was_global, kind) = edit_scope_meta(file, &edit);
+        let (affected_section_ids, was_global, kind) = edit_scope_meta(file, &edit);
         apply_edit_in_place(file, edit)?;
         prune(file);
         file.local_sections_revision += 1;
@@ -368,7 +384,7 @@ where
             actor_label,
             summary,
             post_revision: file.local_sections_revision,
-            affected_section_id,
+            affected_section_ids,
             was_global,
             kind: kind.to_string(),
             prior_sections,
@@ -435,21 +451,26 @@ where
             RevertScope::Global => {
                 file.local_sections = entry.prior_sections.clone();
             }
-            RevertScope::ScopedSection(ref section_id) => {
-                let Some(prior_sec) = entry.prior_sections.iter().find(|s| &s.id == section_id) else {
-                    bail!("Original section snapshot is no longer available.");
-                };
-                let Some(live_sec) = file.local_sections.iter_mut().find(|s| &s.id == section_id) else {
-                    bail!("This section no longer exists.");
-                };
-                // Restore only non-privileged section fields; never overwrite manager_session_ids,
-                // standing priority, quota share, or any unrelated section.
-                live_sec.name = prior_sec.name.clone();
-                live_sec.emoji = prior_sec.emoji.clone();
-                live_sec.sessions = prior_sec.sessions.clone();
-                if let (Some(live_ws), Some(prior_ws)) = (live_sec.workstream.as_mut(), prior_sec.workstream.as_ref()) {
-                    live_ws.state = prior_ws.state;
-                    live_ws.compact_sidebar = prior_ws.compact_sidebar;
+            RevertScope::ScopedSections(ref section_ids) => {
+                if section_ids.is_empty() {
+                    bail!("No affected sections recorded for scoped revert.");
+                }
+                for section_id in section_ids {
+                    let Some(prior_sec) = entry.prior_sections.iter().find(|s| &s.id == section_id) else {
+                        bail!("Original section snapshot is no longer available.");
+                    };
+                    let Some(live_sec) = file.local_sections.iter_mut().find(|s| &s.id == section_id) else {
+                        bail!("This section no longer exists.");
+                    };
+                    // Restore only non-privileged section fields; never overwrite manager_session_ids,
+                    // standing priority, quota share, or any unrelated section.
+                    live_sec.name = prior_sec.name.clone();
+                    live_sec.emoji = prior_sec.emoji.clone();
+                    live_sec.sessions = prior_sec.sessions.clone();
+                    if let (Some(live_ws), Some(prior_ws)) = (live_sec.workstream.as_mut(), prior_sec.workstream.as_ref()) {
+                        live_ws.state = prior_ws.state;
+                        live_ws.compact_sidebar = prior_ws.compact_sidebar;
+                    }
                 }
             }
         }
@@ -457,6 +478,39 @@ where
         prune(file);
         file.local_sections_revision += 1;
         Ok((snapshot(file), entry))
+    });
+    if let Some(err) = auth_err {
+        return Err(err);
+    }
+    res.map_err(E::from)
+}
+
+/// Atomically authorize against the locked index (`local_sections` + `sessions`)
+/// and mutate one session entry inside the same cross-process transaction lock.
+pub fn update_session_with_auth<E, A, M>(
+    session_id: &str,
+    authorize: A,
+    mutate: M,
+) -> std::result::Result<(SessionEntry, bool), E>
+where
+    E: From<anyhow::Error>,
+    A: FnOnce(&[LocalSection], &[SessionEntry]) -> std::result::Result<(), E>,
+    M: FnOnce(&mut SessionEntry) -> bool,
+{
+    let mut auth_err: Option<E> = None;
+    let res = update_file(|file| {
+        if let Err(err) = authorize(&file.local_sections, &file.sessions) {
+            auth_err = Some(err);
+            bail!("__auth_rejected__");
+        }
+        let Some(entry) = file.sessions.iter_mut().find(|s| s.id == session_id) else {
+            bail!("This session no longer exists.");
+        };
+        let changed = mutate(entry);
+        if changed {
+            entry.modified = super::now();
+        }
+        Ok((entry.clone(), changed))
     });
     if let Some(err) = auth_err {
         return Err(err);

@@ -7,6 +7,8 @@ import type { CloudDashboardSession } from "@/lib/cloudDashboard";
 import {
   buildUnifiedPortfolioSessions,
   collectHostFilterOptions,
+  PORTFOLIO_MANAGER_STARTER_PROMPT,
+  pruneExpiredPortfolioQuotaSnapshot,
   resetPortfolioStoresForTests,
   selectWorkstreamRows,
   type ChangelogEntry,
@@ -19,11 +21,14 @@ import { PortfolioView } from "./PortfolioView";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   selectSession: vi.fn(),
+  upsertSession: vi.fn(),
   openMachineSession: vi.fn(),
   openCloudSession: vi.fn(),
   archiveSessions: vi.fn(async (_ids: string[], _archived: boolean) => undefined),
-  createChat: vi.fn(async (_req: unknown) => ({ id: "new-pm-session" })),
-  openNewSessionWithPrompt: vi.fn(),
+  createQuickChat: vi.fn(),
+  listHarnesses: vi.fn(async () => [{ id: "claude", available: true }]),
+  agentEnsureStarted: vi.fn(async (..._args: unknown[]) => undefined),
+  agentSend: vi.fn(async (..._args: unknown[]) => undefined),
   setSelectedPortfolioWorkstreamId: vi.fn(),
   refreshLocalSections: vi.fn(async () => undefined),
 }));
@@ -37,6 +42,14 @@ let mockSelectedPortfolioWorkstreamId: string | null = null;
 
 vi.mock("@/lib/api", () => ({
   invoke: (...args: unknown[]) => mocks.invoke(...args),
+  api: {
+    listHarnesses: () => mocks.listHarnesses(),
+    createQuickChat: (req: unknown) => mocks.createQuickChat(req),
+  },
+  agent: {
+    ensureStarted: (...args: unknown[]) => mocks.agentEnsureStarted(...args),
+    send: (...args: unknown[]) => mocks.agentSend(...args),
+  },
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
 
@@ -57,9 +70,8 @@ vi.mock("@/lib/sessions", () => ({
   }),
   conversationTitle: (s: SessionEntry) => s.title,
   selectSession: (id: string) => mocks.selectSession(id),
+  upsertSession: (s: SessionEntry) => mocks.upsertSession(s),
   archiveSessions: (ids: string[], archived: boolean) => mocks.archiveSessions(ids, archived),
-  createChat: (req: unknown) => mocks.createChat(req),
-  openNewSessionWithPrompt: (prompt: string, opts?: unknown) => mocks.openNewSessionWithPrompt(prompt, opts),
   setSelectedPortfolioWorkstreamId: (id: string | null) => mocks.setSelectedPortfolioWorkstreamId(id),
 }));
 
@@ -346,11 +358,16 @@ beforeEach(() => {
   resetPortfolioStoresForTests();
   mocks.invoke.mockReset();
   mocks.selectSession.mockReset();
+  mocks.upsertSession.mockReset();
   mocks.openMachineSession.mockReset();
   mocks.openCloudSession.mockReset();
   mocks.archiveSessions.mockReset();
-  mocks.createChat.mockReset().mockResolvedValue({ id: "new-pm-session" });
-  mocks.openNewSessionWithPrompt.mockReset();
+  mocks.listHarnesses.mockReset().mockResolvedValue([{ id: "claude", available: true }]);
+  mocks.createQuickChat.mockReset().mockImplementation(async () =>
+    makeLocalSession("new-pm-session", "Portfolio Manager", "idle"),
+  );
+  mocks.agentEnsureStarted.mockReset().mockResolvedValue(undefined);
+  mocks.agentSend.mockReset().mockResolvedValue(undefined);
   mocks.setSelectedPortfolioWorkstreamId.mockReset();
   mocks.refreshLocalSections.mockReset().mockResolvedValue(undefined);
   mockSelectedPortfolioWorkstreamId = null;
@@ -575,33 +592,97 @@ describe("PortfolioView 4-view control room", () => {
     expect(screen.getByTestId("revert-sidebar-edit-cl-2").textContent).toContain("Reverted");
   });
 
-  it("jumps to live Portfolio Manager on Ask the manager, or creates one when none exists", async () => {
+  it("jumps to live Portfolio Manager on Ask the manager, delivers pacing prompts, briefs new managers, and surfaces designation errors", async () => {
     const { unmount } = render(<PortfolioView />);
     await waitFor(() => expect(screen.getByTestId("portfolio-ask-manager")).toBeTruthy());
 
     fireEvent.click(screen.getByTestId("portfolio-ask-manager"));
     expect(mocks.selectSession).toHaveBeenCalledWith("pm-1");
+    expect(mocks.agentSend).not.toHaveBeenCalled();
+
+    // Ask manager to pace from Quota & pace delivers the rebalancing prompt to the live manager
+    const rail = screen.getByRole("navigation", { name: "Portfolio navigation" });
+    fireEvent.click(within(rail).getByRole("button", { name: /Quota & pace/ }));
+    await waitFor(() => expect(screen.getByTestId("portfolio-quota-pace")).toBeTruthy());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Ask manager to pace/ }));
+    });
+    expect(mocks.agentSend).toHaveBeenCalledWith(
+      "pm-1",
+      "pm-1-t1",
+      expect.stringContaining("Rebalance active workstreams"),
+    );
+    expect(mocks.selectSession).toHaveBeenCalledWith("pm-1");
     unmount();
 
-    // When no portfolio manager is set yet, clicking Ask the manager creates one and registers it
+    // When no portfolio manager is set yet, clicking Ask the manager creates, designates, and briefs one
     resetPortfolioStoresForTests();
+    mocks.agentSend.mockReset().mockResolvedValue(undefined);
+    mocks.selectSession.mockReset();
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === "workstreams_reports_get") return { portfolioManagerSessionId: null, reports: {} };
       if (command === "quota_pace_get") return null;
       if (command === "workstreams_changelog_list") return [];
+      if (command === "workstreams_portfolio_manager_set") {
+        return { portfolioManagerSessionId: "new-pm-session", reports: {} };
+      }
       return null;
     });
-    render(<PortfolioView />);
+    const created = render(<PortfolioView />);
     await waitFor(() => expect(screen.getByText("Creates a briefed Portfolio Manager thread")).toBeTruthy());
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("portfolio-ask-manager"));
     });
-    expect(mocks.createChat).toHaveBeenCalledWith({ title: "Portfolio Manager" });
+    expect(mocks.createQuickChat).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Portfolio Manager" }),
+    );
     expect(mocks.invoke).toHaveBeenCalledWith("workstreams_portfolio_manager_set", {
       sessionId: "new-pm-session",
     });
+    expect(mocks.agentSend).toHaveBeenCalledWith(
+      "new-pm-session",
+      "new-pm-session-t1",
+      PORTFOLIO_MANAGER_STARTER_PROMPT,
+    );
     expect(mocks.selectSession).toHaveBeenCalledWith("new-pm-session");
+    created.unmount();
+
+    // When designation fails, the error is surfaced instead of silently swallowed
+    resetPortfolioStoresForTests();
+    mocks.agentSend.mockReset();
+    mocks.selectSession.mockReset();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "workstreams_reports_get") return { portfolioManagerSessionId: null, reports: {} };
+      if (command === "quota_pace_get") return null;
+      if (command === "workstreams_changelog_list") return [];
+      if (command === "workstreams_portfolio_manager_set") {
+        throw new Error("Portfolio feature is disabled");
+      }
+      return null;
+    });
+    render(<PortfolioView />);
+    await waitFor(() => expect(screen.getByTestId("portfolio-ask-manager")).toBeTruthy());
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("portfolio-ask-manager"));
+    });
+    expect(screen.getByTestId("portfolio-manager-error").textContent).toContain("Portfolio feature is disabled");
+    expect(mocks.selectSession).not.toHaveBeenCalled();
+  });
+
+  it("prunes expired quota windows and clears stale overBudgetCount", () => {
+    const expiredSnapshot: QuotaPaceSnapshot = {
+      ...SAMPLE_QUOTA,
+      windows: [
+        { ...SAMPLE_QUOTA.windows[0], resetsAt: "2026-12-22T00:00:00Z", status: "exhausted" },
+        { ...SAMPLE_QUOTA.windows[1], resetsAt: "2026-12-25T00:00:00Z", status: "headroom" },
+      ],
+      overBudgetCount: 1,
+    };
+    const pruned = pruneExpiredPortfolioQuotaSnapshot(expiredSnapshot, Date.parse("2026-12-23T00:00:00Z"));
+    expect(pruned?.windows).toHaveLength(1);
+    expect(pruned?.windows[0].agent).toBe("agy-claude");
+    expect(pruned?.overBudgetCount).toBe(0);
   });
 
   it("shows a clean empty state when no workstreams exist yet", async () => {

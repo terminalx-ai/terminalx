@@ -29,7 +29,8 @@ function isActiveSession(session: SessionEntry): boolean {
 
 function isFinishedSession(session: SessionEntry): boolean {
   if (session.archived || isActiveSession(session)) return false;
-  if (session.manualStatus === "done" || session.manualStatus === "canceled") return true;
+  if (session.manualStatus === "done") return true;
+  if (session.manualStatus === "canceled") return false;
   return session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed");
 }
 
@@ -235,8 +236,10 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
   const workstream = portfolioOn ? (section.workstream ?? null) : null;
 
   const runningCount = workstream ? sessions.filter(isRunningSession).length : 0;
-  const finishedSessions = workstream ? sessions.filter(isFinishedSession) : [];
   const managerIds = workstream ? new Set(workstream.managerSessionIds) : null;
+  const finishedSessions = workstream
+    ? sessions.filter((s) => !managerIds?.has(s.id) && isFinishedSession(s))
+    : [];
 
   // The section's emoji is its icon; one with none has a line icon in the accent colour (02.14).
   const icon = section.emoji
