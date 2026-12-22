@@ -1004,6 +1004,8 @@ struct ActiveLentGrant {
     access_token: Zeroizing<String>,
     /// Zeroized in-memory JSON payload (never includes refresh tokens).
     material_json: Zeroizing<Vec<u8>>,
+    /// Dedicated per-grant tmpfs directory holding auth.json + isolated homes (Codex only).
+    grant_dir: Option<PathBuf>,
     /// Immutable per-grant tmpfs file (Codex only; Claude stays strictly in-memory with zero disk footprint).
     tmpfs_file: Option<PathBuf>,
     /// Isolated per-grant managed Codex home directory on tmpfs (Codex only).
@@ -1020,6 +1022,11 @@ impl Drop for ActiveLentGrant {
         if let Some(ref home) = self.isolated_codex_home {
             if !home.as_os_str().is_empty() {
                 let _ = std::fs::remove_dir_all(home);
+            }
+        }
+        if let Some(ref gdir) = self.grant_dir {
+            if !gdir.as_os_str().is_empty() {
+                let _ = std::fs::remove_dir_all(gdir);
             }
         }
     }
@@ -1043,15 +1050,15 @@ fn pid_is_dead(_pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-fn spawn_independent_expiry_cleanup(ttl_secs: u64, file_path: &Path, home_path: &Path) {
+fn spawn_independent_expiry_cleanup(ttl_secs: u64, grant_dir: &Path) -> Result<()> {
     // Detached, zero-secret OS deadline guard that survives abrupt SIGKILL of the
-    // runtime so borrowed tmpfs Codex files never remain readable beyond the lending TTL.
+    // runtime so borrowed tmpfs Codex directories (including temp files & homes)
+    // never remain readable beyond the lending TTL. Fails closed if spawn fails.
     let bounded_secs = ttl_secs.clamp(1, MAX_LENT_GRANT_TTL_SECS);
     let mut cmd = std::process::Command::new("/bin/sh");
-    cmd.args(["-c", r#"sleep "$1" && rm -rf -- "$2" "$3""#, "tx-grant-ttl"])
+    cmd.args(["-c", r#"sleep "$1" && rm -rf -- "$2""#, "tx-grant-ttl"])
         .arg(bounded_secs.to_string())
-        .arg(file_path)
-        .arg(home_path)
+        .arg(grant_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -1063,11 +1070,15 @@ fn spawn_independent_expiry_cleanup(ttl_secs: u64, file_path: &Path, home_path: 
             Ok(())
         });
     }
-    let _ = cmd.spawn();
+    cmd.spawn()
+        .context("failed spawning independent tmpfs expiry guard")?;
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn spawn_independent_expiry_cleanup(_ttl_secs: u64, _file_path: &Path, _home_path: &Path) {}
+fn spawn_independent_expiry_cleanup(_ttl_secs: u64, _grant_dir: &Path) -> Result<()> {
+    Ok(())
+}
 
 /// Reclaim abandoned grant namespace directories left behind by crashed or
 /// expired runtimes so borrowed tmpfs credentials never linger beyond expiry.
@@ -1453,7 +1464,7 @@ impl EphemeralGrantStore {
             }
         }
 
-        let (disk_bytes, tmpfs_file, isolated_codex_home, tmpfs_backed) = match provider {
+        let (disk_bytes, grant_dir, tmpfs_file, isolated_codex_home, tmpfs_backed) = match provider {
             RelayCli::Codex => {
                 let id_tok = stripped
                     .get("idToken")
@@ -1480,24 +1491,35 @@ impl EphemeralGrantStore {
                 .ok_or_else(|| RpcError::internal("failed serializing Codex auth.json"))?;
                 let dir = tmpfs_dir.as_ref().expect("Codex requires tmpfs_dir");
                 let grant_seg = sanitize_namespace_segment(&header.grant_id);
-                let file_path = dir.join(format!("codex-{grant_seg}.json"));
-                let home_path = dir.join(format!("codex-home-{grant_seg}"));
-                cloud_grants::write_private(&file_path, &bytes)
+                let per_grant_dir = dir.join(format!("codex-{grant_seg}"));
+                cloud_grants::prepare_private_dir(&per_grant_dir)
                     .map_err(|e| RpcError::internal(e.to_string()))?;
+                // Establish and verify independent OS deadline enforcement covering the
+                // entire per-grant directory BEFORE materializing any credential bytes.
+                if !cfg!(test) {
+                    let ttl_secs = header.expires_at.saturating_sub(now_ms).div_ceil(1000);
+                    if let Err(err) = spawn_independent_expiry_cleanup(ttl_secs, &per_grant_dir) {
+                        let _ = std::fs::remove_dir_all(&per_grant_dir);
+                        return Err(RpcError::internal(format!(
+                            "failed starting independent tmpfs expiry enforcement: {err:#}"
+                        )));
+                    }
+                }
+                let file_path = per_grant_dir.join("auth.json");
+                let home_path = per_grant_dir.join("home");
+                if let Err(err) = cloud_grants::write_private(&file_path, &bytes) {
+                    let _ = std::fs::remove_dir_all(&per_grant_dir);
+                    return Err(RpcError::internal(err.to_string()));
+                }
                 if let Some(ws_dir) = dir.parent() {
                     let _ = std::fs::write(ws_dir.join(".expires_at"), header.expires_at.to_string());
                 }
-                // Spawn independent detached OS deadline cleanup surviving SIGKILL/crash.
-                if !cfg!(test) {
-                    let ttl_secs = header.expires_at.saturating_sub(now_ms).div_ceil(1000);
-                    spawn_independent_expiry_cleanup(ttl_secs, &file_path, &home_path);
-                }
-                (bytes, Some(file_path), Some(home_path), true)
+                (bytes, Some(per_grant_dir), Some(file_path), Some(home_path), true)
             }
             RelayCli::Claude => {
                 // Keep Claude OAuth access material strictly in zeroized RAM — zero files on disk/tmpfs.
                 let mem_bytes = Zeroizing::new(access_token.as_bytes().to_vec());
-                (mem_bytes, None, None, false)
+                (mem_bytes, None, None, None, false)
             }
             _ => unreachable!("filtered by supports_ephemeral_grant"),
         };
@@ -1511,6 +1533,7 @@ impl EphemeralGrantStore {
             expires_at: header.expires_at,
             access_token,
             material_json: disk_bytes,
+            grant_dir,
             tmpfs_file,
             isolated_codex_home,
         };
@@ -1768,9 +1791,21 @@ fn notify_lent_grant_retired(provider: &str, grant_id: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    for hook in hooks {
-        hook(provider, grant_id);
+    if hooks.is_empty() {
+        return;
     }
+    // Always dispatch retirement asynchronously on a worker thread so callers
+    // holding a `TabRuntime` mutex during grant validity checks can never deadlock
+    // on re-entrant runtime lock acquisition.
+    let provider = provider.to_string();
+    let grant_id = grant_id.to_string();
+    let _ = std::thread::Builder::new()
+        .name("tx-lent-grant-retire".into())
+        .spawn(move || {
+            for hook in hooks {
+                hook(&provider, &grant_id);
+            }
+        });
 }
 
 /// Verify whether `grant_id` is still active and unexpired on the active

@@ -155,10 +155,10 @@ pub struct StructuredChatEngine {
     sidekick_settings_override: Mutex<Option<sidekick::DualModelLoadoutSettings>>,
     sidekick_options_override: Mutex<Option<sidekick::SidekickExecutionOptions>>,
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
-    /// Tracks structured sessions launched with an ephemeral lent grant `(provider, grant_id)`
-    /// so revocation, replacement, or expiration immediately retires both the running child
-    /// and its cached launch configuration.
-    lent_grants: Mutex<HashMap<String, (String, String)>>,
+    /// Tracks structured sessions launched with an ephemeral lent grant
+    /// `tab_key -> (session_id, tab_id, provider, grant_id)` so revocation, replacement,
+    /// or expiration immediately retires both live drivers and cached launch configs.
+    lent_grants: Mutex<HashMap<String, (String, String, String, String)>>,
     /// Per-tab in-flight start gates so background pre-warming and foreground
     /// prompt sends coalesce instead of spawning duplicate child processes.
     starting: Mutex<HashMap<String, StartGate>>,
@@ -227,7 +227,15 @@ impl StructuredChatEngine {
         let mut map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
         match grant_id {
             Some(gid) => {
-                map.insert(key, (provider.to_string(), gid));
+                map.insert(
+                    key,
+                    (
+                        session_id.to_string(),
+                        tab_id.to_string(),
+                        provider.to_string(),
+                        gid,
+                    ),
+                );
             }
             None => {
                 map.remove(&key);
@@ -235,21 +243,45 @@ impl StructuredChatEngine {
         }
     }
 
+    /// Verify that if `(session_id, tab_id)` is bound to a lent grant, it is still active.
+    /// If revoked, replaced, or expired, stops the session immediately and returns an error.
+    fn ensure_lent_grant_valid(&self, session_id: &str, tab_id: &str) -> anyhow::Result<()> {
+        let key = tab_key(session_id, tab_id);
+        let binding = self
+            .lent_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some((_sid, _tid, provider, grant_id)) = binding {
+            if !crate::remote::auth_relay::is_lent_grant_active(&provider, &grant_id) {
+                let _ = self.stop_session(session_id, tab_id);
+                anyhow::bail!(
+                    "Temporary lent credential for {provider} has expired or been revoked. Sign in again to continue."
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Immediately stop and remove every structured session bound to `(provider, grant_id)`
-    /// so neither live processes nor cached launch configs can reuse a revoked/expired token.
+    /// and retire any pooled Codex servers so neither live processes nor cached launch
+    /// configs can reuse a revoked, replaced, or expired token.
     pub fn retire_lent_grant(&self, provider: &str, grant_id: &str) {
         let doomed: Vec<(String, String)> = {
             let map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
-            map.iter()
-                .filter(|(_, (p, gid))| p == provider && gid == grant_id)
-                .filter_map(|(k, _)| {
-                    k.split_once("::")
-                        .map(|(s, t)| (s.to_string(), t.to_string()))
-                })
+            map.values()
+                .filter(|(_, _, p, gid)| p == provider && gid == grant_id)
+                .map(|(sid, tid, _, _)| (sid.clone(), tid.clone()))
                 .collect()
         };
         for (sid, tid) in doomed {
             let _ = self.stop_session(&sid, &tid);
+        }
+        if provider == "codex" {
+            for srv in self.codex_pool.drain_all() {
+                srv.retire_sync(Duration::from_millis(200));
+            }
         }
     }
 
@@ -1644,20 +1676,7 @@ impl StructuredChatEngine {
         let key = tab_key(session_id, tab_id);
         // Fail closed before sending or respawning if this session was launched with
         // an ephemeral lent grant that has since been revoked, replaced, or expired.
-        let lent_binding = self
-            .lent_grants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            .cloned();
-        if let Some((provider, grant_id)) = lent_binding {
-            if !crate::remote::auth_relay::is_lent_grant_active(&provider, &grant_id) {
-                let _ = self.stop_session(session_id, tab_id);
-                anyhow::bail!(
-                    "Temporary lent credential for {provider} has expired or been revoked. Sign in again to continue."
-                );
-            }
-        }
+        self.ensure_lent_grant_valid(session_id, tab_id)?;
         let entry = self
             .sessions
             .lock()
@@ -1705,6 +1724,7 @@ impl StructuredChatEngine {
         request_id: &str,
         decision: StructuredDecision,
     ) -> anyhow::Result<ResolutionDispatch> {
+        self.ensure_lent_grant_valid(session_id, tab_id)?;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         if matches!(decision, StructuredDecision::Deny { .. }) {
             self.secret_handles.revoke_for_request(request_id);

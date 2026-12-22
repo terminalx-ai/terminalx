@@ -246,9 +246,10 @@ pub fn cli_available() -> bool {
 }
 
 /// Whether the Antigravity profile slot already holds saved `agy` OAuth credentials
-/// on disk. For `"local"`, inspects BOTH the host `~/.gemini` / `$GEMINI_HOME`
-/// credential location used by `agy acp --login` AND the isolated profile slot so
-/// local OAuth login, launch, and readiness all read the exact same credential source.
+/// on disk. For `"local"`, inspects the host `~/.gemini` directory (matching
+/// `start_sign_in("local")` and `antigravity.rs`, which both scrub `GEMINI_HOME`)
+/// AND the isolated profile slot, recognizing all `agy` OAuth token filenames
+/// including `antigravity-acp/antigravity-oauth-token`.
 pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
     let key = normalized_key(account_key);
     let profile_dir = default_antigravity_profile_dir(key);
@@ -256,12 +257,6 @@ pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
         return true;
     }
     if key == "local" {
-        if let Ok(gemini_home) = std::env::var("GEMINI_HOME") {
-            let trimmed = gemini_home.trim();
-            if !trimmed.is_empty() && has_oauth_credentials_in_dir(std::path::Path::new(trimmed)) {
-                return true;
-            }
-        }
         if let Some(home) = dirs::home_dir() {
             if has_oauth_credentials_in_dir(&home.join(".gemini")) {
                 return true;
@@ -273,6 +268,7 @@ pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
 
 fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path) -> bool {
     [
+        "antigravity-acp/antigravity-oauth-token",
         "antigravity-acp/oauth_creds.json",
         "oauth_creds.json",
         "credentials.json",
@@ -564,6 +560,10 @@ pub fn start_sign_in(account_key: &str) -> anyhow::Result<AntigravitySignInStatu
         std::fs::create_dir_all(&profile_dir)?;
         cmd.env("GEMINI_HOME", &profile_dir)
             .env("AGY_ACP_FORCE_FILE_STORAGE", "1");
+    } else {
+        // Match `structured_chat/acp/dialects/antigravity.rs`, which scrubs inherited
+        // `GEMINI_HOME` so local login, launch, and readiness all target host `~/.gemini`.
+        cmd.env_remove("GEMINI_HOME");
     }
 
     let mut child = cmd.spawn()?;

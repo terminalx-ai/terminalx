@@ -7548,15 +7548,15 @@ impl SessionManager {
         );
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
-        // Bind local-owner provenance ONLY after delivery actually accepted a turn.
-        // Any accepted non-local prompt (including queued/steered mobile or shared input)
-        // immediately invalidates local-only ownership so unattended local auto-resume
-        // can never inherit work directed by a remote/mobile sender.
+        // Bind local-owner provenance ONLY when opening a genuinely new turn (not when
+        // steering an already-open turn or queuing behind one). Any accepted non-local
+        // prompt immediately invalidates local-only ownership for the rest of the turn.
+        let was_turn_open = found.is_some_and(|(open, _)| open);
         if let Ok(rt_arc) = self.runtime(session_id, tab_id) {
             let mut rt = rt_arc.lock().unwrap();
             if !is_local_owner_prompt {
                 rt.turn_local_owner_generation = None;
-            } else if !outcome.queued {
+            } else if !outcome.queued && !was_turn_open {
                 rt.turn_local_owner_generation = Some(rt.turn_generation);
             }
         }
@@ -9360,7 +9360,15 @@ impl SessionManager {
         self.mobile.invalidate_tab(session_id, tab_id);
         let key = key_of(session_id, tab_id);
         let rt_arc = self.runtime(session_id, tab_id)?;
-        self.pause_held_for_stop(&mut rt_arc.lock().unwrap());
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            // Clear local-owner turn provenance under the tab runtime lock BEFORE
+            // bumping invalidation revision so a concurrent quota-failure observer
+            // can never capture the post-Stop revision against the old turn.
+            rt.turn_local_owner_generation = None;
+            self.pause_held_for_stop(&mut rt);
+        }
+        self.auto_resume.on_session_stopped(session_id, tab_id);
         if matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
             return self.stop_codex_stdio(&rt_arc, keep_unread);
         }
@@ -10525,9 +10533,12 @@ impl SessionManager {
         let accounts = crate::agent_keys::store()?.entry(agent)?;
         anyhow::ensure!(crate::agent_accounts::exists(&accounts, &account), "{}", crate::platform_profile::localize(&format!("That account is not one of {}'s on this Mac.", agent.label())));
         if let Some(rt_arc) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() {
-            let rt = rt_arc.lock().unwrap();
+            let mut rt = rt_arc.lock().unwrap();
             if let Some(refusal) = Self::by_hand_refusal(&rt, "its account") { bail!(refusal); }
             anyhow::ensure!(!rt.turn_open, "Wait for the turn to end, or stop it, before switching accounts.");
+            // Invalidate turn ownership under the runtime lock before bumping recovery
+            // revision or mutating the tab account so no racing observer can arm.
+            rt.turn_local_owner_generation = None;
         }
         // Invalidate any pending/dispatching auto-resume BEFORE mutating the tab's account
         // so an in-flight continuation can never race onto the newly selected account.
