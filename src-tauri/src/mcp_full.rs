@@ -700,7 +700,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
         }),
         json!({
             "name": "automations_create",
-            "description": "Create a new TerminalX automation through the live app (holds the live write lock, initializes \"Start from now\" PR/event baselines, and refreshes the UI immediately).",
+            "description": "Create a new TerminalX automation through the live app (holds the live write lock, refreshes the UI via `automations_changed`, and clears source seen state so the live scheduler initializes \"Start from now\" PR/event baselines on its next poll).",
             "inputSchema": {
                 "type": "object",
                 "required": ["name", "prompt"],

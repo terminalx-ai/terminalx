@@ -2337,6 +2337,30 @@ fn parse_automations(
             if from.as_deref() == Some("-") && prompt_file.as_deref() == Some("-") {
                 return Err(invalid("Only one of --from or --prompt-file can read from stdin (`-`)."));
             }
+            if preset.is_none() && (hour.is_some() || minute.is_some() || !weekdays_raw.is_empty()) {
+                return Err(invalid("--hour, --minute, and --weekday require --preset."));
+            }
+            if timezone.is_some() && preset.is_none() && cron.is_none() && once.is_none() {
+                return Err(invalid("--timezone requires --preset, --cron, or --once."));
+            }
+            if pr_repo.is_none()
+                && (!pr_events_raw.is_empty()
+                    || pr_base.is_some()
+                    || pr_author.is_some()
+                    || !pr_labels_raw.is_empty()
+                    || pr_draft.is_some()
+                    || pr_from_forks
+                    || poll_interval.is_some()
+                    || max_runs_per_tick.is_some()
+                    || max_runs_per_day.is_some())
+            {
+                return Err(invalid(
+                    "PR trigger and polling flags (--pr-event, --pr-base, --pr-author, --pr-label, --pr-draft, --pr-from-forks, --poll-interval, --max-runs-per-tick, --max-runs-per-day) require --pr-repo.",
+                ));
+            }
+            if precheck_timeout.is_some() && precheck_cmd.is_none() {
+                return Err(invalid("--precheck-timeout requires --precheck."));
+            }
 
             let mut params = if let Some(source) = from.as_deref() {
                 let text = if source == "-" {
@@ -2362,12 +2386,15 @@ fn parse_automations(
                 params.insert("name".into(), json!(v));
             }
             if let Some(v) = project {
+                params.remove("projectPath");
                 params.insert("project".into(), json!(v));
             }
             if let Some(v) = project_path {
+                params.remove("project");
                 params.insert("projectPath".into(), json!(v));
             }
             if let Some(v) = harness.or(agent) {
+                params.remove("agent");
                 params.insert("harness".into(), json!(v));
             }
             let prompt = match (prompt_inline, prompt_file.as_deref()) {
@@ -2491,13 +2518,24 @@ fn parse_automations(
                 let events: Vec<String> = if pr_events_raw.is_empty() {
                     vec!["opened".into(), "pushed".into()]
                 } else {
-                    pr_events_raw
+                    let parsed: Vec<String> = pr_events_raw
                         .iter()
                         .flat_map(|item| item.split(','))
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
-                        .collect()
+                        .collect();
+                    for ev in &parsed {
+                        if !matches!(
+                            ev.as_str(),
+                            "opened" | "pushed" | "updated" | "closed" | "reviewRequested" | "checkFailed"
+                        ) {
+                            return Err(invalid(format!(
+                                "Unknown --pr-event `{ev}`. Use opened, pushed, updated, closed, reviewRequested, or checkFailed."
+                            )));
+                        }
+                    }
+                    parsed
                 };
                 let labels: Vec<String> = pr_labels_raw
                     .iter()
@@ -4492,10 +4530,10 @@ mod tests {
         assert_eq!(preset_params["schedule"]["minute"], 30);
         assert_eq!(preset_params["schedule"]["timezone"], "America/New_York");
 
-        // Creation from --from stdin with flag override.
-        let mut stdin = || Ok(r#"{"name":"From stdin","project":"api","harness":"claude","prompt":"Old"}"#.to_string());
+        // Creation from --from stdin with flag overrides (including overriding projectPath with --project).
+        let mut stdin = || Ok(r#"{"name":"From stdin","projectPath":"/old/path","agent":"codex","prompt":"Old"}"#.to_string());
         let Action::Rpc { command, params, .. } = parse_with_stdin(
-            &args(&["automations", "create", "--from", "-", "--prompt", "New prompt"]),
+            &args(&["automations", "create", "--from", "-", "--project", "api", "--agent", "claude", "--prompt", "New prompt"]),
             &mut stdin,
         )
         .unwrap()
@@ -4505,6 +4543,10 @@ mod tests {
         };
         assert_eq!(command, "automations.create");
         assert_eq!(params["name"], "From stdin");
+        assert_eq!(params["project"], "api");
+        assert!(params.get("projectPath").is_none());
+        assert_eq!(params["harness"], "claude");
+        assert!(params.get("agent").is_none());
         assert_eq!(params["prompt"], "New prompt");
 
         // Update merges automation selector and flags.
@@ -4516,7 +4558,7 @@ mod tests {
         assert_eq!(params["name"], "Renamed");
         assert_eq!(params["enabled"], false);
 
-        // Invalid flag combinations are rejected.
+        // Invalid flag combinations, orphan companion flags, and unknown PR events are rejected.
         for bad in [
             &["automations"][..],
             &["automations", "unknown"],
@@ -4524,6 +4566,11 @@ mod tests {
             &["automations", "create", "--agent", "claude", "--harness", "codex"],
             &["automations", "create", "--preset", "daily", "--cron", "0 9 * * *"],
             &["automations", "create", "--pr-repo", "acme/api", "--pr-draft", "maybe"],
+            &["automations", "create", "--pr-repo", "acme/api", "--pr-event", "review_requested"],
+            &["automations", "create", "--hour", "9"],
+            &["automations", "create", "--timezone", "UTC"],
+            &["automations", "create", "--poll-interval", "10"],
+            &["automations", "create", "--precheck-timeout", "30"],
             &["automations", "runs", "auto-1", "--limit", "0"],
         ] {
             assert!(parse(&args(bad)).is_err(), "expected error for {bad:?}");

@@ -83,17 +83,18 @@ const LISTING_TOOLS: [(&str, &str, &[&str]); 6] = [
     ("automations_list", "automations.list", &["project", "includeDuties"]),
 ];
 
-/// Arguments forwarded by `automations_create` directly to `automations.create`.
+/// Arguments forwarded by in-tab `automations_create` directly to `automations.create`.
+/// Left out on purpose (matching `SESSION_TOOLS`): raw `projectPath` (must name a registered
+/// `project`), `mode` (clamped to the calling tab's effective permission mode), shell `precheck`,
+/// and Autopilot `pipeline` merge switches.
 const AUTOMATION_CREATE_ARGS: &[&str] = &[
     "name",
     "enabled",
     "project",
-    "projectPath",
     "harness",
     "agent",
     "model",
     "effort",
-    "mode",
     "prompt",
     "workspace",
     "sessionId",
@@ -102,12 +103,10 @@ const AUTOMATION_CREATE_ARGS: &[&str] = &[
     "keepLatestRunVisible",
     "baseRef",
     "schedule",
-    "precheck",
     "missedRunGraceMinutes",
     "runTimeoutMinutes",
     "issueTrigger",
     "eventTrigger",
-    "pipeline",
 ];
 
 /// Tools that start, prompt, rename or archive sessions. They are offered only
@@ -663,20 +662,18 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "automations_create",
-            "description": "Create a new TerminalX automation through the live app, as `terminalx automations create` does (holds the live write lock, initializes \"Start from now\" PR/event baselines, and refreshes the UI immediately). Only a tab in auto or bypass-permissions mode may use it.",
+            "description": "Create a new TerminalX automation through the live app, as `terminalx automations create` does (holds the live write lock, refreshes the UI via `automations_changed`, and clears source seen state so the live scheduler initializes \"Start from now\" PR/event baselines on its next poll). Only a tab in auto or bypass-permissions mode may use it.",
             "inputSchema": {
                 "type": "object",
                 "required": ["name", "prompt"],
                 "properties": {
                     "name": { "type": "string", "description": "Automation display name." },
                     "enabled": { "type": "boolean", "description": "Start enabled (default true)." },
-                    "project": { "type": "string", "description": "Project id, name, or folder path." },
-                    "projectPath": { "type": "string", "description": "Explicit project folder path (alternative to `project`)." },
+                    "project": { "type": "string", "description": "Registered project id, name, or folder path." },
                     "harness": { "type": "string", "description": "Agent harness id (e.g. `claude`, `codex`, `opencode`, `gemini`)." },
                     "agent": { "type": "string", "description": "Alias for `harness`." },
                     "model": { "type": "string", "description": "Optional model id override." },
                     "effort": { "type": "string", "description": "Optional reasoning effort." },
-                    "mode": { "type": "string", "description": "Permission mode (defaults to the runtime unattended mode)." },
                     "prompt": { "type": "string", "description": "Prompt sent to the agent when the automation runs." },
                     "workspace": { "type": "string", "enum": ["newWorktree", "session"], "description": "Workspace mode (default `newWorktree`, or `session` when `sessionId` is provided)." },
                     "sessionId": { "type": "string", "description": "Target session id when `workspace` is `session`." },
@@ -687,10 +684,8 @@ pub fn tool_definitions() -> Vec<Value> {
                     "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
                     "eventTrigger": { "type": "object", "description": "Event trigger (`source`: `{ kind: \"githubPullRequest\"|\"linearIssue\"|\"githubIssue\"|\"jiraIssue\", ... }`, `pollIntervalMinutes`, `maxRunsPerTick`, `maxRunsPerDay`)." },
                     "issueTrigger": { "type": "object", "description": "GitHub issue search trigger (`provider`: \"github\", `repo`, `query`, `pollIntervalMinutes`, `maxRunsPerTick`, `runOnExisting`, `report`, `maxRunsPerDay`)." },
-                    "precheck": { "type": "object", "description": "Optional precheck command (`command`, `timeoutSeconds`)." },
                     "missedRunGraceMinutes": { "type": "integer", "minimum": 0, "description": "Grace window in minutes for missed scheduled runs (default 60)." },
-                    "runTimeoutMinutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Optional per-run timeout in minutes (1–1440)." },
-                    "pipeline": { "type": "object", "description": "Optional Autopilot pipeline launch options." }
+                    "runTimeoutMinutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Optional per-run timeout in minutes (1–1440)." }
                 },
                 "additionalProperties": false
             }
@@ -2148,7 +2143,20 @@ mod tests {
             ("automations.list".to_string(), json!({"project": "api", "includeDuties": true})),
         );
         assert_eq!(
-            sent("automations_create", json!({"name": "PR Review", "project": "api", "agent": "claude", "prompt": "Review PR", "bogus": true})),
+            sent(
+                "automations_create",
+                json!({
+                    "name": "PR Review",
+                    "project": "api",
+                    "agent": "claude",
+                    "prompt": "Review PR",
+                    "mode": "bypassPermissions",
+                    "projectPath": "/etc",
+                    "precheck": {"command": "id"},
+                    "pipeline": {"autoMerge": true},
+                    "bogus": true
+                })
+            ),
             ("automations.create".to_string(), json!({"name": "PR Review", "project": "api", "agent": "claude", "prompt": "Review PR"})),
         );
     }

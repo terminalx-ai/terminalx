@@ -2275,9 +2275,9 @@ terminalx bots duty-off <duty> [--bot <bot>] --json
 ### Automations
 
 Manage scheduled and event-triggered automations through the live app (never edit
-`~/.raccoon/automations.json` directly: going through the app preserves the write lock,
-refreshes the UI via `automations_changed`, and initializes `"Start from now"` PR/issue
-source baselines).
+`$TERMINALX_HOME/automations.json` directly: going through the app preserves the write lock,
+refreshes the UI via `automations_changed`, and clears source seen state so the live
+scheduler initializes `"Start from now"` PR/issue source baselines on its next poll).
 
 ```text
 terminalx automations list [--project PROJECT] [--include-duties] [--json]
@@ -2294,9 +2294,10 @@ terminalx automations enable|disable|run|delete AUTOMATION [--json]
 
 `automations create` accepts either `--from FILE` (`-` for stdin) or flags (or both, with
 flags overriding JSON fields). For `eventTrigger` or `issueTrigger` automations, `schedule`
-is defaulted automatically and `"Start from now"` baseline initialization runs on the live
-scheduler. The built-in MCP server also exposes `automations_list` and `automations_create`
-(and external full-parity MCP adds `automations_manage`).
+is defaulted automatically and source seen state is reset so the live scheduler initializes
+its `"Start from now"` baseline on the next poll. The built-in MCP server also exposes
+`automations_list` and `automations_create` (and external full-parity MCP adds
+`automations_manage`).
 
 ### This guide
 

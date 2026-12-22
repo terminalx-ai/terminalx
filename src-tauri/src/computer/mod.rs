@@ -652,8 +652,12 @@ impl ComputerService {
                     }
                 }
                 let own_app_allowed = own_app_setting_allowed();
-                capabilities["supports"]["safety"]["ownAppProtection"] = json!(!own_app_allowed);
-                capabilities["supports"]["safety"]["ownAppAllowedBySetting"] = json!(own_app_allowed);
+                if capabilities["supports"]["safety"].get("ownAppProtection").is_none() {
+                    capabilities["supports"]["safety"]["ownAppProtection"] = json!(!own_app_allowed);
+                }
+                if capabilities["supports"]["safety"].get("ownAppAllowedBySetting").is_none() {
+                    capabilities["supports"]["safety"]["ownAppAllowedBySetting"] = json!(own_app_allowed);
+                }
                 capabilities["supports"]["safety"]["selfUi"] = json!({"authorization": "person-approved", "window": "main", "transport": "semantic", "maxSeconds": 900});
                 capabilities["supports"]["safety"]["windowLease"] = json!({"transport": "flock", "mode": "0600"});
                 capabilities["supports"]["safety"]["hidTypingGate"] = json!({
