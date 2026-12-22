@@ -454,4 +454,68 @@ describe("continuing on another account", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(p.onRetry).toHaveBeenCalledOnce();
   });
+
+  it("renders live auto-resume countdown chip with Cancel, Snooze, and Switch account controls on usage_limit", () => {
+    const onCancel = vi.fn();
+    const onSnooze = vi.fn();
+    const onSwitchAccount = vi.fn();
+    const now = Date.now();
+    const baseEntry = {
+      sessionId: "s1",
+      tabId: "t1",
+      dispatchId: "ar-banner-1",
+      status: "armed" as const,
+      resetsAtMs: now + 12 * 60_000,
+      resumeAtMs: now + 12 * 60_000,
+      armedAtMs: now,
+      updatedAtMs: now,
+      window: "five_hour",
+      capped: true,
+      attemptsUsed: 1,
+      maxAttempts: 3,
+      snoozeCount: 0,
+      isSwarmWorker: false,
+    };
+
+    const { rerender } = render(
+      <RecoveryBanner
+        {...props()}
+        kind="usage_limit"
+        limit={{ status: "rejected", resetsAt: now + 12 * 60_000, window: "five_hour" }}
+        autoResume={{
+          entry: baseEntry,
+          onCancel,
+          onSnooze,
+          onSwitchAccount,
+          switchAccountLabel: "Switch to Work",
+        }}
+      />,
+    );
+
+    const chip = screen.getByTestId("auto-resume-countdown-chip");
+    expect(chip.textContent).toContain("Auto-resuming in");
+    expect(chip.textContent).toContain("capped at 24h");
+
+    fireEvent.click(screen.getByTestId("auto-resume-snooze"));
+    expect(onSnooze).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("auto-resume-cancel"));
+    expect(onCancel).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("auto-resume-switch-account"));
+    expect(onSwitchAccount).toHaveBeenCalledOnce();
+
+    // Exhausted budget removes Cancel/Snooze and shows budget limit reached.
+    rerender(
+      <RecoveryBanner
+        {...props()}
+        kind="usage_limit"
+        autoResume={{
+          entry: { ...baseEntry, status: "exhausted", attemptsUsed: 3, maxAttempts: 3 },
+          onCancel,
+          onSnooze,
+        }}
+      />,
+    );
+    expect(screen.getByTestId("auto-resume-countdown-chip").textContent).toContain("Auto-resume limit reached (3/3)");
+    expect(screen.queryByTestId("auto-resume-snooze")).toBeNull();
+  });
 });

@@ -653,6 +653,8 @@ pub struct WorkspaceRpc {
     swarm_host: OnceLock<Arc<crate::swarm_host::SwarmHost>>,
     /// Monotonic sequence number for `swarm.event` notifications.
     swarm_event_seq: AtomicU64,
+    /// Post-sleep reconnect, pending RPC failure, and idempotent Swarm wake coordinator.
+    wake_reconnect: super::wake_reconnect::WakeReconnectCoordinator,
     /// Connections that said hello, for workspace-wide notifications.
     peers: Mutex<HashMap<u64, Weak<Peer>>>,
     /// Streams to the workspace's own ports (PRO-28).
@@ -790,6 +792,7 @@ impl WorkspaceRpc {
             agent_commands: OnceLock::new(),
             swarm_host: OnceLock::new(),
             swarm_event_seq: AtomicU64::new(0),
+            wake_reconnect: super::wake_reconnect::WakeReconnectCoordinator::new(),
             peers: Mutex::new(HashMap::new()),
             ports: Arc::new(super::ports::Ports::default()),
             #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -2559,8 +2562,14 @@ impl WorkspaceRpc {
                 self.broadcast_presence();
             }
         }
+        let _ = self.wake_reconnect.on_peer_disconnected(peer.id, "peer_disconnected");
         self.drop_peer_subscriptions(peer);
         self.hand_over_control(peer);
+    }
+
+    /// Access the wake/reconnect coordinator for pending RPC and Swarm wake state.
+    pub fn wake_reconnect(&self) -> &super::wake_reconnect::WakeReconnectCoordinator {
+        &self.wake_reconnect
     }
 
     /// A connection ended. The same installation may already be back under
@@ -4807,6 +4816,8 @@ impl WorkspaceRpc {
         let message = host
             .post_message_and_pump(swarm_id, author, text.to_string(), opts)
             .map_err(Self::swarm_error)?;
+        let _ = self.wake_reconnect.begin_swarm_wake(swarm_id, author, message.seq, peer.id(), crate::cloud_agents::now_ms());
+        self.wake_reconnect.ack_swarm_wake(swarm_id, author, message.seq);
         Ok(json!({ "message": message }))
     }
 

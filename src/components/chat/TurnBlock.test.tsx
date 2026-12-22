@@ -2145,3 +2145,136 @@ describe("HTTP 400 invalid_request smart failure card", () => {
     expect(onRetryInNewChat).not.toHaveBeenCalled();
   });
 });
+
+describe("mid-turn inline re-auth recovery and usage-limit auto-resume chip on FailureCard", () => {
+  const makeAuthTurn = (key: string, seq: number, text: string, detail?: string): Turn =>
+    ({
+      key,
+      seq,
+      ts: "2026-12-22T00:00:00Z",
+      prompt: { text: "Keep editing the patch", images: [], ts: "2026-12-22T00:00:00Z", seq },
+      completed: { seq: seq + 1, status: "error", ts: "2026-12-22T00:00:05Z", durationMs: 1200 },
+      finalText: text,
+      detail,
+      work: [{ kind: "error", key: `e-${seq}`, seq: seq + 1, text, detail }],
+      toolCount: 0,
+      editedFiles: 0,
+    }) as unknown as Turn;
+
+  it.each([
+    ["HTTP 401 Unauthorized: session token revoked", "401"],
+    ["authentication_failed: refresh rejected", "authentication_failed"],
+    ["token_expired while streaming response", "token_expired"],
+    ["signed_out: please authenticate again", "signed_out"],
+  ])("surfaces 1-click inline Sign in & retry locally for %s without losing chat context", (errorText, expectedReason) => {
+    const failed = makeAuthTurn("t-auth-local", 11, errorText);
+    const onSignInAndRetry = vi.fn();
+    render(
+      <TurnBlock
+        turn={failed}
+        sessionId="s-local"
+        tabId="tab-local"
+        stream={[]}
+        working={false}
+        onRetry={vi.fn()}
+        signIn={{ onSignInAndRetry }}
+      />,
+    );
+    const card = screen.getByTestId("turn-failure");
+    expect(card.getAttribute("data-mid-turn-auth")).toBe(expectedReason);
+    const btn = screen.getByTestId("turn-failure-sign-in");
+    expect(btn.textContent?.trim()).toBe("Sign in & retry");
+    fireEvent.click(btn);
+    expect(onSignInAndRetry).toHaveBeenCalledOnce();
+    // Chat prompt remains intact on the turn block.
+    expect(screen.getByText("Keep editing the patch")).toBeTruthy();
+  });
+
+  it("invokes pluggable remote auth-relay hook on remote mid-turn 401 and auto-retries on authentication", async () => {
+    const failed = makeAuthTurn("t-auth-remote", 15, "API Error: status 401 Unauthorized", "token_expired");
+    const onRetry = vi.fn();
+    const onRemoteAuthRelay = vi.fn(async () => ({ status: "authenticated" as const }));
+    render(
+      <TurnBlock
+        turn={failed}
+        sessionId="s-remote"
+        tabId="tab-remote"
+        agent={{ id: "codex", name: "Codex" }}
+        stream={[]}
+        working={false}
+        onRetry={onRetry}
+        signIn={{
+          remote: true,
+          machineId: "machine-gpu-1",
+          harness: "codex",
+          onRemoteAuthRelay,
+        }}
+      />,
+    );
+
+    const btn = screen.getByTestId("turn-failure-sign-in");
+    expect(btn.textContent?.trim()).toBe("Sign in & retry");
+    fireEvent.click(btn);
+
+    await waitFor(() => {
+      expect(onRemoteAuthRelay).toHaveBeenCalledWith({
+        sessionId: "s-remote",
+        tabId: "tab-remote",
+        harness: "codex",
+        machineId: "machine-gpu-1",
+        reason: "token_expired",
+        errorText: "API Error: status 401 Unauthorized",
+      });
+      expect(onRetry).toHaveBeenCalledWith(15);
+    });
+    expect(screen.getByTestId("turn-failure-remote-auth-status").textContent).toContain("Remote sign-in verified");
+  });
+
+  it("renders live auto-resume countdown chip with Snooze, Cancel, and Switch account controls on FailureCard", () => {
+    const now = Date.now();
+    const failed = makeAuthTurn("t-usage-limit", 21, "Your plan's usage limit is reached.");
+    const onSnooze = vi.fn();
+    const onCancel = vi.fn();
+    const onSwitchAccount = vi.fn();
+
+    render(
+      <TurnBlock
+        turn={failed}
+        sessionId="s-limit"
+        tabId="tab-limit"
+        stream={[]}
+        working={false}
+        autoResume={{
+          entry: {
+            sessionId: "s-limit",
+            tabId: "tab-limit",
+            dispatchId: "ar-turn-1",
+            status: "armed",
+            resetsAtMs: now + 8 * 60_000,
+            resumeAtMs: now + 8 * 60_000,
+            armedAtMs: now,
+            updatedAtMs: now,
+            window: "five_hour",
+            capped: false,
+            attemptsUsed: 0,
+            maxAttempts: 3,
+            snoozeCount: 0,
+            isSwarmWorker: false,
+          },
+          onSnooze,
+          onCancel,
+          onSwitchAccount,
+        }}
+      />,
+    );
+
+    const chip = screen.getByTestId("turn-failure-auto-resume");
+    expect(chip.textContent).toContain("Auto-resuming in");
+    fireEvent.click(screen.getByTestId("turn-auto-resume-snooze"));
+    expect(onSnooze).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("turn-auto-resume-cancel"));
+    expect(onCancel).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("turn-auto-resume-switch-account"));
+    expect(onSwitchAccount).toHaveBeenCalledOnce();
+  });
+});
