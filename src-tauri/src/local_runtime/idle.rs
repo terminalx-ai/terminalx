@@ -182,15 +182,18 @@ fn childless(output: &str, roots: &[u32]) -> Result<bool> {
         let mut fields = line.split_whitespace();
         let pid: u32 = fields.next().context("missing pid")?.parse()?;
         let parent: u32 = fields.next().context("missing parent")?.parse()?;
+        let state = fields.next().context("missing process state")?;
         if fields.next().is_some() { anyhow::bail!("unexpected process table field"); }
         seen.insert(pid);
-        parents.insert(parent);
+        // One that has ended and was not reaped runs nothing, so it is no child
+        // to wait for. An `l` says that others of its threads go on.
+        if !state.starts_with('Z') || state.contains('l') { parents.insert(parent); }
     }
     Ok(roots.iter().all(|pid| seen.contains(pid) && !parents.contains(pid)))
 }
 
 fn table() -> Result<String> {
-    let output = std::process::Command::new("/bin/ps").args(["-eo", "pid=,ppid="]).env("LC_ALL", "C").output()?;
+    let output = std::process::Command::new("/bin/ps").args(["-eo", "pid=,ppid=,stat="]).env("LC_ALL", "C").output()?;
     if !output.status.success() { anyhow::bail!("cannot classify idle runtime processes"); }
     Ok(String::from_utf8(output.stdout)?)
 }
@@ -268,11 +271,42 @@ mod tests {
     use super::*;
     #[test]
     fn unknown_roots_children_and_malformed_tables_are_not_idle() {
-        assert!(childless("1 0\n20 1\n", &[20]).unwrap());
-        assert!(!childless("1 0\n20 1\n21 20\n", &[20]).unwrap());
-        assert!(!childless("1 0\n", &[20]).unwrap());
-        assert!(childless("20 unknown\n", &[20]).is_err());
-        assert!(childless("20 1 extra\n", &[20]).is_err());
+        assert!(childless("1 0 Ss\n20 1 S\n", &[20]).unwrap());
+        assert!(!childless("1 0 Ss\n20 1 S\n21 20 S\n", &[20]).unwrap());
+        assert!(!childless("1 0 Ss\n", &[20]).unwrap());
+        assert!(childless("20 unknown S\n", &[20]).is_err());
+        assert!(childless("20 1\n", &[20]).is_err());
+        assert!(childless("20 1 S extra\n", &[20]).is_err());
+        assert!(childless("1 0 Ss\n20 1 S\n21 20 Z+\n", &[20]).unwrap(), "a child that ended");
+        assert!(!childless("1 0 Ss\n20 1 S\n21 20 Zl\n", &[20]).unwrap(), "one with threads still running");
+    }
+
+    /// A real agent that never reaps its command: what ended is not waited for.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_ended_unreaped_does_not_keep_the_runtime() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        // dash leaves it unreaped while it waits for input.
+        let shell = if std::path::Path::new("/bin/dash").exists() { "/bin/dash" } else { "/bin/sh" };
+        let mut agent = Command::new(shell).args(["-c", "sleep 300 >/dev/null & echo $!; read -r line"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(agent.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let child: libc::pid_t = line.trim().parse().unwrap();
+        let running = safe(&[agent.id()]).unwrap();
+        // SAFETY: the test's own process.
+        unsafe { libc::kill(child, libc::SIGKILL) };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut idle = false;
+        while !idle && Instant::now() < deadline {
+            idle = safe(&[agent.id()]).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(agent.stdin.take());
+        agent.wait().unwrap();
+        assert!(!running, "a command that runs is waited for");
+        assert!(idle, "one that ended is not");
     }
 
     /// #730 review: an agent's MCP and language servers are its own; a shell
