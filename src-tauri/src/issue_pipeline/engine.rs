@@ -28,6 +28,11 @@ use super::{categories, in_trial, prompts, store, trial, HeadWait, MergeRecord, 
 
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
+/// How long an author at work on an answer may be idle before its report is
+/// taken as never coming.
+const IDLE_MINUTES: i64 = 2;
+/// Runs whose author was seen idle while its report is awaited, and since when.
+static IDLE: Mutex<BTreeMap<String, DateTime<Utc>>> = Mutex::new(BTreeMap::new());
 
 /// How long a reviewer that says its own checks are still running is waited
 /// for before it is asked for its verdict on what it has.
@@ -872,6 +877,7 @@ impl Step<'_> {
             return;
         }
         let Some(reason) = self.p.reason.clone() else { return };
+        IDLE.lock().unwrap_or_else(|error| error.into_inner()).remove(&self.p.id);
         self.settle(State::Working, None, ANSWERED);
         self.p.answered = Some(reason);
         let author = self.p.author.session_id.clone();
@@ -900,6 +906,24 @@ impl Step<'_> {
         let workspace = self.host.workspace(&self.cwd).ok()?;
         let own = workspace.branch.as_deref() == Some(self.p.branch.as_str()) && !same_commit(&workspace.head, reviewed) && !same_commit(&workspace.head, head);
         (own && self.host.unpushed(&self.cwd, &workspace.head)).then(|| format!("{} The author's fix {} is only in this session's checkout and was not pushed.", reason.describe(), short(&workspace.head)))
+    }
+
+    /// Whether the author may still report on a person's answer: it is at
+    /// work, or was not yet seen idle for as long as a report takes to come.
+    /// The end of a turn is told beside the looks, on a thread of its own: a
+    /// look in between would put the stop back, and the report would find
+    /// nothing left to settle.
+    fn answer_awaited(&self) -> bool {
+        let mut idle = IDLE.lock().unwrap_or_else(|error| error.into_inner());
+        if self.host.agent_busy(&self.p.author) {
+            idle.remove(&self.p.id);
+            return true;
+        }
+        let now = self.host.now();
+        let since = *idle.entry(self.p.id.clone()).or_insert(now);
+        let over = (now - since).num_minutes() >= IDLE_MINUTES;
+        if over { idle.remove(&self.p.id); }
+        !over
     }
 
     /// The turn a person's answer started ended without settling anything
@@ -3533,7 +3557,7 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, actor: &SwitchA
             if step.p.pr.is_none() { return Ok(()); }
             // Before the merge stage, or while the author works on a person's
             // answer, only an end is looked for: merged or closed by someone.
-            let answering = step.p.answered.is_some() && step.host.agent_busy(&step.p.author);
+            let answering = step.p.answered.is_some() && step.answer_awaited();
             if step.p.stage == Stage::Merge && !answering { step.evaluate(Merger::Pipeline) } else { step.notice_outcome() }
         }),
     }
@@ -3681,8 +3705,8 @@ pub fn poll(host: &dyn Host) {
             // decides again. Until then only a merge or a close made
             // meanwhile is noticed, or the stop it was answered out of would
             // be put back halfway through that turn. One whose turn's end was
-            // never heard is looked at as before once it sits idle.
-            if step.p.answered.is_some() && step.host.agent_busy(&step.p.author) {
+            // never heard is looked at as before once it has sat idle a while.
+            if step.p.answered.is_some() && step.answer_awaited() {
                 return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) };
             }
             if step.watch_conflicts()? {
