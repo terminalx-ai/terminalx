@@ -10,6 +10,7 @@ import {
   PORTFOLIO_MANAGER_STARTER_PROMPT,
   pruneExpiredPortfolioQuotaSnapshot,
   refreshPortfolioQuotaPace,
+  refreshPortfolioReports,
   resetPortfolioStoresForTests,
   selectWorkstreamRows,
   type ChangelogEntry,
@@ -710,17 +711,55 @@ describe("PortfolioView 4-view control room", () => {
     expect(afterStale?.overBudgetCount).toBe(0);
   });
 
-  it("excludes canceled local sessions with completed tabs from done status", () => {
-    const canceled = makeLocalSession("w-canceled", "Canceled worker", "completed", {
+  it("excludes canceled local sessions (open or archived) from done status and shipped counts", () => {
+    const canceledOpen = makeLocalSession("w-canceled-open", "Canceled open", "completed", {
       manualStatus: "canceled",
     });
+    const canceledArchived = makeLocalSession("w-canceled-arch", "Canceled archived", "completed", {
+      manualStatus: "canceled",
+      archived: true,
+    });
     const unified = buildUnifiedPortfolioSessions({
-      localSessions: [canceled],
+      localSessions: [canceledOpen, canceledArchived],
       machineSessions: [],
       cloudSessions: [],
       pipelines: [],
     });
     expect(unified[0].status).toBe("idle");
+    expect(unified[1].status).toBe("idle");
+    const rows = selectWorkstreamRows({
+      sections: [
+        {
+          id: "ws-cancel",
+          name: "Cancel check",
+          sessions: ["w-canceled-open", "w-canceled-arch"],
+          workstream: { priority: 1, managerSessionIds: [], state: "active", compactSidebar: false },
+        },
+      ],
+      reportsState: { portfolioManagerSessionId: null, reports: {} },
+      sessions: unified,
+    });
+    expect(rows[0].shippedThisWeek).toBe(0);
+  });
+
+  it("ignores stale out-of-order report refreshes so an older Portfolio Manager cannot overwrite a newer one", async () => {
+    let resolveStale!: (val: unknown) => void;
+    let resolveFresh!: (val: unknown) => void;
+    mocks.invoke.mockReset();
+    mocks.invoke
+      .mockImplementationOnce(() => new Promise((r) => { resolveStale = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveFresh = r; }));
+
+    const staleReq = refreshPortfolioReports();
+    const freshReq = refreshPortfolioReports();
+
+    resolveFresh({ portfolioManagerSessionId: "pm-new", reports: {} });
+    const fresh = await freshReq;
+    expect(fresh.portfolioManagerSessionId).toBe("pm-new");
+
+    resolveStale({ portfolioManagerSessionId: "pm-old", reports: {} });
+    const afterStale = await staleReq;
+    expect(afterStale.portfolioManagerSessionId).toBe("pm-new");
   });
 
   it("shows a clean empty state when no workstreams exist yet", async () => {

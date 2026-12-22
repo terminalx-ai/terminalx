@@ -177,6 +177,7 @@ let reportsState: WorkstreamReportsSnapshot = {
   loading: false,
   error: null,
 };
+let reportsRequestSeq = 0;
 
 const reportsListeners = new Set<() => void>();
 const subscribeReports = (listener: () => void) => {
@@ -261,9 +262,16 @@ function toQueryArg(filter?: ChangelogFilter): Record<string, unknown> | null {
 }
 
 export async function refreshWorkstreamReports(): Promise<WorkstreamReportsState> {
+  const seq = ++reportsRequestSeq;
   setReportsState({ loading: true });
   try {
     const saved = await invoke<WorkstreamReportsState>("workstreams_reports_get");
+    if (seq !== reportsRequestSeq) {
+      return {
+        portfolioManagerSessionId: reportsState.portfolioManagerSessionId,
+        reports: reportsState.reports,
+      };
+    }
     const next: WorkstreamReportsState = {
       portfolioManagerSessionId: saved?.portfolioManagerSessionId ?? null,
       reports: saved?.reports ?? {},
@@ -271,6 +279,12 @@ export async function refreshWorkstreamReports(): Promise<WorkstreamReportsState
     setReportsState({ ...next, loaded: true, loading: false, error: null });
     return next;
   } catch (cause) {
+    if (seq !== reportsRequestSeq) {
+      return {
+        portfolioManagerSessionId: reportsState.portfolioManagerSessionId,
+        reports: reportsState.reports,
+      };
+    }
     setReportsState({ loading: false, error: errorMessage(cause) });
     throw cause;
   }
@@ -434,6 +448,7 @@ export async function publishWorkstreamReport(
   input: PublishWorkstreamReportInput,
 ): Promise<WorkstreamReport> {
   const saved = await invoke<WorkstreamReport>("workstreams_report_publish", { input });
+  reportsRequestSeq += 1;
   setReportsState({
     reports: {
       ...reportsState.reports,
@@ -460,6 +475,7 @@ export async function setPortfolioManager(
   const saved = await invoke<WorkstreamReportsState>("workstreams_portfolio_manager_set", {
     sessionId,
   });
+  reportsRequestSeq += 1;
   const next: WorkstreamReportsState = {
     portfolioManagerSessionId: saved?.portfolioManagerSessionId ?? null,
     reports: saved?.reports ?? reportsState.reports,
@@ -534,6 +550,7 @@ export async function createPortfolioManagerThread(
 /** Reset module store state between unit tests. */
 export function resetWorkstreamsStoreForTests() {
   booting = undefined;
+  reportsRequestSeq += 1;
   reportsState = {
     portfolioManagerSessionId: null,
     reports: {},

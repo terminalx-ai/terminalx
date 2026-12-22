@@ -38,36 +38,42 @@ fn section_manager_session_ids(section: &index::local_sections::LocalSection) ->
         .unwrap_or_default()
 }
 
-fn is_workstream_manager_for_section(session_id: &str, section_id: &str) -> Result<bool, ControlError> {
-    let sections = index::local_sections::load().map_err(ControlError::internal)?;
-    Ok(sections
-        .sections
+fn is_workstream_manager_in_sections(
+    sections: &[index::local_sections::LocalSection],
+    session_id: &str,
+    section_id: &str,
+) -> bool {
+    sections
         .iter()
         .find(|section| section.id == section_id)
         .is_some_and(|section| {
             section_manager_session_ids(section)
                 .iter()
                 .any(|id| id == session_id)
-        }))
+        })
 }
 
-fn resolve_session_label(session_id: &str, tab_id: Option<&str>) -> Option<String> {
-    let entry = index::get(session_id).ok()?;
+fn label_for_entry(entry: &index::SessionEntry, tab_id: Option<&str>) -> String {
     let title = entry.title.trim();
     if !title.is_empty() {
-        return Some(title.to_owned());
+        return title.to_owned();
     }
     if let Some(tid) = tab_id {
         if let Some(tab) = entry.tab(tid) {
             if let Some(tab_title) = tab.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                return Some(tab_title.to_owned());
+                return tab_title.to_owned();
             }
             if !tab.harness.trim().is_empty() {
-                return Some(tab.harness.clone());
+                return tab.harness.clone();
             }
         }
     }
-    Some("Agent session".to_owned())
+    "Agent session".to_owned()
+}
+
+fn resolve_session_label(session_id: &str, tab_id: Option<&str>) -> Option<String> {
+    let entry = index::get(session_id).ok()?;
+    Some(label_for_entry(&entry, tab_id))
 }
 
 enum WorkstreamsTxErr {
@@ -107,27 +113,41 @@ fn ensure_scoped_tab_may_write_locked(
             Some("Only a Workstream Manager or the Portfolio Manager may update workstream state.".into()),
         ));
     }
-    let entry = index::get(&cap.session_id).ok();
-    if entry
-        .as_ref()
-        .is_some_and(crate::orchestration::guard::limited)
-    {
+    // Read an uncached snapshot directly from disk while holding `index.lock`
+    // so authorization never observes pre-revocation roles or stale tab modes.
+    let (live_sessions, live_sections) =
+        index::load_sessions_and_sections_uncached().map_err(ControlError::internal)?;
+    let Some(entry) = live_sessions
+        .iter()
+        .find(|session| session.id == cap.session_id)
+    else {
+        return Err(ControlError::new(
+            "forbidden",
+            format!("The calling session no longer exists and cannot {action}."),
+            Some("Refresh sessions and retry from an active manager tab.".into()),
+        ));
+    };
+    if crate::orchestration::guard::limited(entry) {
         return Err(ControlError::new(
             "forbidden",
             format!("A limited orchestration worker cannot {action}."),
             Some("Only a Workstream Manager or the Portfolio Manager may update workstream state.".into()),
         ));
     }
-    let mut rank = permission_mode_rank(&cap.permission_mode);
-    if let Some(tab) = entry.as_ref().and_then(|s| s.tab(&cap.tab_id)) {
-        rank = rank.min(permission_mode_rank(&tab.permission_mode));
-    }
+    let Some(tab) = entry.tab(&cap.tab_id) else {
+        return Err(ControlError::new(
+            "forbidden",
+            format!("The calling tab no longer exists and cannot {action}."),
+            Some("Retry from an active manager tab.".into()),
+        ));
+    };
+    let rank = permission_mode_rank(&cap.permission_mode).min(permission_mode_rank(&tab.permission_mode));
     if rank < 3 {
         return Err(ControlError::new(
             "forbidden",
             format!(
                 "This tab cannot {action} in `{}` mode: auto or bypass-permissions mode is required.",
-                cap.permission_mode
+                tab.permission_mode
             ),
             Some("Switch the tab to auto or bypass-permissions mode to publish workstream updates.".into()),
         ));
@@ -141,7 +161,7 @@ fn ensure_scoped_tab_may_write_locked(
     if !is_portfolio_manager {
         match section_id {
             Some(sid) => {
-                if !is_workstream_manager_for_section(&cap.session_id, sid)? {
+                if !is_workstream_manager_in_sections(&live_sections, &cap.session_id, sid) {
                     return Err(ControlError::new(
                         "forbidden",
                         format!("Only a designated manager for this workstream or the Portfolio Manager may {action}."),
@@ -159,7 +179,7 @@ fn ensure_scoped_tab_may_write_locked(
         }
     }
 
-    let label = resolve_session_label(&cap.session_id, Some(&cap.tab_id));
+    let label = Some(label_for_entry(entry, Some(&cap.tab_id)));
     Ok((cap.session_id.clone(), label))
 }
 
@@ -634,6 +654,20 @@ mod tests {
             .filter(|published| &*published.event == WORKSTREAMS_CHANGED_EVENT)
             .count();
         assert!(changed_count >= 4);
+
+        // Missing live tab fails closed (never falls open to capability mode).
+        let mut stale_tab_cap = cap_for(&ws_mgr, "bypassPermissions", "standard");
+        stale_tab_cap.tab_id = "deleted-tab-id".into();
+        crate::hooks::with_caller_capability(Some(stale_tab_cap), || {
+            let err = service
+                .execute(
+                    "workstreams.report.publish",
+                    json!({ "sectionId": sec_a, "goal": "Ghost tab", "finishLine": "Blocked" }),
+                    "r-ghost-tab",
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "forbidden");
+        });
 
         // Revoking the Portfolio Manager immediately refuses further report/changelog writes.
         service

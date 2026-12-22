@@ -170,6 +170,7 @@ let reportsStore: ReportsStoreState = {
   error: null,
   updatedAt: null,
 };
+let reportsRequestSeq = 0;
 const reportsListeners = new Set<() => void>();
 let reportsListening = false;
 
@@ -183,6 +184,7 @@ function setReportsStore(patch: Partial<ReportsStoreState>) {
 }
 
 export function resetPortfolioStoresForTests() {
+  reportsRequestSeq += 1;
   reportsStore = { data: EMPTY_REPORTS, loaded: false, loading: false, error: null, updatedAt: null };
   emitReports();
   if (quotaResetTimer !== null) {
@@ -196,9 +198,13 @@ export function resetPortfolioStoresForTests() {
 }
 
 export async function refreshPortfolioReports(): Promise<WorkstreamReportsState> {
+  const seq = ++reportsRequestSeq;
   setReportsStore({ loading: true, error: null });
   try {
     const raw = await invoke<WorkstreamReportsState | null>("workstreams_reports_get");
+    if (seq !== reportsRequestSeq) {
+      return reportsStore.data;
+    }
     const data: WorkstreamReportsState = raw && typeof raw === "object"
       ? {
           portfolioManagerSessionId: raw.portfolioManagerSessionId ?? null,
@@ -208,6 +214,9 @@ export async function refreshPortfolioReports(): Promise<WorkstreamReportsState>
     setReportsStore({ data, loaded: true, loading: false, error: null, updatedAt: new Date().toISOString() });
     return data;
   } catch (cause) {
+    if (seq !== reportsRequestSeq) {
+      return reportsStore.data;
+    }
     setReportsStore({ loaded: true, loading: false, error: errorMessage(cause) });
     return reportsStore.data;
   }
@@ -698,6 +707,7 @@ export interface UnifiedPortfolioSession {
   status: UnifiedSessionStatus;
   needsAttention: boolean;
   archived: boolean;
+  canceled?: boolean;
   modified: string;
   created: string;
   lastMessageAt: string | null;
@@ -870,18 +880,18 @@ export function buildUnifiedPortfolioSessions(input: {
       session.tabs.some((tab) => tab.status === "in_progress") ||
       statusTabs.some((tab) => tab.status === "in_progress");
     const needs = hasWaitingTab || pipelineNeedsPerson(pipelinesBySession, session.id);
+    const canceled = session.manualStatus === "canceled";
     const status: UnifiedSessionStatus = needs
       ? "needs_attention"
       : hasWorkingTab
         ? "running"
-        : session.archived
-          ? "done"
-          : session.manualStatus === "canceled"
-            ? "idle"
-            : session.manualStatus === "done" ||
-                (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
-              ? "done"
-              : "idle";
+        : canceled
+          ? "idle"
+          : session.archived ||
+              session.manualStatus === "done" ||
+              (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
+            ? "done"
+            : "idle";
     const hours = estimateLocalSessionHours(session, nowMs);
     const providers = session.tabs.map((tab) => {
       const norm = normalizeModelLabel(tab.harness, tab.model);
@@ -898,6 +908,7 @@ export function buildUnifiedPortfolioSessions(input: {
       status,
       needsAttention: needs,
       archived: session.archived,
+      canceled,
       modified: session.modified,
       created: session.created,
       lastMessageAt: session.lastMessageAt ?? null,
@@ -1126,7 +1137,7 @@ export function selectWorkstreamRows(input: {
       if (m.status === "done") addShippedStamp(m.updatedAt);
     }
     for (const t of threads) {
-      if (t.archived || t.status === "done") addShippedStamp(t.lastMessageAt ?? t.modified);
+      if (!t.canceled && (t.archived || t.status === "done")) addShippedStamp(t.lastMessageAt ?? t.modified);
     }
     const shippedThisWeek = shippedByDay.reduce((acc, n) => acc + n, 0);
 

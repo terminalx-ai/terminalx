@@ -4642,8 +4642,11 @@ impl Caller {
     }
 
     fn gate_with_window(&self, command: &str, params: &Value, window: Option<(i32, u64)>) -> Result<(), ControlError> {
-        // Check gone/unplaced peer early when Bot containment is active (or caller carries a scoped token).
-        if crate::bots::containment_active() || self.cap.is_some() {
+        let portfolio_mutation = is_portfolio_mutation(command);
+        // Check gone/unplaced peer early when Bot containment is active, caller
+        // carries a scoped token, or the command mutates Portfolio state (so
+        // unreadable/gone peers never fall through to human Portfolio authorization).
+        if crate::bots::containment_active() || self.cap.is_some() || portfolio_mutation {
             if self.gone {
                 return Err(gone());
             }
@@ -4798,22 +4801,18 @@ impl Caller {
     /// their own (not the recognised desktop window, e.g. a detached helper
     /// process left behind with `setsid`, S-16).
     fn gate_unplaced(&self, command: &str, params: &Value) -> Result<(), ControlError> {
-        let portfolio_mutation = matches!(
-            command,
-            "sessions.pin"
-                | "sessions.unpin"
-                | "sessions.status"
-                | "sections.manage"
-                | "workstreams.report.publish"
-                | "workstreams.changelog.append"
-                | "workstreams.portfolioManager.set"
-        );
+        let portfolio_mutation = is_portfolio_mutation(command);
         // Never grant the human authorization path for Portfolio mutations to an
-        // unplaced detached process without a controlling terminal or tab capability.
-        if portfolio_mutation && self.unplaced_without_terminal() {
+        // unplaced detached process without a verified controlling terminal or
+        // scoped tab capability (on Windows, any external peer without a cap fails closed).
+        #[cfg(unix)]
+        let unverified_detached = self.unplaced_without_terminal();
+        #[cfg(not(unix))]
+        let unverified_detached = self.placed.is_none() && self.cap.is_none() && self.peer.is_some();
+        if portfolio_mutation && unverified_detached {
             return Err(ControlError::new(
                 "person_required",
-                format!("`{command}` came from an unplaced process with no terminal of its own that is not the TerminalX window, so it is refused."),
+                format!("`{command}` came from an unplaced process without a verified terminal or tab capability, so it is refused."),
                 Some("Run it in a terminal of your own, in TerminalX, or via a tab's scoped capability.".into()),
             ));
         }
@@ -4909,6 +4908,19 @@ fn gone() -> ControlError {
 const OUTWARD_SAFE_ACTIONS: &[&str] = &["stop", "refresh"];
 
 /// [`person_terminal`] for a caller: a test stands in for a person at a terminal, which CI has none of.
+fn is_portfolio_mutation(command: &str) -> bool {
+    matches!(
+        command,
+        "sessions.pin"
+            | "sessions.unpin"
+            | "sessions.status"
+            | "sections.manage"
+            | "workstreams.report.publish"
+            | "workstreams.changelog.append"
+            | "workstreams.portfolioManager.set"
+    )
+}
+
 #[cfg(unix)]
 fn own_terminal(pid: i32) -> bool {
     #[cfg(test)]

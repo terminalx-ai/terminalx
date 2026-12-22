@@ -982,6 +982,16 @@ pub(crate) fn with_transaction_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<
     f()
 }
 
+/// Read the latest committed sessions and local sections directly from disk,
+/// bypassing `INDEX_CACHE`. Callers holding [`with_transaction_lock`] use this
+/// so authorization never observes a stale cached snapshot.
+pub(crate) fn load_sessions_and_sections_uncached(
+) -> Result<(Vec<SessionEntry>, Vec<local_sections::LocalSection>)> {
+    let path = file_path()?;
+    let file = load_file_uncached_at(&path)?;
+    Ok((file.sessions, file.local_sections))
+}
+
 #[cfg(test)]
 fn with_file_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
     with_locked_path(|_| f())
