@@ -121,6 +121,7 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     one_of("preferences.openPrIn", &["github", "linear", "graphite"]),
     one_of("preferences.aiEditorModel", &["claude:haiku", "claude:sonnet"]),
     one_of("preferences.englishVariant", &["system", "en-US", "en-GB"]),
+    one_of("preferences.onboardingStatus", &["pending", "completed", "dismissed"]),
     one_of("orchestrator.workerMode", &super::WORKER_MODES),
     one_of("orchestrator.projects.*.workerMode", &super::WORKER_MODES),
     intervals("agents.idleStopMinutes", &super::IDLE_STOP_MINUTES),
@@ -677,6 +678,12 @@ mod tests {
         let choices = schema_at(&schema, &["preferences", "mode"])["enum"].as_array().unwrap().clone();
         for choice in &choices { super::super::file::check(&json!({"preferences": {"mode": choice}})).unwrap(); }
         assert!(super::super::file::check(&json!({"preferences": {"mode": "sepia"}})).unwrap_err().to_string().contains("preferences.mode"));
+        let onboarding_choices = schema_at(&schema, &["preferences", "onboardingStatus"])["enum"].as_array().unwrap().clone();
+        assert_eq!(onboarding_choices, vec![json!("pending"), json!("completed"), json!("dismissed")]);
+        for choice in &onboarding_choices {
+            super::super::file::check(&json!({"preferences": {"onboardingStatus": choice}})).unwrap();
+        }
+        assert!(super::super::file::check(&json!({"preferences": {"onboardingStatus": "skipped"}})).unwrap_err().to_string().contains("preferences.onboardingStatus"));
         // A range: both bounds are in, one past each is out.
         let limit = schema_at(&schema, &["orchestrator", "pieceLimit"]);
         let (min, max) = (limit["minimum"].as_u64().unwrap(), limit["maximum"].as_u64().unwrap());

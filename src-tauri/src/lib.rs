@@ -209,6 +209,7 @@ mod merge_conflicts;
 mod pr_associations;
 mod github_identity;
 mod ssh_containment;
+pub mod ssh_config_discovery;
 pub mod ssh_fleet;
 mod harness;
 pub mod hooks;
@@ -1806,6 +1807,7 @@ pub fn run() {
             computer::computer_permission_status,
             computer::computer_open_permission,
             computer::computer_reset_permissions,
+            ssh_config_discovery::discover_ssh_config_hosts,
             ssh_fleet::commands::discover_ssh_hosts,
             ssh_fleet::commands::deploy_remote_serve,
             ssh_fleet::commands::start_ssh_tunnel,

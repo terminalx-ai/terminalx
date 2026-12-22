@@ -1212,6 +1212,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/startup/incidents.json" },
   }),
   defineSetting({
+    id: "general.quickSetup", section: "general", title: "Quick setup",
+    description: "Run the 60-second guided setup to check coding agents, discover SSH hosts, and choose starter model defaults.",
+    searchTerms: ["general", "quick", "setup", "onboarding", "checklist", "first run", "welcome", "guide"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.onboardingStatus" },
+  }),
+  defineSetting({
     id: "general.floatingOnTop", section: "general", title: "Keep the floating window on top",
     description: "The floating chat window stays above other apps’ windows. Off lets it go behind them like any other window; the pin in the window does the same.",
     searchTerms: ["general", "keep", "the", "floating", "window", "on", "top"], scope: "user",
