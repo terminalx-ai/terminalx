@@ -5,24 +5,16 @@
 // the failure it is expected to have (`fails`): failing in any other way fails its script like any check. One that
 // passes is reported as such, so that its entry is taken out. run-all.mjs prints both at the end of a run.
 export const parked = new Map([
-  ["chat-tab-menu", {
-    waits: "whether a chat gets a tab control again, whose menu renames, closes, moves and forks it (the strip went in 3a43c2eda, the sidebar's tab rows in 695cf9be7)",
-    fails: /waiting for getByRole\('tab', \{ name: 'Second conversation'/,
-  }],
   ["split-by-dragging-a-tab", {
-    waits: "the same tab control: dragging a chat's tab to the edge split the view (3a43c2eda); Split right · Chat still does",
+    waits: "whether a chat can be dragged again: dragging its tab to the edge split the view, and the strip of tabs went in 3a43c2eda. Split right · Chat still does it, and so does Open side by side in the header's list of chats (#2060)",
     fails: /waiting for getByRole\('tab', \{ name: 'Agent a2'/,
   }],
   ["split-after-restart", {
     waits: "where a split view made in the header is kept: it lives in memory only, so a restart loses it, and keeping it needs a store of its own",
     fails: /waiting for .*split-pane-header-/,
   }],
-  ["bot-works-in-and-channels", {
-    waits: "where a bot's \"Works in\" and its channels' state and activity go: the page that has them cannot be opened since bad3aeae5",
-    fails: /waiting for getByTestId\('bot-drawer-settings'\)\.getByTestId\('bot-settings'\)/,
-  }],
   ["bot-move-and-github-login", {
-    waits: "where a bot is moved or brought back, a listed person's GitHub login is set, and another bot is added to who can ask: only that same page does these (bad3aeae5)",
+    waits: "where a bot is moved or brought back, a listed person's GitHub login is set, and another bot is added to who can ask: only the old settings page does these, and it cannot be opened since bad3aeae5",
     fails: /waiting for getByTestId\('bot-drawer-settings'\)\.getByTestId\('bot-runs-on-cloud'\)/,
   }],
 ]);
