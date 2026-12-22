@@ -62,12 +62,12 @@ fn only_one_local_owner_can_touch_a_home() {
     let rejected = world.command().output().unwrap();
     assert!(!rejected.status.success());
     assert_eq!(std::fs::read(world.data.join("run/control.token")).unwrap(), token);
-    // The age of the loop's last pass (#661) and the number of open files move
-    // on by themselves; nothing else may.
+    // The age of the loop's last pass (#661) and the number of open files, with
+    // its share of the limit, move on by themselves; nothing else may.
     let owner = |status: serde_json::Value| {
         let mut local = status["localRuntime"].clone();
         local.as_object_mut().unwrap().remove("loopAgeMs");
-        local["fdUsage"].as_object_mut().unwrap().remove("open");
+        for moving in ["open", "usagePct"] { local["fdUsage"].as_object_mut().unwrap().remove(moving); }
         local
     };
     assert_eq!(owner(serve.control("status", json!({}))), owner(before));
