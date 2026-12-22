@@ -289,7 +289,7 @@ export function ReviewDraftCard({ inline = false }: { inline?: boolean }) {
     </div>
     <textarea ref={text} autoFocus aria-label="Review comment" className="block min-h-16 w-full resize-y bg-transparent px-3 py-2 text-xs text-foreground outline-none placeholder:text-faint"
       value={d.note} disabled={review.busy} onChange={(e) => review.setNote(e.target.value)} placeholder="What should the agent change?" />
-    <div className="flex items-center gap-2 px-3 pb-2.5">
+    <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5">
       <span className="text-xs text-faint">{d.original ? "Editing · not saved" : "Draft · not saved"}</span>
       <Button className="ml-auto" type="button" size="sm" variant="outline" aria-keyshortcuts="Escape" disabled={review.busy} onClick={() => review.cancel()}>Cancel<Kbd>esc</Kbd></Button>
       <Button type="submit" size="sm" aria-keyshortcuts={ariaKeyShortcut("mod+enter")} disabled={review.busy || !d.note.trim()}>Comment<Kbd>{bindingText("mod+enter")}</Kbd></Button>

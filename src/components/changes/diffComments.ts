@@ -65,6 +65,8 @@ const diffGutterTheme = EditorView.theme({
   ".cm-review-add:hover": { backgroundColor: "var(--veil-strong)", color: "var(--foreground)" },
   ".cm-review-add.cm-hover, .cm-review-add:focus-visible, .cm-review-gutter .cm-gutterElement:hover .cm-review-add, .cm-deletedLine:hover .cm-review-add, .cm-deletedLine:focus .cm-review-add": { opacity: "1" },
   ".cm-deletedLine": { position: "relative" },
+  // Wrapped lines take the width there is: a comment card under one must not push the code out of a narrow panel.
+  ".cm-lineWrapping": { minWidth: "0" },
   ".cm-deleted-gutter": {
     position: "absolute", right: "100%", top: "0", display: "flex", alignItems: "center", height: "100%",
     color: "var(--ink-faint)", fontFamily: "var(--font-mono)", userSelect: "none",

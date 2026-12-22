@@ -14,7 +14,8 @@ import { usePickerModels } from "@/lib/cloudModels";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { resolveDefaultNewTab, type NewTabPreset } from "@/lib/newTabPresets";
 import { openBrowserTab } from "@/lib/browser";
-import { isShellPeer, paneRow, peerLabel, sessionOfPeer, useTabRow } from "@/lib/sessionTabs";
+import { showPanelDock } from "@/lib/panelRequests";
+import { isShellPeer, paneRow, peerLabel, sessionOfPeer, useTabRow, type TabRow } from "@/lib/sessionTabs";
 import { addTab, forkTab, getSessionStore, useSessionStore } from "@/lib/sessions";
 import { showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { closeRowTabTelling, closeTabTelling, copyTabTranscript, openAgentTabTelling } from "@/components/session/TabMenu";
@@ -23,7 +24,7 @@ import { useRemoteTabRow } from "@/lib/remoteTabRow";
 import { REMOTE_LOCAL_ONLY } from "@/lib/sessionBackend";
 import { dismissErrorKey, showError } from "@/lib/errorToasts";
 import type { ShortcutId } from "@/lib/shortcuts";
-import { moveTabBy, openTabAt, reopenClosedTab, stepTab } from "@/lib/tabActions";
+import { confirmCloseTab, moveTabBy, openTabAt, reopenClosedTab, stepTab } from "@/lib/tabActions";
 import { openTerminal, selectSessionTab, type SelectedSessionTab } from "@/lib/terminal";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { MACHINE_LOCAL_ONLY } from "@/components/machines/MachineMessage";
@@ -117,10 +118,39 @@ function NewTabTrigger({ trigger }: { trigger: ReturnType<typeof useRowMenu>["tr
 }
 
 /**
+ * Where the new-tab menu opens when nothing on screen opens it (⌘T with no
+ * default set): under the top edge of the chat. It is a place, not a control.
+ */
+function NewTabAnchor() {
+  return (
+    <DropdownMenuTrigger asChild>
+      <span aria-hidden className="pointer-events-none absolute left-1/2 top-0 size-0" />
+    </DropdownMenuTrigger>
+  );
+}
+
+/** Gives the keyboard back to what had it before a menu that no control opened; the menu's own trigger cannot take it. */
+function useFocusBack(open: boolean) {
+  const before = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+  if (open && !wasOpen.current && document.activeElement instanceof HTMLElement) before.current = document.activeElement;
+  wasOpen.current = open;
+  return useCallback((event: Event) => {
+    event.preventDefault();
+    before.current?.focus({ preventScroll: true });
+  }, []);
+}
+
+/**
  * The "+" that opens a tab, and the tab shortcuts: new, close, next and
  * previous, by position (1 to 8 and the last), move left or right, and
- * reopen. They act on the workspace's row of tabs, which the title bar strip
- * and the sidebar both draw.
+ * reopen. They act on the workspace's row of tabs.
+ *
+ * `keysOnly` is the session view's: the keys and nothing to see. The center of
+ * a session is its chats, so there they step through the chats of the pane in
+ * use, and what is beside a chat is the right panel's to close. `everything`
+ * is a view with no right panel, where shells and pages show in the center too
+ * and files in its editor pane. `row` is the row as the view draws it.
  *
  * With `newTabs` false there is no "+" and no new-tab or new-browser-tab key,
  * and the keys that switch, move, close and reopen tabs stay (a bot's chat,
@@ -132,6 +162,9 @@ export function TabActions({
   cloud,
   onShowPorts,
   newTabs = true,
+  keysOnly = false,
+  everything = false,
+  row,
 }: {
   session: SessionEntry;
   selected: SelectedSessionTab | null;
@@ -139,9 +172,12 @@ export function TabActions({
   /** A cloud session's "Ports and previews" (PRO-28); absent for anyone who may not use previews. */
   onShowPorts?: () => void;
   newTabs?: boolean;
+  keysOnly?: boolean;
+  everything?: boolean;
+  row?: TabRow;
 }) {
-  if (cloud) return <CloudTabActions session={session} selected={selected} cloud={cloud} onShowPorts={onShowPorts} newTabs={newTabs} />;
-  return <LocalTabActions session={session} selected={selected} newTabs={newTabs} />;
+  if (cloud) return <CloudTabActions session={session} selected={selected} cloud={cloud} onShowPorts={onShowPorts} newTabs={newTabs} keysOnly={keysOnly} />;
+  return <LocalTabActions session={session} selected={selected} newTabs={newTabs} keysOnly={keysOnly} everything={everything} drawn={row} />;
 }
 
 /** The tab shortcuts by position: 1 to 8, and the last tab. */
@@ -153,15 +189,24 @@ function TabPositionShortcut({ action, open }: { action: ShortcutId; open: () =>
   return null;
 }
 
-function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry; selected: SelectedSessionTab | null; newTabs: boolean }) {
+/** The tabs of a pane that are in the center of the session: its chats, and with no right panel its shells and pages. */
+function centerTabs(row: TabRow, everything: boolean): TabRow {
+  return { ...row, tabs: row.tabs.filter((tab) => tab.kind === "agent" || (everything && tab.kind !== "review")) };
+}
+
+function LocalTabActions({ session, selected, newTabs, keysOnly, everything, drawn }: { session: SessionEntry; selected: SelectedSessionTab | null; newTabs: boolean; keysOnly: boolean; everything: boolean; drawn?: TabRow }) {
   // Tab shortcuts act within the pane that contains this window's selected tab.
-  const row = paneRow(useTabRow(session), selected ? `${selected.kind}:${selected.id}` : null);
+  const whole = useTabRow(session);
+  const pane = paneRow(drawn ?? whole, selected ? `${selected.kind}:${selected.id}` : null);
+  const row = keysOnly ? centerTabs(pane, everything) : pane;
   const store = useSessionStore();
   const prefs = usePrefs();
   const editors = useEditors();
   // Files that are not tabs of the session (a cloud workspace's) are closed in their own pane.
-  const hasEditors = editors.editors.some((editor) => editor.sessionId === session.id && !isTabEditor(editor) && !isPanelEditor(editor));
-  const activeEditor = editors.editors.find((e) => e.id === editors.active[session.id] && !isTabEditor(e) && !isPanelEditor(e))?.id ?? null;
+  // With no right panel they all are in that pane, which shows its last one when none was picked.
+  const inPane = editors.editors.filter((editor) => editor.sessionId === session.id && (everything ? !editors.collapsed[session.id] : !isTabEditor(editor) && !isPanelEditor(editor)));
+  const hasEditors = inPane.length > 0;
+  const activeEditor = (inPane.find((editor) => editor.id === editors.active[session.id]) ?? (everything ? inPane.at(-1) : undefined))?.id ?? null;
   useEffect(() => { if (selected?.kind !== "review") setLastFocused("chat"); }, [selected?.kind, selected?.id]);
   const picker = useRowMenu();
   const defaultTarget = resolveDefaultNewTab(prefs.defaultNewTab, store.harnesses, prefs.newTabPresets);
@@ -198,7 +243,13 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
     }
     const active = shown();
     const harnessName = (id: string) => getSessionStore().harnesses.find((harness) => harness.id === id)?.name;
-    if (active) void closeTabTelling(row.session.id, active, row.tabs, selected, peerLabel(active, row.layout, harnessName));
+    if (!active) return;
+    const label = peerLabel(active, row.layout, harnessName);
+    void confirmCloseTab(active, label).then((may) => {
+      // While it was asked, the tab may have ended by itself.
+      const latest = now.current;
+      if (may && latest.row.tabs.some((tab) => tab.key === active.key)) void closeTabTelling(row.session.id, active, latest.row.tabs, latest.selected, label);
+    });
   }, []);
   const next = useCallback(() => stepTab(now.current.row, now.current.selected, 1), []);
   const previous = useCallback(() => stepTab(now.current.row, now.current.selected, -1), []);
@@ -237,12 +288,13 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
     void copyTabTranscript(owner, active.tab, "concise", agentName);
   }, []));
 
+  const focusBack = useFocusBack(picker.open);
   const positionKeys = positions.map(({ action, open }) => <TabPositionShortcut key={action} action={action} open={open} />);
   if (!newTabs) return <>{positionKeys}</>;
   return (
     <AsyncDropdownMenu {...picker.root}>
       {positionKeys}
-      {defaultTarget.kind === "menu" ? (
+      {keysOnly ? <NewTabAnchor /> : defaultTarget.kind === "menu" ? (
         <NewTabTrigger trigger={picker.trigger} />
       ) : (
         <span className="inline-flex items-center">
@@ -258,7 +310,7 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
           </DropdownMenuTrigger>
         </span>
       )}
-      <DropdownMenuContent align="start" className="w-[290px] max-w-[calc(100vw-1rem)]">
+      <DropdownMenuContent align={keysOnly ? "center" : "start"} className="w-[290px] max-w-[calc(100vw-1rem)]" {...(keysOnly ? { onCloseAutoFocus: focusBack } : {})}>
         <LocalNewTabItems session={session} />
       </DropdownMenuContent>
     </AsyncDropdownMenu>
@@ -482,12 +534,14 @@ export function NewTabHint({ children }: { children: ReactNode }) {
   return <DropdownMenuLabel className="max-w-64 whitespace-normal normal-case tracking-normal text-xs font-normal text-muted-foreground" role="note">{children}</DropdownMenuLabel>;
 }
 
-function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { session: SessionEntry; selected: SelectedSessionTab | null; cloud: CloudSessionModel; onShowPorts?: () => void; newTabs: boolean }) {
+function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs, keysOnly }: { session: SessionEntry; selected: SelectedSessionTab | null; cloud: CloudSessionModel; onShowPorts?: () => void; newTabs: boolean; keysOnly: boolean }) {
   const { models, refresh, foreign } = usePickerModels(useModels(), true, cloud.asleep ? null : cloud.client);
   const picker = useRowMenu({ onOpenChange: (open) => open && void refresh() });
   const [error, setError] = useState<string | null>(null);
   // A cloud workspace session's tabs in the order of its strip (#1325); a machine session's, agents then terminals.
-  const row = useRemoteTabRow(session, cloud, !cloud.machine && !cloud.locked);
+  // In the session view both are its chats: the terminals are the panel's dock's.
+  const remote = useRemoteTabRow(session, cloud, (keysOnly || !cloud.machine) && !cloud.locked);
+  const row = useMemo(() => (remote && keysOnly ? centerTabs(paneRow(remote, selected ? `${selected.kind}:${selected.id}` : null), false) : remote), [remote, keysOnly, selected?.kind, selected?.id]);
   const tabs = useMemo<SelectedSessionTab[]>(
     () =>
       row
@@ -527,6 +581,11 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
       showError(label, e);
     });
   }, []);
+  // A remote session's terminals are in the panel's dock, which unfolds on the one just opened.
+  const openRemoteTerminal = useCallback(async (options?: { wake: boolean }) => {
+    await cloud.openTerminal(options);
+    showPanelDock();
+  }, [cloud]);
   const openDefaultNewTab = useCallback(() => {
     const currentPrefs = getPrefs();
     const resolved = resolveDefaultNewTab(
@@ -536,11 +595,11 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
     );
     if (resolved.kind === "terminal") {
       if (wakesForTerminal) {
-        run("Couldn’t open a new terminal", () => cloud.openTerminal({ wake: true }));
+        run("Couldn’t open a new terminal", () => openRemoteTerminal({ wake: true }));
         return;
       }
       if (!blocked) {
-        run("Couldn’t open a new terminal", () => cloud.openTerminal());
+        run("Couldn’t open a new terminal", () => openRemoteTerminal());
         return;
       }
     } else if (resolved.kind === "agent" && !blocked && cloud.canAddTabs) {
@@ -553,7 +612,7 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
       }
     }
     picker.setOpen(true);
-  }, [blocked, cloud, foreign, models, picker, run, wakesForTerminal]);
+  }, [blocked, cloud, foreign, models, openRemoteTerminal, picker, run, wakesForTerminal]);
   useShortcut("session.newTab", openDefaultNewTab, { enabled: newTabs });
   useShortcut("session.nextTab", () => step(1));
   useShortcut("session.previousTab", () => step(-1));
@@ -565,16 +624,21 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
     const current = latestRow.current;
     const shown = current?.tabs.find((tab) => tab.kind === selected?.kind && tab.id === selected.id);
     if (!current || !shown || cloud.closeBlockedReason) return;
-    void closeRowTabTelling(current, shown, selected, peerLabel(shown, current.layout, cloudAgentLabel));
+    const label = peerLabel(shown, current.layout, cloudAgentLabel);
+    void confirmCloseTab(shown, label).then((may) => {
+      const latest = latestRow.current;
+      if (may && latest?.tabs.some((tab) => tab.key === shown.key)) void closeRowTabTelling(latest, shown, selected, label);
+    });
   }, { enabled: !!row });
+  const focusBack = useFocusBack(picker.open);
   const prefs = getPrefs();
   const positionKeys = positions.map(({ action, open }) => <TabPositionShortcut key={action} action={action} open={open} />);
   if (!newTabs) return <>{positionKeys}</>;
   return (
     <DropdownMenu {...picker.root}>
       {positionKeys}
-      <NewTabTrigger trigger={picker.trigger} />
-      <DropdownMenuContent align="end">
+      {keysOnly ? <NewTabAnchor /> : <NewTabTrigger trigger={picker.trigger} />}
+      <DropdownMenuContent align={keysOnly ? "center" : "end"} {...(keysOnly ? { onCloseAutoFocus: focusBack } : {})}>
         {(blocked || error) && <NewTabHint>{error ?? blocked}</NewTabHint>}
         <DropdownMenuLabel>New tab</DropdownMenuLabel>
         {cloud.agents.map((agent) => (
@@ -589,17 +653,17 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
         ))}
         <DropdownMenuSeparator />
         {cloud.machine ? (
-          <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal())}>
+          <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal())}>
             <TerminalSquare /><span>Terminal</span><span className="ml-auto pl-3 text-xs text-faint">on {cloud.machine.name}</span>
           </DropdownMenuItem>
         ) : (
           <>
             {wakesForTerminal ? (
-              <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal({ wake: true }))} aria-label="Cloud terminal on the VM: wakes the workspace">
+              <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal({ wake: true }))} aria-label="Cloud terminal on the VM: wakes the workspace">
                 <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-warning">wakes the workspace</span>
               </DropdownMenuItem>
             ) : (
-              <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => cloud.openTerminal())}>
+              <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal())}>
                 <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-faint">on the VM</span>
               </DropdownMenuItem>
             )}

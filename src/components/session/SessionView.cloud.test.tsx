@@ -771,6 +771,30 @@ describe("cloud session actions", () => {
     await waitFor(() => expect([...document.querySelectorAll('[role="tabpanel"]:not([aria-hidden="true"])')].map((node) => node.id)).toEqual(["session-agent-panel-t-2"]));
   });
 
+  it("switches chats by key, and Close tab closes an idle one on the runtime but asks before a working one", async () => {
+    clearSessionTabsUnder(KEY);
+    const listed = runtimeSession();
+    runtime.sessions = [{ ...listed, activeTab: "t-2", tabs: [...listed.tabs, { ...listed.tabs[0], id: "t-2" }] }];
+    runtime.tabs = [tabInfo(), tabInfo({ tabId: "t-2", title: "Second", status: "in_progress" })];
+    render(wrap(<CloudHarness />));
+    await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+    await act(async () => runtime.connect("manage"));
+    const shown = () => [...document.querySelectorAll('[role="tabpanel"][aria-hidden="false"][id^="session-agent"]')].map((node) => node.id.slice("session-agent-panel-".length));
+    const press = (key: string, code: string, shiftKey = false) => act(async () => { fireEvent.keyDown(document.body, { key, code, ctrlKey: true, shiftKey }); });
+    const closed = () => runtime.sent.filter((frame) => frame.method === "session.close").map((frame) => (frame.params as { tabId?: string }).tabId);
+    await waitFor(() => expect(shown()).toEqual(["t-2"]));
+    await press("w", "KeyW");
+    expect(closed()).toEqual([]);
+    expect(shown()).toEqual(["t-2"]);
+    await press("!", "Digit1", true);
+    expect(shown()).toEqual(["t-1"]);
+    await press("}", "BracketRight", true);
+    expect(shown()).toEqual(["t-2"]);
+    await press("{", "BracketLeft", true);
+    await press("w", "KeyW");
+    await waitFor(() => expect(closed()).toEqual(["t-1"]));
+  });
+
   it("hides provider bar, prior provider timeline, turn provider badges, and swarm controls on multi-tab Cloud VM sessions", async () => {
     clearSessionTabsUnder(KEY);
     const listed = runtimeSession();

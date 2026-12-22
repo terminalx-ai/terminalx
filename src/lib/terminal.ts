@@ -6,6 +6,8 @@ import { pty, type PaneAgent, type ShellPane } from "@/lib/api";
 import { dataRate, isOnScreen, rendererOf, webglContexts, type DataRate } from "@/lib/terminalCounters";
 import { queuedLocalOutputBytes } from "@/lib/terminalFeed";
 import { recordTerminalMemory } from "@/lib/terminalMemory";
+import { showPanelDock, showPanelTerminal } from "@/lib/panelRequests";
+import { isLocalKey, isMachineKey, parseCloudWorkspaceKey } from "@/types/target";
 
 /**
  * Terminal panes per session, and the live xterm of each one that has been
@@ -481,6 +483,18 @@ function nextTerminalNumber(sessionId: string): number {
   return Math.max(terminalNumbers.get(sessionId) ?? 0, ...named) + 1;
 }
 
+/**
+ * Put a terminal of a session on screen. The center of a session is its
+ * chats, so its shells are tabs of the right panel; a remote session's own
+ * are in the panel's dock.
+ */
+function revealTerminal(sessionId: string, id: string) {
+  // A cloud workspace's page draws its own terminals: only its sessions have the panel.
+  if (!isLocalKey(sessionId) && !isMachineKey(sessionId) && !parseCloudWorkspaceKey(sessionId)?.sessionId) return;
+  if (isLocalKey(sessionId) || state.panes.some((pane) => pane.id === id)) showPanelTerminal(id);
+  else showPanelDock();
+}
+
 let counter = 0;
 /**
  * This page's own mark in the ids it makes. Two windows open shells for the
@@ -512,6 +526,7 @@ export async function openTerminal(sessionId: string, cwd: string, cols = 100, r
     active: hidden ? state.active : { ...state.active, [sessionId]: id },
     selected: hidden ? state.selected : { ...state.selected, [sessionId]: { kind: "terminal", id } },
   });
+  if (!hidden) revealTerminal(sessionId, id);
   spawning.add(id);
   try {
     // A shell tab or dock terminal is named for every window; an agent tab's own pane is not a tab.
@@ -642,6 +657,7 @@ export async function moveTerminal(id: string, docked: boolean) {
     selected[pane.sessionId] = { kind: "terminal", id };
   }
   set({ selected, active: { ...state.active, [pane.sessionId]: id } });
+  if (!docked) revealTerminal(pane.sessionId, id);
 }
 
 /**
@@ -668,6 +684,7 @@ export function setActiveTerminal(sessionId: string, id: string) {
     active: { ...state.active, [sessionId]: id },
     selected: { ...state.selected, [sessionId]: { kind: "terminal", id } },
   });
+  revealTerminal(sessionId, id);
 }
 
 /**
@@ -676,6 +693,7 @@ export function setActiveTerminal(sessionId: string, id: string) {
  */
 export function selectSessionTab(sessionId: string, tab: SelectedSessionTab) {
   set({ selected: { ...state.selected, [sessionId]: tab } });
+  if (tab.kind === "terminal") revealTerminal(sessionId, tab.id);
 }
 
 export function clearSelectedReview(sessionId: string, id: string) {
