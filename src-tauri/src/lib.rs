@@ -125,6 +125,7 @@ mod organization_workspace_config;
 #[cfg(feature = "desktop")]
 pub mod computer;
 mod control;
+mod quota_pace_control;
 mod cloud_control;
 mod machine_control;
 #[cfg(windows)]
@@ -1749,6 +1750,7 @@ pub fn run() {
             commands::set_status_bar_settings,
             commands::status_usage_snapshot,
             commands::status_usage_refresh,
+            commands::quota_pace_get,
             commands::tab_note_typing,
             commands::status_codex_reset,
             commands::status_resource_overview,

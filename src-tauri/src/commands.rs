@@ -4562,6 +4562,17 @@ pub async fn status_usage_refresh(state: State<'_, AppState>, manual: Option<boo
 }
 
 #[tauri::command]
+pub async fn quota_pace_get(
+    state: State<'_, AppState>,
+    range: Option<String>,
+) -> CmdResult<crate::status::usage::pace::QuotaPaceSnapshot> {
+    let manager = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || manager.quota_pace(range.as_deref()).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
 pub async fn status_codex_reset(state: State<'_, AppState>) -> CmdResult<crate::status::usage::UsageSnapshot> {
     let manager = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || manager.reset_codex_usage().map_err(err)).await.map_err(err)?

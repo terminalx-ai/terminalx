@@ -7403,6 +7403,14 @@ impl SessionManager {
         self.status.usage.snapshot(&self.running_agents())
     }
 
+    pub fn quota_pace_snapshot(
+        &self,
+        range: crate::status::usage::pace::QuotaPaceRange,
+    ) -> crate::status::usage::pace::QuotaPaceSnapshot {
+        let usage = self.usage_snapshot();
+        crate::status::usage::pace::snapshot_from_live(&usage, range)
+    }
+
     /// Refresh in the session owner so account generations, provider backoff and
     /// live hook samples share the same store across desktop attachments.
     pub fn refresh_usage(&self, manual: bool) -> crate::status::usage::UsageSnapshot {
@@ -7417,6 +7425,7 @@ impl SessionManager {
         let _ = self.status.usage.refresh_antigravity(manual, cadence);
         let snapshot = self.usage_snapshot();
         self.sink.emit(crate::status::usage::EVENT, &snapshot);
+        self.emit_pace_if_updated();
         snapshot
     }
 
@@ -7424,11 +7433,22 @@ impl SessionManager {
         self.status.usage.reset_codex()?;
         let snapshot = self.usage_snapshot();
         self.sink.emit(crate::status::usage::EVENT, &snapshot);
+        self.emit_pace_if_updated();
         Ok(snapshot)
     }
 
     fn emit_usage(&self) {
         self.sink.emit(crate::status::usage::EVENT, &self.usage_snapshot());
+        self.emit_pace_if_updated();
+    }
+
+    fn emit_pace_if_updated(&self) {
+        if let Some(revision) = self.status.usage.take_pace_updated() {
+            self.sink.emit(
+                crate::status::usage::pace::EVENT,
+                &serde_json::json!({ "revision": revision }),
+            );
+        }
     }
 
     pub fn pending_permissions(&self) -> Vec<PendingPermission> {

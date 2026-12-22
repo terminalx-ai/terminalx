@@ -1266,6 +1266,18 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "agent-browser runtime and browser installation" },
   }),
   defineSetting({
+    id: "general.portfolioQuotaReserve", section: "general", title: "Portfolio quota reserve",
+    description: "Percentage of each provider quota window kept in reserve at reset when calculating hourly pace budgets (0 to 50%, default 5%).",
+    searchTerms: ["general", "portfolio", "quota", "pace", "reserve", "budget", "burn", "percent"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portfolio.quotaReservePercent" },
+  }),
+  defineSetting({
+    id: "general.portfolioAgentSidebarControl", section: "general", title: "Agent sidebar control",
+    description: "Allow agents to organize scoped sidebar workstreams and sections (scoped by default, or off).",
+    searchTerms: ["general", "portfolio", "sidebar", "agent", "control", "workstreams", "sections", "scoped"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portfolio.agentSidebarControl" },
+  }),
+  defineSetting({
     id: "general.startupDiagnostics", section: "general", title: "Local startup diagnostics",
     description: "Inspect suspected child-process startup stalls, adjust thresholds, run one health probe and preview a redacted local report.",
     searchTerms: ["startup", "stall", "diagnostics", "incident", "macos", "health", "report"], scope: "user",

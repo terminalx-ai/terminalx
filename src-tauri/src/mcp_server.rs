@@ -31,7 +31,7 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
 ];
 
 /// Canonical names of the built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 33] = [
+pub const TOOL_NAMES: [&str; 34] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -43,6 +43,7 @@ pub const TOOL_NAMES: [&str; 33] = [
     "sessions_show",
     "worktrees_list",
     "issues_list",
+    "quota_pace_get",
     "manage_swarm",
     "post_message",
     "read_board",
@@ -72,12 +73,13 @@ pub const TOOL_NAMES: [&str; 33] = [
 /// under its own name, so the app holds it to the rules it holds
 /// `terminalx projects list` and the rest to when a tab's agent runs them.
 /// An argument that is not listed is dropped, not forwarded.
-const LISTING_TOOLS: [(&str, &str, &[&str]); 5] = [
+const LISTING_TOOLS: [(&str, &str, &[&str]); 6] = [
     ("projects_list", "projects.list", &[]),
     ("sessions_list", "sessions.list", &["project", "archived", "quick"]),
     ("sessions_show", "sessions.show", &["session"]),
     ("worktrees_list", "worktrees.list", &["project"]),
     ("issues_list", "issues.list", &["project", "provider", "assignedToMe", "team", "search"]),
+    ("quota_pace_get", "quota.pace", &["range"]),
 ];
 
 /// Tools that start, prompt, rename or archive sessions. They are offered only
@@ -607,6 +609,22 @@ pub fn tool_definitions() -> Vec<Value> {
                     "search": {
                         "type": "string",
                         "description": "Only the issues that match this text."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "quota_pace_get",
+            "description": "Return the 7-day reset-aware quota pace report across providers/accounts and 100%-reconciled hourly per-workstream burn attribution. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "range": {
+                        "type": "string",
+                        "enum": ["6h", "24h", "7d"],
+                        "description": "Lookback range for burn pace and sparkline buckets (defaults to 6h)."
                     }
                 },
                 "additionalProperties": false
@@ -1919,28 +1937,29 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "sessions_show", "arguments": {"session": "0198"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "worktrees_list", "arguments": {}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "issues_list", "arguments": {"project": "terminalx", "provider": "linear"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "manage_swarm", "arguments": {"action": "status"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "post_message", "arguments": {"text": "@all ready"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "read_board", "arguments": {"since": 0}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "swarm_wait", "arguments": {"mentions_only": true}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "browser_tabs", "arguments": {"action": "list"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"action": "goto", "url": "http://localhost:3000"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "browser_snapshot", "arguments": {"interactive": true}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "browser_interact", "arguments": {"action": "click", "element": "@e1"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "browser_screenshot", "arguments": {}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "browser_eval", "arguments": {"expression": "document.title"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "browser_inspect", "arguments": {"kind": "console"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "simulator_list", "arguments": {}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "simulator_open", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "simulator_shutdown", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "simulator_screenshot", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"topic": "architecture"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "quota_pace_get", "arguments": {"range": "24h"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "manage_swarm", "arguments": {"action": "status"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "post_message", "arguments": {"text": "@all ready"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "read_board", "arguments": {"since": 0}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "swarm_wait", "arguments": {"mentions_only": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "browser_tabs", "arguments": {"action": "list"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"action": "goto", "url": "http://localhost:3000"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "browser_snapshot", "arguments": {"interactive": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "browser_interact", "arguments": {"action": "click", "element": "@e1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "browser_screenshot", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "browser_eval", "arguments": {"expression": "document.title"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "browser_inspect", "arguments": {"kind": "console"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "simulator_list", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "simulator_open", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "simulator_shutdown", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_screenshot", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"topic": "architecture"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
         ]
         .join("\n")
             + "\n";
@@ -2042,6 +2061,10 @@ mod tests {
         assert_eq!(
             sent("issues_list", json!({"project": "api", "provider": "linear", "assignedToMe": true, "team": "T1", "search": "crash"})),
             ("issues.list".to_string(), json!({"project": "api", "provider": "linear", "assignedToMe": true, "team": "T1", "search": "crash"})),
+        );
+        assert_eq!(
+            sent("quota_pace_get", json!({"range": "24h", "extra": "dropped"})),
+            ("quota.pace".to_string(), json!({"range": "24h"})),
         );
         // What the command takes but the tool does not offer is dropped: every
         // paired machine's sessions, another worktree's, and a claimed caller.

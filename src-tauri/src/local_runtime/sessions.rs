@@ -240,6 +240,18 @@ impl Sessions {
         crate::status::usage::UsageSnapshot::from_runtime(self.quick("runtime.session.usage", json!({}))?)
     }
 
+    pub fn quota_pace(&self, range: Option<&str>) -> Result<crate::status::usage::pace::QuotaPaceSnapshot> {
+        let parsed = crate::status::usage::pace::QuotaPaceRange::parse(range)?;
+        match self.quick("runtime.session.quotaPace", json!({ "range": range })) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) if unsupported(&error) => {
+                let usage = self.usage_snapshot().unwrap_or_default();
+                Ok(crate::status::usage::pace::snapshot_from_live(&usage, parsed))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// The account a new session of `harness` in `project` starts on when
     /// automatic switching moves it off `account` (#981). `None` with the
     /// setting off, the account not full, or a runtime from before it.

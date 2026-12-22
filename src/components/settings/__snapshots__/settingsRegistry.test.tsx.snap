@@ -187,6 +187,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "general.useWorktree",
   "general.copyAgentConfigs",
   "general.browser",
+  "general.portfolioQuotaReserve",
+  "general.portfolioAgentSidebarControl",
   "general.startupDiagnostics",
   "general.quickSetup",
   "general.floatingOnTop",
