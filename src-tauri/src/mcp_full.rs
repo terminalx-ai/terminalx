@@ -2101,7 +2101,7 @@ mod tests {
         let read_req = r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"terminalx://sessions/abc123/transcript"}}"#;
 
         // Tab-scoped mode rejects resources/list (backward compat).
-        let tab_err = handle_message_with_mode(&exec, list_req, McpExposureMode::TabScoped { session_tools: false }).unwrap();
+        let tab_err = handle_message_with_mode(&exec, list_req, McpExposureMode::TabScoped { session_tools: false, portfolio_tools: false }).unwrap();
         assert_eq!(tab_err["error"]["code"], -32601);
 
         // Full mode serves resources, templates, and dynamic reads (blocking remote machines by default).

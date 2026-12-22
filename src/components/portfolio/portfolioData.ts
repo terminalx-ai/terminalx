@@ -514,21 +514,21 @@ export async function reorderWorkstreamSection(sectionId: string, by: -1 | 1): P
 
 export async function updateWorkstreamPriority(sectionId: string, priority: number, basis?: string | null): Promise<void> {
   await invoke("edit_local_section", {
-    edit: { kind: "set_priority", id: sectionId, priority, basis: basis ?? null },
+    edit: { kind: "setPriority", id: sectionId, priority, basis: basis ?? null },
   });
   await refreshLocalSections().catch(() => {});
 }
 
 export async function updateWorkstreamManagers(sectionId: string, managerSessionIds: string[]): Promise<void> {
   await invoke("edit_local_section", {
-    edit: { kind: "set_managers", id: sectionId, managerSessionIds },
+    edit: { kind: "setManagers", id: sectionId, managerSessionIds },
   });
   await refreshLocalSections().catch(() => {});
 }
 
 export async function updateWorkstreamState(sectionId: string, state: WorkstreamState): Promise<void> {
   await invoke("edit_local_section", {
-    edit: { kind: "set_state", id: sectionId, state },
+    edit: { kind: "setState", id: sectionId, state },
   });
   await refreshLocalSections().catch(() => {});
 }

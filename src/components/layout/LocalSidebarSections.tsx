@@ -108,7 +108,7 @@ export function LocalSidebarSections({ groups, filtered, statusFiltered = false,
   renderSession: (session: SessionEntry) => ReactNode;
 }) {
   const { error, lastAgentEdit } = useLocalSections();
-  const portfolioOn = (useExperimentalSettings() as { portfolio?: boolean } | null)?.portfolio === true;
+  const portfolioOn = useExperimentalSettings()?.portfolio === true;
   const order = useSidebarOrder();
   const scoped = useInSidebarDragScope();
   const content = <>

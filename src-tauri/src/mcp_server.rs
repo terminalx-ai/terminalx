@@ -222,12 +222,40 @@ pub fn write_claude_mcp_config(exe: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// Portfolio/workstream/quota MCP tools gated behind `experimental.portfolio` (default OFF).
+pub const PORTFOLIO_TOOL_NAMES: [&str; 7] = [
+    "quota_pace_get",
+    "workstream_report_get",
+    "workstream_changelog_list",
+    "sections_list",
+    "workstream_report_publish",
+    "workstream_changelog_append",
+    "sections_manage",
+];
+
+fn is_portfolio_tool(name: &str) -> bool {
+    PORTFOLIO_TOOL_NAMES.contains(&name)
+}
+
 /// Tool descriptors `tools/list` returns: the built-in tools, then the session
 /// tools when they are on.
 pub fn offered_tools(session_tools: bool) -> Vec<Value> {
+    offered_tools_with_flags(session_tools, true)
+}
+
+/// Tool descriptors `tools/list` returns with explicit `session_tools` and
+/// `portfolio_tools` (`experimental.portfolio`) feature flags.
+pub fn offered_tools_with_flags(session_tools: bool, portfolio_tools: bool) -> Vec<Value> {
     let mut tools = tool_definitions();
     if session_tools {
         tools.extend(session_tool_definitions());
+    }
+    if !portfolio_tools {
+        tools.retain(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| !is_portfolio_tool(name))
+        });
     }
     tools
 }
@@ -1353,8 +1381,8 @@ impl ToolError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpExposureMode {
     /// Default in-tab agent server (`raccoon mcp`): strictly scoped to the
-    /// calling tab's workspace and permission mode.
-    TabScoped { session_tools: bool },
+    /// calling tab's workspace, permission mode, and experimental feature flags.
+    TabScoped { session_tools: bool, portfolio_tools: bool },
     /// Full TerminalX parity server for external agents (`terminalx mcp --full`
     /// or `terminalx mcp http`), governed by [`crate::mcp_policy::ExternalMcpPolicy`].
     Full(crate::mcp_policy::ExternalMcpPolicy),
@@ -1503,7 +1531,7 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 /// Process a single JSON-RPC 2.0 message line in tab-scoped mode. Returns
 /// `None` for notifications (messages without an `id` field).
 pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bool) -> Option<Value> {
-    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools })
+    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools, portfolio_tools: true })
 }
 
 /// Process a single JSON-RPC 2.0 message line with the chosen [`McpExposureMode`].
@@ -1577,7 +1605,9 @@ pub fn handle_json_value_with_mode(
         "ping" => jsonrpc_result(id, json!({})),
         "tools/list" => {
             let tools = match mode {
-                McpExposureMode::TabScoped { session_tools } => offered_tools(session_tools),
+                McpExposureMode::TabScoped { session_tools, portfolio_tools } => {
+                    offered_tools_with_flags(session_tools, portfolio_tools)
+                }
                 McpExposureMode::Full(policy) => crate::mcp_full::full_tool_definitions_for_policy(policy),
             };
             jsonrpc_result(id, json!({ "tools": tools }))
@@ -1608,7 +1638,14 @@ pub fn handle_json_value_with_mode(
                 return Some(jsonrpc_error(id, -32602, "Invalid params: missing tool name"));
             };
             match mode {
-                McpExposureMode::TabScoped { session_tools } => {
+                McpExposureMode::TabScoped { session_tools, portfolio_tools } => {
+                    if is_portfolio_tool(name) && !portfolio_tools {
+                        return Some(jsonrpc_error(
+                            id,
+                            -32602,
+                            format!("Tool {name} is not enabled in this tab: turn on Settings › Experimental › Portfolio & workstreams first."),
+                        ));
+                    }
                     if is_session_tool(name) && !session_tools {
                         return Some(jsonrpc_error(
                             id,
@@ -1677,7 +1714,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         reader,
         writer,
         executor,
-        McpExposureMode::TabScoped { session_tools },
+        McpExposureMode::TabScoped { session_tools, portfolio_tools: true },
     )
 }
 
@@ -1953,13 +1990,20 @@ pub fn run_mcp_cli() -> Option<i32> {
         McpCliCommand::TabScopedStdio => {
             let executor = ControlExecutor::from_env();
             // Read once: a tab's tools are settled when the tab starts its server.
+            let experimental = crate::store::settings::load().experimental;
             let session_tools = session_tools_offered(
-                crate::store::settings::load().experimental.agent_session_tools_mcp,
+                experimental.agent_session_tools_mcp,
                 control_token.as_deref(),
             );
+            let portfolio_tools = experimental.portfolio;
             let stdin = io::stdin();
             let stdout = io::stdout();
-            match serve_stdio(stdin.lock(), stdout.lock(), &executor, session_tools) {
+            match serve_stdio_with_mode(
+                stdin.lock(),
+                stdout.lock(),
+                &executor,
+                McpExposureMode::TabScoped { session_tools, portfolio_tools },
+            ) {
                 Ok(()) => Some(0),
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
                 Err(err) => {
@@ -2633,5 +2677,50 @@ mod tests {
         assert!(props.get("machine_target").is_some());
         assert!(props.get("machineTarget").is_some());
         assert_eq!(props["project"]["type"], "string");
+    }
+
+    #[test]
+    fn portfolio_tools_stay_hidden_and_refused_until_experimental_portfolio_is_on() {
+        let exec = RecordingExecutor::new();
+        let list_req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+
+        let off_names: Vec<String> = handle_message_with_mode(
+            &exec,
+            &list_req,
+            McpExposureMode::TabScoped { session_tools: true, portfolio_tools: false },
+        )
+        .unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for tool in PORTFOLIO_TOOL_NAMES {
+            assert!(!off_names.iter().any(|n| n == tool), "hidden while off: {tool}");
+            let call_req = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": {}}}).to_string();
+            let err = handle_message_with_mode(
+                &exec,
+                &call_req,
+                McpExposureMode::TabScoped { session_tools: true, portfolio_tools: false },
+            )
+            .unwrap();
+            assert_eq!(err["error"]["code"], -32602, "refused while off: {tool}");
+        }
+        assert!(exec.calls.lock().unwrap().is_empty());
+
+        let on_names: Vec<String> = handle_message_with_mode(
+            &exec,
+            &list_req,
+            McpExposureMode::TabScoped { session_tools: true, portfolio_tools: true },
+        )
+        .unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for tool in PORTFOLIO_TOOL_NAMES {
+            assert!(on_names.iter().any(|n| n == tool), "offered when on: {tool}");
+        }
     }
 }

@@ -10,9 +10,18 @@ use crate::store::workstreams::{
 /// Event emitted whenever reports, changelog entries, or the Portfolio Manager change.
 pub const WORKSTREAMS_CHANGED_EVENT: &str = "workstreams_changed";
 
-/// Extract `managerSessionIds` from a local section's workstream metadata.
-// Track 1 integration: use section.workstream once Track 1 adds typed workstream fields to LocalSection.
+/// Extract `managerSessionIds` from a local section's typed workstream metadata
+/// (falling back to legacy `unknown.workstream` when deserialized from older fixtures).
 fn section_manager_session_ids(section: &index::local_sections::LocalSection) -> Vec<String> {
+    if let Some(ws) = section.workstream.as_ref() {
+        return ws
+            .manager_session_ids
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
     section
         .unknown
         .get("workstream")

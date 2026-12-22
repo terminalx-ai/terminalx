@@ -6,10 +6,6 @@
 //! `$TERMINALX_HOME/workstreams/changelog.jsonl`.
 
 use std::collections::HashSet;
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
@@ -17,9 +13,8 @@ use crate::control::ControlError;
 use crate::hooks::TabCapability;
 use crate::sink::EventSink;
 use crate::store::index::{self, local_sections};
+use crate::store::workstreams::{self, AppendChangelogInput, ChangelogKind};
 use local_sections::{LocalSection, SectionEdit, WorkstreamState};
-
-static CHANGELOG_LOCK: Mutex<()> = Mutex::new(());
 
 fn forbidden(message: impl Into<String>) -> ControlError {
     ControlError::new(
@@ -87,24 +82,10 @@ fn resolve_session_ids(params: &Value, field: &str, required: bool) -> Result<Ve
     Ok(resolved)
 }
 
-fn reports_path() -> anyhow::Result<PathBuf> {
-    Ok(crate::store::root()?.join("workstreams").join("reports.json"))
-}
-
-fn changelog_path() -> anyhow::Result<PathBuf> {
-    let dir = crate::store::ensure_dir(crate::store::root()?.join("workstreams"))?;
-    Ok(dir.join("changelog.jsonl"))
-}
-
 fn portfolio_manager_session_id() -> Option<String> {
-    let path = reports_path().ok()?;
-    let bytes = std::fs::read(path).ok()?;
-    let doc: Value = serde_json::from_slice(&bytes).ok()?;
-    doc.get("portfolioManagerSessionId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    workstreams::load_reports()
+        .ok()
+        .and_then(|reports| reports.portfolio_manager_session_id)
 }
 
 fn is_section_manager(section: &LocalSection, caller_session_id: &str) -> bool {
@@ -114,13 +95,23 @@ fn is_section_manager(section: &LocalSection, caller_session_id: &str) -> bool {
         .is_some_and(|meta| meta.manager_session_ids.iter().any(|id| id == caller_session_id))
 }
 
-fn append_sidebar_changelog(entry: &Value) -> anyhow::Result<()> {
-    let path = changelog_path()?;
-    let line = serde_json::to_string(entry)?;
-    let _guard = CHANGELOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    writeln!(file, "{line}")?;
-    file.flush()?;
+fn append_sidebar_changelog(
+    section_id: Option<String>,
+    summary: String,
+    detail: Option<String>,
+    actor_session_id: Option<String>,
+    actor_label: Option<String>,
+    revert_edit_id: Option<String>,
+) -> anyhow::Result<()> {
+    let _ = workstreams::append_changelog(AppendChangelogInput {
+        section_id,
+        kind: ChangelogKind::SidebarEdit,
+        summary,
+        detail,
+        actor_session_id,
+        actor_label,
+        revert_edit_id,
+    })?;
     Ok(())
 }
 
@@ -250,6 +241,11 @@ pub(crate) fn manage(
         }
     };
 
+    // Respect Settings → Portfolio → agentSidebarControl for agent-initiated edits.
+    if cap.is_some() && crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
+        return Err(forbidden("Agent sidebar control is turned off in Settings."));
+    }
+
     // Role-scoped enforcement for scoped tab tokens.
     let is_portfolio_manager = match cap {
         None => true,
@@ -289,17 +285,14 @@ pub(crate) fn manage(
             "revertible": false,
         });
         sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
-        let _ = append_sidebar_changelog(&json!({
-            "id": uuid::Uuid::now_v7().to_string(),
-            "timestamp": chrono::Utc::now().to_rfc3339(),
-            "kind": "sidebar_edit",
-            "editId": edit_id,
-            "action": "revert",
-            "actorSessionId": actor_session_id,
-            "actorLabel": actor_label,
-            "summary": "Reverted sidebar edit",
-            "revertible": false,
-        }));
+        let _ = append_sidebar_changelog(
+            None,
+            "Reverted sidebar edit".into(),
+            Some(format!("Reverted edit {edit_id}")),
+            actor_session_id.clone(),
+            Some(actor_label.clone()),
+            None,
+        );
         return Ok(json!({ "state": state, "edit": edit_payload, "reverted": true }));
     }
 
@@ -317,18 +310,14 @@ pub(crate) fn manage(
     });
     sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
 
-    let _ = append_sidebar_changelog(&json!({
-        "id": uuid::Uuid::now_v7().to_string(),
-        "timestamp": undo.timestamp,
-        "kind": "sidebar_edit",
-        "editId": undo.edit_id,
-        "action": action,
-        "sectionId": target_section_id,
-        "actorSessionId": undo.actor_session_id,
-        "actorLabel": undo.actor_label,
-        "summary": undo.summary,
-        "revertible": true,
-    }));
+    let _ = append_sidebar_changelog(
+        target_section_id,
+        undo.summary.clone(),
+        Some(format!("action: {action}")),
+        undo.actor_session_id.clone(),
+        Some(undo.actor_label.clone()),
+        Some(undo.edit_id.clone()),
+    );
 
     Ok(json!({
         "state": state,
@@ -552,14 +541,16 @@ mod tests {
         assert_eq!(reverted["reverted"], true);
         assert_eq!(reverted["state"]["sections"].as_array().unwrap().len(), 2);
 
-        // Verify changelog JSONL has valid lines with kind=sidebar_edit.
-        let log_raw = std::fs::read_to_string(changelog_path().unwrap()).unwrap();
-        let entries: Vec<Value> = log_raw
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("valid jsonl line"))
-            .collect();
-        assert!(entries.len() >= 6);
-        assert!(entries.iter().all(|e| e["kind"] == "sidebar_edit"));
+        // Verify changelog JSONL round-trips cleanly through workstreams::list_changelog with revertEditId.
+        let page = workstreams::list_changelog(workstreams::ChangelogQuery {
+            kind: Some(ChangelogKind::SidebarEdit),
+            limit: Some(50),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(page.entries.len() >= 6);
+        assert!(page.entries.iter().all(|e| e.kind == ChangelogKind::SidebarEdit));
+        assert!(page.entries.iter().any(|e| e.revert_edit_id.as_deref() == Some(delete_edit_id.as_str())));
     }
 
     #[test]
@@ -624,5 +615,12 @@ mod tests {
         // Unrelated session is completely forbidden from mutating sections.
         let err = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Nope" }), Some(&unrelated_cap)).unwrap_err();
         assert_eq!(err.code, "forbidden");
+
+        // When Settings → portfolio.agentSidebarControl is "off", even managers are blocked on scoped tokens.
+        let mut settings = crate::store::settings::load();
+        settings.portfolio.agent_sidebar_control = "off".into();
+        crate::store::settings::save(&settings).unwrap();
+        let blocked = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Blocked" }), Some(&wm1_cap)).unwrap_err();
+        assert_eq!(blocked.code, "forbidden");
     }
 }
