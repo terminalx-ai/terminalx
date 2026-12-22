@@ -795,6 +795,31 @@ describe("PortfolioView 4-view control room", () => {
     const [firstResult, secondResult] = await Promise.all([firstReq, secondReq]);
     expect(firstResult.portfolioManagerSessionId).toBe("pm-latest");
     expect(secondResult.portfolioManagerSessionId).toBe("pm-latest");
+
+    // When a superseding background refresh fails (in either completion order),
+    // the authoritative throwOnError caller rejects instead of returning stale data.
+    for (const rejectSecondFirst of [false, true]) {
+      let resAuth!: (val: unknown) => void;
+      let rejBg!: (err: unknown) => void;
+      mocks.invoke.mockReset();
+      mocks.invoke
+        .mockImplementationOnce(() => new Promise((r) => { resAuth = r; }))
+        .mockImplementationOnce(() => new Promise((_, rej) => { rejBg = rej; }));
+
+      const authReq = refreshPortfolioReports({ throwOnError: true });
+      const bgReq = refreshPortfolioReports();
+
+      if (rejectSecondFirst) {
+        rejBg(new Error("backend down"));
+        await bgReq;
+        resAuth({ portfolioManagerSessionId: "pm-old", reports: {} });
+      } else {
+        resAuth({ portfolioManagerSessionId: "pm-old", reports: {} });
+        rejBg(new Error("backend down"));
+        await bgReq;
+      }
+      await expect(authReq).rejects.toThrow("backend down");
+    }
   });
 
   it("shows a clean empty state when no workstreams exist yet", async () => {

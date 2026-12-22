@@ -204,12 +204,6 @@ fn lock_path(dir: &Path) -> PathBuf {
     dir.join(".lock")
 }
 
-fn with_lock<T>(dir: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
-    store::ensure_dir(dir.to_path_buf())?;
-    let _in_proc = WORKSTREAMS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    store::transaction::run(&lock_path(dir), LOCK_TIMEOUT, action)
-}
-
 fn clean_optional(value: Option<String>, max_chars: usize, field: &str) -> Result<Option<String>> {
     let Some(raw) = value else {
         return Ok(None);
@@ -534,30 +528,77 @@ where
     }
 }
 
-fn set_portfolio_manager_in(
+fn set_portfolio_manager_in_authorized<E, F>(
     dir: &Path,
     session_id: Option<String>,
-) -> Result<WorkstreamReportsState> {
+    authorize: F,
+) -> std::result::Result<WorkstreamReportsState, E>
+where
+    E: From<anyhow::Error>,
+    F: FnOnce() -> std::result::Result<(), E>,
+{
     let cleaned = session_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| clean_id(s, "sessionId"))
         .transpose()?;
-    with_lock(dir, || {
+    store::ensure_dir(dir.to_path_buf())?;
+    let _in_proc = WORKSTREAMS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut auth_err: Option<E> = None;
+    let res = store::transaction::run(&lock_path(dir), LOCK_TIMEOUT, || {
+        if let Err(err) = authorize() {
+            auth_err = Some(err);
+            return Ok(None);
+        }
         let mut state = load_reports_in(dir)?;
         state.portfolio_manager_session_id = cleaned;
         store::write_json(&reports_path(dir), &state)?;
-        Ok(state)
-    })
+        Ok(Some(state))
+    });
+    if let Some(err) = auth_err {
+        return Err(err);
+    }
+    match res {
+        Ok(Some(state)) => Ok(state),
+        Ok(None) => Err(anyhow::anyhow!("portfolio manager update aborted").into()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 pub fn set_portfolio_manager(session_id: Option<String>) -> Result<WorkstreamReportsState> {
-    // Acquire the index transaction lock BEFORE the workstreams lock (matching
-    // sections_control's lock order) so Portfolio Manager assignment/revocation
-    // never races with in-flight sidebar/session authorization transactions.
+    set_portfolio_manager_authorized::<anyhow::Error, _>(session_id, || Ok(()))
+}
+
+/// Atomically serialize authorization against `index.lock` + `workstreams/.lock`
+/// before updating `portfolioManagerSessionId`.
+pub fn set_portfolio_manager_authorized<E, F>(
+    session_id: Option<String>,
+    authorize: F,
+) -> std::result::Result<WorkstreamReportsState, E>
+where
+    E: From<anyhow::Error>,
+    F: FnOnce() -> std::result::Result<(), E>,
+{
     let dir = workstreams_dir()?;
-    crate::store::index::with_transaction_lock(|| set_portfolio_manager_in(&dir, session_id))
+    let mut inner_err: Option<E> = None;
+    let locked = crate::store::index::with_transaction_lock(|| {
+        match set_portfolio_manager_in_authorized::<E, _>(&dir, session_id, authorize) {
+            Ok(state) => Ok(Some(state)),
+            Err(err) => {
+                inner_err = Some(err);
+                Ok(None)
+            }
+        }
+    });
+    if let Some(err) = inner_err {
+        return Err(err);
+    }
+    match locked {
+        Ok(Some(state)) => Ok(state),
+        Ok(None) => Err(anyhow::anyhow!("portfolio manager update aborted").into()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn append_changelog_in_authorized<E, F>(

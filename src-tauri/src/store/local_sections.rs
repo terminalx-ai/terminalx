@@ -361,10 +361,27 @@ fn apply_edit_in_place(file: &mut IndexFile, edit: SectionEdit) -> Result<()> {
 }
 
 pub fn edit(edit: SectionEdit) -> Result<SectionState> {
+    edit_checked(edit, || Ok(()))
+}
+
+/// Apply a section edit while running `check` inside the index transaction lock
+/// (or inside `revert_authorized`), preventing pre-lock feature-gate races.
+pub fn edit_checked(edit: SectionEdit, check: impl FnOnce() -> Result<()>) -> Result<SectionState> {
     if let SectionEdit::Revert { edit_id } = edit {
-        return revert(&edit_id);
+        let mut check = Some(check);
+        let (state, _) = revert_authorized::<anyhow::Error, _>(&edit_id, |_, _, _| {
+            if let Some(f) = check.take() {
+                f()?;
+            }
+            Ok(RevertScope::Global)
+        })?;
+        return Ok(state);
     }
+    let mut check = Some(check);
     update_file(|file| {
+        if let Some(f) = check.take() {
+            f()?;
+        }
         apply_edit_in_place(file, edit)?;
         prune(file);
         file.local_sections_revision += 1;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { needsPerson, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
 import { agent, errorMessage, invoke } from "@/lib/api";
@@ -163,6 +163,10 @@ interface ReportsStoreState {
 
 const EMPTY_REPORTS: WorkstreamReportsState = { portfolioManagerSessionId: null, reports: {} };
 
+type ReportsRefreshOutcome =
+  | { ok: true; data: WorkstreamReportsState }
+  | { ok: false; cause: unknown };
+
 let reportsStore: ReportsStoreState = {
   data: EMPTY_REPORTS,
   loaded: false,
@@ -171,7 +175,8 @@ let reportsStore: ReportsStoreState = {
   updatedAt: null,
 };
 let reportsRequestSeq = 0;
-let activeReportsPromise: Promise<WorkstreamReportsState> | null = null;
+let activeReportsOutcome: Promise<ReportsRefreshOutcome> | null = null;
+let latestReportsOutcome: ReportsRefreshOutcome | null = null;
 const reportsListeners = new Set<() => void>();
 let reportsListening = false;
 
@@ -186,7 +191,8 @@ function setReportsStore(patch: Partial<ReportsStoreState>) {
 
 export function resetPortfolioStoresForTests() {
   reportsRequestSeq += 1;
-  activeReportsPromise = null;
+  activeReportsOutcome = null;
+  latestReportsOutcome = null;
   reportsStore = { data: EMPTY_REPORTS, loaded: false, loading: false, error: null, updatedAt: null };
   emitReports();
   if (quotaResetTimer !== null) {
@@ -204,7 +210,7 @@ export async function refreshPortfolioReports(options?: {
 }): Promise<WorkstreamReportsState> {
   const seq = ++reportsRequestSeq;
   setReportsStore({ loading: true, error: null });
-  const run = (async (): Promise<WorkstreamReportsState> => {
+  const outcomePromise = (async (): Promise<ReportsRefreshOutcome> => {
     try {
       const raw = await invoke<WorkstreamReportsState | null>("workstreams_reports_get");
       const data: WorkstreamReportsState = raw && typeof raw === "object"
@@ -213,29 +219,42 @@ export async function refreshPortfolioReports(options?: {
             reports: raw.reports ?? {},
           }
         : EMPTY_REPORTS;
-      if (seq !== reportsRequestSeq) {
-        // A newer refresh superseded this one; wait for it so callers never receive stale cached data.
-        return activeReportsPromise ? await activeReportsPromise : reportsStore.data;
+      if (seq === reportsRequestSeq) {
+        const outcome: ReportsRefreshOutcome = { ok: true, data };
+        latestReportsOutcome = outcome;
+        setReportsStore({ data, loaded: true, loading: false, error: null, updatedAt: new Date().toISOString() });
+        return outcome;
       }
-      setReportsStore({ data, loaded: true, loading: false, error: null, updatedAt: new Date().toISOString() });
-      return data;
+      // Superseded by a newer refresh: await its outcome (or use its completed outcome)
+      // so both fresh data and refresh errors propagate accurately in either completion order.
+      return activeReportsOutcome
+        ? await activeReportsOutcome
+        : (latestReportsOutcome ?? { ok: true, data: reportsStore.data });
     } catch (cause) {
-      if (seq !== reportsRequestSeq) {
-        return activeReportsPromise ? await activeReportsPromise : reportsStore.data;
+      if (seq === reportsRequestSeq) {
+        const outcome: ReportsRefreshOutcome = { ok: false, cause };
+        latestReportsOutcome = outcome;
+        setReportsStore({ loaded: true, loading: false, error: errorMessage(cause) });
+        return outcome;
       }
-      setReportsStore({ loaded: true, loading: false, error: errorMessage(cause) });
-      if (options?.throwOnError) {
-        throw cause;
-      }
-      return reportsStore.data;
+      return activeReportsOutcome
+        ? await activeReportsOutcome
+        : (latestReportsOutcome ?? { ok: false, cause });
     } finally {
       if (seq === reportsRequestSeq) {
-        activeReportsPromise = null;
+        activeReportsOutcome = null;
       }
     }
   })();
-  activeReportsPromise = run;
-  return run;
+  activeReportsOutcome = outcomePromise;
+  const finalOutcome = await outcomePromise;
+  if (!finalOutcome.ok) {
+    if (options?.throwOnError) {
+      throw finalOutcome.cause;
+    }
+    return reportsStore.data;
+  }
+  return finalOutcome.data;
 }
 
 function ensureReportsListener() {
@@ -534,6 +553,7 @@ export function usePortfolioChangelog(filter?: ChangelogFilter) {
   const [entries, setEntries] = useState<ChangelogEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
   const sectionId = filter?.sectionId ?? null;
   const kind = filter?.kind ?? null;
@@ -541,6 +561,7 @@ export function usePortfolioChangelog(filter?: ChangelogFilter) {
   const before = filter?.before ?? null;
 
   const refresh = useCallback(async () => {
+    const seq = ++seqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -552,12 +573,16 @@ export function usePortfolioChangelog(filter?: ChangelogFilter) {
         "workstreams_changelog_list",
         { query: payload },
       );
+      if (seq !== seqRef.current) return;
       const list = Array.isArray(res) ? res : Array.isArray(res?.entries) ? res.entries : [];
       setEntries(list);
     } catch (cause) {
+      if (seq !== seqRef.current) return;
       setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (seq === seqRef.current) {
+        setLoading(false);
+      }
     }
   }, [sectionId, kind, limit, before]);
 

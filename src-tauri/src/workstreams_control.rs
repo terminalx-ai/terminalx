@@ -372,8 +372,14 @@ impl ControlService {
                     ));
                 }
                 let session_id = optional_string(&params, "sessionId");
-                let state = workstreams::set_portfolio_manager(session_id)
-                    .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+                let state = workstreams::set_portfolio_manager_authorized::<WorkstreamsTxErr, _>(
+                    session_id,
+                    || {
+                        crate::sections_control::require_portfolio_enabled()?;
+                        Ok(())
+                    },
+                )
+                .map_err(map_workstreams_tx_err)?;
                 self.sink.emit(
                     WORKSTREAMS_CHANGED_EVENT,
                     &json!({

@@ -265,7 +265,12 @@ fn section_id_arg<'a>(params: &'a Value) -> Result<&'a str, ControlError> {
         .ok_or_else(|| ControlError::invalid("Missing section `id`."))
 }
 
-fn resolve_session_ids(params: &Value, field: &str, required: bool) -> Result<Vec<String>, ControlError> {
+fn resolve_session_ids(
+    params: &Value,
+    field: &str,
+    required: bool,
+    allow_remote: bool,
+) -> Result<Vec<String>, ControlError> {
     let Some(raw) = params.get(field) else {
         return if required {
             Err(ControlError::invalid(format!("Missing `{field}`.")))
@@ -281,8 +286,12 @@ fn resolve_session_ids(params: &Value, field: &str, required: bool) -> Result<Ve
         let Some(selector) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(ControlError::invalid(format!("Each entry in `{field}` must be a non-empty string.")));
         };
-        let entry = crate::control::resolve_session(selector)?;
-        resolved.push(entry.id);
+        if allow_remote && local_sections::is_remote_session_key(selector) {
+            resolved.push(selector.to_owned());
+        } else {
+            let entry = crate::control::resolve_session(selector)?;
+            resolved.push(entry.id);
+        }
     }
     Ok(resolved)
 }
@@ -355,7 +364,7 @@ pub(crate) fn manage(
         "create" => {
             let name = required_str(&params, "name")?.to_owned();
             let emoji = optional_str(&params, "emoji");
-            let session_ids = resolve_session_ids(&params, "sessionIds", false)?;
+            let session_ids = resolve_session_ids(&params, "sessionIds", false, true)?;
             (SectionEdit::Create { name, emoji, session_ids }, None)
         }
         "rename" => {
@@ -394,7 +403,7 @@ pub(crate) fn manage(
         }
         "set_managers" => {
             let id = section_id_arg(&params)?.to_owned();
-            let manager_session_ids = resolve_session_ids(&params, "managerSessionIds", true)?;
+            let manager_session_ids = resolve_session_ids(&params, "managerSessionIds", true, false)?;
             (SectionEdit::SetManagers { id: id.clone(), manager_session_ids }, Some(id))
         }
         "set_state" => {
@@ -424,7 +433,7 @@ pub(crate) fn manage(
             (SectionEdit::SetQuotaShare { id: id.clone(), quota_share_target }, Some(id))
         }
         "move_sessions" => {
-            let session_ids = resolve_session_ids(&params, "sessionIds", true)?;
+            let session_ids = resolve_session_ids(&params, "sessionIds", true, true)?;
             if session_ids.is_empty() {
                 return Err(ControlError::invalid("`sessionIds` must contain at least one session."));
             }

@@ -2753,10 +2753,13 @@ pub async fn edit_local_section(app: AppHandle, edit: index::local_sections::Sec
                 | index::local_sections::SectionEdit::SetQuotaShare { .. }
                 | index::local_sections::SectionEdit::Revert { .. }
         );
-        if is_portfolio_edit {
-            require_portfolio_cmd_enabled()?;
-        }
-        let saved = index::local_sections::edit(edit).map_err(err)?;
+        let saved = index::local_sections::edit_checked(edit, || {
+            if is_portfolio_edit && !store::settings::load().experimental.portfolio {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
+            Ok(())
+        })
+        .map_err(err)?;
         let _ = app.emit("local_sections_changed", &saved);
         Ok(saved)
     }).await.map_err(err)?
@@ -2780,8 +2783,13 @@ pub async fn workstreams_report_publish(
     input: store::workstreams::PublishReportInput,
 ) -> CmdResult<store::workstreams::WorkstreamReport> {
     tauri::async_runtime::spawn_blocking(move || {
-        require_portfolio_cmd_enabled()?;
-        let saved = store::workstreams::publish_report(input).map_err(err)?;
+        let saved = store::workstreams::publish_report_authorized::<anyhow::Error, _>(input, |_| {
+            if !store::settings::load().experimental.portfolio {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
+            Ok((None, None))
+        })
+        .map_err(err)?;
         let _ = app.emit(
             "workstreams_changed",
             &serde_json::json!({ "kind": "report_published", "sectionId": saved.section_id }),
@@ -2810,8 +2818,13 @@ pub async fn workstreams_changelog_append(
     input: store::workstreams::AppendChangelogInput,
 ) -> CmdResult<store::workstreams::ChangelogEntry> {
     tauri::async_runtime::spawn_blocking(move || {
-        require_portfolio_cmd_enabled()?;
-        let entry = store::workstreams::append_changelog(input).map_err(err)?;
+        let entry = store::workstreams::append_changelog_authorized::<anyhow::Error, _>(input, |_| {
+            if !store::settings::load().experimental.portfolio {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
+            Ok((None, None))
+        })
+        .map_err(err)?;
         let _ = app.emit(
             "workstreams_changed",
             &serde_json::json!({ "kind": "changelog_appended", "sectionId": entry.section_id }),
@@ -2828,8 +2841,13 @@ pub async fn workstreams_portfolio_manager_set(
     session_id: Option<String>,
 ) -> CmdResult<store::workstreams::WorkstreamReportsState> {
     tauri::async_runtime::spawn_blocking(move || {
-        require_portfolio_cmd_enabled()?;
-        let saved = store::workstreams::set_portfolio_manager(session_id).map_err(err)?;
+        let saved = store::workstreams::set_portfolio_manager_authorized::<anyhow::Error, _>(session_id, || {
+            if !store::settings::load().experimental.portfolio {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
+            Ok(())
+        })
+        .map_err(err)?;
         let _ = app.emit(
             "workstreams_changed",
             &serde_json::json!({ "kind": "portfolio_manager_set" }),
