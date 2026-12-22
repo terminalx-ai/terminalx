@@ -256,7 +256,7 @@ async fn the_machine_supervisor_connects_directly_survives_a_restart_and_ends_in
     let supervisor = MachineSupervisor::start(&machine_id, env.clone(), Arc::new(NetDialer), events, on_state);
     let mut heard = Heard { states, client };
 
-    let direct = |state: &MachineConnectionState| matches!(state, MachineConnectionState::Direct { route, .. } if route.kind == RouteKind::Lan);
+    let direct = |state: &MachineConnectionState| matches!(state, MachineConnectionState::Direct { route, .. } if route.kind == RouteKind::Local);
     heard.state("connected directly", Duration::from_secs(30), direct).await;
     let (first_link, _) = heard.drain();
     assert!(first_link.is_some(), "the web view was told connected with a link");

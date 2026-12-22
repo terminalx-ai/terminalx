@@ -265,7 +265,7 @@ async fn eventually<T>(what: &str, mut check: impl FnMut() -> Result<T, String>)
 }
 
 fn direct(state: &MachineConnectionState) -> bool {
-    matches!(state, MachineConnectionState::Direct { route, .. } if route.kind == RouteKind::Lan)
+    matches!(state, MachineConnectionState::Direct { route, .. } if route.kind == RouteKind::Local)
 }
 
 fn relay(state: &MachineConnectionState) -> bool {
