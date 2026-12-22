@@ -1,5 +1,6 @@
 import { withEntitlementsPlist } from "expo/config-plugins";
 import { withLiveActivities } from "./plugins/with-live-activities.js";
+import { withNotificationServiceExtension } from "./plugins/with-notification-service-extension.js";
 import { withSecurityHardening } from "./plugins/security-hardening.js";
 import { withSceneLifecycle } from "./plugins/with-scene-lifecycle.js";
 
@@ -37,7 +38,9 @@ export default ({ config }) => {
   };
   const withScene = withSceneLifecycle(withOta);
   const withLive = withLiveActivities(withScene);
-  const hardened = withSecurityHardening(withLive, { isDevelopment });
+  const personal = isDevelopment ? process.env.TERMINALX_PERSONAL_TEAM_BUNDLE_ID : undefined;
+  const withNse = personal ? withLive : withNotificationServiceExtension(withLive);
+  const hardened = withSecurityHardening(withNse, { isDevelopment });
   // Explicitly align iOS APNs entitlement (`aps-environment`) and runtime
   // `extra.apnsEnvironment` with the build variant (`development` vs
   // `production`) so prebuilds, local archives, and push registration match.
@@ -67,7 +70,6 @@ export default ({ config }) => {
       },
     },
   };
-  const personal = process.env.TERMINALX_PERSONAL_TEAM_BUNDLE_ID;
   if (!personal) return development;
   return withEntitlementsPlist({ ...development, ios: { ...development.ios, bundleIdentifier: personal } }, (mod) => {
     delete mod.modResults["aps-environment"];

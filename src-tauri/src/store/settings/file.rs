@@ -134,11 +134,16 @@ pub(super) static TEMPLATE: LazyLock<Value> = LazyLock::new(|| {
         value["machines"][key] = Value::Null;
     }
     value["pairing"]["remoteControl"] = Value::Null;
+    value["orchestrator"]["swarmCoordinatorAgent"] = Value::Null;
     value["orchestrator"]["swarmCoordinatorModel"] = Value::Null;
+    value["orchestrator"]["swarmCoordinatorEffort"] = Value::Null;
+    value["orchestrator"]["swarmWorkerAgent"] = Value::Null;
     value["orchestrator"]["swarmWorkerModel"] = Value::Null;
+    value["orchestrator"]["swarmWorkerEffort"] = Value::Null;
     value["orchestrator"]["swarmDefaultWorkers"] = Value::Null;
     value["orchestrator"]["swarmDefaultTarget"] = Value::Null;
     value["mcpGateway"]["defaultProfile"] = Value::Null;
+    value["externalMcp"]["publicUrl"] = Value::Null;
     value["securityProfiles"]["enforcementOverride"] = Value::Null;
     value["dualModelLoadouts"]["activeProfileId"] = Value::Null;
     value["preferences"] = PREFERENCE_DEFAULTS.clone();
@@ -149,7 +154,7 @@ pub(super) static TEMPLATE: LazyLock<Value> = LazyLock::new(|| {
 pub(super) static DYNAMIC_MAPS: LazyLock<BTreeMap<&str, Value>> = LazyLock::new(|| BTreeMap::from([
     ("agents.executables", Value::String(String::new())),
     ("mergedCleanup.projects", Value::Bool(false)),
-    ("orchestrator.projects", serde_json::json!({"requireApproval": false, "pieceLimit": 0, "workerMode": "", "reviewDiffLines": 0, "triesPerPiece": 0, "effortCeiling": "", "budgetDollars": 0.5, "budgetPoints": 0.5, "windowCeiling": 0.5, "swarmEnabledByDefault": false, "swarmDefaultWorkers": 0, "swarmCoordinatorModel": "", "swarmWorkerModel": "", "swarmWorkspaceMode": "", "swarmMaxMembers": 0, "swarmDefaultTarget": ""})),
+    ("orchestrator.projects", serde_json::json!({"requireApproval": false, "pieceLimit": 0, "workerMode": "", "reviewDiffLines": 0, "triesPerPiece": 0, "effortCeiling": "", "budgetDollars": 0.5, "budgetPoints": 0.5, "windowCeiling": 0.5, "swarmEnabledByDefault": false, "swarmDefaultWorkers": 0, "swarmCoordinatorAgent": "", "swarmCoordinatorModel": "", "swarmCoordinatorEffort": "", "swarmWorkerAgent": "", "swarmWorkerModel": "", "swarmWorkerEffort": "", "swarmWorkspaceMode": "", "swarmMaxMembers": 0, "swarmDefaultTarget": ""})),
     ("mcpGateway.projectProfiles", serde_json::json!({"enabled": false, "profile": "", "endpointUrl": ""})),
     ("mcpGateway.accountProfiles", serde_json::json!({"enabled": false, "profile": "", "endpointUrl": ""})),
     ("securityProfiles.projectProfiles", Value::String(String::new())),
@@ -911,6 +916,7 @@ pub fn install(app: &tauri::AppHandle) -> Result<()> {
             crate::status::set_menu_checked(&ui, settings.status_bar.visible);
             let _ = ui.emit(crate::status::SETTINGS_EVENT, &settings.status_bar);
             let _ = ui.emit("notifications_setting_changed", settings.notifications);
+            let _ = ui.emit("mobile_push_settings_changed", &settings.mobile_push);
             let keep_awake = ui.state::<crate::AppState>().keep_awake.reload_settings();
             let _ = ui.emit(crate::keep_awake::KEEP_AWAKE_EVENT, &keep_awake);
             let _ = ui.emit("experimental_settings_changed", &settings.experimental.clone().supported_only());

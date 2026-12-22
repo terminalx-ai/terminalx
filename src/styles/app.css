@@ -347,6 +347,7 @@
   }
   [data-chat-scrollbox="activity"] {
     max-height: min(360px, 45dvh);
+    overflow-x: hidden;
   }
   [data-chat-scrollbox] {
     overflow-y: auto;

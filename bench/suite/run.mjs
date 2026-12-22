@@ -39,14 +39,22 @@ Options:
   --scenario <list>      all | cold-start | memory | first-word | diff-render | survival
                          Comma-separated lists are supported (default: all)
   --runs <n>             Measured iterations per scenario, excluding warmup (default: 5)
+  --iterations <n>       Alias for --runs
   --warmup <n>           Warmup iterations excluded from stats (default: 1)
   --mode <mode>          synthetic | live (default: synthetic)
   --binary <path>        Path to TerminalX desktop/CLI binary for --mode live
   --runtime <path>       Path to TerminalX daemon/runtime binary for --mode live
   --ready-marker <re>    Custom ready-marker regex for --mode live
+  --probe-cmd <cmd>      Sequence probe command (parsed directly without a shell) emitting
+                         JSON-lines {"seq": N} for live survival
+                         (also configurable via TERMINALX_SURVIVAL_PROBE_CMD)
+  --probe-bin <path>     Executable path for live survival sequence probe (no shell)
+  --probe-arg <arg>      Repeatable argument passed to --probe-bin
   --args <str>           Extra space-separated arguments for live target
   --timeout-ms <n>       Per-iteration timeout in ms (default: 15000)
   --out <dir>            Output directory for results.json and report.md
+  --output <file>        Explicit output file path for JSON results
+  --markdown <file>      Explicit output file path for Markdown report
   --compare <a> <b>      Compare baseline.json against current.json
   --threshold <pct>      Noise threshold % for --compare status (default: 2)
   -h, --help             Show this help message
@@ -67,9 +75,14 @@ export function parseCliArgs(argv) {
     binary: null,
     runtime: null,
     readyMarker: null,
+    probeCmd: null,
+    probeBin: null,
+    probeArgs: [],
     extraArgs: [],
     timeoutMs: 15000,
     out: null,
+    output: null,
+    markdown: null,
     compare: null,
     thresholdPct: 2,
   };
@@ -80,10 +93,10 @@ export function parseCliArgs(argv) {
       opts.help = true;
     } else if (arg === '--scenario') {
       opts.scenario = argv[++i] ?? '';
-    } else if (arg === '--runs') {
+    } else if (arg === '--runs' || arg === '--iterations') {
       const val = Number.parseInt(argv[++i] ?? '', 10);
       if (!Number.isInteger(val) || val < 1) {
-        throw new Error('--runs must be an integer >= 1');
+        throw new Error(`${arg} must be an integer >= 1`);
       }
       opts.runs = val;
     } else if (arg === '--warmup') {
@@ -98,12 +111,22 @@ export function parseCliArgs(argv) {
         throw new Error(`--mode must be "synthetic" or "live" (got "${mode}")`);
       }
       opts.mode = mode;
-    } else if (arg === '--binary') {
+    } else if (arg === '--binary' || arg === '--bin') {
       opts.binary = argv[++i] ?? null;
     } else if (arg === '--runtime') {
       opts.runtime = argv[++i] ?? null;
     } else if (arg === '--ready-marker') {
       opts.readyMarker = argv[++i] ?? null;
+    } else if (arg === '--probe-cmd') {
+      opts.probeCmd = argv[++i] ?? null;
+    } else if (arg === '--probe-bin') {
+      opts.probeBin = argv[++i] ?? null;
+    } else if (arg === '--probe-arg') {
+      const val = argv[++i];
+      if (val === undefined) {
+        throw new Error('--probe-arg requires a value');
+      }
+      opts.probeArgs.push(val);
     } else if (arg === '--args') {
       const raw = argv[++i] ?? '';
       opts.extraArgs = raw.trim() ? raw.trim().split(/\s+/) : [];
@@ -115,6 +138,10 @@ export function parseCliArgs(argv) {
       opts.timeoutMs = val;
     } else if (arg === '--out') {
       opts.out = argv[++i] ?? null;
+    } else if (arg === '--output') {
+      opts.output = argv[++i] ?? null;
+    } else if (arg === '--markdown') {
+      opts.markdown = argv[++i] ?? null;
     } else if (arg === '--compare') {
       const baselinePath = argv[++i];
       const currentPath = argv[++i];
@@ -131,6 +158,13 @@ export function parseCliArgs(argv) {
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+
+  if (opts.probeBin && opts.probeCmd) {
+    throw new Error('--probe-bin and --probe-cmd are mutually exclusive');
+  }
+  if (opts.probeArgs.length > 0 && !opts.probeBin) {
+    throw new Error('--probe-arg requires --probe-bin');
   }
 
   return opts;
@@ -186,6 +220,10 @@ export async function runSuite(opts) {
   const scenarios = {};
   let allChecksPassed = true;
 
+  const effectiveProbeCmd = opts.probeBin
+    ? [opts.probeBin, ...opts.probeArgs]
+    : opts.probeCmd;
+
   for (const scenarioId of scenarioIds) {
     const mod = SCENARIO_REGISTRY.get(scenarioId);
     const scenarioResult = await mod.runScenario({
@@ -196,6 +234,7 @@ export async function runSuite(opts) {
       runtime: opts.runtime,
       extraArgs: opts.extraArgs,
       readyMarker: opts.readyMarker,
+      probeCmd: effectiveProbeCmd,
       timeoutMs: opts.timeoutMs,
     });
     scenarios[scenarioId] = scenarioResult;
@@ -211,6 +250,22 @@ export async function runSuite(opts) {
 
   const totalDurationMs = round(Number(process.hrtime.bigint() - suiteStart) / 1e6, 2);
 
+  const hasSequenceProbe = Boolean(
+    opts.probeBin ||
+      opts.probeCmd ||
+      (typeof process.env.TERMINALX_SURVIVAL_PROBE_CMD === 'string' &&
+        process.env.TERMINALX_SURVIVAL_PROBE_CMD.trim().length > 0),
+  );
+
+  const targetType =
+    opts.binary && opts.runtime
+      ? 'both'
+      : opts.binary
+        ? 'binary'
+        : opts.runtime
+          ? 'runtime'
+          : null;
+
   const results = {
     schemaVersion: SCHEMA_VERSION,
     suite: 'terminalx-benchmark-suite',
@@ -221,6 +276,11 @@ export async function runSuite(opts) {
       warmup: opts.warmup,
       scenarios: scenarioIds,
       hasCustomTarget: Boolean(opts.binary || opts.runtime),
+      targetType,
+      hasReadyMarker: Boolean(opts.readyMarker),
+      hasExtraArgs: opts.extraArgs.length > 0,
+      hasSequenceProbe,
+      probeFlagStyle: opts.probeBin ? 'probe-bin' : hasSequenceProbe ? 'probe-cmd' : null,
     },
     durationMs: totalDurationMs,
     allChecksPassed,
@@ -228,15 +288,22 @@ export async function runSuite(opts) {
   };
 
   const reportMarkdown = renderMarkdownReport(results);
+  const serializedJson = `${JSON.stringify(results, null, 2)}\n`;
 
   if (opts.out) {
     await fs.mkdir(opts.out, { recursive: true });
-    await fs.writeFile(
-      path.join(opts.out, 'results.json'),
-      `${JSON.stringify(results, null, 2)}\n`,
-      'utf8',
-    );
+    await fs.writeFile(path.join(opts.out, 'results.json'), serializedJson, 'utf8');
     await fs.writeFile(path.join(opts.out, 'report.md'), reportMarkdown, 'utf8');
+  }
+
+  if (opts.output) {
+    await fs.mkdir(path.dirname(path.resolve(opts.output)), { recursive: true });
+    await fs.writeFile(opts.output, serializedJson, 'utf8');
+  }
+
+  if (opts.markdown) {
+    await fs.mkdir(path.dirname(path.resolve(opts.markdown)), { recursive: true });
+    await fs.writeFile(opts.markdown, reportMarkdown, 'utf8');
   }
 
   return { results, reportMarkdown };

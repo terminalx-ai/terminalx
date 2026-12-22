@@ -464,7 +464,7 @@ impl SessionManager {
             rt.stdio_receipt = Some((event.seq, receipt));
         }
         rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
         if let Err(error) = self.apply_codex_actions(rt, actions) {
             self.codex_stdio_failed(rt, &error, None);
@@ -493,7 +493,7 @@ impl SessionManager {
         let Engine::CodexStdio(engine) = &mut rt.engine else { bail!("Codex owner was replaced") };
         let actions = engine.prompt(q.text, q.images)?;
         rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
         self.apply_codex_actions(rt, actions)
     }
@@ -523,7 +523,7 @@ impl SessionManager {
         let started = if refused { Err(anyhow!("the test refused the carried follow-up's start")) } else { engine.start(pending.message.text, pending.message.images) };
         let applied = started.and_then(|actions| {
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
             self.set_status(rt, TabStatus::InProgress);
             self.apply_codex_actions(rt, actions)
         });

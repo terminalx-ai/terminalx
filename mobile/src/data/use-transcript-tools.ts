@@ -36,8 +36,6 @@ export const TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE = "This paired device is view-on
 export const MAX_TRANSCRIPT_SEARCH_HITS = 5_000;
 export const DEFAULT_SIDE_QUESTION_CONTEXT_CHARS = 12_000;
 export const MAX_MEDIA_PREVIEW_CACHE_ENTRIES = 32;
-/** 5 MiB raw media limit matching Rust `session.mediaPreview`. */
-export const MAX_MEDIA_PREVIEW_BYTES = 5 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // In-Chat Search Hit Matcher & Navigator (`ChatFind`)
@@ -1003,37 +1001,65 @@ export interface MediaPreviewLoader {
   clear(): void;
 }
 
+function releaseCachedMediaUri(entry: MediaPreviewEntry | undefined) {
+  if (!entry || entry.status !== "loaded" || !entry.uri.startsWith("file:")) return;
+  const uri = entry.uri;
+  void import("expo-file-system")
+    .then((fsMod) => {
+      const FileCtor = (fsMod as { File?: new (uri: string) => { exists?: boolean; delete?: () => void } }).File;
+      if (!FileCtor) return;
+      const file = new FileCtor(uri);
+      if (file.exists) file.delete?.();
+    })
+    .catch(() => { /* The OS also purges cache files. */ });
+}
+
 export function useMediaPreviewLoader(
   api: HostApi | null | undefined,
   sessionId: string | null,
   options: { maxEntries?: number } = {},
 ): MediaPreviewLoader {
-  const { maxEntries = MAX_MEDIA_PREVIEW_CACHE_ENTRIES } = options;
+  const { maxEntries } = options;
   const { supported } = useTranscriptToolsCapability(api);
   const [entries, setEntries] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
 
+  const releaseAllEntries = useCallback(() => {
+    const existing = entriesRef.current;
+    for (const entry of existing.values()) releaseCachedMediaUri(entry);
+  }, []);
+
   // A reply from the previous computer or session must not populate the new cache.
   useEffect(() => {
     inFlightRef.current = new Map();
+    releaseAllEntries();
     setEntries(new Map());
-  }, [api, sessionId]);
+  }, [api, sessionId, releaseAllEntries]);
+
+  useEffect(() => () => {
+    releaseAllEntries();
+  }, [releaseAllEntries]);
 
   const setEntry = useCallback(
     (path: string, entry: MediaPreviewEntry) => {
-      setEntries((prev) => {
-        const next = new Map(prev);
-        next.delete(path);
-        next.set(path, entry);
+      const current = entriesRef.current;
+      const replaced = current.get(path);
+      if (replaced && replaced !== entry) releaseCachedMediaUri(replaced);
+      const next = new Map(current);
+      next.delete(path);
+      next.set(path, entry);
+      if (maxEntries !== undefined) {
         while (next.size > maxEntries) {
           const oldest = next.keys().next().value;
           if (oldest === undefined) break;
+          releaseCachedMediaUri(next.get(oldest));
           next.delete(oldest);
         }
-        return next;
-      });
+      }
+      entriesRef.current = next;
+      setEntries(next);
     },
     [maxEntries],
   );
@@ -1075,17 +1101,13 @@ export function useMediaPreviewLoader(
           const res: MediaPreviewResult = await api.mediaPreview(sessionId, path);
           let nextEntry: MediaPreviewEntry;
           if (res.ok) {
-            if (res.sizeBytes > MAX_MEDIA_PREVIEW_BYTES) {
-              nextEntry = { status: "oversized", message: "Media exceeds the 5 MB mobile preview limit. View it on your computer." };
-            } else {
-              nextEntry = {
-                status: "loaded",
-                path: res.path,
-                mediaType: res.mediaType,
-                sizeBytes: res.sizeBytes,
-                uri: res.uri,
-              };
-            }
+            nextEntry = {
+              status: "loaded",
+              path: res.path,
+              mediaType: res.mediaType,
+              sizeBytes: res.sizeBytes,
+              uri: res.uri,
+            };
           } else if (isOversizedMediaCode(res.code, res.message)) {
             nextEntry = { status: "oversized", message: res.message };
           } else if (res.code === "path_forbidden" || res.code === "forbidden") {
@@ -1094,6 +1116,7 @@ export function useMediaPreviewLoader(
             nextEntry = { status: "error", message: res.message };
           }
           if (requests === inFlightRef.current) setEntry(path, nextEntry);
+          else releaseCachedMediaUri(nextEntry);
           return nextEntry;
         } catch (cause) {
           const message = cause instanceof Error ? cause.message : "Could not load media preview.";
@@ -1115,8 +1138,10 @@ export function useMediaPreviewLoader(
 
   const clear = useCallback(() => {
     inFlightRef.current = new Map();
+    releaseAllEntries();
+    entriesRef.current = new Map();
     setEntries(new Map());
-  }, []);
+  }, [releaseAllEntries]);
 
   return { supported, get, load, clear };
 }

@@ -38,3 +38,18 @@ it("opens a seekable copy in the app cache and removes it on dismissal", async (
   await act(async () => root.unmount());
   expect(files.remove).toHaveBeenCalledTimes(1);
 });
+
+it("plays an already-cached local file URI directly without duplicating or deleting it", async () => {
+  files.write.mockClear();
+  files.remove.mockClear();
+  files.play.mockClear();
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<VideoPreview uri="file:///cache/media-123.mp4" mediaType="video/mp4" />));
+  expect(files.write).not.toHaveBeenCalled();
+  expect(container.querySelector("video")?.getAttribute("src")).toBe("file:///cache/media-123.mp4");
+  expect(files.play).toHaveBeenCalled();
+  await act(async () => root.unmount());
+  expect(files.remove).not.toHaveBeenCalled();
+});

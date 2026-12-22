@@ -24,6 +24,8 @@ import {
   syncLiveActivityActiveTarget,
   syncLiveActivityFromNotification,
 } from "./live-activities";
+import { getPushEncryptionDeviceId } from "./cloud-push";
+import { getOrCreatePushPublicKey, syncPushLockScreenShow } from "../../modules/tx-push-crypto";
 
 /** The session/thread currently open on screen, used for exact foreground push suppression. */
 export interface ActiveNotificationTarget {
@@ -142,6 +144,8 @@ interface Delivery {
   unsubscribe?: () => void;
   /** The filter subscribed with; null when the Mac takes none (older Mac: empty params). */
   filterKey?: string | null;
+  /** True once `notifications.setPreferences({ enabled: false })` was sent for this connection. */
+  disabledSynced?: boolean;
 }
 
 const notificationQueues = new Map<string, Promise<void>>();
@@ -266,16 +270,48 @@ function reconcile(hostId: string, catchUp = false): Promise<boolean> {
   return next;
 }
 
+/** Re-reconciles all active Mac notification subscriptions (e.g. after cloud push device id becomes known). */
+export function reconcileAllLocalNotifications(): void {
+  for (const hostId of deliveries.keys()) {
+    void reconcile(hostId, false);
+  }
+}
+
 async function reconcileNow(hostId: string, catchUp: boolean): Promise<boolean> {
   const delivery = deliveries.get(hostId);
   if (!delivery) return false;
   // Still this Mac's entry, on a connection that still reaches it.
   const current = () => deliveries.get(hostId) === delivery && connectionHost(delivery.connection) === hostId;
   const settings = await loadNotificationSettings();
+  void syncPushLockScreenShow(settings.lockScreen.show);
   if (!deliveryOn(settings, hostId) || (await notificationPermission()) !== "granted") {
-    if (current()) stop(hostId);
+    if (current()) {
+      stop(hostId);
+      if (!delivery.disabledSynced) {
+        const offered = await offeredFeatures(delivery.connection);
+        let pushEncryption: { relayDeviceId: string; publicKey: string } | null = null;
+        if (offered.pushEncryption === 1) {
+          const relayDeviceId = getPushEncryptionDeviceId();
+          if (relayDeviceId) {
+            const publicKey = await getOrCreatePushPublicKey();
+            if (publicKey) pushEncryption = { relayDeviceId, publicKey };
+          }
+        }
+        if (!current()) return false;
+        const result = await delivery.connection
+          .request("notifications.setPreferences", {
+            enabled: false,
+            ...(pushEncryption ? { pushEncryption } : {}),
+          })
+          .catch(() => null);
+        if (current() && result?.ok) {
+          delivery.disabledSynced = true;
+        }
+      }
+    }
     return false;
   }
+  delivery.disabledSynced = false;
   const offered = await offeredFeatures(delivery.connection);
   const filter = offered.notificationFilters === 1
     ? subscribeFilter(await loadNotificationSettings(), hostId, {
@@ -284,13 +320,26 @@ async function reconcileNow(hostId: string, catchUp: boolean): Promise<boolean> 
         automations: offered.automations === 1,
       })
     : null;
+  let pushEncryption: { relayDeviceId: string; publicKey: string } | null = null;
+  if (offered.pushEncryption === 1) {
+    const relayDeviceId = getPushEncryptionDeviceId();
+    if (relayDeviceId) {
+      const publicKey = await getOrCreatePushPublicKey();
+      if (publicKey) {
+        pushEncryption = { relayDeviceId, publicKey };
+      }
+    }
+  }
   if (!current()) return false;
-  const filterKey = filter ? JSON.stringify(filter) : null;
+  const filterKey = JSON.stringify({ filter, pushEncryption });
   if (delivery.unsubscribe && delivery.filterKey === filterKey && !catchUp) return true;
   if (catchUp || !delivery.unsubscribe) await catchUpMissed(hostId, delivery.connection, filter, current);
   if (!current()) return false;
   delivery.unsubscribe?.();
-  delivery.unsubscribe = delivery.connection.subscribe("notifications.subscribe", filter ? { filter } : {}, (value) => {
+  const subscribeParams: Record<string, unknown> = {};
+  if (filter) subscribeParams.filter = filter;
+  if (pushEncryption) subscribeParams.pushEncryption = pushEncryption;
+  delivery.unsubscribe = delivery.connection.subscribe("notifications.subscribe", subscribeParams, (value) => {
     const event = value && typeof value === "object" && "event" in value ? (value as { event?: unknown }).event : value;
     void handleNotificationEvent(hostId, event);
   });
@@ -332,7 +381,13 @@ async function catchUpMissed(hostId: string, connection: HostConnection, filter:
  */
 async function offeredFeatures(
   connection: HostConnection,
-): Promise<{ notificationFilters?: unknown; bots?: unknown; swarmOrchestration?: unknown; automations?: unknown }> {
+): Promise<{
+  notificationFilters?: unknown;
+  pushEncryption?: unknown;
+  bots?: unknown;
+  swarmOrchestration?: unknown;
+  automations?: unknown;
+}> {
   try {
     const result = await connection.request<Record<string, unknown>>("sync.capabilities");
     return result.ok && result.value && typeof result.value === "object" ? result.value : {};

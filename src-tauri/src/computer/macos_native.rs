@@ -71,6 +71,66 @@ pub fn is_macos_14_or_newer() -> bool {
     }
 }
 
+/// True when `path` exists, is a regular file, and has execute permission on Unix.
+pub fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Resolve and verify the native macOS computer-use helper bundle through the
+/// exact same code-identity verification gate (`code_identity::expected_for` +
+/// `helper_install::helper_to_run`) used by [`MacosNativeProvider`].
+///
+/// Returns `None` on non-macOS platforms, on macOS < 14, when no bundled helper
+/// exists, or when static code-signature verification fails.
+pub fn resolve_verified_helper_launch(
+    resource_dir: Option<&std::path::Path>,
+    app_identifier: Option<&str>,
+) -> Option<HelperLaunch> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (resource_dir, app_identifier);
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if !is_macos_14_or_newer() {
+            return None;
+        }
+        let bundled = super::helper_app_path(resource_dir)?;
+        let helper = super::resolve_helper(bundled, app_identifier).ok()?;
+        let executable = helper
+            .executable()
+            .filter(|path| is_executable_file(path))?;
+        Some(HelperLaunch {
+            executable,
+            check: helper.check,
+        })
+    }
+}
+
+/// Resolve the verified native macOS computer-use helper binary when running
+/// on macOS 14+ and the bundled helper passes code-identity verification.
+///
+/// Returns `None` on non-macOS platforms, on macOS < 14, when no helper bundle
+/// exists, or when signature validation fails.
+pub fn resolve_helper_executable(resource_dir: Option<&std::path::Path>) -> Option<PathBuf> {
+    resolve_verified_helper_launch(resource_dir, None).map(|launch| launch.executable)
+}
+
 #[cfg(target_os = "macos")]
 fn darwin_release_major() -> Option<u32> {
     let mut info: libc::utsname = unsafe { std::mem::zeroed() };
@@ -280,6 +340,12 @@ impl HelperProcess {
         }
     }
 
+    pub fn force_kill(&mut self) {
+        if self.status.is_none() {
+            unsafe { libc::kill(self.pid, libc::SIGKILL) };
+        }
+    }
+
     pub fn wait(&mut self) {
         if self.status.is_some() {
             return;
@@ -372,6 +438,21 @@ pub fn spawn_checked(
     token_fd: Option<libc::c_int>,
     check: &CodeCheck,
 ) -> std::io::Result<HelperProcess> {
+    spawn_checked_with_stdio(executable, args, None, stdout, token_fd, check)
+}
+
+/// Variant of [`spawn_checked`] that also connects descriptor 0 (`stdin`) to an
+/// inherited pipe end when `stdin` is `Some`, while preserving suspended start,
+/// TCC responsibility disclaim, and `check(Peer::Pid(pid))` verification.
+#[cfg(unix)]
+pub fn spawn_checked_with_stdio(
+    executable: &Path,
+    args: &[std::ffi::OsString],
+    stdin: Option<libc::c_int>,
+    stdout: Option<libc::c_int>,
+    token_fd: Option<libc::c_int>,
+    check: &CodeCheck,
+) -> std::io::Result<HelperProcess> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -413,7 +494,10 @@ pub fn spawn_checked(
             libc::posix_spawnattr_setflags(&mut attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_START_SUSPENDED);
             responsibility_spawnattrs_setdisclaim(&mut attr, 1);
         }
-        libc::posix_spawn_file_actions_addopen(&mut actions, 0, dev_null.as_ptr(), libc::O_RDONLY, 0);
+        match stdin {
+            Some(fd) => libc::posix_spawn_file_actions_adddup2(&mut actions, fd, 0),
+            None => libc::posix_spawn_file_actions_addopen(&mut actions, 0, dev_null.as_ptr(), libc::O_RDONLY, 0),
+        };
         match stdout {
             Some(fd) => libc::posix_spawn_file_actions_adddup2(&mut actions, fd, 1),
             None => libc::posix_spawn_file_actions_addopen(&mut actions, 1, dev_null.as_ptr(), libc::O_WRONLY, 0),
@@ -1298,6 +1382,84 @@ PY
         let error = provider.list_apps().unwrap_err();
         assert!(error.message.contains("swapped"), "{}", error.message);
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn is_executable_file_requires_regular_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_executable_file(dir.path()));
+        assert!(!is_executable_file(&dir.path().join("missing")));
+
+        let file = dir.path().join("helper");
+        std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&file));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&file));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn resolve_verified_helper_launch_rejects_unsigned_and_accepts_signed_bundle() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let resources = tempfile::tempdir().unwrap();
+        let app_dir = resources.path().join(super::super::HELPER_APP_NAME);
+        let exec = app_dir
+            .join("Contents/MacOS")
+            .join(super::super::HELPER_EXECUTABLE_NAME);
+        std::fs::create_dir_all(exec.parent().unwrap()).unwrap();
+        std::fs::write(&exec, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Unsigned shell script MUST be rejected by code-identity verification.
+        assert!(resolve_verified_helper_launch(Some(resources.path()), None).is_none());
+        assert_eq!(resolve_helper_executable(Some(resources.path())), None);
+
+        // Replace with a properly ad-hoc signed Mach-O bundle (like code_identity tests).
+        std::fs::write(
+            app_dir.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleIdentifier</key><string>com.terminalx.test.helper.verified</string>\n<key>CFBundleExecutable</key><string>{}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n</dict></plist>\n",
+                super::super::HELPER_EXECUTABLE_NAME
+            ),
+        )
+        .unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &exec).unwrap();
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--identifier",
+                "com.terminalx.test.helper.verified",
+            ])
+            .arg(&app_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        if is_macos_14_or_newer() {
+            let launch = resolve_verified_helper_launch(Some(resources.path()), None)
+                .expect("signed helper bundle should resolve cleanly");
+            assert_eq!(launch.executable, exec);
+            assert_eq!(resolve_helper_executable(Some(resources.path())), Some(exec));
+            // Release app identifier must still reject non-release helper identifier.
+            assert!(
+                resolve_verified_helper_launch(
+                    Some(resources.path()),
+                    Some(super::super::permissions::RELEASE_APP_IDENTIFIER),
+                )
+                .is_none()
+            );
+        } else {
+            assert!(resolve_verified_helper_launch(Some(resources.path()), None).is_none());
+        }
     }
 
 }

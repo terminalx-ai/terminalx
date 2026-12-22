@@ -49,7 +49,7 @@ try {
 
   await rail.getByTestId("sidebar-filter").click();
   await page.getByRole("menuitem", { name: /^Sort By/ }).hover();
-  await page.getByRole("menuitemradio", { name: "Last Prompt", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "Created", exact: true }).click();
   await rail.getByTestId("sidebar-filter").click();
   await page.getByTestId("view-advanced-toggle").click();
   await page.getByRole("menuitem", { name: "Filters", exact: true }).hover();

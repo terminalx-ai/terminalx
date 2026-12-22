@@ -30,6 +30,8 @@ pub struct Settings {
     /// Extra directories to search for agent binaries.
     pub extra_bin_dirs: Vec<String>,
     pub notifications: bool,
+    /// Which notifications this Mac is allowed to send as APNs/FCM mobile pushes.
+    pub mobile_push: MobilePushSettings,
     /// None means the reader has not answered the first-quit choice yet.
     /// The effective default keeps work running; stopping requires an explicit choice.
     pub quit_behavior: Option<QuitBehavior>,
@@ -90,12 +92,73 @@ pub struct Settings {
     /// Opt-in Executor (`executor.sh`) MCP Gateway settings. Off by default;
     /// auth tokens live strictly in the OS Keychain, never in settings.json.
     pub mcp_gateway: McpGatewaySettings,
+    /// Opt-in External MCP HTTP + OAuth 2.1 server settings. Off by default;
+    /// bearer tokens and OAuth state live strictly outside settings.json.
+    pub external_mcp: ExternalMcpSettings,
     /// Opt-in local OS-level sandboxing (macOS Seatbelt, Linux bwrap + seccomp)
     /// and declarative security profiles. Defaults to `unrestricted` (`off`).
     pub security_profiles: crate::os_sandbox::SecurityProfilesSettings,
     /// Opt-in Lead + Sidekick dual-model loadout routing settings.
     /// Defaults to `enabled: false` for zero regression on existing sessions.
     pub dual_model_loadouts: crate::structured_chat::sidekick::DualModelLoadoutSettings,
+}
+
+/// Which notifications this Mac is allowed to push to mobile devices via APNs/FCM.
+/// Evaluated before calling `/v1/desktop/push/notify` so disabled kinds never leave
+/// this Mac or count against APNs rate limits.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MobilePushSettings {
+    /// Master switch for mobile push notifications from this Mac.
+    pub enabled: bool,
+    /// Agent asks a question (including bot questions).
+    pub question: bool,
+    /// Agent or orchestrator run needs approval.
+    pub approval: bool,
+    /// Agent finishes its turn.
+    pub finished: bool,
+    /// Agent fails or stops on an error.
+    pub failed: bool,
+    /// Agent reaches a usage limit.
+    pub usage_limit: bool,
+    /// Pull request checks fail.
+    pub pr_checks_failed: bool,
+    /// Pull request is merged.
+    pub pr_merged: bool,
+}
+
+impl Default for MobilePushSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            question: true,
+            approval: true,
+            finished: true,
+            failed: true,
+            usage_limit: false,
+            pr_checks_failed: true,
+            pr_merged: false,
+        }
+    }
+}
+
+impl MobilePushSettings {
+    pub(crate) fn allows_kind(&self, kind: crate::phone::cloud_push::CloudPushEventKind) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        use crate::phone::cloud_push::CloudPushEventKind;
+        match kind {
+            CloudPushEventKind::Approval => self.approval,
+            CloudPushEventKind::Question => self.question,
+            CloudPushEventKind::Finished => self.finished,
+            CloudPushEventKind::Failed => self.failed,
+            CloudPushEventKind::UsageLimit => self.usage_limit,
+            CloudPushEventKind::PrChecksFailed => self.pr_checks_failed,
+            CloudPushEventKind::PrMerged => self.pr_merged,
+            CloudPushEventKind::Alert => true,
+        }
+    }
 }
 
 pub const MCP_GATEWAY_MODES: [&str; 3] = ["local", "self_hosted", "cloud"];
@@ -169,6 +232,64 @@ impl Default for McpGatewaySettings {
             default_profile: None,
             project_profiles: std::collections::BTreeMap::new(),
             account_profiles: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+pub const DEFAULT_EXTERNAL_MCP_PORT: u16 = 7742;
+pub const MIN_EXTERNAL_MCP_PORT: u16 = 1024;
+pub const MAX_EXTERNAL_MCP_PORT: u16 = 65535;
+
+/// Opt-in External MCP Streamable HTTP + OAuth 2.1 server settings (off by default).
+/// Never stores bearer tokens or OAuth credentials.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExternalMcpSettings {
+    /// Automatically run the loopback Streamable HTTP + OAuth 2.1 MCP server (default `false`).
+    pub enabled: bool,
+    /// Loopback TCP port (`127.0.0.1:<port>`, 1024–65535, default `7742`).
+    #[serde(deserialize_with = "external_mcp_port")]
+    pub port: u16,
+    /// Restrict external clients to read-only tools and resources (default `true`).
+    pub read_only: bool,
+    /// Allow external clients to operate paired remote machines (default `false`).
+    pub allow_paired_machines: bool,
+    /// Allow external clients to access Cloud workspaces (default `false`).
+    pub allow_cloud: bool,
+    /// Optional custom HTTPS public URL (e.g. Cloudflare Tunnel or Tailscale Funnel)
+    /// advertised in OAuth 2.1 discovery metadata for remote agents like ChatGPT or Grok.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_trimmed_string")]
+    pub public_url: Option<String>,
+}
+
+fn external_mcp_port<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u16, D::Error> {
+    let port = serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|v| u16::try_from(v).ok());
+    Ok(port
+        .filter(|p| *p >= MIN_EXTERNAL_MCP_PORT)
+        .unwrap_or(DEFAULT_EXTERNAL_MCP_PORT))
+}
+
+impl Default for ExternalMcpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_EXTERNAL_MCP_PORT,
+            read_only: true,
+            allow_paired_machines: false,
+            allow_cloud: false,
+            public_url: None,
+        }
+    }
+}
+
+impl ExternalMcpSettings {
+    pub fn policy(&self) -> crate::mcp_policy::ExternalMcpPolicy {
+        crate::mcp_policy::ExternalMcpPolicy {
+            read_only: self.read_only,
+            allow_paired_machines: self.allow_paired_machines,
+            allow_cloud: self.allow_cloud,
         }
     }
 }
@@ -336,14 +457,28 @@ pub struct OrchestratorSettings {
     /// here is the built-in one (`orchestration::routing::default_route`).
     #[serde(skip_serializing_if = "RoutingOverrides::is_empty")]
     pub routing: RoutingOverrides,
+    /// Optional default agent/harness for a swarm coordinator; absent/null
+    /// inherits the active tab's harness.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_agent")]
+    pub swarm_coordinator_agent: Option<String>,
     /// Optional default model for a swarm coordinator (PRO-624); absent/null
     /// inherits the active tab's model.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
     pub swarm_coordinator_model: Option<String>,
+    /// Optional default reasoning effort for a swarm coordinator (`low|medium|high|xhigh|max`).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_effort")]
+    pub swarm_coordinator_effort: Option<String>,
+    /// Optional default agent/harness for spawned swarm workers; absent/null
+    /// inherits the coordinator's harness.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_agent")]
+    pub swarm_worker_agent: Option<String>,
     /// Optional default model for spawned swarm workers (PRO-624); absent/null
     /// inherits the coordinator's model.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
     pub swarm_worker_model: Option<String>,
+    /// Optional default reasoning effort for spawned swarm workers (`low|medium|high|xhigh|max`).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_effort")]
+    pub swarm_worker_effort: Option<String>,
     /// Default workspace mode for spawned swarm workers (`inherit`, `share`, or `branch`).
     #[serde(deserialize_with = "swarm_workspace_mode")]
     pub swarm_workspace_mode: String,
@@ -356,7 +491,7 @@ pub struct OrchestratorSettings {
     /// Optional default worker count (`1..=15`) when launching swarms without `--workers`.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "project_swarm_default_workers")]
     pub swarm_default_workers: Option<u32>,
-    /// Optional default machine target token (`local`, `ssh:<id>`, `cloud-vm:<id>`).
+    /// Optional default machine target token (`auto`, `local`, `machine:<id>`, `ssh:<host>`, `cloud:<org>:<ws>`, `cloud-vm:<id>`).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_target")]
     pub swarm_default_target: Option<String>,
     /// One project's own answers, by its path. A project without one, or
@@ -368,8 +503,12 @@ pub struct OrchestratorSettings {
 pub struct ResolvedSwarmDefaults {
     pub enabled_by_default: bool,
     pub default_workers: Option<u32>,
+    pub coordinator_agent: Option<String>,
     pub coordinator_model: Option<String>,
+    pub coordinator_effort: Option<String>,
+    pub worker_agent: Option<String>,
     pub worker_model: Option<String>,
+    pub worker_effort: Option<String>,
     pub workspace_mode: String,
     pub max_members: u32,
     pub default_target: Option<String>,
@@ -403,10 +542,18 @@ pub struct ProjectOrchestratorSettings {
     pub swarm_enabled_by_default: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "project_swarm_default_workers")]
     pub swarm_default_workers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_agent")]
+    pub swarm_coordinator_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
     pub swarm_coordinator_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_effort")]
+    pub swarm_coordinator_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_agent")]
+    pub swarm_worker_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_model")]
     pub swarm_worker_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "optional_swarm_effort")]
+    pub swarm_worker_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "project_swarm_workspace_mode")]
     pub swarm_workspace_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "project_swarm_max_members")]
@@ -554,6 +701,7 @@ pub const MAX_STALL_MINUTES: u32 = 240;
 /// Swarm defaults and bounds (PRO-624).
 pub const SWARM_WORKSPACE_MODES: [&str; 3] = ["inherit", "share", "branch"];
 pub const DEFAULT_SWARM_WORKSPACE_MODE: &str = "inherit";
+pub const SWARM_EFFORTS: [&str; 5] = crate::orchestration::routing::EFFORTS;
 pub const MIN_SWARM_MAX_MEMBERS: u32 = 2;
 pub const MAX_SWARM_MAX_MEMBERS: u32 = 16;
 pub const MAX_SWARM_DEFAULT_WORKERS: u32 = MAX_SWARM_MAX_MEMBERS - 1;
@@ -567,12 +715,12 @@ pub fn valid_swarm_default_workers(value: u32) -> bool {
     (1..=MAX_SWARM_DEFAULT_WORKERS).contains(&value)
 }
 
+pub fn valid_swarm_effort(raw: &str) -> bool {
+    SWARM_EFFORTS.contains(&raw.trim())
+}
+
 pub fn valid_swarm_default_target(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    trimmed == "local"
-        || trimmed.strip_prefix("local:").is_some_and(|id| !id.trim().is_empty())
-        || trimmed.strip_prefix("ssh:").is_some_and(|id| !id.trim().is_empty())
-        || trimmed.strip_prefix("cloud-vm:").is_some_and(|id| !id.trim().is_empty())
+    crate::swarm_board::parse_machine_target_token(raw).is_ok()
 }
 
 /// A limit typed in Settings or a hand-edited file, when it is one.
@@ -679,11 +827,27 @@ fn project_worker_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std
     Ok(valid_worker_mode(&serde_json::Value::deserialize(deserializer)?))
 }
 
+fn optional_swarm_agent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+        .map(str::to_owned))
+}
+
 fn optional_swarm_model<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(str::to_owned))
+}
+
+fn optional_swarm_effort<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| valid_swarm_effort(s))
         .map(str::to_owned))
 }
 
@@ -736,8 +900,12 @@ impl Default for OrchestratorSettings {
             resume_after_reset: true,
             lead_takes_over: true,
             routing: Default::default(),
+            swarm_coordinator_agent: None,
             swarm_coordinator_model: None,
+            swarm_coordinator_effort: None,
+            swarm_worker_agent: None,
             swarm_worker_model: None,
+            swarm_worker_effort: None,
             swarm_workspace_mode: DEFAULT_SWARM_WORKSPACE_MODE.into(),
             swarm_max_members: DEFAULT_SWARM_MAX_MEMBERS,
             swarm_enabled_by_default: false,
@@ -763,6 +931,20 @@ impl OrchestratorSettings {
                         .map(|(_, v)| v)
                 })
             });
+        let coord_agent_overridden = project
+            .and_then(|p| p.swarm_coordinator_agent.as_deref())
+            .is_some_and(|pa| {
+                self.swarm_coordinator_agent
+                    .as_deref()
+                    .is_none_or(|ga| !ga.eq_ignore_ascii_case(pa))
+            });
+        let worker_agent_overridden = project
+            .and_then(|p| p.swarm_worker_agent.as_deref())
+            .is_some_and(|pa| {
+                self.swarm_worker_agent
+                    .as_deref()
+                    .is_none_or(|ga| !ga.eq_ignore_ascii_case(pa))
+            });
         ResolvedSwarmDefaults {
             enabled_by_default: project
                 .and_then(|p| p.swarm_enabled_by_default)
@@ -770,12 +952,24 @@ impl OrchestratorSettings {
             default_workers: project
                 .and_then(|p| p.swarm_default_workers)
                 .or(self.swarm_default_workers),
+            coordinator_agent: project
+                .and_then(|p| p.swarm_coordinator_agent.clone())
+                .or_else(|| self.swarm_coordinator_agent.clone()),
             coordinator_model: project
                 .and_then(|p| p.swarm_coordinator_model.clone())
-                .or_else(|| self.swarm_coordinator_model.clone()),
+                .or_else(|| (!coord_agent_overridden).then(|| self.swarm_coordinator_model.clone()).flatten()),
+            coordinator_effort: project
+                .and_then(|p| p.swarm_coordinator_effort.clone())
+                .or_else(|| (!coord_agent_overridden).then(|| self.swarm_coordinator_effort.clone()).flatten()),
+            worker_agent: project
+                .and_then(|p| p.swarm_worker_agent.clone())
+                .or_else(|| self.swarm_worker_agent.clone()),
             worker_model: project
                 .and_then(|p| p.swarm_worker_model.clone())
-                .or_else(|| self.swarm_worker_model.clone()),
+                .or_else(|| (!worker_agent_overridden).then(|| self.swarm_worker_model.clone()).flatten()),
+            worker_effort: project
+                .and_then(|p| p.swarm_worker_effort.clone())
+                .or_else(|| (!worker_agent_overridden).then(|| self.swarm_worker_effort.clone()).flatten()),
             workspace_mode: project
                 .and_then(|p| p.swarm_workspace_mode.clone())
                 .unwrap_or_else(|| self.swarm_workspace_mode.clone()),
@@ -1448,6 +1642,7 @@ impl Default for Settings {
             remove_workspace_behavior: DEFAULT_REMOVE_WORKSPACE_BEHAVIOR.into(),
             extra_bin_dirs: Vec::new(),
             notifications: true,
+            mobile_push: MobilePushSettings::default(),
             quit_behavior: None,
             linear_api_key: None,
             linear_viewer: None,
@@ -1469,6 +1664,7 @@ impl Default for Settings {
             port_forwarding: PortForwardingSettings::default(),
             terminal: TerminalSettings::default(),
             mcp_gateway: McpGatewaySettings::default(),
+            external_mcp: ExternalMcpSettings::default(),
             security_profiles: crate::os_sandbox::SecurityProfilesSettings::default(),
             dual_model_loadouts: crate::structured_chat::sidekick::DualModelLoadoutSettings::default(),
         }
@@ -1495,6 +1691,7 @@ impl std::fmt::Debug for Settings {
             .field("remove_workspace_behavior", &self.remove_workspace_behavior)
             .field("extra_bin_dirs", &self.extra_bin_dirs)
             .field("notifications", &self.notifications)
+            .field("mobile_push", &self.mobile_push)
             .field("quit_behavior", &self.quit_behavior)
             .field("linear_api_key", &self.linear_api_key.as_ref().map(|_| "[REDACTED]"))
             .field("linear_viewer", &self.linear_viewer)
@@ -1516,6 +1713,7 @@ impl std::fmt::Debug for Settings {
             .field("port_forwarding", &self.port_forwarding)
             .field("terminal", &self.terminal)
             .field("mcp_gateway", &self.mcp_gateway)
+            .field("external_mcp", &self.external_mcp)
             .field("security_profiles", &self.security_profiles)
             .field("dual_model_loadouts", &self.dual_model_loadouts)
             .finish()
@@ -2202,5 +2400,105 @@ mod tests {
         let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk["experimental"]["orchestratorRuns"], serde_json::json!(false));
         assert_eq!(on_disk["experimental"]["nativeCodex"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn structured_swarm_agent_effort_and_target_settings_round_trip_and_validate() {
+        let _home = crate::store::temp_home();
+
+        for ok_target in [
+            "auto",
+            "local",
+            "local:dev",
+            "machine:mac-studio",
+            "ssh:gpu-1",
+            "cloud:acme:ws-42",
+            "cloud-vm:vm-1",
+        ] {
+            assert!(valid_swarm_default_target(ok_target), "should accept {ok_target}");
+        }
+        for bad_target in ["", "machine:", "ssh:", "cloud:only-org", "cloud-vm:", "bogus"] {
+            assert!(!valid_swarm_default_target(bad_target), "should reject {bad_target}");
+        }
+        for ok_effort in ["low", "medium", "high", "xhigh", "max"] {
+            assert!(valid_swarm_effort(ok_effort), "should accept {ok_effort}");
+        }
+        for bad_effort in ["", "ultra", "HIGH", "none"] {
+            assert!(!valid_swarm_effort(bad_effort), "should reject {bad_effort}");
+        }
+
+        // Persist global + project structured swarm agent/effort/target settings to disk.
+        let mut settings = load();
+        settings.orchestrator.swarm_coordinator_agent = Some("claude".into());
+        settings.orchestrator.swarm_coordinator_model = Some("claude-opus-4-6".into());
+        settings.orchestrator.swarm_coordinator_effort = Some("high".into());
+        settings.orchestrator.swarm_worker_agent = Some("codex".into());
+        settings.orchestrator.swarm_worker_model = Some("gpt-5.4".into());
+        settings.orchestrator.swarm_worker_effort = Some("medium".into());
+        settings.orchestrator.swarm_default_target = Some("auto".into());
+        settings.orchestrator.projects.insert(
+            "/repo/hetero".into(),
+            ProjectOrchestratorSettings {
+                swarm_coordinator_agent: Some("antigravity".into()),
+                swarm_coordinator_effort: Some("max".into()),
+                swarm_worker_agent: Some("claude".into()),
+                swarm_worker_effort: Some("xhigh".into()),
+                swarm_default_target: Some("cloud:acme:ws-9".into()),
+                ..Default::default()
+            },
+        );
+        save(&settings).unwrap();
+
+        let reloaded = load();
+        let global_resolved = reloaded.orchestrator.resolved_swarm_for_project(Some("/repo/other"));
+        assert_eq!(global_resolved.coordinator_agent.as_deref(), Some("claude"));
+        assert_eq!(global_resolved.coordinator_model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(global_resolved.coordinator_effort.as_deref(), Some("high"));
+        assert_eq!(global_resolved.worker_agent.as_deref(), Some("codex"));
+        assert_eq!(global_resolved.worker_model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(global_resolved.worker_effort.as_deref(), Some("medium"));
+        assert_eq!(global_resolved.default_target.as_deref(), Some("auto"));
+
+        let proj_resolved = reloaded.orchestrator.resolved_swarm_for_project(Some("/repo/hetero"));
+        assert_eq!(proj_resolved.coordinator_agent.as_deref(), Some("antigravity"));
+        // Switching project agent away from global provider must NOT inherit incompatible global model.
+        assert_eq!(proj_resolved.coordinator_model, None);
+        assert_eq!(proj_resolved.coordinator_effort.as_deref(), Some("max"));
+        assert_eq!(proj_resolved.worker_agent.as_deref(), Some("claude"));
+        assert_eq!(proj_resolved.worker_model, None);
+        assert_eq!(proj_resolved.worker_effort.as_deref(), Some("xhigh"));
+        assert_eq!(proj_resolved.default_target.as_deref(), Some("cloud:acme:ws-9"));
+
+        // Schema/file validation rejects invalid effort levels on both global and project keys.
+        assert!(file::check(&serde_json::json!({
+            "orchestrator": { "swarmCoordinatorEffort": "turbo" }
+        }))
+        .is_err());
+        assert!(file::check(&serde_json::json!({
+            "orchestrator": { "swarmWorkerEffort": "invalid" }
+        }))
+        .is_err());
+        assert!(file::check(&serde_json::json!({
+            "orchestrator": { "projects": { "/repo/a": { "swarmWorkerEffort": "mega" } } }
+        }))
+        .is_err());
+        file::check(&serde_json::json!({
+            "orchestrator": {
+                "swarmCoordinatorAgent": "claude",
+                "swarmCoordinatorEffort": "high",
+                "swarmWorkerAgent": "antigravity",
+                "swarmWorkerEffort": "xhigh",
+                "swarmDefaultTarget": "machine:mac-studio",
+                "projects": {
+                    "/repo/a": {
+                        "swarmCoordinatorAgent": null,
+                        "swarmCoordinatorEffort": null,
+                        "swarmWorkerAgent": "codex",
+                        "swarmWorkerEffort": "max"
+                    }
+                }
+            }
+        }))
+        .unwrap();
     }
 }

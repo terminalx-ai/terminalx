@@ -493,7 +493,8 @@ pub fn startup_failure(agent: &str, exit: &EarlyExit) -> String {
 /// How long the session watcher waits before it says anything about a turn.
 #[derive(Debug, Clone, Copy)]
 pub struct Patience {
-    /// Base silence interval. A confirmed live Codex turn gets a second interval.
+    /// Base silence interval for legacy PTY tabs, unconfirmed warm-server turns,
+    /// and fallback detection when no live structured process owns the turn.
     pub stall: std::time::Duration,
     /// How long the hooks get to close a turn the transcript says has ended.
     pub settle: std::time::Duration,
@@ -504,8 +505,8 @@ impl Patience {
 }
 
 /// Silence is an unknown outcome, never proof that a command failed or exited.
-pub fn is_stale(working: bool, quiet: std::time::Duration, patience: Patience) -> bool {
-    working && quiet >= patience.stall
+pub fn is_stale(working: bool, quiet: std::time::Duration, limit: Option<std::time::Duration>) -> bool {
+    working && limit.is_some_and(|limit| quiet >= limit)
 }
 
 /// Restore attention after a restart without resurrecting a running claim.
@@ -529,9 +530,9 @@ pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind
                 unconfirmed = true;
                 if !open && recovery.is_none() { recovery = Some(RecoveryKind::DeliveryUnconfirmed); }
             }
-            Payload::TurnCompleted { status, .. } => {
+            Payload::TurnCompleted { status, auth_failed, .. } => {
                 open = false;
-                if *status == TurnStatus::Ok && recovery == Some(RecoveryKind::Timeout) {
+                if *status == TurnStatus::Ok && !*auth_failed {
                     recovery = None;
                 }
             }
@@ -810,9 +811,11 @@ mod lifecycle_tests {
     }
     fn silence_only_pauses_work_and_never_expires_a_permission() {
         use std::time::Duration;
-        assert!(!is_stale(true, Duration::from_secs(299), Patience::DEFAULT));
-        assert!(is_stale(true, Duration::from_secs(300), Patience::DEFAULT));
-        assert!(!is_stale(false, Duration::from_secs(3600), Patience::DEFAULT));
+        let stall = Some(Patience::DEFAULT.stall);
+        assert!(!is_stale(true, Duration::from_secs(299), stall));
+        assert!(is_stale(true, Duration::from_secs(300), stall));
+        assert!(!is_stale(false, Duration::from_secs(3600), stall));
+        assert!(!is_stale(true, Duration::from_secs(3600), None));
     }
     fn unconfirmed_withdrawal_does_not_restore_a_legacy_unsent_claim() {
         let events = vec![
@@ -1277,11 +1280,52 @@ mod lifecycle_tests {
         let signed_out = event(Payload::Recovery { kind: Some(RecoveryKind::SignedOut) });
         assert_eq!(
             from_history(&[
-                signed_out,
+                signed_out.clone(),
                 event(Payload::ToolCallCompleted { call_id: "c1".into(), result: ToolResult::default() }),
             ]),
             Some(RecoveryKind::SignedOut)
         );
+
+        // A clean TurnCompleted (Ok, !auth_failed) clears transient mid-turn recovery
+        // such as PermissionExpired or Capacity so a finished session never stays stuck
+        // in Needs attention on reload; errored / auth-failed / aborted turns keep it.
+        let lapsed = event(Payload::PermissionDecided {
+            request_id: "r1".into(),
+            tool_use_id: None,
+            allowed: false,
+            label: "Lapsed".into(),
+            automatic: true,
+        });
+        let done_ok = event(Payload::TurnCompleted {
+            status: TurnStatus::Ok,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: false,
+            detail: None,
+        });
+        let done_auth_failed = event(Payload::TurnCompleted {
+            status: TurnStatus::Ok,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: true,
+            detail: None,
+        });
+        let done_aborted = event(Payload::TurnCompleted {
+            status: TurnStatus::Aborted,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: false,
+            detail: None,
+        });
+        assert_eq!(from_history(&[lapsed.clone(), done_ok]), None);
+        assert_eq!(from_history(&[lapsed, done_aborted]), Some(RecoveryKind::PermissionExpired));
+        assert_eq!(from_history(&[signed_out, done_auth_failed]), Some(RecoveryKind::SignedOut));
     }
 
     #[test]

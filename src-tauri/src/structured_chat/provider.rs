@@ -162,6 +162,22 @@ impl ProviderKind {
         }
     }
 
+    /// Opt-in mid-turn silence timeout for providers known to occasionally leave
+    /// a prompt open without updates (paused while tools, subagents, or approvals
+    /// are active).
+    ///
+    /// Healthy structured providers (Claude, Codex, Pi, OpenCode, etc.) return
+    /// `None`: their turn lifecycle is governed by protocol frames, process exit,
+    /// and explicit user cancellation rather than an arbitrary silence cutoff.
+    pub fn turn_inactivity_timeout(&self) -> Option<Duration> {
+        match self {
+            // Antigravity ACP can leave a prompt open without updates; matches
+            // t3code's AntigravityAdapterV2 (`promptInactivityTimeout: "15 minutes"`).
+            Self::Antigravity => Some(Duration::from_secs(15 * 60)),
+            _ => None,
+        }
+    }
+
     /// Human-readable display label.
     pub fn display_name(&self) -> &str {
         match self {
@@ -1471,6 +1487,8 @@ fn reap_adopted_pid(pid: u32) -> Option<i32> {
         if rc == raw_pid {
             return if libc::WIFEXITED(status) {
                 Some(libc::WEXITSTATUS(status))
+            } else if libc::WIFSIGNALED(status) {
+                Some(128 + libc::WTERMSIG(status))
             } else {
                 None
             };
@@ -1497,6 +1515,8 @@ fn try_reap_adopted_pid(pid: u32) -> Option<Option<i32>> {
         if rc == raw_pid {
             return Some(if libc::WIFEXITED(status) {
                 Some(libc::WEXITSTATUS(status))
+            } else if libc::WIFSIGNALED(status) {
+                Some(128 + libc::WTERMSIG(status))
             } else {
                 None
             });
@@ -1505,6 +1525,33 @@ fn try_reap_adopted_pid(pid: u32) -> Option<Option<i32>> {
             continue;
         }
         return Some(None);
+    }
+}
+
+/// Extract an exit code from a process `ExitStatus`, mapping Unix termination
+/// signals (including SIGKILL / OOM kill) to the conventional `128 + signal`.
+fn exit_status_code(status: std::process::ExitStatus) -> Option<i32> {
+    if let Some(code) = status.code() {
+        return Some(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return Some(128 + sig);
+        }
+    }
+    None
+}
+
+/// Resolve the exit code reported to `on_exit`: app-initiated retirement reports
+/// `None` (no provider error), while an unretired exit with no OS code still
+/// reports a non-zero sentinel so any open turn ends as failed instead of hanging.
+pub(crate) fn resolved_exit_code(retired: bool, raw_code: Option<i32>) -> Option<i32> {
+    if retired {
+        None
+    } else {
+        raw_code.or(Some(-1))
     }
 }
 
@@ -1552,7 +1599,7 @@ impl ChildOwner {
 
     fn wait_code(&mut self) -> Option<i32> {
         match self {
-            Self::Spawned(child) => child.wait().ok().and_then(|s| s.code()),
+            Self::Spawned(child) => child.wait().ok().and_then(exit_status_code),
             #[cfg(unix)]
             Self::Adopted {
                 pid,
@@ -2135,12 +2182,13 @@ impl StdioChild {
                         .lock()
                         .ok()
                         .and_then(|mut c| c.wait_code());
-                    // Closed by the app: reported like a signal exit, with no code.
-                    let exit_code = if retired_for_exit.load(Ordering::SeqCst) {
-                        None
-                    } else {
-                        raw_code
-                    };
+                    // Closed by the app: reported with no code so `on_exit` does not
+                    // treat it as a provider failure. Any unretired exit (including a
+                    // signal kill such as SIGKILL / OOM kill) reports a non-zero code.
+                    let exit_code = resolved_exit_code(
+                        retired_for_exit.load(Ordering::SeqCst),
+                        raw_code,
+                    );
                     let stderr_text = {
                         let tail = tail_for_exit.lock().unwrap_or_else(|e| e.into_inner());
                         String::from_utf8_lossy(&tail).trim().to_string()
@@ -2309,12 +2357,13 @@ impl StdioChild {
                     .lock()
                     .ok()
                     .and_then(|mut c| c.wait_code());
-                // Closed by the app: reported like a signal exit, with no code.
-                let exit_code = if retired_for_exit.load(Ordering::SeqCst) {
-                    None
-                } else {
-                    raw_code
-                };
+                // Closed by the app: reported with no code so `on_exit` does not
+                // treat it as a provider failure. Any unretired exit (including a
+                // signal kill such as SIGKILL / OOM kill) reports a non-zero code.
+                let exit_code = resolved_exit_code(
+                    retired_for_exit.load(Ordering::SeqCst),
+                    raw_code,
+                );
                 let stderr_text = {
                     let tail = tail_for_exit.lock().unwrap_or_else(|e| e.into_inner());
                     String::from_utf8_lossy(&tail).trim().to_string()
@@ -2688,5 +2737,29 @@ mod retire_tests {
             wait_rc, -1,
             "child pid {pid} must already be reaped by InitCleanupGuard"
         );
+    }
+}
+
+#[cfg(test)]
+mod provider_kind_tests {
+    use super::*;
+
+    #[test]
+    fn turn_inactivity_timeout_is_opt_in_for_antigravity_only() {
+        assert_eq!(
+            ProviderKind::Antigravity.turn_inactivity_timeout(),
+            Some(Duration::from_secs(15 * 60))
+        );
+        for provider in ProviderKind::built_ins() {
+            if provider == ProviderKind::Antigravity {
+                continue;
+            }
+            assert_eq!(
+                provider.turn_inactivity_timeout(),
+                None,
+                "{provider:?} must not impose an arbitrary mid-turn silence timeout"
+            );
+        }
+        assert_eq!(ProviderKind::Acp("custom".into()).turn_inactivity_timeout(), None);
     }
 }

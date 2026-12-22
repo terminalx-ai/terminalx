@@ -770,6 +770,38 @@ describe("Phase 1 Phone RPC HostApi wire contract (PRO-629, PRO-630, PRO-631, PR
       data: "AAAA",
       uri: "data:image/png;base64,AAAA",
     });
+
+    // Chunked media preview and prompt image responses reassemble across multiple offsets without size limits.
+    const chunkedRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.mediaPreview") {
+        if (params?.offset === undefined) {
+          return { ok: true, value: { path: "big.mp4", mediaType: "video/mp4", sizeBytes: 6, offset: 0, nextOffset: 3, hasMore: true, data: "QUJD" } };
+        }
+        return { ok: true, value: { path: "big.mp4", mediaType: "video/mp4", sizeBytes: 6, offset: 3, nextOffset: 6, hasMore: false, data: "REVG" } };
+      }
+      if (method === "session.image") {
+        if (params?.offset === undefined) {
+          return { ok: true, value: { mediaType: "image/png", sizeBytes: 6, offset: 0, nextOffset: 3, hasMore: true, data: "QUJD" } };
+        }
+        return { ok: true, value: { mediaType: "image/png", sizeBytes: 6, offset: 3, nextOffset: 6, hasMore: false, data: "REVG" } };
+      }
+      return { ok: false, refusal: { code: "unknown", message: method } };
+    });
+    const chunkedApi = hostApi(chunkedRequest);
+    await expect(chunkedApi.mediaPreview("s1", "big.mp4")).resolves.toEqual({
+      ok: true,
+      path: "big.mp4",
+      mediaType: "video/mp4",
+      sizeBytes: 6,
+      data: "QUJDREVG",
+      uri: "data:video/mp4;base64,QUJDREVG",
+    });
+    expect(chunkedRequest).toHaveBeenNthCalledWith(1, "session.mediaPreview", { sessionId: "s1", path: "big.mp4" });
+    expect(chunkedRequest).toHaveBeenNthCalledWith(2, "session.mediaPreview", { sessionId: "s1", path: "big.mp4", offset: 3 });
+
+    await expect(chunkedApi.promptImage("s1", "t1", "/att/large.png")).resolves.toEqual({
+      uri: "data:image/png;base64,QUJDREVG",
+    });
     await expect(api.askSideQuestion({ sessionId: "s1", tabId: "t1", question: "What?", requestId: "sq-1" })).resolves.toEqual({
       ok: true,
       response: { requestId: "sq-1", answer: "42", harness: "claude", model: "haiku", durationMs: 90 },

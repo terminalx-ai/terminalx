@@ -655,7 +655,7 @@ impl SessionManager {
             provider_diagnostics: rt.provider_diagnostics.iter().map(|(hash, kind)| (*hash, *kind)).collect(),
             compact_completed: rt.compact_completed,
             compact_boundary_at: rt.compact_boundary_at.map(|at| at.to_rfc3339()),
-            turn_started_ms: rt.turn_started_at.map(ago),
+            turn_started_ms: rt.turn_started_at.map(|at| ActiveInstant::now().saturating_duration_since(at).as_millis() as u64),
             turn_usage: rt.turn_usage.clone(),
             last_activity_ms: ago(rt.last_activity),
             recovery: rt.recovery,
@@ -795,7 +795,11 @@ impl SessionManager {
         }
         rt.compact_completed = record.compact_completed;
         rt.compact_boundary_at = record.compact_boundary_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
-        rt.turn_started_at = record.turn_started_ms.map(back);
+        rt.turn_started_at = record.turn_started_ms.map(|ms| {
+            ActiveInstant::now()
+                .checked_sub(Duration::from_millis(ms))
+                .unwrap_or_else(ActiveInstant::now)
+        });
         rt.turn_usage = record.turn_usage;
         rt.last_activity = back(record.last_activity_ms);
         rt.recovery = record.recovery;

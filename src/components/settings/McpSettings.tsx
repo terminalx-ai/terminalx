@@ -9,6 +9,7 @@ import { showError } from "@/lib/errorToasts";
 import { cn } from "@/lib/cn";
 import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matchesServer, mcp, mcpSettingsOffered, recommendedAdded, sharingOrganizations, type McpImportScan, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
 import { RegisteredSetting } from "./settingsRegistry";
+import { ExternalMcpSettings } from "./ExternalMcpSettings";
 import { McpGatewaySettings } from "./McpGatewaySettings";
 import { McpServerDialog, type McpDialogRequest } from "./McpServerDialog";
 
@@ -25,6 +26,7 @@ export function McpSettings() {
   const showManagedServers = mcpSettingsOffered(account);
   return (
     <div className="flex flex-col gap-6">
+      <ExternalMcpSettings />
       <McpGatewaySettings />
       {showManagedServers && (
         <RegisteredSetting setting="mcp.servers">

@@ -105,27 +105,22 @@ describe("split in two chips, as the new-session box shows them (PRO-396)", () =
   });
 });
 
-describe("the picker's rows (PRO-397)", () => {
-  it("has an Agent, a Model and an Effort row, each naming what is chosen and opening its choices", async () => {
+describe("the picker's 3-pane layout", () => {
+  it("shows Agent rail, Model list, and Effort list inline alongside the Permissions submenu", async () => {
     fireEvent.click(await renderChip());
     const menu = await screen.findByRole("menu");
-    const rows = within(menu).getAllByRole("menuitem").filter((row) => row.getAttribute("aria-haspopup") === "menu");
-    expect(rows.map((row) => row.textContent)).toEqual(["AgentClaude Code", "ModelOpus", "EffortHigh", "PermissionsAsk every time"]);
-    // The agents and the efforts are behind their rows, not listed in the menu itself.
-    expect(within(menu).queryAllByRole("menuitemradio")).toEqual([]);
-    expect(within(menu).queryByRole("menuitem", { name: /^Codex/ })).toBeNull();
+    expect(within(menu).getByTestId("model-picker-agent-claude")).toBeTruthy();
+    expect(within(within(menu).getByTestId("model-picker-model")).getByRole("menuitemradio", { name: "Opus" })).toBeTruthy();
+    const efforts = within(menu).getByTestId("model-picker-effort");
+    expect(within(efforts).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Low", "High"]);
+    expect(within(menu).getByRole("menuitem", { name: /^Permissions/ })).toBeTruthy();
 
-    fireEvent.keyDown(within(menu).getByRole("menuitem", { name: /^Effort/ }), { key: "ArrowRight" });
-    await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true }).length).toBe(2));
-    const efforts = screen.getAllByRole("menu", { hidden: true }).at(-1)!;
-    expect(within(efforts).getAllByRole("menuitemradio", { hidden: true }).map((item) => item.textContent)).toEqual(["Low", "High"]);
-
-    fireEvent.click(within(efforts).getByRole("menuitemradio", { name: "Low", hidden: true }));
+    fireEvent.click(within(efforts).getByRole("menuitemradio", { name: "Low" }));
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(screen.getByTestId("agent-effort").textContent).toBe("Low");
   });
 
-  it("clamps long Agent and Model submenus to viewport bounds with a visible scrollbar", async () => {
+  it("clamps long Agent and Model panes to bounded height with scrollbars", async () => {
     const manyHarnesses = Array.from({ length: 22 }, (_, i) => ({
       id: i === 0 ? "claude" : `agent-${i}`,
       name: i === 0 ? "Claude Code" : `Agent ${i}`,
@@ -151,31 +146,20 @@ describe("the picker's rows (PRO-397)", () => {
     render(<ManyChip />);
 
     fireEvent.click(screen.getByTestId("agent-menu"));
-    await screen.findByRole("menu");
+    const menu = await screen.findByRole("menu");
 
-    fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Agent/ }), { key: "ArrowRight" });
-    await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true }).length).toBe(2));
-    const agentSub = screen.getAllByRole("menu", { hidden: true }).at(-1)!;
-    expect(agentSub.className).toContain("overflow-y-auto");
-    expect(agentSub.className).toContain("overscroll-contain");
-    expect(agentSub.className).toContain("scrollbar-thin");
-    expect(agentSub.className).toContain("max-h-[min(var(--radix-dropdown-menu-content-available-height),24rem,calc(100dvh-24px))]");
-    expect(agentSub.className).not.toContain("overflow-hidden");
-    expect(within(agentSub).getAllByRole("menuitem", { hidden: true }).length).toBe(22);
+    const agentRail = within(menu).getByTestId("model-picker-agent");
+    expect(agentRail.className).toContain("overflow-y-auto");
+    expect(agentRail.className).toContain("overscroll-contain");
+    expect(agentRail.className).toContain("scrollbar-thin");
+    expect(within(agentRail).getAllByRole("menuitem").length).toBe(1);
 
-    fireEvent.keyDown(agentSub, { key: "ArrowLeft" });
-    await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true }).length).toBe(1));
-
-    const modelTrigger = within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Model/ });
-    fireEvent.keyDown(modelTrigger, { key: "ArrowRight" });
-    await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true }).length).toBe(2));
-    const modelSub = screen.getAllByRole("menu", { hidden: true }).at(-1)!;
-    expect(modelSub.className).toContain("overflow-y-auto");
-    expect(modelSub.className).toContain("overscroll-contain");
-    expect(modelSub.className).toContain("scrollbar-thin");
-    expect(modelSub.className).toContain("max-h-[min(var(--radix-dropdown-menu-content-available-height),24rem,calc(100dvh-24px))]");
-    expect(modelSub.className).not.toContain("overflow-hidden");
-    expect(within(modelSub).getAllByRole("menuitemradio", { hidden: true }).length).toBe(24);
+    const modelPane = within(menu).getByTestId("model-picker-model");
+    const modelScroll = modelPane.querySelector(".overflow-y-auto");
+    expect(modelScroll).toBeTruthy();
+    expect(modelScroll?.className).toContain("overscroll-contain");
+    expect(modelScroll?.className).toContain("scrollbar-thin");
+    expect(within(modelPane).getAllByRole("menuitemradio").length).toBe(24);
   });
 });
 

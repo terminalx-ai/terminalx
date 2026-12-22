@@ -4,7 +4,7 @@ import type { AiEditorBackend } from "@/lib/aiEdit";
 import { ComposerAiEditor } from "./ComposerAiEditor";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 function setup(answer: () => Promise<string>, draft = "fix teh prompt") {
   const backend: AiEditorBackend = { run: vi.fn(answer), cancel: vi.fn() };

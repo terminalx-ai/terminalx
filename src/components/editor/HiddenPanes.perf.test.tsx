@@ -1,7 +1,7 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, fs } from "@/lib/api";
-import { closeAllEditors, openDiff, openFile, setActiveEditor } from "@/lib/editors";
+import { closeAllEditors, openDiff, openSplitFile, setActiveEditor } from "@/lib/editors";
 import { liveEditorsFor } from "@/lib/editorViews";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EditorSplit } from "./EditorSplit";
@@ -38,8 +38,8 @@ afterEach(async () => {
 
 describe("P-43 hidden pane deferral", () => {
   it("does not mount CodeMirror or read files for hidden tabs in EditorSplit until selected", async () => {
-    const first = openFile(CHECKOUT, "/lazy-workspace", "a.ts");
-    const second = openFile(CHECKOUT, "/lazy-workspace", "b.ts");
+    const first = openSplitFile(CHECKOUT, "/lazy-workspace", "a.ts");
+    const second = openSplitFile(CHECKOUT, "/lazy-workspace", "b.ts");
     // Only `second` is active initially.
     render(<TooltipProvider><EditorSplit sessionId={CHECKOUT} active /></TooltipProvider>);
     await waitFor(() => expect(liveEditorsFor("/lazy-workspace/b.ts")).toHaveLength(1));

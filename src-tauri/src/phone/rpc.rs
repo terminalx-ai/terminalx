@@ -205,9 +205,10 @@ struct RunApprovalNotice {
     run_id: String,
 }
 
-/// The notices a phone asked for (#990), held only by the subscription that
-/// asked: the Mac keeps nothing of a phone's choices. No filter sends every
-/// notice, as before there were filters.
+/// The notices a phone asked for (#990). Kept on the active subscription for
+/// live WebSocket delivery and persisted on the paired device entry (`devices.json`)
+/// so offline APNs/FCM cloud pushes respect the phone's choices too. No filter
+/// sends every notice, as before there were filters.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NotificationFilter {
@@ -241,6 +242,38 @@ enum SessionOverride {
 }
 
 impl NotificationFilter {
+    fn to_persisted(&self) -> crate::local_runtime::mobile::model::DeviceNotificationFilter {
+        use crate::local_runtime::mobile::model::{
+            DeviceNotificationFilter, DeviceNotificationSessionOverride,
+            DeviceNotificationSessionScope,
+        };
+        DeviceNotificationFilter {
+            kinds: self.kinds.clone(),
+            sessions: self.sessions.as_ref().map(|scope| match scope {
+                SessionScope::All => DeviceNotificationSessionScope::All,
+                SessionScope::Only { ids } => {
+                    DeviceNotificationSessionScope::Only { ids: ids.clone() }
+                }
+            }),
+            overrides: self
+                .overrides
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        match v {
+                            SessionOverride::NeedsMe => DeviceNotificationSessionOverride::NeedsMe,
+                            SessionOverride::Everything => {
+                                DeviceNotificationSessionOverride::Everything
+                            }
+                            SessionOverride::Mute => DeviceNotificationSessionOverride::Mute,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
     fn admits(&self, notification: &MobileNotification) -> bool {
         let session = notification.session_id.as_deref();
         match session.and_then(|id| self.overrides.get(id)) {
@@ -288,6 +321,7 @@ fn carries_on(payload: &Payload) -> bool {
 type ConnectionFilter = Arc<Mutex<Option<(String, NotificationFilter)>>>;
 
 struct MobileClient {
+    device_id: String,
     sender: mpsc::Sender<Value>,
     overflowed: Arc<std::sync::atomic::AtomicBool>,
     health_wake: Arc<tokio::sync::Notify>,
@@ -295,12 +329,16 @@ struct MobileClient {
     invalidations: Arc<super::Invalidations>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct NotificationBroadcast {
     live_clients: usize,
     admitted_clients: usize,
     overflowed_clients: usize,
+    live_device_ids: Vec<String>,
 }
+
+pub(crate) type OfflinePushTargetChecker =
+    Arc<dyn Fn(&[String], &super::cloud_push::CloudPushEvent) -> bool + Send + Sync>;
 
 pub(crate) struct MobileRuntime {
     sink: OnceLock<Arc<dyn EventSink>>,
@@ -337,9 +375,12 @@ pub(crate) struct MobileRuntime {
     /// new session sees what the new-session view offers.
     codex_models: OnceLock<Arc<crate::harness::codex::models::Cache>>,
     /// Metadata-only APNs/FCM cloud push hook fired for published notifications
-    /// whenever no live client is attached or any attached client's filter admits it
-    /// (so backgrounded mobile sockets and sibling devices still receive pushes).
+    /// whenever no live client is attached, any attached client's filter admits it,
+    /// or an offline paired device wants it.
     cloud_push: OnceLock<Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>>,
+    /// Optional hook to check whether any paired device NOT currently connected
+    /// wants a notification (e.g. an offline iPad when a live iPhone muted it).
+    offline_push_targets: OnceLock<OfflinePushTargetChecker>,
     /// Host-side workspace transfer job manager (PRO-637): packs and streams
     /// host-to-host without ever sending raw bundles through the phone.
     transfers: Arc<super::phase2_fleet_transfer::TransferManager>,
@@ -376,6 +417,7 @@ impl MobileRuntime {
             send_ids: SendIds::new(),
             codex_models: OnceLock::new(),
             cloud_push: OnceLock::new(),
+            offline_push_targets: OnceLock::new(),
             transfers: Arc::new(super::phase2_fleet_transfer::TransferManager::new()),
             voice: Arc::new(super::phase4_stats_previews_voice::VoiceSessionManager::new()),
             visual_frames: Arc::new(super::phase4_stats_previews_voice::VisualFrameCache::new()),
@@ -429,6 +471,10 @@ impl MobileRuntime {
         sender: Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>,
     ) {
         let _ = self.cloud_push.set(sender);
+    }
+
+    pub(crate) fn attach_offline_push_targets(&self, checker: OfflinePushTargetChecker) {
+        let _ = self.offline_push_targets.set(checker);
     }
 
     pub(crate) fn configure(self: &Arc<Self>, sink: Arc<dyn EventSink>) -> Result<()> {
@@ -548,11 +594,12 @@ impl MobileRuntime {
 
     #[cfg(test)]
     fn register_client(&self, id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
-        self.register_client_with_wake(id, outbound, overflowed, Arc::new(tokio::sync::Notify::new()), filter, invalidations);
+        self.register_client_with_wake(id, id, outbound, overflowed, Arc::new(tokio::sync::Notify::new()), filter, invalidations);
     }
 
-    fn register_client_with_wake(&self, id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, health_wake: Arc<tokio::sync::Notify>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
-        self.clients.lock().unwrap().insert(id.into(), MobileClient { sender: outbound, overflowed, health_wake, filter, invalidations });
+    #[allow(clippy::too_many_arguments)]
+    fn register_client_with_wake(&self, id: &str, device_id: &str, outbound: mpsc::Sender<Value>, overflowed: Arc<std::sync::atomic::AtomicBool>, health_wake: Arc<tokio::sync::Notify>, filter: ConnectionFilter, invalidations: Arc<super::Invalidations>) {
+        self.clients.lock().unwrap().insert(id.into(), MobileClient { device_id: device_id.into(), sender: outbound, overflowed, health_wake, filter, invalidations });
     }
 
     fn unregister_client(&self, id: &str) {
@@ -599,10 +646,12 @@ impl MobileRuntime {
                 false
             }
         });
+        let live_device_ids: Vec<String> = clients.values().map(|c| c.device_id.clone()).collect();
         NotificationBroadcast {
             live_clients: clients.len(),
             admitted_clients,
             overflowed_clients,
+            live_device_ids,
         }
     }
 
@@ -935,37 +984,50 @@ impl MobileRuntime {
             sink.emit("mobile_notification", &notification);
         }
         let broadcast = self.broadcast_notification(&notification);
-        // Send APNs/FCM cloud push whenever no mobile client is connected OR at
-        // least one connected client's filter admits this notification. Why:
-        // - Backgrounded iOS clients keep their WebSocket open briefly/indefinitely
-        //   while suspended, so `live_clients > 0` does not mean a user saw it.
-        // - Users with multiple mobile devices (e.g. iPhone + iPad) need APNs
-        //   fan-out to reach every registered device, not just one open socket.
-        // - Only when live clients are connected and EVERY connected client's
-        //   filter explicitly muted this notice do we suppress cloud push.
-        if broadcast.live_clients == 0
-            || broadcast.admitted_clients > 0
-            || broadcast.overflowed_clients > 0
-        {
-            if let Some(cloud_push) = self.cloud_push.get() {
-                let kind = match notification.kind {
-                    NoticeKind::Approval | NoticeKind::RunApprovalGate => {
-                        super::cloud_push::CloudPushEventKind::Approval
-                    }
-                    NoticeKind::Question | NoticeKind::BotQuestion => {
-                        super::cloud_push::CloudPushEventKind::Question
-                    }
-                    NoticeKind::Finished
-                    | NoticeKind::Failed
-                    | NoticeKind::UsageLimit
-                    | NoticeKind::PrChecksFailed
-                    | NoticeKind::PrMerged => super::cloud_push::CloudPushEventKind::Alert,
-                };
-                cloud_push(super::cloud_push::CloudPushEvent {
-                    kind,
-                    session_id: notification.session_id.clone(),
-                    tab_id: notification.tab_id.clone(),
-                });
+        if let Some(cloud_push) = self.cloud_push.get() {
+            let kind = match notification.kind {
+                NoticeKind::Approval | NoticeKind::RunApprovalGate => {
+                    super::cloud_push::CloudPushEventKind::Approval
+                }
+                NoticeKind::Question | NoticeKind::BotQuestion => {
+                    super::cloud_push::CloudPushEventKind::Question
+                }
+                NoticeKind::Finished => super::cloud_push::CloudPushEventKind::Finished,
+                NoticeKind::Failed => super::cloud_push::CloudPushEventKind::Failed,
+                NoticeKind::UsageLimit => super::cloud_push::CloudPushEventKind::UsageLimit,
+                NoticeKind::PrChecksFailed => {
+                    super::cloud_push::CloudPushEventKind::PrChecksFailed
+                }
+                NoticeKind::PrMerged => super::cloud_push::CloudPushEventKind::PrMerged,
+            };
+            let push_event = super::cloud_push::CloudPushEvent {
+                kind,
+                notice_kind_name: notification.kind.name(),
+                needs_me: notification.kind.needs_me(),
+                global_scope: matches!(
+                    notification.kind,
+                    NoticeKind::BotQuestion | NoticeKind::RunApprovalGate
+                ),
+                session_id: notification.session_id.clone(),
+                tab_id: notification.tab_id.clone(),
+                title: notification.title.clone(),
+                body: notification.body.clone(),
+                session_title: notification.session_title.clone(),
+            };
+            // Send APNs/FCM cloud push whenever:
+            // - no mobile client is connected (`live_clients == 0`), OR
+            // - at least one connected client's filter admits this notification, OR
+            // - an offline paired device (e.g., an iPad while a live iPhone muted it) wants it.
+            // Short-circuit `offline_push_targets` so disk I/O never runs in the common case.
+            if broadcast.live_clients == 0
+                || broadcast.admitted_clients > 0
+                || broadcast.overflowed_clients > 0
+                || self
+                    .offline_push_targets
+                    .get()
+                    .is_some_and(|checker| checker(&broadcast.live_device_ids, &push_event))
+            {
+                cloud_push(push_event);
             }
         }
     }
@@ -1046,7 +1108,7 @@ impl MobileConnection {
         let health_wake = Arc::new(tokio::sync::Notify::new());
         let notification_filter = ConnectionFilter::default();
         let invalidations = Arc::new(super::Invalidations::default());
-        runtime.register_client_with_wake(&id, outbound.clone(), overflowed.clone(), health_wake.clone(), notification_filter.clone(), invalidations.clone());
+        runtime.register_client_with_wake(&id, &device.id, outbound.clone(), overflowed.clone(), health_wake.clone(), notification_filter.clone(), invalidations.clone());
         Ok(Self {
             id, device: device.clone(), owner, actor, overflowed, health_wake, notification_filter, invalidations,
             runtime,
@@ -1390,7 +1452,8 @@ pub(crate) fn dispatch(
         "sync.prefetch" => parse_params(params).and_then(|params| prefetch(connection, params)),
         "sync.prefetchTargets" => no_params(&params).and_then(|_| prefetch_targets_reply()),
         "session.image" => parse_params(params).and_then(|params: PromptImageParams| {
-            let reply = prompt_image(&params)?;
+            let limit = connection.wire.message_limit().min(super::PAIRING_MESSAGE_BYTES_LIMIT);
+            let reply = prompt_image_with_limit(&params, limit)?;
             connection.remember_active_session(&params.session_id);
             Ok(reply)
         }),
@@ -1539,7 +1602,8 @@ pub(crate) fn dispatch(
         "notifications.subscribe" => sink
             .as_ref()
             .context("app is unavailable")
-            .and_then(|sink| parse_params(params).and_then(|params| subscribe_notifications(&**sink, connection, request_id(request), params))),
+            .and_then(|sink| parse_params(params).and_then(|params| subscribe_notifications(&**sink, device, connection, request_id(request), params))),
+        "notifications.setPreferences" => parse_params(params).and_then(|params| set_notification_preferences(device, connection, params)),
         // Session files and Git changes inspection (PRO-609): containment and
         // privacy rules are enforced by `WorkspaceFiles` and `WorkspaceGit`.
         "fs.list" | "fs.read" | "fs.stat" | "fs.search" | "fs.cancel" => dispatch_fs(connection, method, params),
@@ -1896,7 +1960,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
     // `prefetchOpen`: it takes `open`, the conversations on the phone's screen, and sends none of them (#1337).
     // `prefetchTargets`: `sync.prefetchTargets` names the conversations a
     // prefetch would send, so the phone names its checkpoints for those (#1339).
-    let mut named = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
+    let mut named = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
     // `sendIds`: `session.send` and `chat.post` take a `clientMessageId` (#675).
     // `sessionControls`: stop, interrupt, recovery, settings and continuing in
     // a new tab, as the desktop offers them.
@@ -1983,15 +2047,94 @@ struct PromptImageParams {
     tab_id: String,
     /// The image's place on the Mac, as the transcript names it.
     path: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    max_bytes: Option<usize>,
 }
 
-/// The largest prompt image a phone is sent: under the fragmented message limit once encoded.
-const MAX_PROMPT_IMAGE_BYTES: usize = 7 * 1024 * 1024;
+/// Target raw chunk size when streaming large media files across multiple RPC responses.
+/// Kept well inside both Direct and fragmented Relay limits and rounded down to a multiple
+/// of 3 so every non-final base64 chunk has no `=` padding.
+const MEDIA_CHUNK_TARGET_BYTES: usize = (1024 * 1024 / 3) * 3;
+
+struct MediaChunk {
+    bytes: Vec<u8>,
+    offset: u64,
+    next_offset: u64,
+    has_more: bool,
+    chunked: bool,
+}
+
+fn read_media_chunk(
+    mut file: std::fs::File,
+    total_size: u64,
+    offset: Option<u64>,
+    max_bytes: Option<usize>,
+    wire_limit: usize,
+    envelope_overhead: usize,
+) -> Result<MediaChunk> {
+    use crate::remote::protocol::RpcError;
+    use std::io::{Read, Seek, SeekFrom};
+
+    let effective_limit = wire_limit.min(super::PAIRING_MESSAGE_BYTES_LIMIT);
+    let available_b64 = effective_limit.saturating_sub(envelope_overhead.saturating_add(256));
+    let raw_from_wire = (available_b64 / 4) * 3;
+    if raw_from_wire == 0 && (total_size > 0 || effective_limit < envelope_overhead.saturating_add(256)) {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "too_large",
+            "Active transport wire limit is too small to carry a media preview chunk.",
+        ))));
+    }
+
+    let start = offset.unwrap_or(0);
+    if start > total_size {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid(
+            "Media preview offset exceeds file size.",
+        ))));
+    }
+
+    let chunked_requested = offset.is_some() || max_bytes.is_some();
+    let fits_single = !chunked_requested && total_size <= raw_from_wire as u64;
+    let read_limit: usize = if fits_single {
+        total_size as usize
+    } else {
+        let mut target = match max_bytes {
+            Some(requested) => requested.max(1).min(raw_from_wire),
+            None => raw_from_wire.min(MEDIA_CHUNK_TARGET_BYTES),
+        };
+        if target >= 3 {
+            target = (target / 3) * 3;
+        }
+        target.max(1).min(raw_from_wire)
+    };
+
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))?;
+    }
+    let remaining = total_size.saturating_sub(start).min(read_limit as u64) as usize;
+    let mut bytes = Vec::with_capacity(remaining);
+    file.take(read_limit as u64).read_to_end(&mut bytes)?;
+    let next_offset = start.saturating_add(bytes.len() as u64);
+    let has_more = !bytes.is_empty() && next_offset < total_size;
+    Ok(MediaChunk {
+        bytes,
+        offset: start,
+        next_offset,
+        has_more,
+        chunked: !fits_single,
+    })
+}
 
 /// An image a prompt in this session carried, for the phone to draw where the
 /// desktop draws it. Only the session's own attachments are read: any other
 /// path, a link out of that folder among them, is refused.
+#[cfg(test)]
 fn prompt_image(params: &PromptImageParams) -> Result<Value> {
+    prompt_image_with_limit(params, super::PAIRING_MESSAGE_BYTES_LIMIT)
+}
+
+fn prompt_image_with_limit(params: &PromptImageParams, wire_limit: usize) -> Result<Value> {
     validate_session_tab(&params.session_id, &params.tab_id)?;
     let folder = store::attachments_dir(&params.session_id)?.canonical()?;
     let path = Path::new(&params.path).canonical().map_err(|_| anyhow!("{}", crate::platform_profile::localize("The image is no longer on the Mac.")))?;
@@ -2006,11 +2149,35 @@ fn prompt_image(params: &PromptImageParams) -> Result<Value> {
         Some("heic") => "image/heic",
         _ => bail!("That attachment is not an image."),
     };
-    let size = std::fs::metadata(&path)?.len() as usize;
-    if size > MAX_PROMPT_IMAGE_BYTES {
-        bail!("{}", crate::platform_profile::localize(&format!("The image is {}, too large to show on the phone. Open it on your Mac.", megabytes(size))));
+    let file = crate::workspace_file::open(&folder, &path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        bail!("That attachment is not an image.");
     }
-    Ok(json!({ "mediaType": media_type, "data": general_purpose::STANDARD.encode(std::fs::read(&path)?) }))
+    let total_size = meta.len();
+    let overhead = 256 + media_type.len();
+    let chunk = read_media_chunk(file, total_size, params.offset, params.max_bytes, wire_limit, overhead)?;
+    let data = general_purpose::STANDARD.encode(&chunk.bytes);
+    let reply = if chunk.chunked {
+        json!({
+            "mediaType": media_type,
+            "sizeBytes": total_size,
+            "offset": chunk.offset,
+            "nextOffset": chunk.next_offset,
+            "hasMore": chunk.has_more,
+            "data": data,
+        })
+    } else {
+        json!({ "mediaType": media_type, "data": data })
+    };
+    let encoded_len = serde_json::to_vec(&reply)?.len();
+    if encoded_len + 256 > wire_limit || encoded_len + 256 > super::PAIRING_MESSAGE_BYTES_LIMIT {
+        return Err(anyhow::Error::new(PhoneRpcError(crate::remote::protocol::RpcError::new(
+            "too_large",
+            format!("Encoded prompt image ({}) exceeds the active transport wire limit.", megabytes(encoded_len)),
+        ))));
+    }
+    Ok(reply)
 }
 
 #[derive(Deserialize)]
@@ -3795,20 +3962,101 @@ fn missed_notifications(manager: &PhoneHost, params: MissedNotificationsParams) 
     })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PushEncryptionParams {
+    relay_device_id: String,
+    public_key: String,
+}
+
 /// Empty, as every phone before filters sends it: every notice.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SubscribeNotificationsParams {
     #[serde(default)]
     filter: Option<NotificationFilter>,
+    #[serde(default)]
+    push_encryption: Option<PushEncryptionParams>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetNotificationPreferencesParams {
+    enabled: bool,
+    #[serde(default)]
+    filter: Option<NotificationFilter>,
+    #[serde(default)]
+    push_encryption: Option<PushEncryptionParams>,
+}
+
+fn persist_push_encryption(device: &DeviceEntry, push_encryption: Option<&PushEncryptionParams>) {
+    let Some(push_enc) = push_encryption else { return };
+    let relay_device_id = push_enc.relay_device_id.trim();
+    let public_key = push_enc.public_key.trim();
+    if super::cloud_push::is_safe_opaque_id(relay_device_id)
+        && super::cloud_push::decode_curve25519_public_key(public_key).is_some()
+    {
+        if let Err(err) =
+            super::registry::DeviceRegistry.set_push_encryption(&device.id, relay_device_id, public_key)
+        {
+            log::warn!("failed to save push encryption key for device: {err:#}");
+        }
+    }
+}
+
+fn set_notification_preferences(
+    device: &DeviceEntry,
+    connection: &Arc<MobileConnection>,
+    params: SetNotificationPreferencesParams,
+) -> Result<Value> {
+    persist_push_encryption(device, params.push_encryption.as_ref());
+    let persisted_filter = params.filter.as_ref().map(NotificationFilter::to_persisted);
+    if let Err(err) = super::registry::DeviceRegistry.set_notification_preferences(
+        &device.id,
+        params.enabled,
+        persisted_filter,
+    ) {
+        log::warn!("failed to save notification preferences for device: {err:#}");
+    }
+    // Keep live `notifications.event` broadcast filtering aligned with the preference:
+    // disabling notifications immediately mutes this connection's live notifications.
+    let mut slot = connection.notification_filter.lock().unwrap();
+    if !params.enabled {
+        *slot = Some((
+            "preferences-disabled".to_string(),
+            NotificationFilter {
+                kinds: Some(Vec::new()),
+                sessions: Some(SessionScope::All),
+                overrides: HashMap::new(),
+            },
+        ));
+    } else if let Some(filter) = params.filter {
+        let sub_id = slot
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| "preferences".to_string());
+        *slot = Some((sub_id, filter));
+    } else if slot.as_ref().is_some_and(|(id, _)| id == "preferences-disabled") {
+        *slot = None;
+    }
+    Ok(json!({ "ok": true }))
 }
 
 fn subscribe_notifications(
     sink: &dyn EventSink,
+    device: &DeviceEntry,
     connection: &Arc<MobileConnection>,
     request_id: &str,
     params: SubscribeNotificationsParams,
 ) -> Result<Value> {
+    persist_push_encryption(device, params.push_encryption.as_ref());
+    if let Err(err) = super::registry::DeviceRegistry.set_notification_preferences(
+        &device.id,
+        true,
+        params.filter.as_ref().map(NotificationFilter::to_persisted),
+    ) {
+        log::warn!("failed to save notification filter for device: {err:#}");
+    }
     let subscription_id = Uuid::new_v4().to_string();
     let stream = Arc::downgrade(connection);
     let response_id = request_id.to_string();
@@ -4134,6 +4382,10 @@ struct SetFastModeParams {
 struct MediaPreviewParams {
     session_id: String,
     path: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    max_bytes: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -4249,7 +4501,6 @@ struct PtyKillParams {
 
 const SESSION_FILES_DEFAULT_LIMIT: usize = 40;
 const SESSION_FILES_MAX_LIMIT: usize = 100;
-const MEDIA_PREVIEW_MAX_BYTES: usize = ATTACHMENT_BYTES_LIMIT; // 5 MiB raw cap
 
 pub(super) fn is_strictly_relative_path(path: &str) -> bool {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
@@ -4512,7 +4763,7 @@ fn models_loadouts() -> Value {
 
 fn session_media_preview(connection: &MobileConnection, params: &MediaPreviewParams) -> Result<Value> {
     let limit = connection.wire.message_limit().min(super::PAIRING_MESSAGE_BYTES_LIMIT);
-    read_session_media_preview(&params.session_id, &params.path, limit)
+    read_session_media_preview_chunk(&params.session_id, &params.path, params.offset, params.max_bytes, limit)
 }
 
 fn allowed_agent_media_roots() -> Vec<std::path::PathBuf> {
@@ -4589,9 +4840,19 @@ fn session_transcript_mentions_path(session: &index::SessionEntry, raw: &str, ca
     false
 }
 
+#[cfg(test)]
 fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usize) -> Result<Value> {
+    read_session_media_preview_chunk(session_id, raw_path, None, None, wire_limit)
+}
+
+fn read_session_media_preview_chunk(
+    session_id: &str,
+    raw_path: &str,
+    offset: Option<u64>,
+    max_bytes: Option<usize>,
+    wire_limit: usize,
+) -> Result<Value> {
     use crate::remote::protocol::RpcError;
-    use std::io::Read;
 
     let trimmed = raw_path.trim();
     let path = Path::new(trimmed);
@@ -4668,27 +4929,28 @@ fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usiz
     if !meta.is_file() {
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("Target is not a regular file."))));
     }
-    if meta.len() as usize > MEDIA_PREVIEW_MAX_BYTES {
-        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
-            "too_large",
-            format!("Media file exceeds the {} preview limit.", megabytes(MEDIA_PREVIEW_MAX_BYTES)),
-        ))));
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(MEDIA_PREVIEW_MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MEDIA_PREVIEW_MAX_BYTES {
-        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
-            "too_large",
-            format!("Media file exceeds the {} preview limit.", megabytes(MEDIA_PREVIEW_MAX_BYTES)),
-        ))));
-    }
-    let data = general_purpose::STANDARD.encode(&bytes);
-    let reply = json!({
-        "path": raw_path.trim(),
-        "mediaType": media_type.mime,
-        "sizeBytes": bytes.len(),
-        "data": data,
-    });
+    let total_size = meta.len();
+    let overhead = 256 + trimmed.len().saturating_mul(2) + media_type.mime.len();
+    let chunk = read_media_chunk(file, total_size, offset, max_bytes, wire_limit, overhead)?;
+    let data = general_purpose::STANDARD.encode(&chunk.bytes);
+    let reply = if chunk.chunked {
+        json!({
+            "path": trimmed,
+            "mediaType": media_type.mime,
+            "sizeBytes": total_size,
+            "offset": chunk.offset,
+            "nextOffset": chunk.next_offset,
+            "hasMore": chunk.has_more,
+            "data": data,
+        })
+    } else {
+        json!({
+            "path": trimmed,
+            "mediaType": media_type.mime,
+            "sizeBytes": total_size,
+            "data": data,
+        })
+    };
     let encoded_len = serde_json::to_vec(&reply)?.len();
     if encoded_len + 256 > wire_limit || encoded_len + 256 > super::PAIRING_MESSAGE_BYTES_LIMIT {
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
@@ -5054,7 +5316,7 @@ mod tests {
         index::save(&[session]).unwrap();
         let attachments = store::attachments_dir("s").unwrap();
         std::fs::write(attachments.join("shot.png"), b"png-bytes").unwrap();
-        let read = |session: &str, path: &Path| prompt_image(&PromptImageParams { session_id: session.into(), tab_id: "t".into(), path: path.to_string_lossy().into_owned() });
+        let read = |session: &str, path: &Path| prompt_image(&PromptImageParams { session_id: session.into(), tab_id: "t".into(), path: path.to_string_lossy().into_owned(), offset: None, max_bytes: None });
 
         let image = read("s", &attachments.join("shot.png")).unwrap();
         assert_eq!(image["mediaType"], "image/png");
@@ -5076,6 +5338,36 @@ mod tests {
         assert!(read("s", &attachments.join("gone.png")).is_err());
         // A phone may read one, not only a driver.
         assert!(super::super::allowed_method(DeviceScope::Viewer, "session.image"));
+
+        // Large prompt images (> 7 MiB) stream in chunks without a hard size rejection.
+        let large_bytes: Vec<u8> = (0..(8 * 1024 * 1024 + 17)).map(|i| (i % 251) as u8).collect();
+        let large_path = attachments.join("large.png");
+        std::fs::write(&large_path, &large_bytes).unwrap();
+        let mut collected = Vec::new();
+        let mut offset = None;
+        let mut chunks = 0usize;
+        loop {
+            let reply = prompt_image_with_limit(
+                &PromptImageParams {
+                    session_id: "s".into(),
+                    tab_id: "t".into(),
+                    path: large_path.to_string_lossy().into_owned(),
+                    offset,
+                    max_bytes: None,
+                },
+                1024 * 1024,
+            )
+            .unwrap();
+            assert_eq!(reply["mediaType"], "image/png");
+            collected.extend_from_slice(&general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+            chunks += 1;
+            if reply["hasMore"].as_bool() != Some(true) {
+                break;
+            }
+            offset = reply["nextOffset"].as_u64();
+        }
+        assert!(chunks > 1);
+        assert_eq!(collected, large_bytes);
     }
 
     fn a_row_is_named_by_its_branch_as_the_project_list_names_it() {
@@ -5117,6 +5409,9 @@ mod tests {
             approved_at: None,
             connection: None,
             last_seen_transport: None,
+            push_public_key: None,
+            notifications_enabled: None,
+            notification_filter: None,
         }
     }
 
@@ -6032,7 +6327,7 @@ mod tests {
     /// #730: the phone is told what the runtime its connection reaches can
     /// serve, not what this app could serve through a runtime of its own build.
     fn a_phone_is_offered_only_what_the_attached_runtime_serves() {
-        let released = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1 });
+        let released = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1 });
         let mut every = released.clone();
         every["closeTab"] = json!(1);
         every["layeredConfiguration"] = json!(1);
@@ -7579,12 +7874,47 @@ mod tests {
             assert_eq!(super::super::error_response("1", &err)["error"]["code"], "invalid_params", "non_img={non_img}");
         }
 
-        // > 5 MiB file rejected with `too_large`.
-        std::fs::write(repo.join("out/huge.png"), vec![0u8; MEDIA_PREVIEW_MAX_BYTES + 1]).unwrap();
-        let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": "out/huge.png" })).unwrap_err();
-        assert_eq!(super::super::error_response("1", &err)["error"]["code"], "too_large");
+        // > 5 MiB media files are no longer rejected: they stream cleanly in chunks within the wire limit.
+        let huge_payload: Vec<u8> = (0..(6 * 1024 * 1024 + 5)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(repo.join("out/huge.png"), &huge_payload).unwrap();
+        let mut assembled = Vec::new();
+        let mut next_offset: Option<u64> = None;
+        let mut chunk_count = 0usize;
+        loop {
+            let mut params = json!({ "sessionId": "s-media", "path": "out/huge.png" });
+            if let Some(off) = next_offset {
+                params["offset"] = json!(off);
+            }
+            let reply = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", params).unwrap();
+            assert_eq!(reply["mediaType"], "image/png");
+            assert_eq!(reply["sizeBytes"], huge_payload.len());
+            assembled.extend_from_slice(&general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+            chunk_count += 1;
+            if reply["hasMore"].as_bool() != Some(true) {
+                break;
+            }
+            next_offset = reply["nextOffset"].as_u64();
+        }
+        assert!(chunk_count > 1);
+        assert_eq!(assembled, huge_payload);
 
-        // Tight wire budget (e.g. non-fragmented Relay limit) rejected with `too_large`.
+        // Tight wire budget (e.g. non-fragmented Relay limit) chunks cleanly instead of failing.
+        let mut relay_assembled = Vec::new();
+        let mut relay_offset: Option<u64> = None;
+        let mut relay_chunks = 0usize;
+        loop {
+            let reply = read_session_media_preview_chunk("s-media", "out/chart.png", relay_offset, None, 600).unwrap();
+            relay_assembled.extend_from_slice(&general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap());
+            relay_chunks += 1;
+            if reply["hasMore"].as_bool() != Some(true) {
+                break;
+            }
+            relay_offset = reply["nextOffset"].as_u64();
+        }
+        assert!(relay_chunks >= 1);
+        assert_eq!(relay_assembled, png);
+
+        // Impossibly tiny wire budget (cannot fit even the JSON envelope) still fails cleanly with `too_large`.
         let err = read_session_media_preview("s-media", "out/chart.png", 128).unwrap_err();
         assert_eq!(super::super::error_response("1", &err)["error"]["code"], "too_large");
     }
@@ -8451,6 +8781,24 @@ mod tests {
         let _home = store::temp_home();
         let (host, conn_d, driver, manager, sink, _rx) = real_phone_fixture(DeviceScope::Driver);
 
+        // Seed the coordinator session/tab in the index so live model switching validates against it.
+        let coord_session: SessionEntry = serde_json::from_value(json!({
+            "id": "sess-swarm-1",
+            "projectPath": "/Users/secret/private-workspace",
+            "cwd": "/Users/secret/private-workspace",
+            "title": "Phase 3 Swarm",
+            "created": "2026-01-01T00:00:00Z",
+            "modified": "2026-01-01T00:00:00Z",
+            "tabs": [{
+                "id": "tab-coord-1",
+                "harness": "claude",
+                "model": "claude-opus-4-6",
+                "created": "2026-01-01T00:00:00Z"
+            }]
+        }))
+        .unwrap();
+        index::save(&[coord_session]).unwrap();
+
         // Create a swarm via SwarmHost and bind it to a session.
         let swarm_host = manager.swarm_host();
         let snap = swarm_host
@@ -8955,6 +9303,9 @@ mod tests {
             approved_at: Some(Utc::now().to_rfc3339()),
             last_seen_at: None,
             last_seen_transport: None,
+            push_public_key: None,
+            notifications_enabled: None,
+            notification_filter: None,
             revoked_at: None,
             connection: None,
         };
@@ -9300,5 +9651,41 @@ mod tests {
         assert_eq!(events[2].kind, super::super::cloud_push::CloudPushEventKind::Approval);
         assert_eq!(events[2].session_id.as_deref(), Some("sess-lead"));
         assert_eq!(events[2].tab_id.as_deref(), Some("tab-lead"));
+        drop(events);
+
+        // 5. When a live client rejects a notice, an offline paired device
+        //    (via `attach_offline_push_targets`) still triggers cloud push.
+        let offline_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let offline_calls = offline_calls.clone();
+            runtime.attach_offline_push_targets(Arc::new(move |live_ids, event| {
+                offline_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                live_ids == ["phone-1"] && event.notice_kind_name == "finished"
+            }));
+        }
+        let (tx2, mut rx2) = mpsc::channel(8);
+        runtime.register_client(
+            "phone-1",
+            tx2,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            filter,
+            Arc::new(super::super::Invalidations::default()),
+        );
+        let offline_notice = runtime.notification(
+            NoticeKind::Finished,
+            "Agent finished".into(),
+            "Offline iPad wants this".into(),
+            "sess-2",
+            "tab-2",
+            None,
+        );
+        runtime.publish(Some(sink.as_ref()), offline_notice);
+        assert!(rx2.try_recv().is_err(), "live phone-1 still does not receive filtered WS notice");
+        assert_eq!(offline_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            pushed.lock().unwrap().len(),
+            4,
+            "cloud push fires for offline sibling device even when live phone-1 filtered it"
+        );
     }
 }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ExcalidrawPreview } from "./ExcalidrawPreview";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(cleanup);
 

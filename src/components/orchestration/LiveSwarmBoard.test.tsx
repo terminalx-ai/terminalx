@@ -334,9 +334,13 @@ describe("LiveSwarmBoard", () => {
     fireEvent.click(within(row).getByRole("button"));
 
     fireEvent.click(screen.getByTestId("swarm-switch-model-btn-worker-ui"));
-    fireEvent.change(screen.getByTestId("swarm-switch-model-input-worker-ui"), {
-      target: { value: "model-b" },
-    });
+    fireEvent.click(screen.getByTestId("swarm-switch-model-picker-worker-ui"));
+    const switchDialog = screen.getByTestId("swarm-switch-model-picker-worker-ui-dialog");
+    fireEvent.change(
+      within(switchDialog).getByTestId("swarm-switch-model-picker-worker-ui-custom-input"),
+      { target: { value: "model-b" } },
+    );
+    fireEvent.click(within(switchDialog).getByTestId("swarm-switch-model-picker-worker-ui-apply"));
     fireEvent.click(screen.getByTestId("swarm-switch-model-save-worker-ui"));
 
     await waitFor(() => {

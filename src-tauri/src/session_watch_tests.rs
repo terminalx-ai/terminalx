@@ -2168,9 +2168,24 @@ fn what_a_real_pane_draws_is_what_holds_the_warning_back() {
     let sent = Mutex::new(sent);
     sink.listen("pty_data", Box::new(move |_| { let _ = sent.lock().unwrap().send(()); }));
     assert_eq!(rig.manager.terminals.last_output(&rig.pane), None, "no pane yet");
-    let spec = pty::PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("sh -c 'echo working; read line'"), env: &[] };
+    #[cfg(windows)]
+    let command = Some("cmd /C \"echo working & ping -n 60 127.0.0.1 >nul\"");
+    #[cfg(not(windows))]
+    let command = Some("sh -c 'echo working; read line'");
+    let spec = pty::PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command, env: &[] };
     rig.manager.terminals.spawn(sink, &rig.pane, spec).unwrap();
-    drawn.recv_timeout(Duration::from_secs(300)).expect("the pane never drew");
+    // Wait until the real shell actually draws semantic text ("working"), not
+    // merely initial terminal setup escape sequences (Windows ConPTY emits
+    // control sequences before the child's stdout arrives).
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "the pane never drew semantic output");
+        drawn.recv_timeout(remaining).expect("the pane never drew");
+        if rig.manager.terminals.screen(&rig.pane, |s| s.contents().contains("working")).unwrap_or(false) {
+            break;
+        }
+    }
     // Stamped before the event was sent, and after the turn's last event:
     // the pane did not exist until then.
     let drew = rig.manager.terminals.last_output(&rig.pane).expect("a pane that has drawn says when");
@@ -4143,6 +4158,142 @@ fn prompt_told(rig: &Rig) -> Option<Option<tui::ScreenPrompt>> {
 }
 
 #[test]
+fn claude_folder_trust_dialog_is_surfaced_without_hitting_no_exit_and_records_approval() {
+    let Some(python) = crate::binpath::python3_path() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("trust.py");
+    let chosen = dir.path().join("chosen");
+    let delivered = dir.path().join("delivered");
+    std::fs::write(&script, r#"
+import os, sys
+if os.name == "nt":
+    import ctypes, msvcrt
+    console = ctypes.windll.kernel32
+    console.SetConsoleOutputCP(65001)
+    console.SetConsoleMode(console.GetStdHandle(-10), 0x0200)
+    console.SetConsoleMode(console.GetStdHandle(-11), 0x0005)
+    msvcrt.setmode(0, os.O_BINARY)
+    msvcrt.setmode(1, os.O_BINARY)
+else:
+    import tty
+    tty.setraw(0)
+options = ["No, exit", "Yes, I trust this folder"]
+chosen_path, delivered_path = sys.argv[1], sys.argv[2]
+at = 0
+def draw_trust():
+    out = "\x1b[2J\x1b[1;1H" + "─" * 80 + "\r\n Accessing workspace:\r\n\r\n"
+    out += " Quick safety check: Is this a project you created or one you trust?\r\n\r\n"
+    for i, label in enumerate(options):
+        out += "   " + ("❯ " if i == at else "  ") + label + "\r\n"
+    out += "\r\n   \x1b[2mEnter to confirm · Esc to cancel\x1b[22m"
+    os.write(1, out.encode())
+draw_trust()
+trusted = False
+buf = b""
+while True:
+    keys = os.read(0, 64)
+    if not keys:
+        break
+    if not trusted:
+        if b"\x1b[A" in keys or b"\x1bOA" in keys: at = max(0, at - 1); draw_trust()
+        elif b"\x1b[B" in keys or b"\x1bOB" in keys: at = min(len(options) - 1, at + 1); draw_trust()
+        elif b"\r" in keys or b"\n" in keys:
+            with open(chosen_path, "w", encoding="utf-8") as out:
+                out.write(options[at])
+                out.flush()
+            if at == 0:
+                os.write(1, b"\r\nRun claude again and choose Yes, or run it in another folder.\r\n")
+                sys.exit(1)
+            trusted = True
+            rule = "─" * 80
+            os.write(1, ("\x1b[2J\x1b[1;1H\x1b[20;1H" + rule + "\r\n❯ \r\n" + rule).encode())
+            rest = keys.split(b"\r", 1)[-1] if b"\r" in keys else keys.split(b"\n", 1)[-1]
+            if rest:
+                buf += rest
+    else:
+        buf += keys
+        if b"\r" in buf:
+            with open(delivered_path, "wb") as out:
+                out.write(buf)
+                out.flush()
+            os.write(1, b"\x1b[2J\x1b[1;1Hworking...\r\n")
+            break
+"#).unwrap();
+    let mut rig = Rig::new();
+    rig.pane = SessionManager::pane_id(TAB);
+    if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine {
+        p.pane_id = rig.pane.clone();
+    }
+    rig.run(&format!("'{}' '{}' '{}' '{}'", python.display(), script.display(), chosen.display(), delivered.display()));
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+        "title": "trust-test", "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": TAB, "harness": "claude", "created": index::now() }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+    let tab_cwd = entry.cwd.clone();
+    assert!(!crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)));
+
+    // Wait for the stand-in to paint Claude's folder trust dialog (with "No, exit" selected).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !rig.manager.terminals.screen(&rig.pane, |s| s.contents()).unwrap().contains("Yes, I trust this folder") {
+        assert!(Instant::now() < deadline, "the stand-in never drew its trust dialog");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Send a prompt before answering trust: TerminalX must NOT press Enter on "No, exit";
+    // instead it surfaces the trust dialog as a TerminalPromptCard and waits.
+    let prompt_text = PromptText {
+        display: "hello after trust".into(),
+        agent: "hello after trust".into(),
+        files: Vec::new(),
+        author: None,
+        shared_connection: None,
+        mobile: None,
+        collaboration: None,
+        bot: None,
+        request_id: None,
+        hold_if_busy: None,
+    };
+    rig.manager
+        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None)
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let prompt = loop {
+        if let Some(Some(p)) = prompt_told(&rig) {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "trust dialog was never surfaced as TerminalPrompt");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(prompt.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["No, exit", "Yes, I trust this folder"]);
+    assert!(!chosen.exists(), "must not press Enter on No, exit before the user answers");
+
+    // A watcher tick before SessionStart must NOT clear the surfaced trust prompt.
+    rig.tick();
+    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up");
+
+    // User clicks "Yes, I trust this folder": records hash-bound trust and lets the waiting prompt send.
+    rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !chosen.exists() {
+        assert!(Instant::now() < deadline, "stand-in never recorded the trust choice");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "Yes, I trust this folder");
+    assert!(crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)), "explicit Yes records hash-bound agent trust");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !delivered.exists() {
+        assert!(Instant::now() < deadline, "waiting prompt was never delivered after accepting trust");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let bytes = std::fs::read(&delivered).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("hello after trust"));
+}
+
+#[test]
 fn progress_clears_recovery_but_keeps_a_claude_terminal_question_waiting() {
     let Some((rig, _dir, _chosen)) = offer_rig() else { return };
     rig.start_turn();
@@ -5093,7 +5244,7 @@ fn a_structured_agent_refused_its_sign_in_is_ended_so_the_next_prompt_starts_sig
         let mut rt = rig.rt.lock().unwrap();
         rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
         rt.open_turn();
-        rt.turn_started_at = Some(std::time::Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
     }
     let streamed = Mutex::new(String::new());
     let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
@@ -5150,7 +5301,7 @@ fn a_structured_turn_ended_by_a_stop_signal_is_stopped_once_not_failed() {
     let open = |rig: &Rig, ago: Duration| {
         let mut rt = rig.rt.lock().unwrap();
         rt.open_turn();
-        rt.turn_started_at = Some(std::time::Instant::now().checked_sub(ago).unwrap());
+        rt.turn_started_at = Some(ActiveInstant::now().checked_sub(ago).unwrap());
     };
 
     // The runtime stopping the agent mid-turn (SIGTERM or SIGINT): one
@@ -5262,7 +5413,7 @@ fn handover_waits_for_children_and_background_tasks_after_parent_completion() {
 
 #[cfg(unix)]
 #[test]
-fn confirmed_codex_turn_can_think_quietly_between_tools_but_still_times_out() {
+fn confirmed_codex_turn_does_not_timeout_on_silence_while_unconfirmed_warm_server_does() {
     use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
 
     let rig = Rig::of(CliKind::Codex, "");
@@ -5302,7 +5453,8 @@ fn confirmed_codex_turn_can_think_quietly_between_tools_but_still_times_out() {
     rig.now.set(Instant::now());
     rig.advance(PATIENCE.stall);
     rig.tick();
-    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout), "a warm server alone gets no extra time");
+    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout), "a warm server with no confirmed turn still times out");
+    assert_eq!(rig.counts(), (0, 0), "an unconfirmed warm-server timeout must not hold cloud compute");
 
     engine.send_prompt(SESSION, TAB, "check").unwrap();
     let streamed = Mutex::new(String::new());
@@ -5313,16 +5465,224 @@ fn confirmed_codex_turn_can_think_quietly_between_tools_but_still_times_out() {
     }
     assert!(!rig.rt.lock().unwrap().has_open_tool_call());
     assert_eq!(rig.banner(), None, "new work clears the prior warning");
-    // The reported turn was silent for 343 seconds after a tool result.
+    // Once confirmed live, Codex owns its turn lifecycle: long silent reasoning
+    // or compaction past 5m, 10m, or 60m must never trigger a false timeout banner.
     let last_output = rig.rt.lock().unwrap().last_activity;
-    rig.now.set(last_output + Duration::from_secs(343));
+    for quiet in [
+        Duration::from_secs(343),
+        PATIENCE.stall * 2,
+        crate::cloud_activity::MAX_TURN_SILENCE + MOMENT,
+    ] {
+        rig.now.set(last_output + quiet);
+        rig.tick();
+        assert_eq!(rig.banner(), None, "confirmed live Codex turn must not warn after {quiet:?}");
+        assert_eq!(rig.status(), TabStatus::InProgress);
+        assert!(rig.turn_open());
+    }
+    // Cloud VM compute budget still stops counting the silent turn after 60m.
+    assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget still expires at MAX_TURN_SILENCE");
+    engine.shutdown_all();
+}
+
+#[cfg(unix)]
+#[test]
+fn live_claude_structured_stdio_turn_does_not_timeout_on_silence() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+
+    let rig = Rig::of(CliKind::Claude, "");
+    let engine = &rig.manager.structured_chat;
+    // Stay silent until a prompt arrives, then emit `system/init` and stay silent
+    // to verify both bounded startup fallback and unbounded confirmed-turn silence.
+    let script = r#"
+        while IFS= read -r line; do
+            case "$line" in
+                *'"type":"user"'*) echo '{"type":"system","subtype":"init","session_id":"claude-sess"}' ;;
+            esac
+        done
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION, "tabId": TAB, "provider": "claude", "cwd": rig._dir.path(),
+        "binary": "/bin/sh", "extraArgs": ["-c", script]
+    })).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let info = engine.start_session(config, Some(Arc::new(move |ev| {
+        let _ = tx.send(ev.event.clone());
+    }))).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key,
+            provider: ProviderKind::Claude,
+            provider_session_id: None,
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    // Before `system/init` confirms startup, a hung Claude process still warns at 5m.
+    rig.now.set(Instant::now());
+    rig.advance(PATIENCE.stall);
     rig.tick();
-    assert_eq!(rig.banner(), None);
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout), "hung startup before system/init still times out");
+    assert_eq!(rig.counts(), (0, 0), "unconfirmed Claude startup timeout must not hold cloud compute");
+
+    // Once a prompt is sent and Claude emits `system/init`, the turn is confirmed live.
+    engine.send_prompt(SESSION, TAB, "think deeply").unwrap();
+    let init_ev = rx.recv_timeout(Duration::from_secs(5)).expect("session init");
+    assert!(matches!(init_ev, StructuredEvent::TurnStarted { .. }));
+    let streamed = Mutex::new(String::new());
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &init_ev, &streamed);
+    assert_eq!(rig.recovery(), None, "system/init clears prior startup warning");
     assert_eq!(rig.status(), TabStatus::InProgress);
-    rig.now.set(last_output + PATIENCE.stall * 2);
+
+    let last_output = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
+    for quiet in [
+        PATIENCE.stall,
+        PATIENCE.stall * 2,
+        crate::cloud_activity::MAX_TURN_SILENCE + MOMENT,
+    ] {
+        rig.now.set(last_output + quiet);
+        rig.tick();
+        assert_eq!(rig.recovery(), None, "live Claude structured turn must not timeout after {quiet:?}");
+        assert_eq!(rig.banner(), None);
+        assert_eq!(rig.status(), TabStatus::InProgress);
+        assert!(rig.turn_open());
+    }
+    assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget still expires at MAX_TURN_SILENCE");
+    engine.shutdown_all();
+}
+
+#[cfg(unix)]
+#[test]
+fn live_antigravity_structured_stdio_turn_uses_opt_in_inactivity_timeout() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent, SubagentState}, TabStructuredState};
+
+    let rig = Rig::of(CliKind::Claude, "");
+    let engine = &rig.manager.structured_chat;
+    let script = r#"
+        while IFS= read -r line; do
+            case "$line" in
+                *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+                *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-sess"}}' ;;
+                *'"method":"session/prompt"'*)
+                    echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"starting"}}}}'
+                    ;;
+            esac
+        done
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION, "tabId": TAB, "provider": "antigravity", "cwd": rig._dir.path(),
+        "binary": "/bin/sh", "extraArgs": ["-c", script]
+    })).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let info = engine.start_session(config, Some(Arc::new(move |ev| {
+        let _ = tx.send(ev.event.clone());
+    }))).unwrap();
+    // Wait for the async `initialize` -> `session/new` handshake before dispatching.
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).expect("session/new TurnStarted"), StructuredEvent::TurnStarted { .. }));
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key,
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("agy-sess".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    // Dispatch a real `session/prompt` and wait for its first update so `last_activity` is settled.
+    engine.send_prompt(SESSION, TAB, "analyze").unwrap();
+    let first_ev = rx.recv_timeout(Duration::from_secs(5)).expect("prompt thought chunk");
+    let streamed = Mutex::new(String::new());
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &first_ev, &streamed);
+
+    let limit = ProviderKind::Antigravity
+        .turn_inactivity_timeout()
+        .expect("Antigravity opts in to inactivity timeout");
+    let last_output = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
+
+    // 5m and 10m do not warn; Antigravity uses its 15m opt-in inactivity timeout.
+    rig.now.set(last_output + limit - MOMENT);
     rig.tick();
+    assert_eq!(rig.recovery(), None);
+    assert_eq!(rig.status(), TabStatus::InProgress);
+
+    // Open tool calls, active subagents, and pending approvals each pause the 15m timeout.
+    rig.rt.lock().unwrap().open_tool_calls.insert("agy-tool-1".into());
+    rig.now.set(last_output + limit + MOMENT);
+    rig.tick();
+    assert_eq!(rig.recovery(), None, "open tool call pauses Antigravity inactivity timeout");
+    rig.rt.lock().unwrap().open_tool_calls.remove("agy-tool-1");
+
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::SubagentUpdate {
+            child_id: "agy-sub-1".into(),
+            label: Some("worker".into()),
+            state: SubagentState::Working,
+            tokens: None,
+            error: None,
+        },
+        &streamed,
+    );
+    rig.tick();
+    assert_eq!(rig.recovery(), None, "active subagent pauses Antigravity inactivity timeout");
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::SubagentUpdate {
+            child_id: "agy-sub-1".into(),
+            label: Some("worker".into()),
+            state: SubagentState::Completed,
+            tokens: None,
+            error: None,
+        },
+        &streamed,
+    );
+
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.pending.insert(
+            "agy-ask-1".into(),
+            PendingAsk {
+                tool_use_id: "agy-tool-ask".into(),
+                tool_name: "Bash".into(),
+                input: json!({}),
+                suggestions: Vec::new(),
+            },
+        );
+    }
+    let after_subagent = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
+    rig.now.set(after_subagent + limit + MOMENT);
+    rig.tick();
+    assert_eq!(rig.recovery(), None, "pending approval pauses Antigravity inactivity timeout");
+    rig.rt.lock().unwrap().pending.remove("agy-ask-1");
+
+    // Once quiet past 15m with no active work or pending ask, warn without force-closing.
+    rig.tick();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
     assert_eq!(rig.banner(), Some(RecoveryKind::Timeout));
     assert_eq!(rig.status(), TabStatus::Waiting);
+    assert!(rig.turn_open());
+
+    // Even past 60m, watch_tabs does not force-close the open turn.
+    rig.now.set(after_subagent + crate::cloud_activity::MAX_TURN_SILENCE + MOMENT);
+    rig.tick();
+    assert!(rig.turn_open());
+
+    // Subsequent progress clears the warning and restores InProgress.
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TokenDelta { text: "resumed".into(), block_id: Some("b1".into()) },
+        &streamed,
+    );
+    assert_eq!(rig.recovery(), None);
+    assert_eq!(rig.status(), TabStatus::InProgress);
     engine.shutdown_all();
 }
 
@@ -5630,6 +5990,25 @@ fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
 
     entry.automation = None;
     assert!(project_override(&entry).is_none(), "ordinary chats keep their existing settings");
+}
+
+#[test]
+fn active_instant_excludes_sleep_and_advances_monotonically() {
+    let start = ActiveInstant::now();
+    std::thread::sleep(Duration::from_millis(15));
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_millis(10), "active clock should advance: {elapsed:?}");
+    let backdated = start.checked_sub(Duration::from_secs(5));
+    assert!(backdated.is_some());
+    assert!(start.saturating_duration_since(backdated.unwrap()) >= Duration::from_secs(5));
+    #[cfg(windows)]
+    {
+        // Unbiased interrupt ticks exclude OS sleep: a 3-second active span
+        // (30_000_000 x 100ns ticks) reports 3s regardless of wall-clock sleep.
+        let t0 = ActiveInstant::from_ticks_100ns(1_000_000_000);
+        let t1 = ActiveInstant::from_ticks_100ns(1_030_000_000);
+        assert_eq!(t1.saturating_duration_since(t0), Duration::from_secs(3));
+    }
 }
 
 #[test]
@@ -6572,5 +6951,345 @@ fn structured_stdio_claude_fork_clears_fork_from_once_own_transcript_exists() {
     assert!(
         !crate::agent_data::referenced_conversations(std::slice::from_ref(&updated)).contains(parent_id),
         "parent conversation must no longer be pinned by fork_from once materialized"
+    );
+}
+
+#[test]
+fn structured_stdio_attention_resolves_to_running_then_idle_without_sticky_reload() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent, StructuredTurnStatus};
+    use crate::structured_chat::runtime_request::{
+        ResponseCapability, RuntimeRequest, RuntimeRequestKind, RuntimeRequestStatus,
+    };
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::of(CliKind::Codex, "");
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+        "title": "Structured attention lifecycle", "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": TAB, "harness": "antigravity", "transport": "structuredStdio", "created": index::now() }]
+    })).unwrap();
+    index::save(&[entry]).unwrap();
+
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        let log_path = store::log_path(SESSION, TAB).unwrap();
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        rt.log_path = log_path;
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"),
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("ag-1".into()),
+        });
+        rt.open_turn();
+        rig.manager.set_status(&mut rt, TabStatus::InProgress);
+    }
+
+    let streamed = Mutex::new(String::new());
+    let mk_request = |id: &str| StructuredEvent::RuntimeRequest {
+        request: RuntimeRequest {
+            request_id: id.into(),
+            session_key: format!("{SESSION}:{TAB}"),
+            kind: RuntimeRequestKind::Approval,
+            status: RuntimeRequestStatus::Pending,
+            capability: ResponseCapability::Live { provider_session_id: "ag-1".into() },
+            title: "Run command".into(),
+            tool_name: Some("Bash".into()),
+            tool_use_id: Some(format!("tool-{id}")),
+            input: json!({ "command": "echo hi" }),
+            questions: Vec::new(),
+            can_allow_session: true,
+            created_at_ms: 1,
+            resolved_at_ms: None,
+            cancel_reason: None,
+        },
+    };
+
+    // 1. Attention required -> Waiting + needs_permission activity.
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &mk_request("req-1"), &streamed);
+    assert_eq!(rig.status(), TabStatus::Waiting);
+    assert_eq!(row_status::activity(&rig.rt.lock().unwrap()), Some("needs_permission"));
+
+    // 2. Resolved -> immediately back to Running (InProgress) with no pending activity.
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::RuntimeRequestResolved { request_id: "req-1".into(), reason: Some("Allowed".into()) },
+        &streamed,
+    );
+    assert_eq!(rig.status(), TabStatus::InProgress);
+    assert_eq!(row_status::activity(&rig.rt.lock().unwrap()), None);
+
+    // 3. Even if a lapsed wait leaves Waiting (with empty pending), live model output resumes Running.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rig.manager.set_status(&mut rt, TabStatus::Waiting);
+    }
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TokenDelta { text: "continuing".into(), block_id: None },
+        &streamed,
+    );
+    assert_eq!(rig.status(), TabStatus::InProgress);
+
+    // 4. An ask still open when TurnCompleted arrives is cancelled cleanly, moves to Completed -> Idle,
+    //    and reloading history does NOT resurrect PermissionExpired / Waiting.
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &mk_request("req-2"), &streamed);
+    assert_eq!(rig.status(), TabStatus::Waiting);
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::TurnCompleted {
+            turn_id: None,
+            status: StructuredTurnStatus::Completed,
+            final_text: Some("all done".into()),
+            usage: None,
+        },
+        &streamed,
+    );
+    assert_eq!(rig.status(), TabStatus::Completed);
+    assert!(rig.rt.lock().unwrap().pending.is_empty());
+    assert_eq!(row_status::activity(&rig.rt.lock().unwrap()), None);
+
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    assert_eq!(rig.status(), TabStatus::Idle);
+
+    let loaded = rig.manager.load_events(SESSION, TAB).unwrap();
+    assert_eq!(recovery::from_history(&loaded), None);
+    assert_eq!(rig.recovery(), None);
+    assert_eq!(rig.status(), TabStatus::Idle);
+}
+
+#[test]
+fn cli_attention_resolves_to_running_on_progress_and_turn_completion_clears_orphans() {
+    let rig = Rig::working(CliKind::Claude);
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+        "title": "CLI attention lifecycle", "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": TAB, "harness": "claude", "status": "in_progress", "created": index::now() }]
+    })).unwrap();
+    index::save(&[entry]).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        let log_path = store::log_path(SESSION, TAB).unwrap();
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        rt.log_path = log_path;
+    }
+
+    // 1. CLI TUI permission_prompt notification moves tab to Waiting without pending/recovery.
+    rig.hook("Notification", json!({ "notification_type": "permission_prompt", "message": "Approve?" }));
+    assert_eq!(rig.status(), TabStatus::Waiting);
+
+    // Real agent progress proves the TUI prompt was resolved -> back to Running.
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::AssistantText { block: None, text: "Working on it".into() }, None);
+    assert_eq!(rig.status(), TabStatus::InProgress);
+
+    // 2. PermissionExpired recovery during an open turn clears once progress resumes.
+    rig.manager.needs_recovery(&mut rig.rt.lock().unwrap(), RecoveryKind::PermissionExpired, crate::recovery_log::Source::PermissionLapsed);
+    assert_eq!(rig.status(), TabStatus::Waiting);
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::AssistantText { block: None, text: "Resumed".into() }, None);
+    assert_eq!((rig.recovery(), rig.status()), (None, TabStatus::InProgress));
+
+    // 3. TurnCompleted(Ok) drains any orphaned pending ask, clears setup_failed and recovery,
+    //    moves to Completed -> Idle on mark_read, and load_events stays Idle.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.setup_failed = true;
+        rig.manager.apply(
+            &mut rt,
+            Payload::PermissionRequested {
+                request_id: "orphan-1".into(),
+                tool_use_id: "call-orphan".into(),
+                tool_name: "Bash".into(),
+                input: json!({}),
+                cwd: None,
+                title: None,
+                description: None,
+                reason: None,
+                options: vec![],
+                agent_id: None,
+                agent_type: None,
+            },
+            None,
+        );
+        assert_eq!(rt.status, TabStatus::Waiting);
+        rig.manager.apply(
+            &mut rt,
+            Payload::TurnCompleted {
+                status: TurnStatus::Ok,
+                final_text: Some("done".into()),
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+                detail: None,
+            },
+            None,
+        );
+    }
+    assert_eq!(rig.status(), TabStatus::Completed);
+    assert!(rig.rt.lock().unwrap().pending.is_empty());
+    assert_eq!(row_status::activity(&rig.rt.lock().unwrap()), None);
+
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    assert_eq!(rig.status(), TabStatus::Idle);
+
+    let loaded = rig.manager.load_events(SESSION, TAB).unwrap();
+    assert_eq!(recovery::from_history(&loaded), None);
+    assert_eq!(rig.recovery(), None);
+    assert_eq!(rig.status(), TabStatus::Idle);
+}
+
+#[test]
+fn reconcile_lapsed_retires_superseded_asks_as_cancelled_without_raising_needs_attention() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+        "title": "Reconcile superseded asks", "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": TAB, "harness": "claude", "status": "idle", "created": index::now() }]
+    })).unwrap();
+    index::save(&[entry]).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        let log_path = store::log_path(SESSION, TAB).unwrap();
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        rt.log_path = log_path;
+        // Simulate a historical log where an ask was never formally decided before TurnCompleted(Ok).
+        rig.manager.publish(
+            &mut rt,
+            Payload::PermissionRequested {
+                request_id: "old-ask".into(),
+                tool_use_id: "tool-old".into(),
+                tool_name: "Bash".into(),
+                input: json!({}),
+                cwd: None,
+                title: None,
+                description: None,
+                reason: None,
+                options: vec![],
+                agent_id: None,
+                agent_type: None,
+            },
+            None,
+        );
+        rig.manager.publish(
+            &mut rt,
+            Payload::TurnCompleted {
+                status: TurnStatus::Ok,
+                final_text: Some("finished".into()),
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+                detail: None,
+            },
+            None,
+        );
+        rt.turn_open = false;
+        rt.pending.clear();
+        rig.manager.set_status(&mut rt, TabStatus::Idle);
+    }
+
+    let loaded = rig.manager.load_events(SESSION, TAB).unwrap();
+    assert!(
+        loaded.iter().any(|ev| matches!(
+            &ev.payload,
+            Payload::PermissionDecided { request_id, label, .. } if request_id == "old-ask" && label == "Cancelled"
+        )),
+        "superseded ask must be retired as Cancelled, not Lapsed"
+    );
+    assert_eq!(recovery::from_history(&loaded), None);
+    assert_eq!(rig.recovery(), None);
+    assert_eq!(rig.status(), TabStatus::Idle);
+}
+
+#[test]
+fn max_turn_silence_releases_cloud_compute_without_force_closing_open_turn() {
+    let rig = Rig::running(if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" });
+    rig.start_turn();
+
+    // At 5 minutes (`PATIENCE.stall`), legacy PTY tabs warn without closing so late progress can recover.
+    rig.advance(PATIENCE.stall);
+    rig.tick();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    assert!(rig.turn_open(), "turn stays open at the initial 5m warning");
+    assert_eq!(rig.counts(), (1, 0), "silence warning still holds compute until MAX_TURN_SILENCE");
+
+    // Once silence reaches `MAX_TURN_SILENCE` (60m), cloud compute accounting stops holding
+    // the VM awake, while watch_tabs does not force-fail the open turn in chat.
+    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE - PATIENCE.stall);
+    rig.tick();
+    assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget releases compute at MAX_TURN_SILENCE");
+    assert!(rig.turn_open(), "silence alone must not force-close an open turn as failed");
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    let failed_event = rig.events().into_iter().find(|ev| {
+        matches!(&ev.payload, Payload::TurnCompleted { status: TurnStatus::Error, .. })
+    });
+    assert!(failed_event.is_none(), "watch_tabs must not synthesize a failed TurnCompleted on silence");
+    rig.manager.terminals.kill(&rig.pane);
+}
+
+#[test]
+fn a_long_running_tool_call_past_max_turn_silence_is_not_prematurely_closed() {
+    let rig = Rig::running(if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" });
+    rig.start_turn();
+    rig.rt.lock().unwrap().open_tool_calls.insert("tool-long-build".into());
+
+    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE + MOMENT);
+    rig.tick();
+
+    assert!(rig.turn_open(), "active tool call on a live process must NOT be prematurely closed");
+    assert_eq!(rig.recovery(), None, "active tool call must NOT raise a timeout warning");
+
+    rig.manager.terminals.kill(&rig.pane);
+}
+
+#[test]
+fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude() {
+    let rig = Rig::of(CliKind::Claude, "");
+    let cwd = rig._dir.path().to_string_lossy().into_owned();
+
+    let agy_entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Antigravity Progress Guidance",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{
+            "id": TAB, "harness": "antigravity", "transport": "structuredStdio",
+            "created": index::now()
+        }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&agy_entry)).unwrap();
+
+    let (_, _, agy_cfg, _) =
+        rig.manager.prepare_structured_stdio_launch(&rig.rt, &agy_entry, agy_entry.tab(TAB).unwrap());
+    let agy_append = agy_cfg
+        .system_prompt_append
+        .as_deref()
+        .expect("Antigravity structured launch must populate system_prompt_append");
+    assert!(agy_append.contains(STEP_GUIDANCE), "expected STEP_GUIDANCE in Antigravity system_prompt_append, got: {agy_append}");
+    assert!(agy_append.contains("briefly confirm what you understood"), "STEP_GUIDANCE should ask for a brief opening update: {agy_append}");
+
+    let claude_entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Claude Progress Guidance",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{
+            "id": TAB, "harness": "claude", "transport": "structuredStdio",
+            "created": index::now()
+        }]
+    })).unwrap();
+    index::save(std::slice::from_ref(&claude_entry)).unwrap();
+
+    let (_, _, claude_cfg, _) =
+        rig.manager.prepare_structured_stdio_launch(&rig.rt, &claude_entry, claude_entry.tab(TAB).unwrap());
+    assert!(
+        claude_cfg.system_prompt_append.is_none(),
+        "Claude carries guidance via --append-system-prompt without duplicating system_prompt_append"
+    );
+    assert!(
+        claude_cfg.extra_args.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1].contains(STEP_GUIDANCE)),
+        "Claude structured launch must pass STEP_GUIDANCE in --append-system-prompt: {:?}",
+        claude_cfg.extra_args
     );
 }

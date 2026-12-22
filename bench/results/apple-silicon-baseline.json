@@ -1,0 +1,639 @@
+{
+  "schemaVersion": "1.0.0",
+  "suite": "terminalx-benchmark-suite",
+  "environment": {
+    "platform": "darwin",
+    "release": "25.3.0",
+    "arch": "arm64",
+    "cpuModel": "Apple M3 Max",
+    "cpuCount": 16,
+    "totalMemoryMb": 131072,
+    "nodeVersion": "v24.20.0",
+    "gitSha": "367d9ea4a1ca02ba1f949d13fdee02a204e381f6",
+    "gitShortSha": "367d9ea4a1ca",
+    "gitDirty": false,
+    "timestamp": "2026-12-21T14:19:54.271Z"
+  },
+  "config": {
+    "mode": "synthetic",
+    "runs": 5,
+    "warmup": 1,
+    "scenarios": [
+      "cold-start",
+      "memory",
+      "first-word",
+      "diff-render",
+      "survival"
+    ],
+    "hasCustomTarget": false,
+    "targetType": null,
+    "hasReadyMarker": false,
+    "hasExtraArgs": false,
+    "hasSequenceProbe": false,
+    "probeFlagStyle": null
+  },
+  "durationMs": 3572.77,
+  "allChecksPassed": true,
+  "scenarios": {
+    "cold-start": {
+      "id": "cold-start",
+      "name": "Cold Start Latency",
+      "description": "Measures cold process spawn to ready-marker latency with an isolated temporary TERMINALX_HOME per iteration.",
+      "mode": "synthetic",
+      "metrics": {
+        "cold_start_ms": {
+          "unit": "ms",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 29.56,
+          "max": 34.813,
+          "mean": 31.711,
+          "stddev": 2.147,
+          "p50": 30.961,
+          "p95": 34.441,
+          "p99": 34.739,
+          "samples": [
+            29.56,
+            32.954,
+            30.961,
+            34.813,
+            30.266
+          ],
+          "warmupSamples": [
+            36.24
+          ]
+        }
+      },
+      "checks": [
+        {
+          "name": "Zero orphan processes after teardown",
+          "passed": true,
+          "detail": "0 orphan PID(s) across 6 cold starts"
+        }
+      ],
+      "highlights": [
+        "p50 cold start: 30.96 ms (p95: 34.44 ms, min: 29.56 ms)"
+      ],
+      "metadata": {
+        "isolatedHomePerRun": true,
+        "trackedPidsCount": 6,
+        "trackedPids": [
+          83024,
+          83027,
+          83030,
+          83031,
+          83069,
+          83070
+        ],
+        "orphanPids": 0
+      }
+    },
+    "memory": {
+      "id": "memory",
+      "name": "Memory Footprint (Idle vs Active RSS)",
+      "description": "Samples OS Resident Set Size (RSS) via /proc/<pid>/status (Linux), ps (macOS), or PowerShell/WMI (Windows), alongside Node heap/RSS breakdown in synthetic mode.",
+      "mode": "synthetic",
+      "metrics": {
+        "idle_rss_mb": {
+          "unit": "MB",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 47.07,
+          "max": 47.26,
+          "mean": 47.14,
+          "stddev": 0.08,
+          "p50": 47.09,
+          "p95": 47.24,
+          "p99": 47.26,
+          "samples": [
+            47.09,
+            47.07,
+            47.26,
+            47.09,
+            47.19
+          ],
+          "warmupSamples": [
+            47.32
+          ]
+        },
+        "active_rss_mb": {
+          "unit": "MB",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 65.59,
+          "max": 65.93,
+          "mean": 65.74,
+          "stddev": 0.15,
+          "p50": 65.73,
+          "p95": 65.91,
+          "p99": 65.93,
+          "samples": [
+            65.83,
+            65.59,
+            65.73,
+            65.61,
+            65.93
+          ],
+          "warmupSamples": [
+            65.93
+          ]
+        },
+        "rss_delta_mb": {
+          "unit": "MB",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 18.48,
+          "max": 18.75,
+          "mean": 18.6,
+          "stddev": 0.13,
+          "p50": 18.52,
+          "p95": 18.74,
+          "p99": 18.75,
+          "samples": [
+            18.74,
+            18.52,
+            18.48,
+            18.52,
+            18.75
+          ],
+          "warmupSamples": []
+        },
+        "peak_rss_mb": {
+          "unit": "MB",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 65.84,
+          "max": 66.2,
+          "mean": 66,
+          "stddev": 0.15,
+          "p50": 66,
+          "p95": 66.18,
+          "p99": 66.2,
+          "samples": [
+            66.08,
+            65.84,
+            66,
+            65.88,
+            66.2
+          ],
+          "warmupSamples": []
+        }
+      },
+      "checks": [
+        {
+          "name": "RSS sampling valid (active load measurable)",
+          "passed": true,
+          "detail": "Platform darwin, source: process.memoryUsage().rss (libuv kernel RSS fallback), idle=47.09 MB -> active=65.73 MB"
+        },
+        {
+          "name": "Zero orphan processes after teardown",
+          "passed": true,
+          "detail": "0 orphan PID(s) across 6 runs"
+        }
+      ],
+      "highlights": [
+        "Idle RSS p50: 47.09 MB | Active RSS p50: 65.73 MB (delta: +18.52 MB)",
+        "Node breakdown (latest run): idle heap 4.53 MB -> active heap 4.9 MB"
+      ],
+      "metadata": {
+        "sampleCount": 3,
+        "sampleIntervalMs": 25,
+        "rssSource": "process.memoryUsage().rss (libuv kernel RSS fallback)",
+        "syntheticLoadMb": 16,
+        "nodeMemoryBreakdown": {
+          "idleRssMb": 47.19,
+          "idleHeapUsedMb": 4.53,
+          "activeRssMb": 65.93,
+          "activeHeapUsedMb": 4.9
+        },
+        "trackedPids": [
+          83072,
+          83298,
+          83536,
+          83769,
+          84106,
+          84421
+        ],
+        "orphanPids": 0
+      }
+    },
+    "first-word": {
+      "id": "first-word",
+      "name": "First-Word Streaming Latency (Cold vs Standby)",
+      "description": "Compares prompt submit -> first streamed token delta latency for a cold provider launch versus a standby pre-warmed provider using a deterministic stream-json protocol.",
+      "mode": "synthetic",
+      "metrics": {
+        "cold_first_word_ms": {
+          "unit": "ms",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 29.933,
+          "max": 37.506,
+          "mean": 33.036,
+          "stddev": 2.869,
+          "p50": 32.256,
+          "p95": 36.779,
+          "p99": 37.361,
+          "samples": [
+            31.615,
+            32.256,
+            37.506,
+            29.933,
+            33.868
+          ],
+          "warmupSamples": [
+            42.349
+          ]
+        },
+        "warm_first_word_ms": {
+          "unit": "ms",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 0.553,
+          "max": 0.803,
+          "mean": 0.7,
+          "stddev": 0.1,
+          "p50": 0.687,
+          "p95": 0.799,
+          "p99": 0.802,
+          "samples": [
+            0.687,
+            0.553,
+            0.673,
+            0.803,
+            0.783
+          ],
+          "warmupSamples": [
+            0.628
+          ]
+        },
+        "standby_speedup_ms": {
+          "unit": "ms",
+          "direction": "higher_is_better",
+          "count": 5,
+          "min": 29.13,
+          "max": 36.833,
+          "mean": 32.336,
+          "stddev": 2.892,
+          "p50": 31.703,
+          "p95": 36.084,
+          "p99": 36.683,
+          "samples": [
+            30.928,
+            31.703,
+            36.833,
+            29.13,
+            33.085
+          ],
+          "warmupSamples": []
+        },
+        "standby_speedup_ratio": {
+          "unit": "x",
+          "direction": "higher_is_better",
+          "count": 5,
+          "min": 37.28,
+          "max": 58.3,
+          "mean": 48.12,
+          "stddev": 8.76,
+          "p50": 46.04,
+          "p95": 57.79,
+          "p99": 58.2,
+          "samples": [
+            46.04,
+            58.3,
+            55.71,
+            37.28,
+            43.25
+          ],
+          "warmupSamples": []
+        }
+      },
+      "checks": [
+        {
+          "name": "Standby pre-warm faster than cold launch",
+          "passed": true,
+          "detail": "warm p50=0.69 ms vs cold p50=32.26 ms (46.0x faster)"
+        },
+        {
+          "name": "Zero orphan provider processes",
+          "passed": true,
+          "detail": "0 orphan PID(s) across 12 provider spawns"
+        }
+      ],
+      "highlights": [
+        "Cold launch p50: 32.26 ms -> Standby pre-warm p50: 0.69 ms (46.0x speedup, -31.70 ms)"
+      ],
+      "metadata": {
+        "protocol": "stream-json-v1",
+        "trackedPids": [
+          84858,
+          84876,
+          84900,
+          84917,
+          84941,
+          84961,
+          85003,
+          85005,
+          85017,
+          85018,
+          85030,
+          85062
+        ],
+        "orphanPids": 0
+      }
+    },
+    "diff-render": {
+      "id": "diff-render",
+      "name": "Diff Parse, Index & Virtualized Render Budget",
+      "description": "Generates deterministic multi-file unified diffs (50 files / 5,000 lines and 200 files / 20,000 lines) and benchmarks unified diff parsing, hunk indexing, throughput (lines/sec), and virtualized viewport slicing against the 16.67 ms 60 fps frame budget.",
+      "mode": "synthetic",
+      "metrics": {
+        "parse_index_50f_ms": {
+          "unit": "ms",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 0.447,
+          "max": 3.126,
+          "mean": 1.412,
+          "stddev": 1.228,
+          "p50": 0.69,
+          "p95": 2.962,
+          "p99": 3.093,
+          "samples": [
+            0.69,
+            3.126,
+            2.303,
+            0.447,
+            0.494
+          ],
+          "warmupSamples": [
+            3.731
+          ]
+        },
+        "parse_index_200f_ms": {
+          "unit": "ms",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 1.83,
+          "max": 4.918,
+          "mean": 2.932,
+          "stddev": 1.423,
+          "p50": 2.073,
+          "p95": 4.728,
+          "p99": 4.88,
+          "samples": [
+            4.918,
+            3.969,
+            1.83,
+            1.867,
+            2.073
+          ],
+          "warmupSamples": [
+            4.026
+          ]
+        },
+        "throughput_lines_per_sec": {
+          "unit": "lines/s",
+          "direction": "higher_is_better",
+          "count": 5,
+          "min": 5123860,
+          "max": 13767355,
+          "mean": 10178397,
+          "stddev": 4123194,
+          "p50": 12155076,
+          "p95": 13713101,
+          "p99": 13756504,
+          "samples": [
+            5123860,
+            6349606,
+            13767355,
+            13496086,
+            12155076
+          ],
+          "warmupSamples": []
+        },
+        "virtual_frame_p95_ms": {
+          "unit": "ms",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 0.001,
+          "max": 0.0014,
+          "mean": 0.0012,
+          "stddev": 0.0002,
+          "p50": 0.0011,
+          "p95": 0.0014,
+          "p99": 0.0014,
+          "samples": [
+            0.0013,
+            0.0014,
+            0.001,
+            0.0011,
+            0.001
+          ],
+          "warmupSamples": []
+        }
+      },
+      "checks": [
+        {
+          "name": "Within 60 fps frame budget (16.67 ms)",
+          "passed": true,
+          "detail": "virtual window p95=0.0014 ms vs 16.67 ms target"
+        },
+        {
+          "name": "Exact multi-file diff parse integrity",
+          "passed": true,
+          "detail": "medium=50f/5000L, large=200f/20000L"
+        }
+      ],
+      "highlights": [
+        "200 files / 20,000 changed lines (25200 total rows) parsed & indexed in p50=2.07 ms (12,155,076 lines/sec)",
+        "Virtualized 60-row viewport scroll slice p95: 0.0014 ms (well within 16.67 ms 60 fps budget)"
+      ],
+      "metadata": {
+        "frameBudgetMs": 16.67,
+        "viewportRows": 60,
+        "scrollFramesPerRun": 120,
+        "mediumWorkload": {
+          "files": 50,
+          "hunks": 250,
+          "changedLines": 5000,
+          "totalRows": 6300
+        },
+        "largeWorkload": {
+          "files": 200,
+          "hunks": 1000,
+          "changedLines": 20000,
+          "totalRows": 25200
+        }
+      }
+    },
+    "survival": {
+      "id": "survival",
+      "name": "Daemon Restart & Session Survival",
+      "description": "Verifies session stream continuity across a runtime restart / exec() handover, measuring handoff duration while asserting zero dropped sequence numbers and zero orphan child PIDs after teardown.",
+      "mode": "synthetic",
+      "metrics": {
+        "handoff_ms": {
+          "unit": "ms",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 76.795,
+          "max": 130.546,
+          "mean": 95.259,
+          "stddev": 21.409,
+          "p50": 90.095,
+          "p95": 124.07,
+          "p99": 129.251,
+          "samples": [
+            76.795,
+            80.691,
+            90.095,
+            130.546,
+            98.167
+          ],
+          "warmupSamples": [
+            104.882
+          ]
+        },
+        "dropped_sequences": {
+          "unit": "count",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 0,
+          "max": 0,
+          "mean": 0,
+          "stddev": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "samples": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "warmupSamples": []
+        },
+        "duplicate_sequences": {
+          "unit": "count",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 0,
+          "max": 0,
+          "mean": 0,
+          "stddev": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "samples": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "warmupSamples": []
+        },
+        "orphan_pids": {
+          "unit": "count",
+          "direction": "lower_is_better",
+          "count": 5,
+          "min": 0,
+          "max": 0,
+          "mean": 0,
+          "stddev": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "samples": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "warmupSamples": []
+        }
+      },
+      "checks": [
+        {
+          "name": "Zero dropped or duplicate sequence numbers",
+          "supported": true,
+          "passed": true,
+          "detail": "0 dropped, 0 duplicate across 78 frames (39 pre-restart, 39 post-restart) in 6 handovers"
+        },
+        {
+          "name": "Zero orphan/ghost child PIDs after teardown",
+          "passed": true,
+          "detail": "0 orphan PID(s)/process group(s) out of 24 spawned processes"
+        },
+        {
+          "name": "Daemon generation transitioned cleanly",
+          "passed": true,
+          "detail": "gen 1 -> gen 2 verified on every run"
+        }
+      ],
+      "highlights": [
+        "Handover p50: 90.09 ms (p95: 124.07 ms) with 0 dropped / 0 duplicate frames across 78 observed frames and 0 orphan PIDs"
+      ],
+      "metadata": {
+        "sequenceContinuity": {
+          "supported": true,
+          "source": "synthetic-daemon"
+        },
+        "framesObserved": 78,
+        "framesBeforeRestart": 39,
+        "framesAfterRestart": 39,
+        "droppedSequences": 0,
+        "duplicateSequences": 0,
+        "totalDroppedSequences": 0,
+        "totalDuplicateSequences": 0,
+        "supportedIterations": 6,
+        "unsupportedIterations": 0,
+        "failedIterations": [],
+        "totalOrphanPids": 0,
+        "trackedPids": [
+          85118,
+          85140,
+          85196,
+          85220,
+          85277,
+          85297,
+          85353,
+          85375,
+          85440,
+          85454,
+          85544,
+          85553,
+          85591,
+          85593,
+          85598,
+          85601,
+          85608,
+          85609,
+          85610,
+          85613,
+          85621,
+          85623,
+          85631,
+          85635
+        ],
+        "trackedProcessGroups": [
+          85118,
+          85196,
+          85277,
+          85353,
+          85440,
+          85544,
+          85591,
+          85598,
+          85608,
+          85610,
+          85621,
+          85631
+        ]
+      }
+    }
+  }
+}

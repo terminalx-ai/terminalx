@@ -653,3 +653,70 @@ describe("the Machines section (PRO-345)", () => {
     expect(screen.queryByTestId("machines-section")).toBeNull();
   });
 });
+
+describe("status grouping shortcuts and last-response descending order", () => {
+  it("orders sessions by last response descending and assigns quick-jump shortcuts sequentially across status groups and grouping changes", async () => {
+    const t = (day: number) => new Date(Date.UTC(2026, 9, day)).toISOString();
+    await boot([
+      // Running sessions with older and newer last responses
+      session("run-old", "/repos/web", t(1), { lastMessageAt: t(2) }, "in_progress"),
+      session("run-new", "/repos/web", t(1), { lastMessageAt: t(9) }, "in_progress"),
+      // Idle sessions whose creation dates differ from their last response timestamps
+      session("idle-newest-reply", "/repos/web", t(1), { lastMessageAt: t(10) }, "idle"),
+      session("idle-mid-reply", "/repos/web", t(8), { lastMessageAt: t(6) }, "idle"),
+      session("idle-oldest-reply", "/repos/web", t(9), { lastMessageAt: t(3) }, "idle"),
+    ]);
+    act(() => {
+      store.selectSession(null);
+      prefs.setPrefs({ sidebarLayout: "status", sidebarGroupBy: "status", sidebarSort: "updated" });
+    });
+    mount();
+
+    const { isMac } = await import("@/lib/platform");
+    const mod = isMac ? "⌘" : "Ctrl+";
+    const rowBadges = () =>
+      [...screen.getByTestId("conversation-list").querySelectorAll("[data-row-sessions]")].map((el) => [
+        el.getAttribute("data-row-sessions"),
+        el.querySelector('[data-testid="quick-jump-badge"]')?.textContent ?? null,
+      ]);
+
+    act(() => { fireEvent.keyDown(window, { key: isMac ? "Meta" : "Control", metaKey: isMac, ctrlKey: !isMac }); });
+
+    // Running group gets ⌘1..⌘2 (ordered by lastMessageAt desc), Idle group gets ⌘3..⌘5 (ordered by lastMessageAt desc).
+    expect(rowBadges()).toEqual([
+      ["run-new", `${mod}1`],
+      ["run-old", `${mod}2`],
+      ["idle-newest-reply", `${mod}3`],
+      ["idle-mid-reply", `${mod}4`],
+      ["idle-oldest-reply", `${mod}5`],
+    ]);
+
+    // Mod+2 jumps to run-old (slot 2 in status grouping), NOT idle-newest-reply.
+    act(() => { fireEvent.keyDown(window, { key: "2", code: "Digit2", metaKey: isMac, ctrlKey: !isMac }); });
+    expect(store.getSessionStore().selectedSessionId).toBe("run-old");
+
+    // Collapsing the Running group immediately reassigns ⌘1..⌘3 to the visible Idle rows.
+    fireEvent.click(screen.getByRole("button", { name: "Running 2" }));
+    expect(rowBadges()).toEqual([
+      ["idle-newest-reply", `${mod}1`],
+      ["idle-mid-reply", `${mod}2`],
+      ["idle-oldest-reply", `${mod}3`],
+    ]);
+
+    // Switching Group By to None reassigns ⌘1..⌘5 strictly by last response descending across all sessions.
+    act(() => prefs.setPrefs({ sidebarLayout: "list", sidebarGroupBy: "none" }));
+    expect(rowBadges()).toEqual([
+      ["idle-newest-reply", `${mod}1`],
+      ["run-new", `${mod}2`],
+      ["idle-mid-reply", `${mod}3`],
+      ["idle-oldest-reply", `${mod}4`],
+      ["run-old", `${mod}5`],
+    ]);
+
+    // Mod+1 now jumps to idle-newest-reply.
+    act(() => { fireEvent.keyDown(window, { key: "1", code: "Digit1", metaKey: isMac, ctrlKey: !isMac }); });
+    expect(store.getSessionStore().selectedSessionId).toBe("idle-newest-reply");
+
+    act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
+  });
+});

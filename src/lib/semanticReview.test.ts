@@ -8,19 +8,29 @@ vi.mock("@tauri-apps/api/core", () => ({
 import {
   MAX_AI_RAW_OUTPUT_CHARS,
   MAX_AUTOFIX_PROMPT_CHARS,
+  MAX_INLINE_PR_COMMENT_BYTES,
   analyzeSemanticDiff,
+  assignFindingsToHunks,
   buildClientAutofixPrompt,
+  buildPrCommentRevisionKey,
   buildSemanticAutofixPrompt,
   buildSemanticReviewAiPrompt,
   computeRefactorPercentage,
   countFindingsBySeverity,
   filterFindingsBySeverity,
   findingsForGroup,
+  formatFindingInlineCommentDraft,
+  getInlinePrCommentByteLength,
   groupFindingsByFile,
+  isInlinePrCommentBodyValid,
+  isPrReviewContextReady,
   isPureRefactorGroup,
   mergeReviewFindings,
   parseClientAiFindings,
+  parsePrRepoFromUrl,
   parseSemanticReviewAiFindings,
+  postSemanticReviewInlineComment,
+  resolveHunkCommentAnchor,
   sortGroupsByImpact,
   type ReviewFinding,
   type SemanticHunkGroup,
@@ -156,6 +166,133 @@ describe("semanticReview IPC wrappers", () => {
       findings,
       workspaceDir: "/repo",
     });
+
+    invokeMock.mockClear();
+    await postSemanticReviewInlineComment({
+      workspacePath: "/repo",
+      prNumber: 42,
+      commitSha: "0123456789abcdef0123456789abcdef01234567",
+      filePath: "src/worker.rs",
+      line: 20,
+      side: "RIGHT",
+      body: "Check error handling here.",
+      repo: "acme/app",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_post_inline_comment", {
+      workspacePath: "/repo",
+      prNumber: 42,
+      commitSha: "0123456789abcdef0123456789abcdef01234567",
+      filePath: "src/worker.rs",
+      line: 20,
+      side: "RIGHT",
+      body: "Check error handling here.",
+      repo: "acme/app",
+    });
+  });
+
+  it("validates PR context readiness, UTF-8 byte limits, PR URLs, revision keys, and hunk finding assignment", () => {
+    const fullSha = "0123456789abcdef0123456789abcdef01234567";
+    expect(isPrReviewContextReady(42, fullSha, "/workspace/repo")).toBe(true);
+    expect(isPrReviewContextReady(42, "0123456", "/workspace/repo")).toBe(true);
+    expect(isPrReviewContextReady(42, fullSha)).toBe(false);
+    expect(isPrReviewContextReady(42, fullSha, "")).toBe(false);
+    expect(isPrReviewContextReady(42, fullSha, "   ")).toBe(false);
+    expect(isPrReviewContextReady(null, fullSha, "/workspace/repo")).toBe(false);
+    expect(isPrReviewContextReady(0, fullSha, "/workspace/repo")).toBe(false);
+    expect(isPrReviewContextReady(42, "", "/workspace/repo")).toBe(false);
+    expect(isPrReviewContextReady(42, "not-a-sha", "/workspace/repo")).toBe(false);
+    expect(isPrReviewContextReady(42, "a".repeat(41), "/workspace/repo")).toBe(false);
+
+    // UTF-8 byte length validation catches multi-byte payloads even when UTF-16 length < 16384.
+    const emojiOverLimit = "🚀".repeat(4097); // 4097 * 4 = 16388 UTF-8 bytes > 16384
+    expect(emojiOverLimit.length).toBeLessThan(MAX_INLINE_PR_COMMENT_BYTES);
+    expect(getInlinePrCommentByteLength(emojiOverLimit)).toBe(16_388);
+    expect(isInlinePrCommentBodyValid(emojiOverLimit)).toBe(false);
+    expect(isInlinePrCommentBodyValid("a".repeat(MAX_INLINE_PR_COMMENT_BYTES))).toBe(true);
+    expect(isInlinePrCommentBodyValid("   \n\t ")).toBe(false);
+
+    // PR URL repo slug extraction (github.com + GitHub Enterprise).
+    expect(parsePrRepoFromUrl("https://github.com/acme/app/pull/42")).toBe("acme/app");
+    expect(parsePrRepoFromUrl("https://ghe.corp.example/acme/app/pull/99")).toBe(
+      "ghe.corp.example/acme/app",
+    );
+    expect(parsePrRepoFromUrl("http://github.com/acme/app/pull/42")).toBeNull();
+    expect(parsePrRepoFromUrl("https://github.com:8443/acme/app/pull/42")).toBeNull();
+    expect(parsePrRepoFromUrl("https://github.com/acme/app/issues/42")).toBeNull();
+
+    // Composite revision key scopes drafts/locks/badges per PR revision.
+    expect(
+      buildPrCommentRevisionKey("fnd-1", {
+        prRepo: "acme/app",
+        prNumber: 42,
+        prCommitSha: fullSha,
+      }),
+    ).toBe(`acme/app:42:${fullSha}:fnd-1`);
+
+    // Multi-hunk file finding assignment attaches strictly by line range and unanchored only to first hunk.
+    const hunks = [
+      {
+        hunkId: "h1",
+        filePath: "src/worker.rs",
+        role: "implementation" as const,
+        oldStart: 10,
+        newStart: 10,
+        additions: 6,
+        deletions: 0,
+        classification: "logicEdit" as const,
+      },
+      {
+        hunkId: "h2",
+        filePath: "src/worker.rs",
+        role: "implementation" as const,
+        oldStart: 50,
+        newStart: 50,
+        additions: 6,
+        deletions: 0,
+        classification: "logicEdit" as const,
+      },
+    ];
+    const lookup = new Map([
+      ["h1", { newStart: 10, newCount: 6, oldStart: 10, oldCount: 2 }],
+      ["h2", { newStart: 50, newCount: 6, oldStart: 50, oldCount: 2 }],
+    ]);
+    const assigned = assignFindingsToHunks(
+      hunks,
+      [
+        makeFinding({ id: "f-h1", startLine: 12, endLine: 12 }),
+        makeFinding({ id: "f-h2", startLine: 53, endLine: 53 }),
+        makeFinding({ id: "f-unanchored", startLine: 2, endLine: 2 }),
+      ],
+      lookup,
+    );
+    expect(assigned.get("h1")?.map((f) => f.id)).toEqual(["f-h1", "f-unanchored"]);
+    expect(assigned.get("h2")?.map((f) => f.id)).toEqual(["f-h2"]);
+
+    const draft = formatFindingInlineCommentDraft(makeFinding());
+    expect(draft).toContain("**[Warning · Error Handling] Unchecked unwrap call**");
+    expect(draft).toContain("May panic on malformed input.");
+    expect(draft).toContain("**Suggested fix:** Propagate error with `?`.");
+
+    expect(
+      resolveHunkCommentAnchor(
+        { oldStart: 10, newStart: 10, additions: 3, deletions: 1 },
+        {
+          lines: [
+            { kind: "context", content: "ctx", oldLine: 10, newLine: 10 },
+            { kind: "added", content: "new", newLine: 12 },
+          ],
+        },
+      ),
+    ).toEqual({ line: 12, side: "RIGHT" });
+
+    expect(
+      resolveHunkCommentAnchor(
+        { oldStart: 15, newStart: 0, additions: 0, deletions: 4 },
+        {
+          lines: [{ kind: "removed", content: "old", oldLine: 16 }],
+        },
+      ),
+    ).toEqual({ line: 16, side: "LEFT" });
   });
 });
 

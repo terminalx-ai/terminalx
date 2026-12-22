@@ -162,8 +162,12 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     cap("orchestrator.windowCeiling", 100.0, PERCENT),
     cap("orchestrator.projects.*.windowCeiling", 100.0, PERCENT),
     // PRO-624: Swarm Mode defaults.
+    Constraint { key: "orchestrator.swarmCoordinatorAgent", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.swarmCoordinatorModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.swarmCoordinatorEffort", rule: Rule::OneOfOrNull(&crate::orchestration::routing::EFFORTS), why: CEILING },
+    Constraint { key: "orchestrator.swarmWorkerAgent", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.swarmWorkerModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.swarmWorkerEffort", rule: Rule::OneOfOrNull(&crate::orchestration::routing::EFFORTS), why: CEILING },
     one_of("orchestrator.swarmWorkspaceMode", &super::SWARM_WORKSPACE_MODES),
     whole(
         "orchestrator.swarmMaxMembers",
@@ -176,8 +180,12 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     Constraint { key: "orchestrator.swarmDefaultTarget", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.projects.*.swarmEnabledByDefault", rule: Rule::BoolOrNull, why: "expected true or false" },
     whole_or_null("orchestrator.projects.*.swarmDefaultWorkers", 1, super::MAX_SWARM_DEFAULT_WORKERS, "expected a number of swarm workers from 1 to 15"),
+    Constraint { key: "orchestrator.projects.*.swarmCoordinatorAgent", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.projects.*.swarmCoordinatorModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.projects.*.swarmCoordinatorEffort", rule: Rule::OneOfOrNull(&crate::orchestration::routing::EFFORTS), why: CEILING },
+    Constraint { key: "orchestrator.projects.*.swarmWorkerAgent", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "orchestrator.projects.*.swarmWorkerModel", rule: Rule::StringOrNull, why: "expected a string or null" },
+    Constraint { key: "orchestrator.projects.*.swarmWorkerEffort", rule: Rule::OneOfOrNull(&crate::orchestration::routing::EFFORTS), why: CEILING },
     one_of_or_null("orchestrator.projects.*.swarmWorkspaceMode", &super::SWARM_WORKSPACE_MODES),
     whole_or_null(
         "orchestrator.projects.*.swarmMaxMembers",
@@ -218,6 +226,14 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     Constraint { key: "mcpGateway.accountProfiles.*.enabled", rule: Rule::BoolOrNull, why: "expected true or false" },
     Constraint { key: "mcpGateway.accountProfiles.*.profile", rule: Rule::StringOrNull, why: "expected a string or null" },
     Constraint { key: "mcpGateway.accountProfiles.*.endpointUrl", rule: Rule::StringOrNull, why: "expected a string or null" },
+    // Opt-in External MCP HTTP + OAuth 2.1 server settings (default: off, read-only, local only).
+    whole(
+        "externalMcp.port",
+        super::MIN_EXTERNAL_MCP_PORT as u32,
+        super::MAX_EXTERNAL_MCP_PORT as u32,
+        "expected a port from 1024 to 65535",
+    ),
+    Constraint { key: "externalMcp.publicUrl", rule: Rule::StringOrNull, why: "expected a string or null" },
     // Local OS-level sandboxing and declarative security profiles (default: unrestricted / off).
     one_of_or_null("securityProfiles.enforcementOverride", &crate::os_sandbox::ENFORCEMENT_MODES),
     Constraint {

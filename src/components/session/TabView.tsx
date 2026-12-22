@@ -67,9 +67,10 @@ import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
+import { failureOf } from "@/components/chat/TurnBlock";
 import { TerminalPromptCard } from "@/components/chat/AskCards";
 import { terminalPromptError } from "@/lib/terminalPrompt";
-import { History, MessageSquare, Play, X } from "@/icons";
+import { ArrowLeftRight, History, MessageSquare, Play, X } from "@/icons";
 import { forkNotice, showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { AgentMark } from "@/components/AgentMark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -80,7 +81,7 @@ import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
 import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
-import { classifyRecovery, CONTINUE_PROMPT, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
+import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
@@ -93,6 +94,12 @@ import { RemoteHandoffDialog, type RemoteHandoffPurpose } from "./RemoteHandoffD
 import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
 import type { EditMessageRequest, ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
+import { ModelSelectionDialog } from "@/components/models/ModelSelectionDialog";
+import { ContinueOnDeviceDialog } from "./ContinueOnDeviceDialog";
+import { useFencedTab, type HandoffSource } from "@/lib/crossDeviceHandoff";
+import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
+import { connectedCloudClient } from "@/lib/cloudConnections";
+import { getMachineConnections } from "@/lib/machineConnections";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
 import { EFFORT_LABEL, MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
 import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
@@ -111,7 +118,7 @@ import { agentAccounts, supportsHeadlessSignIn, waitForSignIn, type AgentAccount
 import type { InlineSignInPhase, InlineSignInState } from "./InlineSignInAction";
 import { MentionPeopleContext, useMentionPeople } from "@/components/chat/useMentionPeople";
 import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
-import { cloudSessionKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
+import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { markMentionsRead, useMentionMarked } from "@/lib/mentionMarks";
 
 const newLoginIncident = () => ({
@@ -377,6 +384,8 @@ export function TabView({
   // The dialog keeps the actions it was opened with: a backend rebuilt meanwhile (a new outbox, a reconnect) neither reloads nor closes it.
   const [remoteHandoff, setRemoteHandoff] = useState<{ agent: string; model?: string; effort?: string | null; purpose: RemoteHandoffPurpose; actions: HandoffActions } | null>(null);
   const handOffTo = remoteCounterpart && handoff ? (purpose: RemoteHandoffPurpose) => setRemoteHandoff({ agent: remoteCounterpart.id, purpose, actions: handoff }) : undefined;
+  const [deviceHandoffOpen, setDeviceHandoffOpen] = useState(false);
+  const fencedForHandoff = useFencedTab(tab.id);
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
   // A tab that is a terminal has no agent to recover: what went wrong there is said as it is.
@@ -553,7 +562,31 @@ export function TabView({
     () => (local && backend.caps.recovery && !readOnly ? reporterFor(backend.logSessionId, tab.id, active) : null),
     [local, backend.caps.recovery, readOnly, backend.logSessionId, tab.id, active],
   );
-  const warningUp = !!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length);
+  const lastTurn = transcript.turns.at(-1);
+  // A settled failed turn already renders a single inline FailureCard in chat
+  // (with its error text, agent detail, Retry, and Retry in a new chat / Compact).
+  // Suppress the composer RecoveryBanner only when FailureCard actually renders
+  // actionable controls for this recovery, so we neither duplicate the card nor
+  // strand the user without actions.
+  const lastTurnFailure = useMemo(() => (lastTurn ? failureOf(lastTurn) : null), [lastTurn]);
+  const failureCardHandlesRecovery = useMemo(() => {
+    if (terminalMode || transcript.pendingAsks.length > 0 || !lastTurn || !lastTurnFailure) return false;
+    const canRetryInChat = !!backend.resendMessage && !gate?.blocked && !readOnly && lastTurn.prompt?.seq != null && !lastTurn.prompt.withdrawn;
+    const canRetryInNewChat = !!lastTurn.prompt && ((local && mayHandOff) || !!handoff);
+    if (recovery === "context_limit") {
+      const canCompact = !readOnly && backend.caps.write && !gate?.blocked;
+      return isContextLimitError(lastTurnFailure.text, lastTurnFailure.detail) && (canCompact || canRetryInNewChat);
+    }
+    if (recovery === "invalid_request") {
+      const canCompact = !readOnly && backend.caps.write && !gate?.blocked;
+      return isInvalidRequestError(lastTurnFailure.text, lastTurnFailure.detail) && (canCompact || canRetryInNewChat || canRetryInChat);
+    }
+    if (recovery === "failed") {
+      return canRetryInChat || canRetryInNewChat;
+    }
+    return false;
+  }, [terminalMode, transcript.pendingAsks.length, lastTurn, lastTurnFailure, backend.resendMessage, backend.caps.write, gate?.blocked, readOnly, local, mayHandOff, handoff, recovery]);
+  const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
   const notice = busyNotice ?? (recovery && actionError === RECOVERY_MESSAGES[recovery] ? null : actionError);
@@ -1760,6 +1793,21 @@ export function TabView({
           });
       };
 
+  const signInOpening = inlineSignIn?.incident === loginIncident && !loginIncident.cancelled && inlineSignIn.phase === "starting";
+  const signInBlockedReason = signInAgent
+    ? localSignInBlockedReason({
+        readOnly,
+        worktreeRemoved: session.worktreeRemoved,
+        canWrite: backend.caps.write,
+        readOnlyReason: backend.readOnlyReason,
+        gateBlocked: gate?.blocked ?? null,
+        pendingAsks: transcript.pendingAsks.length,
+        continueOpen,
+        continuationOpen,
+        recovering,
+        signInOpening,
+      })
+    : null;
   const loginAllowed = useRef(false);
   loginAllowed.current = local && !readOnly && !session.worktreeRemoved && backend.caps.write && !backend.readOnlyReason && !gate?.blocked && !transcript.pendingAsks.length && !continueOpen && !continuationOpen;
   const loginCurrent = (incident: typeof loginIncident) => currentLogin.current === incident && !incident.cancelled && !incident.paused && loginAllowed.current;
@@ -1883,7 +1931,6 @@ export function TabView({
   } : null;
   // Continue in new session: this computer's dialog for a local tab, the runtime's handoff for a cloud one.
   const continueElsewhere = local ? continueInNewSession : handOffTab(tab.harness);
-  const lastTurn = transcript.turns.at(-1);
   const failureInChat = useMemo(() => {
     if (!lastTurn || !recovery) return;
     const message = RECOVERY_MESSAGES[recovery];
@@ -1914,14 +1961,16 @@ export function TabView({
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
-  ) : (placement === "composer" && asksInChat ? null :
+  ) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
     <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
         onRetry={(model) => void retry(model)} onStop={() => stop("banner")} onSendContinue={() => void sendContinue()} onResend={backend.resendUnsent && !gate?.blocked ? () => void resend() : undefined}
+        onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
         onOpenTerminal={placement === "composer" && ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         signInPending={loginPending === loginIncident && !loginIncident.cancelled}
+        signInDisabledReason={signInBlockedReason}
         inlineSignIn={inlineSignInView}
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
         onContinue={continueElsewhere} orgLimit={orgLimit} />
@@ -2201,6 +2250,94 @@ export function TabView({
     await pty.write(paneId, "\r");
   }, [local, ptyFirst, session, tab, paneId]);
 
+  const deviceHandoffSource = useMemo<HandoffSource | null>(() => {
+    if (readOnly || optimistic || !backend.caps.write || backend.readOnlyReason) return null;
+    if (local) {
+      if (session.worktreeRemoved) return null;
+      const sourcePath = session.cwd || session.projectPath;
+      if (!sourcePath) return null;
+      return {
+        kind: "local",
+        path: sourcePath,
+        projectName: basename(session.projectPath || sourcePath) || session.title || "project",
+        title: session.title,
+        branch: session.branch ?? null,
+        sessionId: session.id,
+        tabId: tab.id,
+        currentAgent: tab.harness,
+        currentModel: tab.model ?? null,
+        currentEffort: tab.effort ?? null,
+        permissionMode: tab.permissionMode ?? null,
+        stopSourceTab: () => backend.stop(tab.id),
+      };
+    }
+    const machineParsed = parseMachineKey(backend.key);
+    if (machineParsed) {
+      const store = getMachineConnections();
+      const machine = store.machines.find((m) => m.machineId === machineParsed.machineId);
+      const client = store.connections[machineParsed.machineId]?.client ?? backend.modelClient ?? null;
+      if (!client) return null;
+      return {
+        kind: "machine",
+        machineId: machineParsed.machineId,
+        machineName: machine?.name ?? machineParsed.machineId,
+        ...(machineParsed.projectId ? { projectId: machineParsed.projectId } : {}),
+        projectName: basename(session.projectPath || session.cwd) || session.title || "project",
+        title: session.title,
+        branch: session.branch ?? null,
+        sessionId: backend.logSessionId,
+        tabId: tab.id,
+        currentAgent: tab.harness,
+        currentModel: tab.model ?? null,
+        currentEffort: tab.effort ?? null,
+        permissionMode: tab.permissionMode ?? null,
+        client,
+        stopSourceTab: () => backend.stop(tab.id),
+      };
+    }
+    const cloudParsed = parseCloudWorkspaceKey(backend.key);
+    if (cloudParsed) {
+      const wsKey = cloudWorkspaceKey(cloudParsed.orgId, cloudParsed.workspaceId);
+      const client = connectedCloudClient(wsKey) ?? backend.modelClient ?? null;
+      if (!client) return null;
+      const wsItem = findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId);
+      return {
+        kind: "cloud",
+        orgId: cloudParsed.orgId,
+        workspaceId: cloudParsed.workspaceId,
+        workspaceName: wsItem?.workspace.name ?? cloudParsed.workspaceId,
+        projectName: basename(session.projectPath || session.cwd) || session.title || "project",
+        title: session.title,
+        branch: session.branch ?? null,
+        sessionId: backend.logSessionId,
+        tabId: tab.id,
+        currentAgent: tab.harness,
+        currentModel: tab.model ?? null,
+        currentEffort: tab.effort ?? null,
+        permissionMode: tab.permissionMode ?? null,
+        client,
+        stopSourceTab: () => backend.stop(tab.id),
+      };
+    }
+    return null;
+  }, [
+    readOnly,
+    optimistic,
+    backend,
+    local,
+    session.worktreeRemoved,
+    session.cwd,
+    session.projectPath,
+    session.title,
+    session.branch,
+    session.id,
+    tab.id,
+    tab.harness,
+    tab.model,
+    tab.effort,
+    tab.permissionMode,
+  ]);
+
   const chat = (
     <RecoveryReports.Provider value={reporter}>
     <Chat
@@ -2260,7 +2397,8 @@ export function TabView({
       firstMessage={local && !readOnly && log.firstMessage && <FirstMessage message={log.firstMessage} session={session} agent={agentLabel} setup={setup} />}
       onReset={canReset ? handleReset : undefined}
       onRetryInNewChat={onRetryInNewChat}
-      signIn={signInAgent ? { label: "Sign in again", onSignIn: () => void requestSignIn() } : cloudSignIn}
+      onContinueInNewChat={!readOnly && !viewing && !gate?.blocked && (local ? mayHandOff : Boolean(handoff)) ? continueElsewhere : undefined}
+      signIn={signInAgent ? { label: "Sign in again", onSignIn: () => void requestSignIn(), disabledReason: signInBlockedReason ?? undefined } : cloudSignIn}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
       heldReplacedSeqs={heldReplacedSeqs}
@@ -2364,6 +2502,7 @@ export function TabView({
             onCancelSideQuestion: canAskSideQuestion ? cancelActiveSideQuestion : undefined,
             onDraftChange,
             onSend: send,
+            onContinueInNewChat: continueElsewhere,
             sentAfter,
             history,
             hasConversation: transcript.turns.length > 0,
@@ -2426,7 +2565,7 @@ export function TabView({
             contextUsed: transcript.contextUsed ?? tab.contextUsed ?? undefined,
             contextMax: contextMaxForUsage(tab.harness, transcript, tab.contextMax ?? undefined),
             handoffs,
-            disabled: !!gate?.blocked,
+            disabled: !!gate?.blocked || fencedForHandoff,
             // Until the backend answers, the tab's agent, model, effort and mode are the ones Create asked for.
             settingsLockedReason: gate && !gate.mayConfigure ? SETTINGS_LOCKED_REASON : optimistic ? SESSION_STARTING_REASON : null,
             modelLockedReason: handLock.model,
@@ -2434,7 +2573,9 @@ export function TabView({
             settingsNote: settingsNotice === "ignored" ? SETTINGS_IGNORED_REASON : settingsNotice === "pending" ? SETTINGS_WITH_NEXT_MESSAGE : byHandNote,
             settingsNoteWarning: settingsNotice === "ignored",
             canStop: !gate || gate.mayStop,
-            disabledReason: gate?.blocked ?? notice ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason),
+            disabledReason: fencedForHandoff
+              ? "This session is being handed off to another device."
+              : (gate?.blocked ?? notice ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason)),
             heldReason: backend.sendHeldReason ?? null,
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
@@ -2445,6 +2586,22 @@ export function TabView({
             mentionExtras,
           }}
         />
+        {deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && (
+          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center justify-end px-6 pb-2 @max-[520px]:px-3.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={fencedForHandoff}
+              onClick={() => setDeviceHandoffOpen(true)}
+              className="h-6 gap-1.5 text-2xs text-muted-foreground hover:text-foreground"
+              data-testid="tab-continue-on-device"
+            >
+              <ArrowLeftRight className="size-3" aria-hidden />
+              Continue on another device…
+            </Button>
+          </div>
+        )}
         </>
         )
         }
@@ -2712,6 +2869,25 @@ export function TabView({
         onWarning={setError}
       />
     )}
+    {deviceHandoffOpen && deviceHandoffSource && (
+      <ContinueOnDeviceDialog
+        open
+        source={deviceHandoffSource}
+        onClose={() => setDeviceHandoffOpen(false)}
+        renderModelSelector={({ value, onChange, disabled }) => (
+          <ModelSelectionDialog
+            value={value}
+            onChange={onChange}
+            label="Target agent and model"
+            placeholder="Keep current agent & model"
+            inheritLabel="Keep current"
+            allowInherit
+            disabled={disabled}
+            testId="handoff-model-selection-dialog"
+          />
+        )}
+      />
+    )}
     {continueOpen && <ContinuationDialog session={session} source={tab}
       onDelivered={(to) => {
         if (continuationLogin.current === currentLogin.current) cancelLogin();
@@ -2802,4 +2978,32 @@ function TabDraftComposer({ tabId, canSteer, onSteer, heldTray, composerProps }:
       />
     </>
   );
+}
+
+/**
+ * Why a local "Sign in" / "Sign in again" action cannot start right now.
+ * Mirrors the guards in `requestSignIn` so the button is disabled with a clear
+ * explanation instead of acting as a silent no-op.
+ */
+export function localSignInBlockedReason(input: {
+  readOnly: boolean;
+  worktreeRemoved?: boolean;
+  canWrite: boolean;
+  readOnlyReason?: string | null;
+  gateBlocked?: string | null;
+  pendingAsks: number;
+  continueOpen: boolean;
+  continuationOpen: boolean;
+  recovering: boolean;
+  signInOpening: boolean;
+}): string | null {
+  if (input.worktreeRemoved) return "This session’s worktree was removed.";
+  if (input.readOnlyReason) return input.readOnlyReason;
+  if (input.readOnly || !input.canWrite) return "This session is read-only.";
+  if (input.gateBlocked) return input.gateBlocked;
+  if (input.pendingAsks > 0) return "Answer the pending request first.";
+  if (input.continueOpen || input.continuationOpen) return "Finish or close the open dialog first.";
+  if (input.signInOpening) return "Sign-in is already opening.";
+  if (input.recovering) return "Another recovery action is in progress.";
+  return null;
 }

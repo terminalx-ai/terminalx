@@ -73,7 +73,7 @@ import { ComputerPanel } from "./ComputerPanel";
 import { noteExperimentalSettings } from "@/lib/experimentalSettings";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 // Settings → Experimental → Local VM tasks, which a tab's computer choice is behind.
 const choosing = (localVmTasks: boolean) => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks });

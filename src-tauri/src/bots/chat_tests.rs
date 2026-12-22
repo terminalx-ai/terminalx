@@ -346,7 +346,7 @@ fn a_bots_access_limits_its_sessions_modes() {
     crate::store::settings::save(&settings).unwrap();
     // A bot on an agent that cannot be given its role and memory is refused for now.
     let refused = super::super::update(sink.as_ref(), &bot.id, serde_json::from_value(serde_json::json!({"harness": "cursor"})).unwrap()).unwrap_err();
-    assert!(refused.to_string().contains("Claude Code or Codex"), "{refused:#}");
+    assert!(refused.to_string().contains("Claude Code, Codex, or Antigravity"), "{refused:#}");
 }
 
 #[test]
@@ -462,9 +462,10 @@ fn a_bots_session_on_an_agent_it_cannot_reach_is_refused_at_launch() {
     started.unknown.remove(SESSION_KEY);
     started.unknown.insert(STARTED_KEY.into(), serde_json::json!({ "id": bot.id }));
     let refused = refuse_unheld_launch(&started, "opencode").unwrap_err().to_string();
-    assert_eq!(refused, "Atlas runs on opencode, which cannot be given a bot's role and memory yet. Choose Claude Code or Codex for it.");
+    assert_eq!(refused, "Atlas runs on opencode, which cannot be given a bot's role and memory yet. Choose Claude Code, Codex, or Antigravity for it.");
     refuse_unheld_launch(&started, "claude").unwrap();
     refuse_unheld_launch(&started, "codex").unwrap();
+    refuse_unheld_launch(&started, "antigravity").unwrap();
     crate::bots::delete(sink.as_ref(), &bot.id).unwrap();
     refuse_unheld_launch(&started, "opencode").unwrap();
 }

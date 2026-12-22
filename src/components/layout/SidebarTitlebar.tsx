@@ -255,8 +255,8 @@ const GROUP_BY_OPTIONS: readonly { id: SidebarGroupBy; label: string }[] = [
 ];
 
 const SORT_BY_OPTIONS: readonly { id: "updated" | "created" | "custom"; label: string }[] = [
-  { id: "updated", label: "Last Updated" },
-  { id: "created", label: "Last Prompt" },
+  { id: "updated", label: "Last Response" },
+  { id: "created", label: "Created" },
   { id: "custom", label: "Manual Order" },
 ];
 
@@ -347,7 +347,7 @@ export function ViewMenu() {
     : prefs.sidebarSort === "created"
       ? "created"
       : "updated";
-  const sortLabel = SORT_BY_OPTIONS.find((item) => item.id === activeSort)?.label ?? "Last Updated";
+  const sortLabel = SORT_BY_OPTIONS.find((item) => item.id === activeSort)?.label ?? "Last Response";
 
   const lastActivityLabel = LAST_ACTIVITY_OPTIONS.find((item) => item.id === prefs.sidebarLastActivity)?.label ?? "Any time";
   const envLabel = ENVIRONMENT_OPTIONS.find((item) => item.id === prefs.sidebarEnvironment)?.label ?? "All";

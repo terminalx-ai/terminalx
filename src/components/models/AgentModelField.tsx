@@ -3,7 +3,7 @@ import { AgentMark } from "@/components/AgentMark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cn } from "@/lib/cn";
-import { AgentModelMenu } from "./AgentModelMenu";
+import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu } from "./AgentModelMenu";
 import { useFormAgentPicker, type FormAgentPickerInput } from "./useFormAgentPicker";
 
 /**
@@ -29,7 +29,7 @@ export function AgentModelField({
   const { agent, model, effort } = picker.parts;
   const dot = <span aria-hidden className="shrink-0 text-faint">·</span>;
   return (
-    <DropdownMenu {...menu.root}>
+    <DropdownMenu modal={false} {...menu.root}>
       <DropdownMenuTrigger asChild {...menu.trigger}>
         <button
           type="button"
@@ -53,7 +53,7 @@ export function AgentModelField({
           <ChevronDown aria-hidden className="size-3.5 shrink-0 text-faint" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[22rem] overflow-y-auto overscroll-contain scrollbar-thin">
+      <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
         <AgentModelMenu {...picker.menu} disabled={disabled} testIdPrefix={testIdPrefix} />
       </DropdownMenuContent>
     </DropdownMenu>

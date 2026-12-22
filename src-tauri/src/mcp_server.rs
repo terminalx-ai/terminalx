@@ -614,7 +614,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "manage_swarm",
-            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), publish a validated structured overview (`publish_overview`, coordinator only), rename the swarm (`title`, coordinator only), or switch a member's model (`model`).",
+            "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief and optional heterogeneous `agent`/`model`/`effort`/`machine`/`project` (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), publish a validated structured overview (`publish_overview`, coordinator only), rename the swarm (`title`, coordinator only), or switch a member's `model`, `agent`, or `effort` (`model`). Batching guidance: avoid batching `publish_overview` together with multiple large `action='add'` worker briefs in one parallel turn (prefer 1-2 worker spawns per turn) to prevent oversized streaming function-call payloads.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -649,9 +649,36 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional display role label for a newly added worker."
                     },
+                    "agent": {
+                        "type": "string",
+                        "description": "Optional agent/harness override for `add` or `model` (for example `claude`, `codex`, `antigravity`, `opencode`, `gemini`, or `acp:<id>`). Omit on `add` to inherit the configured default worker agent or coordinator harness."
+                    },
+                    "harness": {
+                        "type": "string",
+                        "description": "Alias for `agent`."
+                    },
                     "model": {
                         "type": "string",
                         "description": "Model override for `add` or new model for `model`. Omit on `add` to inherit the coordinator's active model or configured default worker model."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "xhigh", "max"],
+                        "description": "Optional reasoning effort override for `add` or `model` (`low`, `medium`, `high`, `xhigh`, or `max`)."
+                    },
+                    "machine": {
+                        "type": "string",
+                        "description": "Optional execution target for `add`: `local`, `auto`, `machine:<id>`, `ssh:<host>`, `cloud:<org>:<ws>`, or `cloud-vm:<id>`."
+                    },
+                    "machine_target": {
+                        "description": "Alias for `machine` (target token string or `{ kind, hostId, label? }` object)."
+                    },
+                    "machineTarget": {
+                        "description": "CamelCase alias for `machine_target`."
+                    },
+                    "project": {
+                        "type": "string",
+                        "description": "Optional target project path or identifier for remote/cross-project worker dispatch on `add`."
                     },
                     "workspace": {
                         "type": "string",
@@ -1144,9 +1171,8 @@ pub enum McpExposureMode {
     /// calling tab's workspace and permission mode.
     TabScoped { session_tools: bool },
     /// Full TerminalX parity server for external agents (`terminalx mcp --full`
-    /// or `terminalx mcp http`), exposing the complete control plane and
-    /// MCP resources.
-    Full { read_only: bool },
+    /// or `terminalx mcp http`), governed by [`crate::mcp_policy::ExternalMcpPolicy`].
+    Full(crate::mcp_policy::ExternalMcpPolicy),
 }
 
 /// Execution backend for MCP `tools/call`. Production uses [`ControlExecutor`];
@@ -1367,24 +1393,27 @@ pub fn handle_json_value_with_mode(
         "tools/list" => {
             let tools = match mode {
                 McpExposureMode::TabScoped { session_tools } => offered_tools(session_tools),
-                McpExposureMode::Full { read_only } => crate::mcp_full::full_tool_definitions(read_only),
+                McpExposureMode::Full(policy) => crate::mcp_full::full_tool_definitions_for_policy(policy),
             };
             jsonrpc_result(id, json!({ "tools": tools }))
         }
-        "resources/list" if matches!(mode, McpExposureMode::Full { .. }) => {
+        "resources/list" if matches!(mode, McpExposureMode::Full(_)) => {
             jsonrpc_result(id, json!({ "resources": crate::mcp_full::full_resources() }))
         }
-        "resources/templates/list" if matches!(mode, McpExposureMode::Full { .. }) => {
+        "resources/templates/list" if matches!(mode, McpExposureMode::Full(_)) => {
             jsonrpc_result(
                 id,
                 json!({ "resourceTemplates": crate::mcp_full::full_resource_templates() }),
             )
         }
-        "resources/read" if matches!(mode, McpExposureMode::Full { .. }) => {
+        "resources/read" if matches!(mode, McpExposureMode::Full(_)) => {
+            let McpExposureMode::Full(policy) = mode else {
+                unreachable!();
+            };
             let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                 return Some(jsonrpc_error(id, -32602, "Invalid params: missing resource uri"));
             };
-            match crate::mcp_full::read_full_resource(executor, uri) {
+            match crate::mcp_full::read_full_resource_with_policy(executor, uri, policy) {
                 Ok(result) => jsonrpc_result(id, result),
                 Err(err) => jsonrpc_error(id, -32602, format!("{}: {}", err.code, err.message)),
             }
@@ -1406,7 +1435,7 @@ pub fn handle_json_value_with_mode(
                         return Some(jsonrpc_error(id, -32602, format!("Unknown tool: {name}")));
                     }
                 }
-                McpExposureMode::Full { read_only } => {
+                McpExposureMode::Full(policy) => {
                     if !crate::mcp_full::is_known_full_tool(name) {
                         return Some(jsonrpc_error(id, -32602, format!("Unknown tool: {name}")));
                     }
@@ -1414,7 +1443,7 @@ pub fn handle_json_value_with_mode(
                     if !arguments.is_object() {
                         return Some(jsonrpc_error(id, -32602, "Invalid params: arguments must be an object"));
                     }
-                    if let Err(reason) = crate::mcp_full::validate_full_tool_call(name, &arguments, read_only) {
+                    if let Err(reason) = crate::mcp_full::validate_full_tool_call_with_policy(name, &arguments, policy) {
                         return Some(jsonrpc_error(id, -32602, reason));
                     }
                 }
@@ -1494,17 +1523,21 @@ pub fn serve_stdio_with_mode<R: BufRead, W: Write>(
 const MCP_HELP: &str = r#"terminalx mcp — expose TerminalX over the Model Context Protocol (MCP)
 
 Usage:
-  terminalx mcp                              Tab-scoped stdio MCP server (used internally by TerminalX tabs)
-  terminalx mcp --full [--read-only]         Full TerminalX parity stdio MCP server for external agents
-  terminalx mcp http [OPTIONS]               Streamable HTTP MCP server for external agents (Grok, Muse, etc.)
-  terminalx mcp config [--http] [OPTIONS]    Print ready-to-paste MCP client configuration JSON
+  terminalx mcp                                            Tab-scoped stdio MCP server (internal to TerminalX tabs)
+  terminalx mcp --full [--read-only] [--allow-machines] [--allow-cloud]
+                                                           Full TerminalX parity stdio MCP server for external agents
+  terminalx mcp http [OPTIONS]                             Streamable HTTP + OAuth 2.1 MCP server (ChatGPT, Grok, Muse)
+  terminalx mcp config [--http] [OPTIONS]                  Print ready-to-paste MCP client configuration JSON
 
 HTTP Options:
   --host IP              Bind address (default: 127.0.0.1; loopback-only unless --allow-remote)
   --port PORT            TCP port (default: 7742)
   --read-only            Expose read-only tools and resources only
+  --allow-machines       Permit external MCP clients to access paired machines (off by default)
+  --allow-cloud          Permit external MCP clients to access Cloud workspaces (off by default)
+  --public-url URL       Public HTTPS URL (e.g. Cloudflare/Tailscale tunnel) advertised in OAuth metadata
   --token-env VAR        Environment variable holding the Bearer token (default: TERMINALX_MCP_HTTP_TOKEN)
-  --allow-remote         Allow binding to a non-loopback address (requires Bearer token)
+  --allow-remote         Allow binding to a non-loopback address (requires Bearer/OAuth auth)
 "#;
 
 /// Whether the current process environment indicates it is running inside a
@@ -1544,12 +1577,15 @@ pub fn extract_mcp_cli_args(args: &[String]) -> Option<&[String]> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpCliCommand {
     TabScopedStdio,
-    FullStdio { read_only: bool },
+    FullStdio {
+        policy: crate::mcp_policy::ExternalMcpPolicy,
+    },
     Http {
         host: std::net::IpAddr,
         port: u16,
-        read_only: bool,
+        policy: crate::mcp_policy::ExternalMcpPolicy,
         allow_remote: bool,
+        public_url: Option<String>,
         token_env: Option<String>,
     },
     Config {
@@ -1573,13 +1609,18 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
         let mut host: std::net::IpAddr = crate::mcp_http::DEFAULT_HTTP_HOST.parse().expect("loopback ip");
         let mut port = crate::mcp_http::DEFAULT_HTTP_PORT;
         let mut read_only = false;
+        let mut allow_machines = false;
+        let mut allow_cloud = false;
         let mut allow_remote = false;
+        let mut public_url: Option<String> = None;
         let mut token_env: Option<String> = None;
         let mut i = 1;
         while i < rest.len() {
             match rest[i].as_str() {
                 "-h" | "--help" => return Ok(McpCliCommand::Help),
                 "--read-only" => read_only = true,
+                "--allow-machines" => allow_machines = true,
+                "--allow-cloud" => allow_cloud = true,
                 "--allow-remote" => allow_remote = true,
                 "--host" => {
                     i += 1;
@@ -1590,6 +1631,11 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
                     i += 1;
                     let raw = rest.get(i).ok_or("--port requires a port number")?;
                     port = raw.parse().map_err(|_| format!("Invalid port for --port: {raw}"))?;
+                }
+                "--public-url" => {
+                    i += 1;
+                    let raw = rest.get(i).ok_or("--public-url requires an https:// URL")?;
+                    public_url = Some(raw.trim().to_string());
                 }
                 "--token-env" => {
                     i += 1;
@@ -1606,8 +1652,9 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
         return Ok(McpCliCommand::Http {
             host,
             port,
-            read_only,
+            policy: crate::mcp_policy::ExternalMcpPolicy::cli_full(read_only, allow_machines, allow_cloud),
             allow_remote,
+            public_url,
             token_env,
         });
     }
@@ -1644,19 +1691,25 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
     }
     let mut full = false;
     let mut read_only = false;
+    let mut allow_machines = false;
+    let mut allow_cloud = false;
     for arg in rest {
         match arg.as_str() {
             "--full" | "--external" => full = true,
             "--read-only" => read_only = true,
+            "--allow-machines" => allow_machines = true,
+            "--allow-cloud" => allow_cloud = true,
             "-h" | "--help" => return Ok(McpCliCommand::Help),
             other => return Err(format!("Unknown option for `terminalx mcp`: {other}")),
         }
     }
-    if !full && read_only {
-        return Err("--read-only applies to `terminalx mcp --full` or `terminalx mcp http`.".into());
+    if !full && (read_only || allow_machines || allow_cloud) {
+        return Err("--read-only, --allow-machines, and --allow-cloud apply to `terminalx mcp --full` or `terminalx mcp http`.".into());
     }
     if full {
-        Ok(McpCliCommand::FullStdio { read_only })
+        Ok(McpCliCommand::FullStdio {
+            policy: crate::mcp_policy::ExternalMcpPolicy::cli_full(read_only, allow_machines, allow_cloud),
+        })
     } else {
         Ok(McpCliCommand::TabScopedStdio)
     }
@@ -1730,7 +1783,7 @@ pub fn run_mcp_cli() -> Option<i32> {
                 }
             }
         }
-        McpCliCommand::FullStdio { read_only } => {
+        McpCliCommand::FullStdio { policy } => {
             if inside_tab {
                 let _ = writeln!(
                     io::stderr(),
@@ -1745,7 +1798,7 @@ pub fn run_mcp_cli() -> Option<i32> {
                 stdin.lock(),
                 stdout.lock(),
                 &executor,
-                McpExposureMode::Full { read_only },
+                McpExposureMode::Full(policy),
             ) {
                 Ok(()) => Some(0),
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
@@ -1758,8 +1811,9 @@ pub fn run_mcp_cli() -> Option<i32> {
         McpCliCommand::Http {
             host,
             port,
-            read_only,
+            policy,
             allow_remote,
+            public_url,
             token_env,
         } => {
             if inside_tab {
@@ -1780,7 +1834,8 @@ pub fn run_mcp_cli() -> Option<i32> {
                 host,
                 port,
                 allow_remote,
-                read_only,
+                policy,
+                public_url,
                 token,
                 token_file,
             };
@@ -2281,5 +2336,38 @@ mod tests {
         assert_eq!(props["n"]["type"], "integer");
         assert_eq!(props["tasks"]["type"], "array");
         assert_eq!(props["tasks"]["items"]["type"], "string");
+    }
+
+    #[test]
+    fn manage_swarm_schema_documents_batching_guidance() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        let desc = manage["description"].as_str().expect("description string");
+        assert!(desc.contains("publish_overview"));
+        assert!(desc.contains("1-2 worker spawns per turn"));
+    }
+
+    #[test]
+    fn manage_swarm_schema_documents_heterogeneous_agent_effort_machine_and_project() {
+        let defs = tool_definitions();
+        let manage = defs
+            .iter()
+            .find(|t| t["name"] == "manage_swarm")
+            .expect("manage_swarm tool defined");
+        let props = &manage["inputSchema"]["properties"];
+        assert_eq!(props["agent"]["type"], "string");
+        assert_eq!(props["harness"]["type"], "string");
+        assert_eq!(props["effort"]["type"], "string");
+        assert_eq!(
+            props["effort"]["enum"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+        assert_eq!(props["machine"]["type"], "string");
+        assert!(props.get("machine_target").is_some());
+        assert!(props.get("machineTarget").is_some());
+        assert_eq!(props["project"]["type"], "string");
     }
 }

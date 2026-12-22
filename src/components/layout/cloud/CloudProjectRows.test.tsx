@@ -17,7 +17,7 @@ import { DEFAULT_SIDEBAR_VISIBILITY, SidebarVisibilityContext } from "../Project
 import { handleSidebarListKeyDown } from "../SessionSidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const owners = vi.hoisted(() => ({ enabled: false, members: [] as import("@/lib/organizationMembers").OrganizationMember[], error: null as unknown }));
 vi.mock("@/lib/featureFlags", () => ({ featureFlags: { teamRoster: "team.roster.v1" }, useFeatureFlag: () => owners.enabled }));

@@ -445,6 +445,14 @@ impl AcpProtocol {
         self.session_id.as_deref()
     }
 
+    /// True once `initialize` and `session/new` (or resume/load) completed and
+    /// at least one `session/prompt` request is actively in flight.
+    pub fn has_confirmed_turn(&self) -> bool {
+        self.initialized
+            && self.session_opened
+            && (self.pending_prompt_id.is_some() || !self.in_flight_prompts.is_empty())
+    }
+
     pub fn discovered_models(&self) -> &[DiscoveredModel] {
         &self.discovered_models
     }

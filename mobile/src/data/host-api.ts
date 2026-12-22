@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import * as Crypto from "expo-crypto";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import type { ContinuationContext } from "@terminalx/portable/continuation";
@@ -1261,12 +1262,30 @@ export class HostApi {
   }
 
   /** Escape, as the agent takes it: the running turn ends and the agent stays. */
-  /** An image a prompt in this session carried, as a data URI; the message says why the Mac would not send it (`promptImages`). */
+  /** An image a prompt in this session carried, as a data or local cache URI; supports chunked transfer for any image size (`promptImages`). */
   async promptImage(sessionId: string, tabId: string, path: string): Promise<{ uri: string } | { error: string }> {
-    const result = await this.connection.request<{ mediaType?: unknown; data?: unknown }>("session.image", { sessionId, tabId, path });
-    if (!result.ok) return { error: result.refusal.message };
-    const { mediaType, data } = result.value ?? {};
-    return typeof mediaType === "string" && typeof data === "string" ? { uri: `data:${mediaType};base64,${data}` } : { error: "The computer sent no image." };
+    type ChunkPayload = { mediaType?: unknown; data?: unknown; sizeBytes?: unknown; nextOffset?: unknown; hasMore?: unknown };
+    const first = await this.connection.request<ChunkPayload>("session.image", { sessionId, tabId, path });
+    if (!first.ok) return { error: first.refusal.message };
+    const value = first.value;
+    if (typeof value?.mediaType !== "string" || typeof value.data !== "string") {
+      return { error: "The computer sent no image." };
+    }
+    if (value.hasMore !== true) {
+      return { uri: `data:${value.mediaType};base64,${value.data}` };
+    }
+    const assembled = await reassembleChunkedMedia(
+      value.mediaType,
+      value.data,
+      value.nextOffset,
+      async (offset) => {
+        const next = await this.connection.request<ChunkPayload>("session.image", { sessionId, tabId, path, offset });
+        if (!next.ok) return { ok: false as const, message: next.refusal.message };
+        return { ok: true as const, value: next.value };
+      },
+    );
+    if (!assembled.ok) return { error: assembled.message };
+    return { uri: assembled.uri };
   }
 
   /** Closes a tab as the desktop's tab strip does: its agent stops, its history stays on the Mac (`closeTab`). */
@@ -1775,18 +1794,26 @@ export class HostApi {
   }
 
   async mediaPreview(sessionId: string, path: string): Promise<MediaPreviewResult> {
-    const result = await this.connection.request<{ path?: unknown; mediaType?: unknown; sizeBytes?: unknown; data?: unknown }>(
-      "session.mediaPreview",
-      { sessionId, path },
-    );
+    type PreviewPayload = {
+      path?: unknown;
+      mediaType?: unknown;
+      sizeBytes?: unknown;
+      data?: unknown;
+      nextOffset?: unknown;
+      hasMore?: unknown;
+    };
+    const result = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path });
     if (!result.ok) return { ok: false, message: result.refusal.message, code: result.refusal.code };
     const value = result.value;
     if (
-      typeof value?.path === "string"
-      && typeof value.mediaType === "string"
-      && typeof value.sizeBytes === "number"
-      && typeof value.data === "string"
+      typeof value?.path !== "string"
+      || typeof value.mediaType !== "string"
+      || typeof value.sizeBytes !== "number"
+      || typeof value.data !== "string"
     ) {
+      return { ok: false, message: "The computer sent an invalid media preview." };
+    }
+    if (value.hasMore !== true) {
       return {
         ok: true,
         path: value.path,
@@ -1796,7 +1823,25 @@ export class HostApi {
         uri: `data:${value.mediaType};base64,${value.data}`,
       };
     }
-    return { ok: false, message: "The computer sent an invalid media preview." };
+    const assembled = await reassembleChunkedMedia(
+      value.mediaType,
+      value.data,
+      value.nextOffset,
+      async (offset) => {
+        const next = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path, offset });
+        if (!next.ok) return { ok: false as const, message: next.refusal.message, code: next.refusal.code };
+        return { ok: true as const, value: next.value };
+      },
+    );
+    if (!assembled.ok) return { ok: false, message: assembled.message, code: assembled.code };
+    return {
+      ok: true,
+      path: value.path,
+      mediaType: value.mediaType,
+      sizeBytes: value.sizeBytes,
+      data: assembled.data,
+      uri: assembled.uri,
+    };
   }
 
   async askSideQuestion(input: AskSideQuestionInput): Promise<SideQuestionResult> {
@@ -3665,4 +3710,134 @@ function isShellTerminalTab(value: unknown): value is ShellTerminalTab {
     && typeof r.rows === "number"
     && typeof r.running === "boolean"
     && (r.exitCode === null || typeof r.exitCode === "number");
+}
+
+function mediaExtensionForMime(mediaType: string): string {
+  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  switch (mime) {
+    case "video/mp4": return "mp4";
+    case "video/quicktime": return "mov";
+    case "video/webm": return "webm";
+    case "image/png": return "png";
+    case "image/jpeg": return "jpg";
+    case "image/gif": return "gif";
+    case "image/webp": return "webp";
+    case "image/avif": return "avif";
+    case "image/heic": return "heic";
+    case "image/heif": return "heif";
+    case "image/bmp": return "bmp";
+    case "image/tiff": return "tiff";
+    default: return "bin";
+  }
+}
+
+interface MediaChunkWriter {
+  uri: string;
+  write(bytes: Uint8Array): Promise<void>;
+  close(): void;
+  remove(): void;
+}
+
+async function openCacheMediaWriter(mediaType: string): Promise<MediaChunkWriter | null> {
+  try {
+    const fsMod = (await import("expo-file-system")) as {
+      File?: new (...uris: unknown[]) => {
+        uri: string;
+        exists?: boolean;
+        create?: (options?: { overwrite?: boolean }) => void;
+        open?: () => { writeBytes?: (bytes: Uint8Array) => Promise<void> | void; close?: () => void };
+        delete?: () => void;
+      };
+      Paths?: { cache?: unknown };
+    };
+    if (!fsMod.File || !fsMod.Paths?.cache) return null;
+    const ext = mediaExtensionForMime(mediaType);
+    const file = new fsMod.File(fsMod.Paths.cache, `media-${Crypto.randomUUID()}.${ext}`);
+    if (typeof file.open !== "function" || typeof file.uri !== "string" || !file.uri) return null;
+    file.create?.({ overwrite: true });
+    const handle = file.open();
+    if (!handle || typeof handle.writeBytes !== "function") {
+      handle?.close?.();
+      try { if (file.exists) file.delete?.(); } catch { /* best-effort */ }
+      return null;
+    }
+    let closed = false;
+    return {
+      uri: file.uri,
+      async write(bytes: Uint8Array) {
+        await handle.writeBytes!(bytes);
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        handle.close?.();
+      },
+      remove() {
+        try {
+          if (!closed) {
+            closed = true;
+            handle.close?.();
+          }
+          if (file.exists) file.delete?.();
+        } catch {
+          // Best-effort cleanup of partial cache file.
+        }
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function reassembleChunkedMedia(
+  mediaType: string,
+  firstData: string,
+  firstNextOffset: unknown,
+  fetchNext: (offset: number) => Promise<
+    | { ok: true; value: { data?: unknown; nextOffset?: unknown; hasMore?: unknown } | undefined }
+    | { ok: false; message: string; code?: string }
+  >,
+): Promise<{ ok: true; data: string; uri: string } | { ok: false; message: string; code?: string }> {
+  if (typeof firstNextOffset !== "number" || !Number.isFinite(firstNextOffset) || firstNextOffset <= 0) {
+    return { ok: false, message: "The computer sent an invalid media preview chunk." };
+  }
+  const writer = await openCacheMediaWriter(mediaType);
+  const parts: Buffer[] = [];
+  const appendChunk = async (chunkBase64: string) => {
+    const decoded = Buffer.from(chunkBase64, "base64");
+    if (writer) await writer.write(decoded);
+    else parts.push(decoded);
+  };
+  try {
+    await appendChunk(firstData);
+    let offset = firstNextOffset;
+    while (true) {
+      const next = await fetchNext(offset);
+      if (!next.ok) {
+        writer?.remove();
+        return { ok: false, message: next.message, code: next.code };
+      }
+      const chunk = next.value;
+      if (typeof chunk?.data !== "string") {
+        writer?.remove();
+        return { ok: false, message: "The computer sent an invalid media preview chunk." };
+      }
+      if (chunk.data.length > 0) await appendChunk(chunk.data);
+      if (chunk.hasMore !== true) break;
+      if (typeof chunk.nextOffset !== "number" || !Number.isFinite(chunk.nextOffset) || chunk.nextOffset <= offset) {
+        writer?.remove();
+        return { ok: false, message: "The computer sent a non-advancing media preview chunk." };
+      }
+      offset = chunk.nextOffset;
+    }
+    if (writer) {
+      writer.close();
+      return { ok: true, data: "", uri: writer.uri };
+    }
+    const combined = Buffer.concat(parts).toString("base64");
+    return { ok: true, data: combined, uri: `data:${mediaType};base64,${combined}` };
+  } catch (cause) {
+    writer?.remove();
+    return { ok: false, message: cause instanceof Error ? cause.message : "Could not save media preview." };
+  }
 }

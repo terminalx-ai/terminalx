@@ -3,10 +3,12 @@ import { readNativeNotificationData } from "./native-data";
 import { intentOf } from "../notification-actions";
 import { notificationMatchesAcknowledgement } from "./dismissal";
 import {
+  cloudPushPreferencesFromSettings,
   resetCloudPushRegistrationForTests,
   syncCloudPushRegistration,
   unregisterCloudPushRegistration,
 } from "./cloud-push";
+import { defaultSettings } from "./model";
 import type { CloudSession } from "../auth/protocol";
 
 vi.mock("react-native", () => ({
@@ -345,5 +347,179 @@ describe("cloud push registration", () => {
         tabId: "different-tab",
       }),
     ).toBe(false);
+  });
+
+  it("syncs enabledEventKinds and mutedHostIds to /v1/mobile/push/register and re-syncs when preferences change", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(JSON.stringify({ id: "tok-1" }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const hosts = [
+      { id: "local-mac-1", relay: { url: "wss://relay.example", relayHostId: "relayHostMac1111" } },
+      { id: "local-mac-2", relay: { url: "wss://relay.example", relayHostId: "relayHostMac2222" } },
+    ];
+
+    const settings1 = {
+      ...defaultSettings(),
+      allow: true,
+      kinds: {
+        question: true,
+        approval: true,
+        finished: false,
+        failed: true,
+        usage_limit: false,
+        pr_checks_failed: false,
+        pr_merged: false,
+      },
+      machines: { "local-mac-2": false },
+    };
+
+    expect(cloudPushPreferencesFromSettings(settings1, hosts)).toEqual({
+      enabledEventKinds: ["alert", "approval", "failed", "question"],
+      mutedHostIds: ["local-mac-2", "relayHostMac2222"],
+    });
+
+    const ok1 = await syncCloudPushRegistration({
+      session: SESSION,
+      settings: settings1,
+      hosts,
+      sessionEndpoint: "https://login.terminalx.ai/v1/auth/session",
+      platform: "ios",
+      apnsEnvironment: "production",
+      fetchImpl,
+      getPermission: async () => "granted",
+      getDevicePushToken: async () => TOKEN_A,
+      getInstallationId: async () => "inst-uuid-1",
+    });
+    expect(ok1).toBe(true);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({
+      relayDeviceId: "inst-uuid-1",
+      enabledEventKinds: ["alert", "approval", "failed", "question"],
+      mutedHostIds: ["local-mac-2", "relayHostMac2222"],
+    });
+
+    // Changing a single kind busts the cache and re-POSTs updated preferences
+    const settings2 = {
+      ...settings1,
+      kinds: { ...settings1.kinds, finished: true },
+    };
+    const ok2 = await syncCloudPushRegistration({
+      session: SESSION,
+      settings: settings2,
+      hosts,
+      sessionEndpoint: "https://login.terminalx.ai/v1/auth/session",
+      platform: "ios",
+      apnsEnvironment: "production",
+      fetchImpl,
+      getPermission: async () => "granted",
+      getDevicePushToken: async () => TOKEN_A,
+      getInstallationId: async () => "inst-uuid-1",
+    });
+    expect(ok2).toBe(true);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toMatchObject({
+      enabledEventKinds: ["alert", "approval", "failed", "finished", "question"],
+      mutedHostIds: ["local-mac-2", "relayHostMac2222"],
+    });
+  });
+
+  it("includes perSession overrides in enabledEventKinds and resolves LAN host relayHostId from publicKeyB64", () => {
+    const lanPublicKeyB64 = Buffer.from(new Uint8Array(32).fill(7)).toString("base64");
+    const settings = {
+      ...defaultSettings(),
+      allow: true,
+      kinds: {
+        question: false,
+        approval: false,
+        finished: false,
+        failed: false,
+        usage_limit: false,
+        pr_checks_failed: false,
+        pr_merged: false,
+      },
+      machines: { "lan-mac-uuid": false },
+      perSession: {
+        "active-mac": { "sess-vip": "needsMe" as const },
+        "lan-mac-uuid": { "sess-ignored": "everything" as const },
+      },
+    };
+    const prefs = cloudPushPreferencesFromSettings(settings, [
+      { id: "lan-mac-uuid", publicKeyB64: lanPublicKeyB64 },
+    ]);
+    // Active Mac's needsMe override keeps approval/question/alert enabled;
+    // muted LAN Mac's override is ignored and its derived relayHostId is muted.
+    expect(prefs.enabledEventKinds).toEqual(["alert", "approval", "question"]);
+    expect(prefs.mutedHostIds).toContain("lan-mac-uuid");
+    expect(prefs.mutedHostIds.length).toBe(2);
+
+    // An "everything" override on a non-muted host enables all kinds server-side.
+    const everythingPrefs = cloudPushPreferencesFromSettings({
+      ...settings,
+      perSession: { "active-mac": { "sess-all": "everything" as const } },
+    });
+    expect(everythingPrefs.enabledEventKinds).toEqual([
+      "alert",
+      "approval",
+      "failed",
+      "finished",
+      "pr_checks_failed",
+      "pr_merged",
+      "question",
+      "usage_limit",
+    ]);
+  });
+
+  it("supersedes older in-flight registration when preferences change rapidly", async () => {
+    let releaseFirst: () => void = () => {};
+    const seenBodies: Record<string, unknown>[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      seenBodies.push(body);
+      if (seenBodies.length === 1) {
+        await new Promise<void>((resolve, reject) => {
+          releaseFirst = resolve;
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
+      return new Response(JSON.stringify({ id: "tok-1" }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const base = { ...defaultSettings(), allow: true };
+    const p1 = syncCloudPushRegistration({
+      session: SESSION,
+      settings: { ...base, kinds: { ...base.kinds, finished: true } },
+      hosts: [],
+      sessionEndpoint: "https://login.terminalx.ai/v1/auth/session",
+      platform: "ios",
+      apnsEnvironment: "production",
+      fetchImpl,
+      getPermission: async () => "granted",
+      getDevicePushToken: async () => TOKEN_A,
+      getInstallationId: async () => "inst-uuid-1",
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    const p2 = syncCloudPushRegistration({
+      session: SESSION,
+      settings: { ...base, kinds: { ...base.kinds, finished: false } },
+      hosts: [],
+      sessionEndpoint: "https://login.terminalx.ai/v1/auth/session",
+      platform: "ios",
+      apnsEnvironment: "production",
+      fetchImpl,
+      getPermission: async () => "granted",
+      getDevicePushToken: async () => TOKEN_A,
+      getInstallationId: async () => "inst-uuid-1",
+    });
+
+    releaseFirst?.();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toBe(false);
+    expect(r2).toBe(true);
+    expect(seenBodies).toHaveLength(2);
+    expect(seenBodies[1].enabledEventKinds).not.toContain("finished");
   });
 });

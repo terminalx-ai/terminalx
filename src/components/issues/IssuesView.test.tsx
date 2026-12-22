@@ -417,9 +417,7 @@ async function openAgentMenu() {
 
 async function modelMenu() {
   const top = await openAgentMenu();
-  fireEvent.keyDown(within(top).getByRole("menuitem", { name: /^Model/ }), { key: "ArrowRight" });
-  await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true }).length).toBe(2));
-  return screen.getAllByRole("menu", { hidden: true }).at(-1)!;
+  return within(top).getByTestId("model-picker-model");
 }
 
 async function closeMenus() {
@@ -432,9 +430,11 @@ async function pickModel(name: string) {
   await closeMenus();
 }
 
-/** Opens the row's submenu (Agent, Model, Effort) and returns it. */
+/** Opens the picker and returns the Agent, Model, or Effort pane (or opens a submenu for other rows). */
 async function rowMenu(row: RegExp) {
   const top = await openAgentMenu();
+  const section = row.test("Agent") ? "agent" : row.test("Model") ? "model" : row.test("Effort") ? "effort" : null;
+  if (section) return within(top).getByTestId(`model-picker-${section}`);
   fireEvent.keyDown(within(top).getByRole("menuitem", { name: row }), { key: "ArrowRight" });
   await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true }).length).toBe(2));
   return screen.getAllByRole("menu", { hidden: true }).at(-1)!;
@@ -907,8 +907,7 @@ describe.each(["github", "linear"] as const)("%s issue agent choices", (provider
     button.focus();
     fireEvent.keyDown(button, { key: "ArrowDown" });
     const top = await screen.findByRole("menu");
-    fireEvent.keyDown(within(top).getByRole("menuitem", { name: /^Model/ }), { key: "ArrowRight" });
-    const sol = await screen.findByRole("menuitemradio", { name: "GPT-5.6 Sol", hidden: true });
+    const sol = await within(within(top).getByTestId("model-picker-model")).findByRole("menuitemradio", { name: "GPT-5.6 Sol", hidden: true });
     await waitFor(() => expect(document.activeElement).toBe(sol));
     // The arrow keys move model to model; a row's ★ is starred from the keyboard with F, and stays a mouse button.
     expect(screen.queryByRole("menuitem", { name: "Star GPT-5.6 Sol", hidden: true })).toBeNull();
@@ -923,8 +922,8 @@ describe.each(["github", "linear"] as const)("%s issue agent choices", (provider
     await waitFor(() => expect(document.activeElement).toBe(button));
     expect(shownModel()).toBe("GPT-6 Astra");
     fireEvent.keyDown(button, { key: " " });
-    fireEvent.keyDown(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /^Effort/ }), { key: "ArrowRight" });
-    const extraHigh = await screen.findByRole("menuitemradio", { name: "Extra high", hidden: true });
+    const reopened = await screen.findByRole("menu");
+    const extraHigh = await within(within(reopened).getByTestId("model-picker-effort")).findByRole("menuitemradio", { name: "Extra high", hidden: true });
     extraHigh.focus();
     fireEvent.keyDown(extraHigh, { key: "Enter" });
     await waitFor(() => expect(document.activeElement).toBe(button));

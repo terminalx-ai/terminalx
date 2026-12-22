@@ -160,7 +160,7 @@ it("a short connection gap shows only the reconnecting notice, never the dialog"
   expect(screen.queryByRole("dialog")).toBeNull();
   // Unavailable for another reason is the bottom notice too.
   await changed({ state: "unavailable", message: "Another TerminalX window is connected." });
-  expect(screen.getByRole("status").textContent).toContain("Live connection unavailable");
+  expect(screen.getByRole("status").textContent).toContain("Connected in another TerminalX window");
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

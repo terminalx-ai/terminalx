@@ -47,6 +47,12 @@ import {
   Trash2,
   X,
 } from "@/icons";
+import { AgentMark, agentName } from "@/components/AgentMark";
+import {
+  formatModelEffortLabel,
+  ModelSelectionDialog,
+  type ModelSelectionValue,
+} from "@/components/models/ModelSelectionDialog";
 import { Button } from "@/components/ui/button";
 import { StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import {
@@ -57,11 +63,15 @@ import {
 } from "@/components/orchestration/SwarmHiveGraph";
 import { TaskDagDock } from "@/components/orchestration/TaskDagDock";
 import { copyText } from "@/lib/clipboard";
+import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { cn } from "@/lib/cn";
+import { useMachineConnections } from "@/lib/machineConnections";
+import { useModels } from "@/lib/models";
 import {
   extractMentions,
   filterSwarmMessages,
   filterSwarmWorkers,
+  formatMachineTargetKindBadge,
   formatMachineTargetLabel,
   formatMentionReplyPrefix,
   getMessageMentions,
@@ -73,6 +83,7 @@ import {
   type PublishedSwarmOverview,
   type SwarmBoardState,
   type SwarmHostStats,
+  type SwarmMachineTarget,
   type SwarmMessage,
   type SwarmOverviewTask,
   type SwarmOverviewTaskState,
@@ -80,7 +91,9 @@ import {
   type SwarmWorkerState,
 } from "@/lib/swarmBoard";
 import type { SwarmPlanTask, SwarmWorkspaceMode } from "@/lib/swarmClient";
-import type { DagNode, DagNodeStatus, TaskDag } from "@/lib/taskDag";
+import { parseMachineTargetToken } from "@/lib/swarmCommand";
+import { buildSwarmTargetOptions, formatMachineTargetToken } from "@/lib/swarmConfig";
+import type { DagMachineTarget, DagNode, DagNodeStatus, TaskDag } from "@/lib/taskDag";
 
 export type SwarmBoardTab = "overview" | "board" | "members" | "graph" | "raw" | "hive";
 export type SwarmGraphMode = "hive" | "mentions" | "dag";
@@ -97,8 +110,11 @@ export interface SwarmMessageDraft {
 export interface AddWorkerDraft {
   name: string;
   brief: string;
+  agent?: string;
   model?: string;
+  effort?: string;
   workspaceMode: SwarmWorkspaceMode;
+  machineTarget?: SwarmMachineTarget;
 }
 
 export interface SwarmRunHistoryItem {
@@ -153,7 +169,11 @@ export interface SwarmBoardViewProps {
   /** Called when the user adds a worker inline from the Members tab. */
   onAddWorker?: (draft: AddWorkerDraft) => Promise<unknown> | void;
   /** Called when the user switches a worker's model inline. */
-  onSwitchWorkerModel?: (name: string, model: string) => Promise<unknown> | void;
+  onSwitchWorkerModel?: (
+    name: string,
+    model: string,
+    options?: { agent?: string | null; effort?: string | null },
+  ) => Promise<unknown> | void;
   /** Called when the user kills a worker. */
   onKillWorker?: (name: string) => Promise<unknown> | void;
   /** Optional Task DAG gate handlers when `dag` is supplied. */
@@ -169,8 +189,14 @@ export interface SwarmBoardViewProps {
   questionPending?: boolean;
   /** Default worker workspace mode inherited from session / project / global config (defaults to "inherit"). */
   defaultWorkspaceMode?: SwarmWorkspaceMode;
+  /** Default worker agent inherited from session / project / global config. */
+  defaultWorkerAgent?: string | null;
   /** Default worker model inherited from session / project / global config. */
   defaultWorkerModel?: string | null;
+  /** Default worker effort inherited from session / project / global config. */
+  defaultWorkerEffort?: string | null;
+  /** Default worker machine target inherited from session / project / global config. */
+  defaultMachineTarget?: SwarmMachineTarget | null;
   /** Ordered run-history chain (oldest -> newest) when this swarm belongs to a multi-run task chain. */
   runHistory?: readonly SwarmRunHistoryItem[];
   /** Currently inspected run's `swarmId` (defaults to `state.swarmId`). */
@@ -304,6 +330,29 @@ function summarizeSwarmMessage(text: string): {
   return { summary, isVerbose: true, hiddenLines };
 }
 
+function toDagMachineTarget(target: SwarmMachineTarget | undefined): DagMachineTarget {
+  if (!target) return { kind: "local", hostId: "local" };
+  if (target.kind === "local" || target.kind === "ssh" || target.kind === "cloud-vm") {
+    return {
+      kind: target.kind,
+      hostId: target.hostId,
+      ...(target.label ? { label: target.label } : {}),
+    };
+  }
+  if (target.kind === "machine") {
+    return {
+      kind: "ssh",
+      hostId: target.hostId,
+      ...(target.label ? { label: target.label } : {}),
+    };
+  }
+  return {
+    kind: "local",
+    hostId: target.hostId,
+    ...(target.label ? { label: target.label } : {}),
+  };
+}
+
 function buildSynthesizedTaskDag(
   state: SwarmBoardState,
   tasks: readonly SwarmPlanTask[] | undefined,
@@ -328,7 +377,7 @@ function buildSynthesizedTaskDag(
         status: statusMap[task.status],
         dependsOn: [...task.dependsOn],
         assignedWorker: task.owner,
-        machineTarget: owner?.machineTarget ?? { kind: "local", hostId: "local" },
+        machineTarget: toDagMachineTarget(owner?.machineTarget),
       };
     });
     return { id: `${state.swarmId}-dag`, title: `${state.title} — Task DAG`, nodes };
@@ -356,7 +405,7 @@ function buildSynthesizedTaskDag(
         status: reconciled ? statusMap[reconciled] : "pending",
         dependsOn: [],
         assignedWorker: primaryOwner,
-        machineTarget: owner?.machineTarget ?? { kind: "local", hostId: "local" },
+        machineTarget: toDagMachineTarget(owner?.machineTarget),
       };
     });
     return { id: `${state.swarmId}-overview-dag`, title: `${state.title} — Tasks`, nodes };
@@ -607,7 +656,10 @@ export function SwarmBoardView({
   onExportGraphSvg,
   questionPending = false,
   defaultWorkspaceMode = "inherit",
+  defaultWorkerAgent = null,
   defaultWorkerModel = null,
+  defaultWorkerEffort = null,
+  defaultMachineTarget = null,
   runHistory,
   selectedRunId,
   onSelectRun,
@@ -652,25 +704,61 @@ export function SwarmBoardView({
   const feedScrollRef = useRef<HTMLDivElement>(null);
 
   // Members tab state
+  const modelCatalog = useModels();
+  const machineConnections = useMachineConnections();
+  const cloudCatalog = useCloudCatalog();
+  const defaultTargetToken = formatMachineTargetToken(defaultMachineTarget) || "local";
   const [memberQuery, setMemberQuery] = useState("");
   const [expandedMemberHandle, setExpandedMemberHandle] = useState<string | null>(null);
   const [retiredOpen, setRetiredOpen] = useState(false);
   const [addFormOpen, setAddFormOpen] = useState(false);
   const [newWorkerName, setNewWorkerName] = useState("");
   const [newWorkerBrief, setNewWorkerBrief] = useState("");
-  const [newWorkerModel, setNewWorkerModel] = useState(defaultWorkerModel ?? "");
+  const [newWorkerModelSelection, setNewWorkerModelSelection] = useState<ModelSelectionValue>(() => ({
+    agent: defaultWorkerAgent ?? null,
+    model: defaultWorkerModel ?? null,
+    effort: defaultWorkerEffort ?? null,
+  }));
   const [newWorkerWorkspace, setNewWorkerWorkspace] = useState<SwarmWorkspaceMode>(defaultWorkspaceMode);
+  const [newWorkerTargetToken, setNewWorkerTargetToken] = useState<string>(defaultTargetToken);
 
   useEffect(() => {
     if (addFormOpen) return;
-    setNewWorkerModel(defaultWorkerModel ?? "");
+    setNewWorkerModelSelection({
+      agent: defaultWorkerAgent ?? null,
+      model: defaultWorkerModel ?? null,
+      effort: defaultWorkerEffort ?? null,
+    });
     setNewWorkerWorkspace(defaultWorkspaceMode);
-  }, [addFormOpen, defaultWorkerModel, defaultWorkspaceMode]);
+    setNewWorkerTargetToken(defaultTargetToken);
+  }, [
+    addFormOpen,
+    defaultWorkerAgent,
+    defaultWorkerModel,
+    defaultWorkerEffort,
+    defaultWorkspaceMode,
+    defaultTargetToken,
+  ]);
   const [addBusy, setAddBusy] = useState(false);
   const [switchingWorker, setSwitchingWorker] = useState<string | null>(null);
-  const [switchModelDraft, setSwitchModelDraft] = useState("");
+  const [switchModelSelection, setSwitchModelSelection] = useState<ModelSelectionValue>({
+    agent: null,
+    model: null,
+    effort: null,
+  });
   const [switchBusy, setSwitchBusy] = useState(false);
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
+
+  const workerTargetOptions = useMemo(
+    () =>
+      buildSwarmTargetOptions({
+        machines: machineConnections.machines,
+        machineStates: machineConnections.states,
+        cloudOrgs: cloudCatalog.orgs,
+        currentToken: newWorkerTargetToken,
+      }),
+    [machineConnections.machines, machineConnections.states, cloudCatalog.orgs, newWorkerTargetToken],
+  );
 
   // Graph state (replay scrubber, pacing/speed, mentions toggles, inline worker inspector)
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
@@ -1213,16 +1301,27 @@ export function SwarmBoardView({
     if (!name || !brief || !effectiveAddWorker) return;
     setAddBusy(true);
     try {
+      const parsedTarget = newWorkerTargetToken
+        ? parseMachineTargetToken(newWorkerTargetToken)
+        : undefined;
       await effectiveAddWorker({
         name,
         brief,
-        model: newWorkerModel.trim() || undefined,
+        ...(newWorkerModelSelection.agent ? { agent: newWorkerModelSelection.agent } : {}),
+        model: newWorkerModelSelection.model?.trim() || undefined,
+        ...(newWorkerModelSelection.effort ? { effort: newWorkerModelSelection.effort } : {}),
         workspaceMode: newWorkerWorkspace,
+        ...(parsedTarget ? { machineTarget: parsedTarget } : {}),
       });
       setNewWorkerName("");
       setNewWorkerBrief("");
-      setNewWorkerModel(defaultWorkerModel ?? "");
+      setNewWorkerModelSelection({
+        agent: defaultWorkerAgent ?? null,
+        model: defaultWorkerModel ?? null,
+        effort: defaultWorkerEffort ?? null,
+      });
       setNewWorkerWorkspace(defaultWorkspaceMode);
+      setNewWorkerTargetToken(defaultTargetToken);
       setAddFormOpen(false);
     } finally {
       setAddBusy(false);
@@ -1230,13 +1329,20 @@ export function SwarmBoardView({
   };
 
   const handleSwitchModelSubmit = async (workerName: string) => {
-    const nextModel = switchModelDraft.trim();
+    const nextModel = switchModelSelection.model?.trim();
     if (!nextModel || !effectiveSwitchWorkerModel) return;
     setSwitchBusy(true);
     try {
-      await effectiveSwitchWorkerModel(workerName, nextModel);
+      if (switchModelSelection.agent || switchModelSelection.effort) {
+        await effectiveSwitchWorkerModel(workerName, nextModel, {
+          agent: switchModelSelection.agent,
+          effort: switchModelSelection.effort,
+        });
+      } else {
+        await effectiveSwitchWorkerModel(workerName, nextModel);
+      }
       setSwitchingWorker(null);
-      setSwitchModelDraft("");
+      setSwitchModelSelection({ agent: null, model: null, effort: null });
     } finally {
       setSwitchBusy(false);
     }
@@ -1346,6 +1452,31 @@ export function SwarmBoardView({
   const renderMemberRow = (worker: SwarmWorker, isCoord = false) => {
     const handle = normalizeHandle(worker.name);
     const effectiveModel = getWorkerEffectiveModel(worker);
+    const catalogMatch = effectiveModel
+      ? modelCatalog.find(
+          (m) =>
+            m.id === effectiveModel &&
+            (!worker.agent || m.harness.toLowerCase() === worker.agent.toLowerCase()),
+        ) ?? modelCatalog.find((m) => m.id === effectiveModel)
+      : undefined;
+    const workerAgent =
+      worker.agent?.trim().toLowerCase() || catalogMatch?.harness.toLowerCase() || null;
+    const providerLabel = workerAgent ? agentName(workerAgent) : null;
+    const modelLabelText = catalogMatch?.label ?? effectiveModel;
+    const providerModelDisplay =
+      providerLabel && modelLabelText
+        ? `${providerLabel} · ${modelLabelText}`
+        : modelLabelText || providerLabel || "";
+    const targetKindBadge = formatMachineTargetKindBadge(worker.machineTarget.kind);
+    const targetHostLabel = formatMachineTargetLabel(worker.machineTarget);
+    const targetBadgeText =
+      worker.machineTarget.kind === "auto"
+        ? "Auto"
+        : worker.machineTarget.kind === "local" &&
+            (!worker.machineTarget.label || worker.machineTarget.label.toLowerCase() === "local") &&
+            (!worker.machineTarget.hostId || worker.machineTarget.hostId.toLowerCase() === "local")
+          ? "Local"
+          : `${targetKindBadge} · ${targetHostLabel}`;
     const telemetry = getWorkerTelemetry(worker);
     const wsMode = getWorkerWorkspaceMode(worker);
     const latestMsg = latestMessageByWorker.get(handle);
@@ -1355,7 +1486,6 @@ export function SwarmBoardView({
     const isKilling = killingWorker === handle;
 
     const metaParts: string[] = [];
-    if (effectiveModel) metaParts.push(effectiveModel);
     if (lastSeq && lastSeq > 0) metaParts.push(`#${lastSeq}`);
     if (telemetry.turns !== undefined) {
       metaParts.push(`${telemetry.turns} ${telemetry.turns === 1 ? "turn" : "turns"}`);
@@ -1373,10 +1503,8 @@ export function SwarmBoardView({
         tokStr += ` (${formatNumberWithCommas(telemetry.inputTokens)} in / ${formatNumberWithCommas(telemetry.outputTokens)} out / ${formatNumberWithCommas(telemetry.cachedTokens)} cached)`;
       }
       metaParts.push(tokStr);
-    } else if (!isCoord) {
-      if (wsMode && wsMode !== "inherit") metaParts.push(WORKSPACE_MODE_LABEL[wsMode]);
-      const hostLabel = formatMachineTargetLabel(worker.machineTarget);
-      if (hostLabel && hostLabel !== "local") metaParts.push(hostLabel);
+    } else if (!isCoord && wsMode && wsMode !== "inherit") {
+      metaParts.push(WORKSPACE_MODE_LABEL[wsMode]);
     }
 
     const snippet = latestMsg
@@ -1442,11 +1570,35 @@ export function SwarmBoardView({
               </span>
             </div>
 
-            {metaParts.length > 0 && (
-              <p className="mt-0.5 font-mono text-2xs leading-snug tabular-nums text-muted-foreground">
-                {metaParts.join(" · ")}
-              </p>
-            )}
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+              {(workerAgent || providerModelDisplay) && (
+                <span className="inline-flex items-center gap-1 font-mono text-2xs text-foreground/85">
+                  {workerAgent && (
+                    <AgentMark id={workerAgent} brand decorative className="size-3 shrink-0" />
+                  )}
+                  <span>{providerModelDisplay}</span>
+                </span>
+              )}
+              {worker.effort && (
+                <span
+                  data-testid={`swarm-worker-effort-${handle}`}
+                  className="inline-flex items-center rounded-md border border-hairline bg-well/70 px-1.5 py-0.5 text-2xs font-medium text-foreground/85"
+                >
+                  {formatModelEffortLabel(worker.effort)}
+                </span>
+              )}
+              <span
+                data-testid={`swarm-worker-target-${handle}`}
+                className="inline-flex items-center rounded-md bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+              >
+                {targetBadgeText}
+              </span>
+              {metaParts.length > 0 && (
+                <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                  {metaParts.join(" · ")}
+                </span>
+              )}
+            </div>
 
             {snippet && (
               <p
@@ -1478,7 +1630,7 @@ export function SwarmBoardView({
               </span>
             )}
             <span className="rounded-md bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
-              {formatMachineTargetLabel(worker.machineTarget)}
+              {targetBadgeText}
             </span>
 
             <span className="flex-1" />
@@ -1511,7 +1663,11 @@ export function SwarmBoardView({
                 data-testid={`swarm-switch-model-btn-${handle}`}
                 onClick={() => {
                   setSwitchingWorker(handle);
-                  setSwitchModelDraft(effectiveModel);
+                  setSwitchModelSelection({
+                    agent: workerAgent,
+                    model: effectiveModel || null,
+                    effort: worker.effort ?? null,
+                  });
                 }}
                 className="inline-flex h-6 items-center rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
               >
@@ -1540,18 +1696,21 @@ export function SwarmBoardView({
                 }}
                 className="mt-1.5 flex w-full items-center gap-1.5"
               >
-                <input
-                  type="text"
-                  data-testid={`swarm-switch-model-input-${handle}`}
-                  value={switchModelDraft}
-                  onChange={(e) => setSwitchModelDraft(e.target.value)}
-                  placeholder="Target model…"
-                  className="h-7 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-2xs text-foreground outline-none focus:border-accent"
-                />
+                <div className="min-w-0 flex-1">
+                  <ModelSelectionDialog
+                    compact
+                    allowInherit={false}
+                    label={`Target model for ${worker.name}`}
+                    placeholder="Select target model…"
+                    testId={`swarm-switch-model-picker-${handle}`}
+                    value={switchModelSelection}
+                    onChange={setSwitchModelSelection}
+                  />
+                </div>
                 <Button
                   type="submit"
                   size="xs"
-                  disabled={switchBusy || !switchModelDraft.trim()}
+                  disabled={switchBusy || !switchModelSelection.model?.trim()}
                   data-testid={`swarm-switch-model-save-${handle}`}
                 >
                   Save
@@ -3009,7 +3168,7 @@ export function SwarmBoardView({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2 @[520px]:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 @[520px]:grid-cols-2">
                   <input
                     type="text"
                     required
@@ -3019,16 +3178,18 @@ export function SwarmBoardView({
                     placeholder="Worker handle (e.g. verifier)"
                     className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-accent"
                   />
-                  <input
-                    type="text"
-                    data-testid="swarm-add-worker-model"
-                    value={newWorkerModel}
-                    onChange={(e) => setNewWorkerModel(e.target.value)}
-                    placeholder="Model (optional)"
-                    className="h-7 rounded-md border border-hairline bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-accent"
+                  <ModelSelectionDialog
+                    compact
+                    label="Worker model"
+                    placeholder="Inherit coordinator"
+                    inheritLabel="Inherit"
+                    testId="swarm-add-worker-model"
+                    value={newWorkerModelSelection}
+                    onChange={setNewWorkerModelSelection}
                   />
                   <select
                     data-testid="swarm-add-worker-workspace"
+                    aria-label="Worker workspace"
                     value={newWorkerWorkspace}
                     onChange={(e) => setNewWorkerWorkspace(e.target.value as SwarmWorkspaceMode)}
                     className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-accent"
@@ -3036,6 +3197,50 @@ export function SwarmBoardView({
                     <option value="inherit">{WORKSPACE_MODE_LABEL.inherit}</option>
                     <option value="share">{WORKSPACE_MODE_LABEL.share}</option>
                     <option value="branch">{WORKSPACE_MODE_LABEL.branch}</option>
+                  </select>
+                  <select
+                    data-testid="swarm-add-worker-target"
+                    aria-label="Worker execution target"
+                    value={newWorkerTargetToken}
+                    onChange={(e) => setNewWorkerTargetToken(e.target.value)}
+                    className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-accent"
+                  >
+                    {workerTargetOptions
+                      .filter((o) => o.group === "builtin")
+                      .map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    {workerTargetOptions.some((o) => o.group === "machine") && (
+                      <optgroup label="Paired machines">
+                        {workerTargetOptions
+                          .filter((o) => o.group === "machine")
+                          .map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                    {workerTargetOptions.some((o) => o.group === "cloud") && (
+                      <optgroup label="Cloud VMs">
+                        {workerTargetOptions
+                          .filter((o) => o.group === "cloud")
+                          .map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                    {workerTargetOptions
+                      .filter((o) => o.group === "custom")
+                      .map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
                   </select>
                 </div>
 

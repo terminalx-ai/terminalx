@@ -5,23 +5,75 @@ import { NotificationSettingsStatusCard } from "@/components/ui/NotificationsOff
 import { errorMessage } from "@/lib/api";
 import { DEFAULT_COMPLETION_SOUND } from "@/lib/completionSounds";
 import { loadDesktopNotifications, setDesktopNotifications, useDesktopNotifications } from "@/lib/desktopNotifications";
+import {
+  loadMobilePushSettings,
+  updateMobilePushSettings,
+  useMobilePushSettings,
+  type MobilePushKindKey,
+} from "@/lib/mobilePushNotifications";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { CompletionSoundControl } from "./GeneralBehaviorSettings";
 import { SettingsCardGroup, SettingsCardRow } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
+const MOBILE_PUSH_KIND_ROWS: {
+  key: MobilePushKindKey;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: "question",
+    label: "Agent asks a question",
+    description: "Questions from agents or bots waiting on your answer.",
+  },
+  {
+    key: "approval",
+    label: "Agent needs approval",
+    description: "Permission prompts and orchestrator plan approval gates.",
+  },
+  {
+    key: "finished",
+    label: "Agent finishes its turn",
+    description: "Turn completions. Disable on busy Macs to cut down push volume.",
+  },
+  {
+    key: "failed",
+    label: "Agent fails or stops on an error",
+    description: "Errors that stop an active turn.",
+  },
+  {
+    key: "usageLimit",
+    label: "Agent reaches a usage limit",
+    description: "Plan or account rate-limit warnings.",
+  },
+  {
+    key: "prChecksFailed",
+    label: "Pull request checks fail",
+    description: "Failing CI checks on a tracked pull request.",
+  },
+  {
+    key: "prMerged",
+    label: "Pull request merged",
+    description: "When a tracked pull request is merged.",
+  },
+];
+
 /**
- * Settings → Notifications: system notifications and agent sound controls,
- * plus advanced sound selection and @mention notifications.
+ * Settings → Notifications: system notifications, mobile push notification
+ * controls, agent sound controls, and @mention notifications.
  */
 export function NotificationsSettingsTab() {
   const prefs = usePrefs();
   const notificationsEnabled = useDesktopNotifications();
+  const mobilePush = useMobilePushSettings();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mobilePushBusy, setMobilePushBusy] = useState(false);
+  const [mobilePushError, setMobilePushError] = useState<string | null>(null);
 
   useEffect(() => {
     void loadDesktopNotifications();
+    void loadMobilePushSettings();
   }, []);
 
   const toggleNotifications = async (next: boolean) => {
@@ -33,6 +85,18 @@ export function NotificationsSettingsTab() {
       setError(errorMessage(reason));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const toggleMobilePush = async (patch: Parameters<typeof updateMobilePushSettings>[0]) => {
+    setMobilePushBusy(true);
+    setMobilePushError(null);
+    try {
+      await updateMobilePushSettings(patch);
+    } catch (reason) {
+      setMobilePushError(errorMessage(reason));
+    } finally {
+      setMobilePushBusy(false);
     }
   };
 
@@ -71,6 +135,43 @@ export function NotificationsSettingsTab() {
           </div>
         )}
         <NotificationSettingsStatusCard />
+      </SettingsCardGroup>
+
+      <SettingsCardGroup title="Mobile push" data-testid="mobile-push-settings-group">
+        <RegisteredSetting
+          setting="notifications.mobilePush"
+          label="Send push notifications to mobile"
+          description="Allow this Mac to send APNs/FCM push notifications when your phone is closed. Each paired phone can further restrict what it receives."
+          control={
+            <Switch
+              aria-label="Send push notifications to mobile"
+              checked={mobilePush.enabled}
+              disabled={mobilePushBusy}
+              onCheckedChange={(enabled) => void toggleMobilePush({ enabled })}
+            />
+          }
+        />
+        {mobilePushError && (
+          <div role="alert" className="px-4 py-2.5 text-xs text-pill-error-fg">
+            {mobilePushError}
+          </div>
+        )}
+        {MOBILE_PUSH_KIND_ROWS.map((row) => (
+          <SettingsCardRow
+            key={row.key}
+            disabled={!mobilePush.enabled}
+            label={row.label}
+            description={row.description}
+            control={
+              <Switch
+                aria-label={`Mobile push: ${row.label}`}
+                checked={mobilePush[row.key]}
+                disabled={mobilePushBusy || !mobilePush.enabled}
+                onCheckedChange={(checked) => void toggleMobilePush({ [row.key]: checked })}
+              />
+            }
+          />
+        ))}
       </SettingsCardGroup>
 
       <SettingsCardGroup title="Sound">

@@ -49,7 +49,7 @@ async function hintOf(control: HTMLElement, compact: boolean): Promise<string | 
   return (await screen.findByRole("tooltip")).textContent;
 }
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const connected: PairingStatus = { relay: { phase: "connected", message: "Connected", attempt: 0 }, host: null, devices: [], activePairing: null, pendingApproval: null, remoteControl: true, keepAwake: true, guestsMayApprovePermissions: false, lastError: null, accountListing: { state: "listed" } };
 const reason = "The Relay connection timed out. Retrying automatically. You can use LAN meanwhile.";

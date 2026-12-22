@@ -854,6 +854,7 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "notifications.missedSince",
         "notifications.subscribe",
         "notifications.unsubscribe",
+        "notifications.setPreferences",
         "host.describe",
         "pairing.forget",
         // What a new session can be started with, and this Mac's phone-visible settings.

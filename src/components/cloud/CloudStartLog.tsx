@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { copyText as writeClipboardText } from "@/lib/clipboard";
 import { cloudStartEventLabel } from "@/lib/cloudStartProgress";
 import type { CloudWorkspaceOperation, CloudWorkspaceStartProgress } from "@/lib/api";
 
@@ -67,7 +68,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
 
   const handleCopy = () => {
     if (!copyText) return;
-    void navigator.clipboard?.writeText(copyText).then(
+    void writeClipboardText(copyText).then(
       () => setCopied(true),
       () => undefined,
     );

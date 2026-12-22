@@ -411,13 +411,14 @@ export async function openChatLinkInBrowser(destination: ChatLinkDestination, co
  */
 export function openChatFile(context: ChatLinkContext, root: string, rel: string, at?: { line: number; col?: number }, options?: { readOnly?: boolean }) {
   if (context.fileSourceKey || !isLocalKey(context.sessionId)) {
-    showPanelFile(openPanelFile(context.sessionId, root, rel, at, context.fileRoot ?? context.cwd, context.fileSourceKey));
+    showPanelFile(openPanelFile(context.sessionId, root, rel, at, context.fileRoot ?? (context.cwd || root), context.fileSourceKey));
     return;
   }
+  const workspaceRoot = context.cwd || root;
   const open = (fn: typeof openPanelFile) =>
     options?.readOnly
-      ? fn(context.sessionId, root, rel, at, context.cwd, undefined, options)
-      : fn(context.sessionId, root, rel, at, context.cwd);
+      ? fn(context.sessionId, root, rel, at, workspaceRoot, undefined, options)
+      : fn(context.sessionId, root, rel, at, workspaceRoot);
   if (isLocalSessionId(context.sessionId)) {
     showPanelFile(open(openPanelFile));
     return;

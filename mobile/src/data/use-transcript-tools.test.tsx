@@ -307,6 +307,9 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
         if (params?.path === "huge.png") {
           return { ok: false, refusal: { code: "too_large", message: "Image exceeds 5 MiB wire limit." } };
         }
+        if (params?.path === "demo.mp4") {
+          return { ok: true, value: { path: "demo.mp4", mediaType: "video/mp4", sizeBytes: 18 * 1024 * 1024, data: "AAAA" } };
+        }
         return { ok: true, value: { path: params?.path, mediaType: "image/png", sizeBytes: 1200, data: "iVBORw0KGgo=" } };
       }
       return { ok: false, refusal: { message: `unexpected ${method}` } };
@@ -345,7 +348,19 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
     });
     expect(request.mock.calls.filter(([m]) => m === "session.mediaPreview")).toHaveLength(1);
 
-    // Oversized image maps cleanly to "oversized" fallback state.
+    // Large media (> 5 MiB) loads cleanly without any client-side size cap.
+    await act(async () => {
+      const large = await latest.load("demo.mp4");
+      expect(large).toEqual({
+        status: "loaded",
+        path: "demo.mp4",
+        mediaType: "video/mp4",
+        sizeBytes: 18 * 1024 * 1024,
+        uri: "data:video/mp4;base64,AAAA",
+      });
+    });
+
+    // Oversized host refusal still maps cleanly to "oversized" fallback state (e.g. older hosts).
     await act(async () => {
       const big = await latest.load("huge.png");
       expect(big).toEqual({ status: "oversized", message: "Image exceeds 5 MiB wire limit." });

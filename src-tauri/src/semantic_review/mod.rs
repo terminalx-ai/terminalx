@@ -11,6 +11,7 @@ pub mod bug_catcher;
 pub mod grouping;
 pub mod move_detect;
 pub mod parser;
+pub mod pr_comment;
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,13 @@ pub use move_detect::{
     MoveDetectionSummary,
 };
 pub use parser::{DiffFile, DiffHunk, DiffLine, DiffLineKind, FileChangeStatus};
+pub use pr_comment::{
+    build_inline_comment_payload, contains_truncated_pem_private_key, parse_remote_repo_target,
+    post_inline_review_comment, post_inline_review_comment_with,
+    post_inline_review_comment_with_context, redact_inline_comment_secrets, validate_repo_target,
+    InlineReviewCommentPayload, InlineReviewCommentRequest, InlineReviewCommentResult, RepoTarget,
+    MAX_INLINE_COMMENT_BYTES, REDACTED_SECRET_MARKER,
+};
 
 /// Schema version for [`SemanticReviewReport`].
 pub const REPORT_VERSION: u32 = 1;
@@ -440,4 +448,42 @@ pub async fn semantic_review_build_autofix_prompt(
 
     bug_catcher::build_autofix_payload(&findings, workspace_dir.as_deref())
         .map_err(|e| format!("{e:#}"))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn semantic_review_post_inline_comment(
+    window: tauri::WebviewWindow,
+    workspace_path: String,
+    pr_number: u64,
+    commit_sha: String,
+    file_path: String,
+    line: u32,
+    side: String,
+    body: String,
+    repo: Option<String>,
+) -> std::result::Result<InlineReviewCommentResult, String> {
+    crate::commands::require_main_window(&window)?;
+
+    let req = InlineReviewCommentRequest {
+        workspace_path,
+        pr_number,
+        commit_sha,
+        file_path,
+        line,
+        side,
+        body,
+        repo,
+    };
+
+    tokio::task::spawn_blocking(crate::github_process::queued(move || {
+        pr_comment::post_inline_review_comment(&req)
+    }))
+    .await
+    .map_err(|e| format!("inline review comment task failed: {e}"))?
+    .map_err(|e| {
+        let (safe_err, _) = pr_comment::redact_inline_comment_secrets(&format!("{e:#}"));
+        safe_err
+    })
 }

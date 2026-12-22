@@ -12,8 +12,11 @@ import {
   type CombinedDiffFileInput,
 } from "@/lib/diffReview";
 import { getDraft, setDraft } from "@/lib/drafts";
+import type { GitSource } from "@/lib/gitSource";
+import type { ReviewThreadAccess } from "@/lib/reviewThreads";
 import type { ReviewFinding, SemanticReviewReport } from "@/lib/semanticReview";
 import { BugCatcherPanel } from "./BugCatcherPanel";
+import { ChangesPanel } from "./ChangesPanel";
 import { CombinedDiffView } from "./CombinedDiffView";
 import { SemanticReviewGuide } from "./SemanticReviewGuide";
 
@@ -612,5 +615,463 @@ describe("CombinedDiffView semantic review integration", () => {
     expect(screen.queryByTestId("bug-catcher-dispatched-fnd-warn-1")).toBeNull();
     expect(screen.queryByTestId("bug-catcher-dispatched-fnd-info-1")).toBeNull();
     expect(screen.getByTestId("bug-catcher-remaining-badge").textContent).toBe("2 findings");
+  });
+
+  it("disables Comment on PR without active PR context and drafts + posts inline comments explicitly when PR context is ready", async () => {
+    const findings = makeSampleFindings();
+    const fullSha = "0123456789abcdef0123456789abcdef01234567";
+
+    // 1. Without PR context: disabled with exact tooltip.
+    const { rerender } = render(
+      <BugCatcherPanel findings={findings} workspaceDir="/workspace/acme" />,
+    );
+    const disabledBtn = screen.getByTestId("bug-catcher-comment-pr-fnd-crit-1") as HTMLButtonElement;
+    expect(disabledBtn.disabled).toBe(true);
+    expect(disabledBtn.title).toBe("Open an active PR to post inline review comments");
+    fireEvent.click(disabledBtn);
+    expect(screen.queryByTestId("bug-catcher-pr-composer-fnd-crit-1")).toBeNull();
+
+    // 2. With active PR context: opens prefilled composer without auto-posting.
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "semantic_review_post_inline_comment") {
+        return {
+          commentId: 88123,
+          url: "https://github.com/acme/app/pull/42#discussion_r88123",
+          path: "src/policy/sessionScope.ts",
+          line: 48,
+          side: "RIGHT",
+          redactedSecretsCount: 0,
+        };
+      }
+      throw new Error(`unexpected cmd ${cmd}`);
+    });
+
+    rerender(
+      <BugCatcherPanel
+        findings={findings}
+        workspaceDir="/workspace/acme"
+        prNumber={42}
+        commitSha={fullSha}
+        prRepo="acme/app"
+      />,
+    );
+
+    const enabledBtn = screen.getByTestId("bug-catcher-comment-pr-fnd-crit-1") as HTMLButtonElement;
+    expect(enabledBtn.disabled).toBe(false);
+    fireEvent.click(enabledBtn);
+
+    // Composer is open and prefilled, and ZERO IPC calls happened on open!
+    const textarea = screen.getByTestId("bug-catcher-pr-textarea-fnd-crit-1") as HTMLTextAreaElement;
+    expect(textarea.value).toContain("Critical · Security");
+    expect(textarea.value).toContain("Empty-string policyHash bypasses session lock");
+    expect(textarea.value).toContain("Suggested fix:");
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    // Reviewer edits draft and explicitly clicks Post PR Comment.
+    fireEvent.change(textarea, {
+      target: { value: `${textarea.value}\n\nPlease tighten this check.` },
+    });
+    fireEvent.click(screen.getByTestId("bug-catcher-pr-submit-fnd-crit-1"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("bug-catcher-pr-posted-fnd-crit-1")).toBeTruthy();
+    });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_post_inline_comment", {
+      workspacePath: "/workspace/acme",
+      prNumber: 42,
+      commitSha: fullSha,
+      filePath: "src/policy/sessionScope.ts",
+      line: 48,
+      side: "RIGHT",
+      body: expect.stringContaining("Please tighten this check."),
+      repo: "acme/app",
+    });
+
+    const link = screen.getByTestId("bug-catcher-pr-posted-fnd-crit-1-link") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/acme/app/pull/42#discussion_r88123",
+    );
+  });
+
+  it("supports inline PR commenting on SemanticReviewGuide hunk cards and syncs posted finding badges across CombinedDiffView", async () => {
+    const report = makeSampleReport();
+    const fullSha = "abcdef0123456789abcdef0123456789abcdef01";
+
+    // Without PR context in SemanticReviewGuide, both hunk & inline finding buttons are disabled.
+    const { unmount } = render(
+      <SemanticReviewGuide report={report} viewMode="guide" onViewModeChange={vi.fn()} />,
+    );
+    const disabledHunkBtn = screen.getByTestId("hunk-comment-pr-hunk-policy-1") as HTMLButtonElement;
+    const disabledInlineBtn = screen.getByTestId("inline-comment-pr-fnd-crit-1") as HTMLButtonElement;
+    expect(disabledHunkBtn.disabled).toBe(true);
+    expect(disabledHunkBtn.title).toBe("Open an active PR to post inline review comments");
+    expect(disabledInlineBtn.disabled).toBe(true);
+    expect(disabledInlineBtn.title).toBe("Open an active PR to post inline review comments");
+    unmount();
+
+    // In CombinedDiffView with PR context, posting on a hunk and on a finding works and syncs!
+    const onPostInlinePrComment = vi.fn(async (params) => ({
+      commentId: 99100,
+      url: "https://github.com/acme/app/pull/77#discussion_r99100",
+      path: params.filePath,
+      line: params.line,
+      side: params.side,
+      redactedSecretsCount: 1,
+    }));
+
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-pr-inline"
+        workspaceDir="/workspace/acme"
+        files={diffFiles}
+        semanticReport={report}
+        prNumber={77}
+        commitSha={fullSha}
+        prRepo="acme/app"
+        onPostInlinePrComment={onPostInlinePrComment}
+        reviewedStore={createReviewedFilesStore("ws-pr-inline")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
+
+    // 1. Draft and post a hunk-level PR comment in SemanticReviewGuide.
+    fireEvent.click(screen.getByTestId("hunk-comment-pr-hunk-policy-1"));
+    const hunkTextarea = screen.getByTestId("hunk-pr-textarea-hunk-policy-1") as HTMLTextAreaElement;
+    const hunkSubmit = screen.getByTestId("hunk-pr-submit-hunk-policy-1") as HTMLButtonElement;
+    expect(hunkSubmit.disabled).toBe(true);
+    fireEvent.change(hunkTextarea, {
+      target: { value: "Consider enforcing strict mode by default." },
+    });
+    expect(hunkSubmit.disabled).toBe(false);
+    fireEvent.click(hunkSubmit);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("hunk-pr-posted-hunk-policy-1")).toBeTruthy();
+    });
+    expect(onPostInlinePrComment).toHaveBeenCalledWith({
+      workspacePath: "/workspace/acme",
+      prNumber: 77,
+      commitSha: fullSha,
+      filePath: "src/policy/sessionScope.ts",
+      line: 48,
+      side: "RIGHT",
+      body: "Consider enforcing strict mode by default.",
+      repo: "acme/app",
+    });
+
+    // 2. Post on a finding from SemanticReviewGuide -> synced badge appears in BOTH Guide View and Bug Catcher!
+    fireEvent.click(screen.getByTestId("inline-comment-pr-fnd-crit-1"));
+    fireEvent.click(screen.getByTestId("inline-pr-submit-fnd-crit-1"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inline-pr-posted-fnd-crit-1")).toBeTruthy();
+      expect(screen.getByTestId("bug-catcher-pr-posted-fnd-crit-1")).toBeTruthy();
+    });
+    expect(screen.getByTestId("inline-pr-posted-fnd-crit-1").textContent).toContain("1 redacted");
+  });
+
+  it("scopes drafts, posting locks, and posted badges by PR revision and discards stale async responses", async () => {
+    const report = makeSampleReport();
+    const shaV1 = "1111111111111111111111111111111111111111";
+    const shaV2 = "2222222222222222222222222222222222222222";
+
+    let resolvePost!: (val: {
+      commentId: number;
+      url: string;
+      path: string;
+      line: number;
+      side: "RIGHT" | "LEFT";
+      redactedSecretsCount: number;
+    }) => void;
+    const onPostInlinePrComment = vi.fn(
+      () =>
+        new Promise<{
+          commentId: number;
+          url: string;
+          path: string;
+          line: number;
+          side: "RIGHT" | "LEFT";
+          redactedSecretsCount: number;
+        }>((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <CombinedDiffView
+        workspaceKey="ws-pr-rev"
+        workspacePath="/workspace/acme"
+        files={diffFiles}
+        semanticReport={report}
+        prNumber={88}
+        prCommitSha={shaV1}
+        prRepo="acme/app"
+        onPostInlinePrComment={onPostInlinePrComment}
+        reviewedStore={createReviewedFilesStore("ws-pr-rev")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
+
+    // Open composer for the same finding in BOTH SemanticReviewGuide and BugCatcherPanel.
+    fireEvent.click(screen.getByTestId("inline-comment-pr-fnd-crit-1"));
+    fireEvent.click(screen.getByTestId("bug-catcher-comment-pr-fnd-crit-1"));
+
+    // Edit draft in Guide View for rev1.
+    const guideTextarea = screen.getByTestId("inline-pr-textarea-fnd-crit-1") as HTMLTextAreaElement;
+    fireEvent.change(guideTextarea, { target: { value: "Draft strictly for rev1" } });
+
+    // Click Post in BOTH panels before the promise resolves -> shared lock allows ONLY ONE call!
+    fireEvent.click(screen.getByTestId("inline-pr-submit-fnd-crit-1"));
+    fireEvent.click(screen.getByTestId("bug-catcher-pr-submit-fnd-crit-1"));
+    expect(onPostInlinePrComment).toHaveBeenCalledTimes(1);
+
+    // While rev1's post is still in flight, PR updates to rev2 (force-push / new commit).
+    rerender(
+      <CombinedDiffView
+        workspaceKey="ws-pr-rev"
+        workspacePath="/workspace/acme"
+        files={diffFiles}
+        semanticReport={report}
+        prNumber={88}
+        prCommitSha={shaV2}
+        prRepo="acme/app"
+        onPostInlinePrComment={onPostInlinePrComment}
+        reviewedStore={createReviewedFilesStore("ws-pr-rev")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    // Old composer closed on revision change; resolving the stale rev1 request must NOT show a posted badge on rev2!
+    expect(screen.queryByTestId("inline-pr-composer-fnd-crit-1")).toBeNull();
+    resolvePost({
+      commentId: 501,
+      url: "https://github.com/acme/app/pull/88#discussion_r501",
+      path: "src/policy/sessionScope.ts",
+      line: 48,
+      side: "RIGHT",
+      redactedSecretsCount: 0,
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("inline-pr-posted-fnd-crit-1")).toBeNull();
+      expect(screen.queryByTestId("bug-catcher-pr-posted-fnd-crit-1")).toBeNull();
+    });
+
+    // Opening composer on rev2 starts with fresh default draft (NOT rev1's edited draft!).
+    fireEvent.click(screen.getByTestId("inline-comment-pr-fnd-crit-1"));
+    const rev2Textarea = screen.getByTestId("inline-pr-textarea-fnd-crit-1") as HTMLTextAreaElement;
+    expect(rev2Textarea.value).not.toContain("Draft strictly for rev1");
+    expect(rev2Textarea.value).toContain("Empty-string policyHash bypasses session lock");
+  });
+
+  it("renders each finding strictly once across multiple hunks in the same file", () => {
+    const baseReport = makeSampleReport();
+    const multiHunkReport: SemanticReviewReport = {
+      ...baseReport,
+      files: [
+        {
+          ...baseReport.files[0],
+          hunks: [
+            baseReport.files[0].hunks[0],
+            {
+              id: "hunk-policy-2",
+              filePath: "src/policy/sessionScope.ts",
+              header: "@@ -86,2 +87,8 @@ export function pruneRevokedSessions",
+              oldStart: 86,
+              oldCount: 2,
+              newStart: 87,
+              newCount: 8,
+              sectionHeader: "pruneRevokedSessions",
+              symbols: ["pruneRevokedSessions"],
+              additions: 6,
+              deletions: 0,
+              lines: [
+                { kind: "added", content: "  revokedSessions.add(session.id);", newLine: 89 },
+              ],
+            },
+          ],
+        },
+        ...baseReport.files.slice(1),
+      ],
+      groups: baseReport.groups.map((g) =>
+        g.id === "grp-policy"
+          ? {
+              ...g,
+              hunks: [
+                ...g.hunks,
+                {
+                  hunkId: "hunk-policy-2",
+                  filePath: "src/policy/sessionScope.ts",
+                  role: "implementation",
+                  oldStart: 86,
+                  newStart: 87,
+                  additions: 6,
+                  deletions: 0,
+                  classification: "logicEdit",
+                  sectionHeader: "pruneRevokedSessions",
+                },
+              ],
+            }
+          : g,
+      ),
+    };
+
+    render(
+      <SemanticReviewGuide
+        report={multiHunkReport}
+        viewMode="guide"
+        onViewModeChange={vi.fn()}
+        workspacePath="/workspace/acme"
+        prNumber={42}
+        prCommitSha="0123456789abcdef0123456789abcdef01234567"
+      />,
+    );
+
+    // fnd-crit-1 (L48) and fnd-info-1 (L89) both belong to src/policy/sessionScope.ts,
+    // which now has 2 hunks -> each finding must render strictly ONCE (zero duplicates!).
+    expect(screen.getAllByTestId("inline-finding-fnd-crit-1")).toHaveLength(1);
+    expect(screen.getAllByTestId("inline-finding-fnd-info-1")).toHaveLength(1);
+
+    // Opening composer on fnd-crit-1 must render strictly ONE composer!
+    fireEvent.click(screen.getByTestId("inline-comment-pr-fnd-crit-1"));
+    expect(screen.getAllByTestId("inline-pr-composer-fnd-crit-1")).toHaveLength(1);
+  });
+
+  it("enforces workspacePath presence and UTF-8 16 KiB byte limit in the inline PR comment composer", () => {
+    const findings = makeSampleFindings();
+    const fullSha = "0123456789abcdef0123456789abcdef01234567";
+
+    // Missing workspacePath disables Comment on PR even when prNumber and commitSha are present.
+    const { rerender } = render(
+      <BugCatcherPanel findings={findings} prNumber={42} prCommitSha={fullSha} />,
+    );
+    const disabledWithoutWorkspace = screen.getByTestId(
+      "bug-catcher-comment-pr-fnd-crit-1",
+    ) as HTMLButtonElement;
+    expect(disabledWithoutWorkspace.disabled).toBe(true);
+
+    // With workspacePath, composer shows live UTF-8 byte counter and blocks multi-byte > 16 KiB drafts.
+    rerender(
+      <BugCatcherPanel
+        findings={findings}
+        workspacePath="/workspace/acme"
+        prNumber={42}
+        prCommitSha={fullSha}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("bug-catcher-comment-pr-fnd-crit-1"));
+
+    const textarea = screen.getByTestId("bug-catcher-pr-textarea-fnd-crit-1") as HTMLTextAreaElement;
+    const submitBtn = screen.getByTestId("bug-catcher-pr-submit-fnd-crit-1") as HTMLButtonElement;
+    const bytesBadge = screen.getByTestId("bug-catcher-pr-bytes-fnd-crit-1");
+    expect(bytesBadge.textContent).toContain("/ 16,384 bytes");
+    expect(submitBtn.disabled).toBe(false);
+
+    // Multi-byte UTF-8 payload exceeding 16,384 bytes disables submit and displays alert error.
+    fireEvent.change(textarea, { target: { value: "🚀".repeat(4097) } });
+    expect(bytesBadge.textContent).toContain("16,388 / 16,384 bytes");
+    expect(submitBtn.disabled).toBe(true);
+    expect(screen.getByTestId("bug-catcher-pr-error-fnd-crit-1").textContent).toContain(
+      "exceeds maximum size",
+    );
+  });
+
+  it("wires active PR metadata from ChangesPanel into CombinedDiffView so inline PR posting is reachable in production", async () => {
+    const report = makeSampleReport();
+    const headOid = "0123456789abcdef0123456789abcdef01234567";
+    const prUrl = "https://ghe.corp.example/acme/app/pull/55";
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "semantic_review_analyze_diff") return report;
+      if (cmd === "semantic_review_post_inline_comment") {
+        return {
+          commentId: 7742,
+          url: `${prUrl}#discussion_r7742`,
+          path: "src/policy/sessionScope.ts",
+          line: 48,
+          side: "RIGHT",
+          redactedSecretsCount: 0,
+        };
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+
+    const access: ReviewThreadAccess = {
+      read: vi.fn(async () => ({
+        url: prUrl,
+        headOid,
+        baseOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        threads: [],
+      })),
+      file: vi.fn(),
+      resolve: vi.fn(),
+      reply: vi.fn(),
+    };
+
+    const source = {
+      key: "local:/workspace/acme-live",
+      cloud: false,
+      canWrite: true,
+      workStatus: vi.fn(async () => ({ branch: "feat/inline-pr", defaultBranch: "main" })),
+      prs: vi.fn(async () => [
+        { url: prUrl, number: 55, state: "OPEN", title: "Inline PR", head: "feat/inline-pr" },
+      ]),
+      prAssociations: vi.fn(async () => ({ associations: [], discoveryOnly: true })),
+      reviewThreads: vi.fn(() => access),
+      reviewRange: vi.fn(async () => ({ target: "main", base: "merge-base", head: headOid })),
+      changesBetween: vi.fn(async () => [
+        { path: "src/policy/sessionScope.ts", status: "modified" as const, additions: 5, deletions: 1 },
+      ]),
+      fileContentsAt: vi.fn(async () => ({
+        before: "export function resolveMcpPolicy() { return defaultPolicy; }\n",
+        after: "export function resolveMcpPolicy(session) { if (!session.policyHash) return defaultPolicy; }\n",
+      })),
+      branches: vi.fn(async () => [{ name: "main", current: false, remote: false }]),
+      errorMessage: String,
+    } as unknown as GitSource;
+
+    render(
+      <ChangesPanel
+        source={source}
+        cwd="/workspace/acme-live"
+        sessionId="sess-live-pr"
+        events={[]}
+        version={0}
+        active
+        live={false}
+      />,
+    );
+
+    // Wait for ChangesPanel to load PR threads snapshot and files, then switch to Combined -> Guide View.
+    await screen.findByTestId("changes-review-threads");
+    fireEvent.click(await screen.findByRole("radio", { name: "Combined" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Guide View" }));
+
+    const commentBtn = (await screen.findByTestId(
+      "inline-comment-pr-fnd-crit-1",
+    )) as HTMLButtonElement;
+    expect(commentBtn.disabled).toBe(false);
+
+    fireEvent.click(commentBtn);
+    fireEvent.click(screen.getByTestId("inline-pr-submit-fnd-crit-1"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inline-pr-posted-fnd-crit-1")).toBeTruthy();
+    });
+    expect(invokeMock).toHaveBeenCalledWith("semantic_review_post_inline_comment", {
+      workspacePath: "/workspace/acme-live",
+      prNumber: 55,
+      commitSha: headOid,
+      filePath: "src/policy/sessionScope.ts",
+      line: 48,
+      side: "RIGHT",
+      body: expect.stringContaining("Empty-string policyHash bypasses session lock"),
+      repo: "ghe.corp.example/acme/app",
+    });
   });
 });

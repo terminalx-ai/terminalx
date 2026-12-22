@@ -2784,6 +2784,8 @@ pub fn stopped_by_signal(code: Option<i32>) -> bool {
 fn exit_reason(code: Option<i32>, stderr: &str) -> String {
     match code {
         Some(0) => "provider process exited".to_string(),
+        Some(c) if c < 0 && !stderr.is_empty() => format!("provider process terminated unexpectedly: {stderr}"),
+        Some(c) if c < 0 => "provider process terminated unexpectedly".to_string(),
         Some(c) if !stderr.is_empty() => format!("provider exited ({c}): {stderr}"),
         Some(c) => format!("provider exited ({c})"),
         None => "provider process terminated".to_string(),
@@ -3599,6 +3601,13 @@ done
         assert_eq!(kinds(Some(1)), ["error: provider exited (1)", "failed"]);
         // Killed outright, most often out of memory: a real failure.
         assert_eq!(kinds(Some(137)), ["error: provider exited (137)", "failed"]);
+        // Unretired exit with unknown/signal status (resolved to -1): also ends the turn as failed.
+        assert_eq!(kinds(Some(-1)), ["error: provider process terminated unexpectedly", "failed"]);
+        assert_eq!(crate::structured_chat::provider::resolved_exit_code(true, Some(1)), None);
+        assert_eq!(crate::structured_chat::provider::resolved_exit_code(true, Some(137)), None);
+        assert_eq!(crate::structured_chat::provider::resolved_exit_code(false, Some(137)), Some(137));
+        assert_eq!(crate::structured_chat::provider::resolved_exit_code(false, None), Some(-1));
+        assert_eq!(crate::structured_chat::provider::resolved_exit_code(false, Some(0)), Some(0));
     }
 
     #[test]
@@ -4134,6 +4143,7 @@ done
             effort: None,
             permission_mode: Some("default".into()),
             provider_session_id: None,
+            fork_from: None,
             account_key: "local".into(),
             env: Default::default(),
             extra_args: Vec::new(),

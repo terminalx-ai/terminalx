@@ -175,10 +175,12 @@ fn assignment_secret_patterns() -> &'static [(Regex, bool)] {
                     .expect("valid single-quoted assignment regex"),
                 true,
             ),
-            // Unquoted assignment: KEY=value -> KEY=[REDACTED:secret] (stops before delimiters)
+            // Unquoted assignment: KEY=value -> KEY=[REDACTED:secret] (stops before delimiters,
+            // captures full `[REDACTED:secret]...` spoofs including extra `]` before secret text
+            // while keeping outer closing `]` brackets intact)
             (
                 Regex::new(&format!(
-                    r#"(?i)(\b{key_group}\s*[:=]\s*)([^\s"',;}}{{)\]]{{4,}})"#
+                    r#"(?i)(\b{key_group}\s*[:=]\s*)((?:\[REDACTED:secret\](?:\]*[^\s"',;}}{{)\]][^\s"',;}}{{)]*)?|[^\s"',;}}{{)\]][^\s"',;}}{{)]{{2,}}[^\s"',;}}{{)\]]))"#,
                 ))
                 .expect("valid unquoted assignment regex"),
                 false,
@@ -320,7 +322,7 @@ fn scrub_string_leaf_depth(raw: &str, depth: usize) -> (String, usize) {
         let mut count = 0usize;
         let replaced = regex.replace_all(&current, |caps: &Captures<'_>| {
             let value = &caps[2];
-            if value == REDACTED_SECRET_MARKER || value.starts_with(REDACTED_SECRET_MARKER) {
+            if value == REDACTED_SECRET_MARKER {
                 return caps[0].to_string();
             }
             count += 1;
@@ -1347,5 +1349,71 @@ MIIEpAIBAAKCAQEA1234567890
         let mut wrong_manifest = pkg.manifest.clone();
         wrong_manifest.entries[0].entry_digest = "0".repeat(64);
         assert!(validate_session_artifacts_archive(&archive_path, Some(&wrong_manifest)).is_err());
+    }
+
+    #[test]
+    fn redacts_spoofed_redacted_prefix_assignments_without_double_brackets_on_unquoted_keys() {
+        // 1. Unquoted token assignment already scrubbed by token_secret_patterns must not double-close `]]`.
+        let (unquoted_scrubbed, unquoted_count) =
+            scrub_transcript_secrets("OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop");
+        assert!(unquoted_count == 1);
+        assert!(unquoted_scrubbed == "OPENAI_API_KEY=[REDACTED:secret]");
+        assert!(!unquoted_scrubbed.contains("]]"));
+        assert!(!unquoted_scrubbed.contains("sk-proj-"));
+
+        // 2. Quoted values starting with a spoofed `[REDACTED:...]` prefix must NEVER bypass redaction.
+        let (spoofed_fake, fake_count) =
+            scrub_transcript_secrets(r#"PASSWORD="[REDACTED:fake] super-real-secret""#);
+        assert!(fake_count == 1);
+        assert!(spoofed_fake == r#"PASSWORD="[REDACTED:secret]""#);
+        assert!(!spoofed_fake.contains("super-real-secret"));
+
+        // 3. Even a quoted value starting with the exact marker followed by trailing secret text must be scrubbed.
+        let (spoofed_exact_prefix, exact_prefix_count) =
+            scrub_transcript_secrets(r#"PASSWORD="[REDACTED:secret] trailing-real-secret""#);
+        assert!(exact_prefix_count == 1);
+        assert!(spoofed_exact_prefix == r#"PASSWORD="[REDACTED:secret]""#);
+        assert!(!spoofed_exact_prefix.contains("trailing-real-secret"));
+
+        // 4. An already-exact redacted quoted assignment remains idempotent (0 extra replacements).
+        let (already_redacted, already_count) =
+            scrub_transcript_secrets(r#"PASSWORD="[REDACTED:secret]""#);
+        assert!(already_count == 0);
+        assert!(already_redacted == r#"PASSWORD="[REDACTED:secret]""#);
+
+        // 5. Unquoted spoofed `[REDACTED:secret]` or `[REDACTED:fake]` prefix followed by secret text MUST be scrubbed.
+        let (unquoted_spoof, unquoted_spoof_count) =
+            scrub_transcript_secrets("PASSWORD=[REDACTED:secret]actual-secret");
+        assert!(unquoted_spoof_count == 1);
+        assert!(unquoted_spoof == "PASSWORD=[REDACTED:secret]");
+        assert!(!unquoted_spoof.contains("actual-secret"));
+
+        let (unquoted_fake_spoof, unquoted_fake_count) =
+            scrub_transcript_secrets("PASSWORD=[REDACTED:fake]actual-secret");
+        assert!(unquoted_fake_count == 1);
+        assert!(unquoted_fake_spoof == "PASSWORD=[REDACTED:secret]");
+        assert!(!unquoted_fake_spoof.contains("actual-secret"));
+
+        let (unquoted_double_bracket_spoof, double_bracket_count) =
+            scrub_transcript_secrets("PASSWORD=[REDACTED:secret]]actual-secret");
+        assert!(double_bracket_count == 1);
+        assert!(unquoted_double_bracket_spoof == "PASSWORD=[REDACTED:secret]");
+        assert!(!unquoted_double_bracket_spoof.contains("actual-secret"));
+
+        // 6. Outer bracketed log wrapper stays intact around already-redacted and newly-redacted unquoted assignments.
+        let (bracketed_already, bracketed_already_count) =
+            scrub_transcript_secrets("[PASSWORD=[REDACTED:secret]]");
+        assert!(bracketed_already_count == 0);
+        assert!(bracketed_already == "[PASSWORD=[REDACTED:secret]]");
+
+        let (nested_bracketed_already, nested_bracketed_count) =
+            scrub_transcript_secrets("[[PASSWORD=[REDACTED:secret]]]");
+        assert!(nested_bracketed_count == 0);
+        assert!(nested_bracketed_already == "[[PASSWORD=[REDACTED:secret]]]");
+
+        let (bracketed_raw, bracketed_raw_count) =
+            scrub_transcript_secrets("[AUTH_TOKEN=rawvalue123]");
+        assert!(bracketed_raw_count == 1);
+        assert!(bracketed_raw == "[AUTH_TOKEN=[REDACTED:secret]]");
     }
 }

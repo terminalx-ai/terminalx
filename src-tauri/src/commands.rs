@@ -2858,10 +2858,16 @@ pub async fn automation_reject_pending_review(
     window: tauri::WebviewWindow,
     automation_id: String,
     review_id: String,
+    expected_version: String,
 ) -> CmdResult<bool> {
     require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::automations::sources::reject_pending_review(&automation_id, &review_id).map_err(err)
+        crate::automations::sources::reject_pending_review_version(
+            &automation_id,
+            &review_id,
+            &expected_version,
+        )
+        .map_err(err)
     })
     .await
     .map_err(err)?
@@ -5927,6 +5933,34 @@ pub async fn set_notifications_enabled(app: AppHandle, window: tauri::WebviewWin
     Ok(saved)
 }
 
+/// Which notifications this Mac is allowed to push to mobile devices (`settings.json#mobilePush`).
+#[tauri::command]
+pub fn get_mobile_push_settings() -> crate::store::settings::MobilePushSettings {
+    crate::store::settings::load().mobile_push
+}
+
+/// Persist `settings.json#mobilePush` and broadcast the new value to every window.
+#[tauri::command]
+pub async fn set_mobile_push_settings(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    mobile_push: crate::store::settings::MobilePushSettings,
+) -> CmdResult<crate::store::settings::MobilePushSettings> {
+    require_main_window(&window)?;
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = crate::store::settings::load();
+        settings.mobile_push = mobile_push;
+        crate::store::settings::save(&settings)?;
+        Ok::<crate::store::settings::MobilePushSettings, anyhow::Error>(settings.mobile_push)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    let _ = app.emit("mobile_push_settings_changed", &saved);
+    let _ = app.emit("settings_file_changed", ());
+    Ok(saved)
+}
+
 // ------------------------------------------------------------------ dictation
 
 #[tauri::command]
@@ -6484,7 +6518,7 @@ mod command_tests {
         assert_eq!(why.bots.is_some(), !crate::bots::SUPPORTED);
         assert_eq!(why.local_vm_tasks.is_some(), !crate::store::settings::LOCAL_VM_TASKS_SUPPORTED);
         #[cfg(windows)]
-        assert!(why.bots.is_some() && why.local_vm_tasks.is_some(), "Windows runs neither");
+        assert!(why.bots.is_none() && why.local_vm_tasks.is_some(), "Windows runs bots but not local VM tasks");
     }
 
     #[test]
@@ -9491,9 +9525,17 @@ pub struct OrchestratorPatch {
     reset_routing: bool,
     /// Swarm defaults (PRO-624); app-wide or per-project.
     #[serde(default, deserialize_with = "given")]
+    swarm_coordinator_agent: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
     swarm_coordinator_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
+    swarm_coordinator_effort: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_worker_agent: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
     swarm_worker_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
+    swarm_worker_effort: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
     swarm_workspace_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
@@ -9588,11 +9630,25 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             ));
         }
     }
+    for (label, raw_effort) in [
+        ("Swarm coordinator effort", &patch.swarm_coordinator_effort),
+        ("Swarm worker effort", &patch.swarm_worker_effort),
+    ] {
+        if let Some(Some(ref raw)) = raw_effort {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !crate::store::settings::valid_swarm_effort(trimmed) {
+                return Err(format!(
+                    "{label} must be one of {}, not {trimmed}.",
+                    crate::store::settings::SWARM_EFFORTS.join(", ")
+                ));
+            }
+        }
+    }
     if let Some(Some(ref raw_target)) = patch.swarm_default_target {
         let trimmed = raw_target.trim();
         if !trimmed.is_empty() && !crate::store::settings::valid_swarm_default_target(trimmed) {
             return Err(format!(
-                "Default swarm target must be local, ssh:<id>, or cloud-vm:<id>, not {trimmed}."
+                "Default swarm target must be auto, local, machine:<id>, ssh:<host>, cloud:<org>:<ws>, or cloud-vm:<id>, not {trimmed}."
             ));
         }
     }
@@ -9639,11 +9695,23 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
                     (!trimmed.is_empty()).then(|| trimmed.to_owned())
                 })
             };
+            if let Some(value) = patch.swarm_coordinator_agent {
+                project.swarm_coordinator_agent = trim_opt(value);
+            }
             if let Some(value) = patch.swarm_coordinator_model {
                 project.swarm_coordinator_model = trim_opt(value);
             }
+            if let Some(value) = patch.swarm_coordinator_effort {
+                project.swarm_coordinator_effort = trim_opt(value);
+            }
+            if let Some(value) = patch.swarm_worker_agent {
+                project.swarm_worker_agent = trim_opt(value);
+            }
             if let Some(value) = patch.swarm_worker_model {
                 project.swarm_worker_model = trim_opt(value);
+            }
+            if let Some(value) = patch.swarm_worker_effort {
+                project.swarm_worker_effort = trim_opt(value);
             }
             if let Some(value) = patch.swarm_workspace_mode {
                 project.swarm_workspace_mode = value;
@@ -9688,14 +9756,38 @@ fn set_orchestrator_settings_inner(patch: OrchestratorPatch) -> CmdResult<crate:
             if let Some(value) = patch.lead_when_ladder_ends { orchestrator.lead_when_ladder_ends = value; }
             if let Some(value) = patch.resume_after_reset { orchestrator.resume_after_reset = value; }
             if let Some(value) = patch.lead_takes_over { orchestrator.lead_takes_over = value; }
+            if let Some(value) = patch.swarm_coordinator_agent {
+                orchestrator.swarm_coordinator_agent = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
             if let Some(value) = patch.swarm_coordinator_model {
                 orchestrator.swarm_coordinator_model = value.and_then(|s| {
                     let trimmed = s.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_owned())
                 });
             }
+            if let Some(value) = patch.swarm_coordinator_effort {
+                orchestrator.swarm_coordinator_effort = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
+            if let Some(value) = patch.swarm_worker_agent {
+                orchestrator.swarm_worker_agent = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
             if let Some(value) = patch.swarm_worker_model {
                 orchestrator.swarm_worker_model = value.and_then(|s| {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
+            }
+            if let Some(value) = patch.swarm_worker_effort {
+                orchestrator.swarm_worker_effort = value.and_then(|s| {
                     let trimmed = s.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_owned())
                 });
@@ -10555,6 +10647,349 @@ pub async fn restore_undo(state: State<'_, AppState>, session_id: String, tab_id
         }
         crate::checkpoints::restore_undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)
     }).await.map_err(err)?
+}
+
+/// Preview deterministic fleet placement across the local machine and connected remote hosts.
+#[tauri::command]
+pub async fn fleet_placement_preview(
+    state: State<'_, AppState>,
+    required_agent: Option<String>,
+    preferred_target: Option<String>,
+    remote_candidates: Option<Vec<crate::fleet::FleetHostCandidate>>,
+) -> CmdResult<crate::fleet::FleetPlacementPreview> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let local_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let local_agents: Vec<String> = crate::harness::catalog()
+            .into_iter()
+            .filter(|h| h.available)
+            .map(|h| h.id)
+            .collect();
+        let active_turns = sessions
+            .as_ref()
+            .map(|_| {
+                crate::store::index::load()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|s| !s.archived)
+                    .flat_map(|s| s.tabs)
+                    .filter(|t| matches!(t.status, crate::store::index::TabStatus::InProgress | crate::store::index::TabStatus::Waiting))
+                    .count() as u32
+            })
+            .unwrap_or(0);
+        let local_label = crate::machine_name::recent_computer_name()
+            .unwrap_or_else(|| "This computer".to_string());
+        let mut candidates = vec![crate::fleet::local_candidate_from_resources(
+            &local_root,
+            local_label,
+            active_turns,
+            local_agents,
+        )];
+        if let Some(remotes) = remote_candidates {
+            candidates.extend(remotes);
+        }
+        if let Some(pref) = preferred_target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            for candidate in &mut candidates {
+                if candidate.target_token.eq_ignore_ascii_case(pref)
+                    || candidate.host_id.eq_ignore_ascii_case(pref)
+                {
+                    candidate.weight = (candidate.weight * 1.25).max(1.25);
+                }
+            }
+        }
+        let now_ms = crate::cloud_agents::now_ms();
+        Ok(crate::fleet::choose_best_fleet_host(
+            &candidates,
+            now_ms,
+            required_agent.as_deref(),
+        ))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Forward desktop fleet control bridge answers to both the local desktop process
+/// and the detached runtime owning `SwarmHost` (`fleet_control_request`).
+#[tauri::command]
+pub async fn fleet_control_reply(
+    state: State<'_, AppState>,
+    id: String,
+    result: serde_json::Value,
+) -> CmdResult<()> {
+    crate::cloud_control::reply(&id, result.clone());
+    if let Ok(sessions) = state.sessions() {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = sessions.fleet_control_reply(&id, &result);
+        })
+        .await;
+    }
+    Ok(())
+}
+
+/// Authoritative backend runtime fencing for cross-device handoffs (including remote transfers).
+#[tauri::command]
+pub async fn sessions_handoff_fence(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    op: String,
+    handoff_id: String,
+    target_host_id: Option<String>,
+) -> CmdResult<serde_json::Value> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || match op.trim() {
+        "tryFence" => {
+            let target = target_host_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("remote");
+            let now_ms = crate::cloud_agents::now_ms();
+            sessions
+                .try_fence_handoff(&session_id, &tab_id, &handoff_id, target, now_ms)
+                .map_err(err)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "markHandedOff" => {
+            sessions
+                .mark_handoff_complete(&session_id, &tab_id, &handoff_id)
+                .map_err(err)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "markIndeterminate" => {
+            sessions
+                .mark_handoff_indeterminate(&session_id, &tab_id, &handoff_id)
+                .map_err(err)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "unfence" => {
+            let removed = sessions
+                .unfence_handoff(&session_id, &tab_id, &handoff_id)
+                .map_err(err)?;
+            Ok(serde_json::json!({ "removed": removed }))
+        }
+        other => Err(format!("Unsupported handoff fence operation '{other}'.")),
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Live cross-device session handoff entry point.
+///
+/// Remote paired-machine and Cloud VM handoffs use the frontend's authenticated
+/// `WorkspaceRpcClient` transport (`src/lib/crossDeviceHandoff.ts`) alongside
+/// `sessions_handoff_fence`, while local sessions enforce source-tab fencing via
+/// `SessionManager::handoff_fences()`, confirm stop, carry scrubbed conversation
+/// context, preserve working directory overrides, and confirm prompt delivery.
+#[tauri::command]
+pub async fn sessions_handoff_device(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: Option<String>,
+    target: String,
+    target_agent: Option<String>,
+    target_model: Option<String>,
+    target_effort: Option<String>,
+    context_mode: Option<String>,
+) -> CmdResult<serde_json::Value> {
+    let trimmed_target = target.trim().to_string();
+    if trimmed_target.is_empty() {
+        return Err("Handoff target cannot be empty.".to_string());
+    }
+    if !trimmed_target.eq_ignore_ascii_case("local") {
+        return Err("Remote handoff transport not supported directly in local IPC; use WorkspaceRpcClient handoff.".to_string());
+    }
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = crate::store::index::get(&session_id).map_err(err)?;
+        let active_tab = match tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit_id) => entry
+                .tab(explicit_id)
+                .ok_or_else(|| "Requested source tab was not found for handoff.".to_string())?,
+            None => entry
+                .tabs
+                .first()
+                .ok_or_else(|| "Source tab not found for handoff.".to_string())?,
+        };
+        let requested_agent = target_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let harness = match requested_agent {
+            Some(agent) => {
+                let offered = crate::harness::offered();
+                offered
+                    .iter()
+                    .find(|h| h.id.eq_ignore_ascii_case(agent))
+                    .map(|h| h.id.clone())
+                    .ok_or_else(|| format!("Target agent '{agent}' is not available on this host."))?
+            }
+            None => active_tab.harness.clone(),
+        };
+        let same_harness = harness.eq_ignore_ascii_case(&active_tab.harness);
+        let model = target_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if same_harness {
+                    active_tab.model.clone()
+                } else {
+                    String::new()
+                }
+            });
+        let effort = target_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                if same_harness {
+                    active_tab.effort.clone()
+                } else {
+                    None
+                }
+            });
+        let mode = match context_mode.as_deref().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("full") => crate::fleet::HandoffContextMode::Full,
+            _ => crate::fleet::HandoffContextMode::Focused,
+        };
+
+        let handoff_id = format!("handoff-{}", uuid::Uuid::new_v4().simple());
+        let now_ms = crate::cloud_agents::now_ms();
+        sessions
+            .try_fence_handoff(&entry.id, &active_tab.id, &handoff_id, "local", now_ms)
+            .map_err(err)?;
+
+        if let Err(stop_err) = sessions.stop(&entry.id, &active_tab.id) {
+            let _ = sessions.unfence_handoff(&entry.id, &active_tab.id, &handoff_id);
+            return Err(err(stop_err));
+        }
+
+        let effective_cwd = active_tab.effective_cwd(&entry.cwd).to_string();
+        let tab_cwd_override = (effective_cwd != entry.cwd).then_some(effective_cwd.as_str());
+        let recent_context = crate::store::log_path(&entry.id, &active_tab.id)
+            .ok()
+            .and_then(|path| crate::store::read_lines::<crate::events::AgentEvent>(&path).ok())
+            .map(|events| {
+                let max_items = if mode == crate::fleet::HandoffContextMode::Full { 16 } else { 6 };
+                let mut snippets: Vec<String> = events
+                    .iter()
+                    .filter_map(|ev| match &ev.payload {
+                        crate::events::Payload::UserMessage { text, .. } if !text.trim().is_empty() => {
+                            let (scrubbed, _) =
+                                crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
+                            Some(format!("User: {}", scrubbed.chars().take(400).collect::<String>()))
+                        }
+                        crate::events::Payload::AssistantText { text, .. } if !text.trim().is_empty() => {
+                            let (scrubbed, _) =
+                                crate::transfer::session_artifacts::scrub_transcript_secrets(text.trim());
+                            Some(format!("Assistant: {}", scrubbed.chars().take(400).collect::<String>()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if snippets.len() > max_items {
+                    snippets = snippets.split_off(snippets.len() - max_items);
+                }
+                snippets.join("\n")
+            })
+            .unwrap_or_default();
+
+        let continuation_prompt = if recent_context.trim().is_empty() {
+            format!(
+                "Live session handoff ({:?} context) into local workspace `{}`{}.\nActive runtime configuration: agent={}, model={}, effort={}.\nContinue the in-progress task seamlessly without duplicating prior work.",
+                mode,
+                effective_cwd,
+                entry
+                    .branch
+                    .as_deref()
+                    .map(|b| format!(" on branch `{b}`"))
+                    .unwrap_or_default(),
+                harness,
+                if model.is_empty() { "default" } else { model.as_str() },
+                effort.as_deref().unwrap_or("default"),
+            )
+        } else {
+            format!(
+                "Live session handoff ({:?} context) into local workspace `{}`{}.\nActive runtime configuration: agent={}, model={}, effort={}.\n\nRecent conversation context:\n{}\n\nContinue the in-progress task seamlessly without duplicating prior work.",
+                mode,
+                effective_cwd,
+                entry
+                    .branch
+                    .as_deref()
+                    .map(|b| format!(" on branch `{b}`"))
+                    .unwrap_or_default(),
+                harness,
+                if model.is_empty() { "default" } else { model.as_str() },
+                effort.as_deref().unwrap_or("default"),
+                recent_context,
+            )
+        };
+
+        let mut new_tab = crate::session_ops::NewTab {
+            harness,
+            transport: crate::store::index::AgentTransport::Pty,
+            model,
+            effort,
+            permission_mode: Some(active_tab.permission_mode.clone()),
+        };
+        crate::session_ops::select_default_chat_transport(&mut new_tab, false);
+        let added = match sessions.add_tab_with_cwd(&entry.id, &new_tab, tab_cwd_override) {
+            Ok(tab) => tab,
+            Err(add_err) => {
+                let _ = sessions.unfence_handoff(&entry.id, &active_tab.id, &handoff_id);
+                return Err(err(add_err));
+            }
+        };
+        let send_outcome = match sessions.send_confirmed(&entry.id, &added.id, continuation_prompt.clone()) {
+            Ok(outcome) => outcome,
+            Err(send_err) => {
+                let _ = sessions.mark_handoff_indeterminate(&entry.id, &active_tab.id, &handoff_id);
+                return Err(err(send_err));
+            }
+        };
+        if send_outcome.in_input {
+            // The continuation prompt sits in the destination CLI's input waiting for Enter:
+            // keep the source fenced as Indeterminate rather than falsely reporting completed.
+            let _ = sessions.mark_handoff_indeterminate(&entry.id, &active_tab.id, &handoff_id);
+            return Ok(serde_json::json!({
+                "handoffId": handoff_id,
+                "status": "awaiting_confirmation",
+                "inInput": true,
+                "target": "local",
+                "sessionId": entry.id,
+                "tabId": added.id,
+                "destinationSessionId": entry.id,
+                "destinationTabId": added.id,
+                "targetProjectPath": effective_cwd,
+                "worktreePath": effective_cwd,
+                "branch": entry.branch,
+                "continuationPrompt": continuation_prompt,
+                "message": "Continuation prompt placed in destination input; press Enter there to finish handoff.",
+            }));
+        }
+        sessions
+            .mark_handoff_complete(&entry.id, &active_tab.id, &handoff_id)
+            .map_err(err)?;
+        Ok(serde_json::json!({
+            "handoffId": handoff_id,
+            "status": "completed",
+            "target": "local",
+            "sessionId": entry.id,
+            "tabId": added.id,
+            "destinationSessionId": entry.id,
+            "destinationTabId": added.id,
+            "targetProjectPath": effective_cwd,
+            "worktreePath": effective_cwd,
+            "branch": entry.branch,
+            "continuationPrompt": continuation_prompt,
+            "message": "Continued live session locally.",
+        }))
+    })
+    .await
+    .map_err(err)?
 }
 
 #[cfg(test)]

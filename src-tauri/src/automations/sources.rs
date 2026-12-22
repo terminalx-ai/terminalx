@@ -32,8 +32,9 @@
 //! bot's event, a watched URL or file, a webhook) can join it later. A kind
 //! this build does not know is kept as written and never polled.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -1721,32 +1722,77 @@ fn review_notice(pending: &BTreeMap<String, PendingReviewEvent>) -> Option<Strin
     })
 }
 
+fn automation_seen_lock(automation_id: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(automation_id.to_owned())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn with_automation_seen_lock<T>(automation_id: &str, f: impl FnOnce() -> T) -> T {
+    let lock = automation_seen_lock(automation_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+/// Merge concurrent human approval/rejection mutations persisted to disk while a
+/// poll tick was in flight, then persist `state` atomically under the
+/// per-automation seen lock so decisions are never lost.
+fn save_seen_preserving_review_decisions(
+    automation_id: &str,
+    state: &mut SourceSeen,
+    initial_pending_reviews: &BTreeMap<String, PendingReviewEvent>,
+) -> Result<()> {
+    with_automation_seen_lock(automation_id, || {
+        if let Ok(Some(disk)) = load_seen(automation_id) {
+            if disk.source == state.source {
+                for (review_id, disk_entry) in &disk.pending_reviews {
+                    if let Some(state_entry) = state.pending_reviews.get_mut(review_id) {
+                        if state_entry.version == disk_entry.version
+                            && disk_entry.approved
+                            && !state_entry.approved
+                        {
+                            state_entry.approved = true;
+                            state_entry.approved_at = disk_entry.approved_at.clone();
+                            state.last_polled_at = None;
+                        }
+                    }
+                }
+                for (review_id, initial_entry) in initial_pending_reviews {
+                    if !disk.pending_reviews.contains_key(review_id)
+                        && state
+                            .pending_reviews
+                            .get(review_id)
+                            .is_some_and(|entry| entry.version == initial_entry.version)
+                    {
+                        state.pending_reviews.remove(review_id);
+                        for (record_key, _) in &initial_entry.record {
+                            if let Some(seen) = disk.events.get(record_key) {
+                                state.events.insert(record_key.clone(), seen.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        save_seen(automation_id, state)
+    })
+}
+
 /// List pending human-approval events queued by `ExecutionGate::ReviewBeforeSend`.
 pub fn list_pending_reviews(automation_id: &str) -> Result<Vec<PendingReviewEvent>> {
-    let Some(state) = load_seen(automation_id)? else {
-        return Ok(Vec::new());
-    };
-    Ok(state.pending_reviews.into_values().collect())
+    with_automation_seen_lock(automation_id, || {
+        let Some(state) = load_seen(automation_id)? else {
+            return Ok(Vec::new());
+        };
+        Ok(state.pending_reviews.into_values().collect())
+    })
 }
 
-/// Explicitly approve one pending `ReviewBeforeSend` event so the next poll
-/// (or explicit start) is authorized to execute that exact event version.
-#[allow(dead_code)]
-pub fn approve_pending_review(automation_id: &str, review_id: &str) -> Result<PendingReviewEvent> {
-    let state = load_seen(automation_id)?.context("automation source record missing")?;
-    let expected_version = state
-        .pending_reviews
-        .get(review_id)
-        .with_context(|| format!("pending review '{review_id}' not found"))?
-        .version
-        .clone();
-    approve_pending_review_version(automation_id, review_id, &expected_version)
-}
-
-/// Explicitly approve one pending `ReviewBeforeSend` event ONLY if its current
-/// queued version strictly matches `expected_version` (preventing stale approval
-/// of a replacement event version).
-pub fn approve_pending_review_version(
+fn approve_pending_review_version_locked(
     automation_id: &str,
     review_id: &str,
     expected_version: &str,
@@ -1774,19 +1820,86 @@ pub fn approve_pending_review_version(
     Ok(updated)
 }
 
+/// Explicitly approve one pending `ReviewBeforeSend` event so the next poll
+/// (or explicit start) is authorized to execute that exact event version.
+#[allow(dead_code)]
+pub fn approve_pending_review(automation_id: &str, review_id: &str) -> Result<PendingReviewEvent> {
+    with_automation_seen_lock(automation_id, || {
+        let state = load_seen(automation_id)?.context("automation source record missing")?;
+        let expected_version = state
+            .pending_reviews
+            .get(review_id)
+            .with_context(|| format!("pending review '{review_id}' not found"))?
+            .version
+            .clone();
+        approve_pending_review_version_locked(automation_id, review_id, &expected_version)
+    })
+}
+
+/// Explicitly approve one pending `ReviewBeforeSend` event ONLY if its current
+/// queued version strictly matches `expected_version` (preventing stale approval
+/// of a replacement event version).
+pub fn approve_pending_review_version(
+    automation_id: &str,
+    review_id: &str,
+    expected_version: &str,
+) -> Result<PendingReviewEvent> {
+    with_automation_seen_lock(automation_id, || {
+        approve_pending_review_version_locked(automation_id, review_id, expected_version)
+    })
+}
+
+/// Explicitly reject one pending `ReviewBeforeSend` event ONLY if its current
+/// queued version strictly matches `expected_version`, marking its underlying
+/// event records as seen so it is never re-queued or dispatched.
+pub fn reject_pending_review_version(
+    automation_id: &str,
+    review_id: &str,
+    expected_version: &str,
+) -> Result<bool> {
+    let expected_clean = expected_version.trim();
+    if expected_clean.is_empty() {
+        bail!("expected_version is required to reject a pending review");
+    }
+    with_automation_seen_lock(automation_id, || {
+        let Some(mut state) = load_seen(automation_id)? else {
+            return Ok(false);
+        };
+        let Some(existing) = state.pending_reviews.get(review_id) else {
+            return Ok(false);
+        };
+        if existing.version != expected_clean {
+            bail!(
+                "Pending review '{review_id}' version changed since inspection; refresh and re-review before rejecting."
+            );
+        }
+        let removed = state
+            .pending_reviews
+            .remove(review_id)
+            .expect("pending review existed moments ago");
+        let at = stamp(Utc::now());
+        write(&mut state, &removed.record, &at, None);
+        save_seen(automation_id, &state)?;
+        Ok(true)
+    })
+}
+
 /// Explicitly reject one pending `ReviewBeforeSend` event, marking its
 /// underlying event records as seen so it is never re-queued or dispatched.
+#[allow(dead_code)]
 pub fn reject_pending_review(automation_id: &str, review_id: &str) -> Result<bool> {
-    let Some(mut state) = load_seen(automation_id)? else {
-        return Ok(false);
-    };
-    let Some(removed) = state.pending_reviews.remove(review_id) else {
-        return Ok(false);
-    };
-    let at = stamp(Utc::now());
-    write(&mut state, &removed.record, &at, None);
-    save_seen(automation_id, &state)?;
-    Ok(true)
+    with_automation_seen_lock(automation_id, || {
+        let Some(mut state) = load_seen(automation_id)? else {
+            return Ok(false);
+        };
+        let Some(removed) = state.pending_reviews.remove(review_id) else {
+            return Ok(false);
+        };
+        let at = stamp(Utc::now());
+        write(&mut state, &removed.record, &at, None);
+        save_seen(automation_id, &state)?;
+        Ok(true)
+    })
 }
 
 fn held_notice(held: &BTreeMap<String, String>) -> Option<String> {
@@ -1839,6 +1952,7 @@ fn poll<G: Into<Gated>>(
     }
     let (stored, damaged) = load_or_restart(&automation.id)?;
     let mut state = record_for(stored.clone(), &trigger.source);
+    let initial_pending_reviews = state.pending_reviews.clone();
     if damaged.is_some() {
         state.notice = damaged.clone();
     }
@@ -1850,7 +1964,7 @@ fn poll<G: Into<Gated>>(
             state.retry_after = None;
             state.failures = 0;
             state.last_poll_error = None;
-            save_seen(&automation.id, &state)?;
+            save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         }
         return Ok(());
     }
@@ -1875,7 +1989,7 @@ fn poll<G: Into<Gated>>(
         _ => {}
     }
     if stored.as_ref() != Some(&state) {
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
     }
     if !poll_due(&state, trigger.poll_interval_minutes, now) {
         return Ok(());
@@ -1893,7 +2007,7 @@ fn poll<G: Into<Gated>>(
                 // Signed in again, perhaps as someone else: read the login afresh.
                 state.viewer = None;
             }
-            save_seen(&automation.id, &state)?;
+            save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
             emit_state(app, &automation.id, &state);
             record_source_error(app, automation, run_trigger(&trigger.source), &error.message)?;
             return Ok(());
@@ -1910,7 +2024,7 @@ fn poll<G: Into<Gated>>(
         state.last_poll_error = Some(format!(
             "More than {bound} match this trigger now, more than one check can read. Nothing will start until it can read them all: narrow the filter."
         ));
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         emit_state(app, &automation.id, &state);
         return Ok(());
     }
@@ -1935,7 +2049,7 @@ fn poll<G: Into<Gated>>(
         // surface a clear non-sensitive configuration error diagnostic.
         let diagnostic = format!("{policy_err:#}");
         state.last_poll_error = Some(diagnostic.clone());
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         emit_state(app, &automation.id, &state);
         record_source_error(app, automation, run_trigger(&trigger.source), &diagnostic)?;
         return Ok(());
@@ -2021,7 +2135,7 @@ fn poll<G: Into<Gated>>(
                 // A store error in the first check's gate (PRO-490): the poll is noted, with everything read left
                 // unseen, so the next read is at the next interval and not on every tick.
                 if still_current(automation) {
-                    save_seen(&automation.id, &state)?;
+                    save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
                     emit_state(app, &automation.id, &state);
                 }
                 return Err(error);
@@ -2043,7 +2157,7 @@ fn poll<G: Into<Gated>>(
         if !still_current(automation) {
             return Ok(());
         }
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         emit_state(app, &automation.id, &state);
         return Ok(());
     }
@@ -2051,7 +2165,7 @@ fn poll<G: Into<Gated>>(
     // everything read stays unseen, with the read not moved on, so all of it is read again on resume.
     if duty && crate::bots::duties::bot_paused(automation) {
         if still_current(automation) {
-            save_seen(&automation.id, &state)?;
+            save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
             emit_state(app, &automation.id, &state);
         }
         return Ok(());
@@ -2117,7 +2231,7 @@ fn poll<G: Into<Gated>>(
         wakes.retain(|at| parse(Some(at)).is_some_and(|at| at > day_ago));
         !wakes.is_empty()
     });
-    save_seen(&automation.id, &state)?;
+    save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
     for (wake, assessment) in &plan.review_queue {
         app.sink().emit(
             "automation_review_pending",
@@ -2142,7 +2256,7 @@ fn poll<G: Into<Gated>>(
                     let back = oldest - chrono::TimeDelta::seconds(1) + READ_OVERLAP;
                     if parse(state.last_read_at.as_deref()).is_none_or(|last| back < last) {
                         state.last_read_at = Some(stamp(back));
-                        save_seen(&automation.id, &state)?;
+                        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
                     }
                 }
             }
@@ -2161,17 +2275,33 @@ fn poll<G: Into<Gated>>(
         } else {
             state.pr_wakes.entry(DAY_SUBJECT.into()).or_default().push(at.clone());
         }
-        save_seen(&automation.id, &state)?;
+        save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         start(wake, run)?;
         let review_id = wake_review_id(wake);
-        if state
-            .pending_reviews
-            .get(&review_id)
-            .is_some_and(|entry| entry.approved)
-        {
-            state.pending_reviews.remove(&review_id);
-            save_seen(&automation.id, &state)?;
-        }
+        let version = wake_event_version(wake);
+        with_automation_seen_lock(&automation.id, || -> Result<()> {
+            let mut latest = load_seen(&automation.id)?.unwrap_or_else(|| state.clone());
+            let mut removed = false;
+            if latest
+                .pending_reviews
+                .get(&review_id)
+                .is_some_and(|entry| entry.approved && entry.version == version)
+            {
+                latest.pending_reviews.remove(&review_id);
+                removed = true;
+            }
+            if state
+                .pending_reviews
+                .get(&review_id)
+                .is_some_and(|entry| entry.approved && entry.version == version)
+            {
+                state.pending_reviews.remove(&review_id);
+            }
+            if removed {
+                save_seen(&automation.id, &latest)?;
+            }
+            Ok(())
+        })?;
     }
     // Messages passed on too often: one row in the duty's history (repeats fold into it), not only the notice.
     if plan.looped > 0 {
@@ -2509,15 +2639,17 @@ fn bounded_payload_summary(payload: &Value) -> String {
 fn is_review_approved(automation_id: &str, wake: &Wake) -> bool {
     let review_id = wake_review_id(wake);
     let version = wake_event_version(wake);
-    load_seen(automation_id)
-        .ok()
-        .flatten()
-        .is_some_and(|state| {
-            state
-                .pending_reviews
-                .get(&review_id)
-                .is_some_and(|entry| entry.approved && entry.version == version)
-        })
+    with_automation_seen_lock(automation_id, || {
+        load_seen(automation_id)
+            .ok()
+            .flatten()
+            .is_some_and(|state| {
+                state
+                    .pending_reviews
+                    .get(&review_id)
+                    .is_some_and(|entry| entry.approved && entry.version == version)
+            })
+    })
 }
 
 /// Apply zero-LLM `when` filters, versioned `throttle` debounce/cooldown
@@ -2727,25 +2859,27 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
                 let review_id = wake_review_id(wake);
                 let payload = wake_to_payload(automation, wake);
                 let now_iso = stamp(Utc::now());
-                if let Ok(stored) = load_seen(&automation.id) {
-                    let mut state = stored.unwrap_or_default();
-                    let version = wake_event_version(wake);
-                    state.pending_reviews.entry(review_id.clone()).or_insert_with(|| {
-                        PendingReviewEvent {
-                            review_id: review_id.clone(),
-                            subject: wake.subject.clone(),
-                            version,
-                            record: wake.record.clone(),
-                            assessment: assessment.clone(),
-                            payload_summary: bounded_payload_summary(&payload),
-                            queued_at: now_iso.clone(),
-                            event_at: wake_event_at(wake),
-                            approved: false,
-                            approved_at: None,
-                        }
-                    });
-                    let _ = save_seen(&automation.id, &state);
-                }
+                with_automation_seen_lock(&automation.id, || {
+                    if let Ok(stored) = load_seen(&automation.id) {
+                        let mut state = stored.unwrap_or_default();
+                        let version = wake_event_version(wake);
+                        state.pending_reviews.entry(review_id.clone()).or_insert_with(|| {
+                            PendingReviewEvent {
+                                review_id: review_id.clone(),
+                                subject: wake.subject.clone(),
+                                version,
+                                record: wake.record.clone(),
+                                assessment: assessment.clone(),
+                                payload_summary: bounded_payload_summary(&payload),
+                                queued_at: now_iso.clone(),
+                                event_at: wake_event_at(wake),
+                                approved: false,
+                                approved_at: None,
+                            }
+                        });
+                        let _ = save_seen(&automation.id, &state);
+                    }
+                });
                 if let Ok(updated) = automation_store::replace_run(&automation.id, &run.run_id, |value| {
                     value.unknown.insert("awaitingHumanApproval".into(), json!(true));
                     value.unknown.insert("reviewId".into(), json!(review_id));
@@ -3131,3 +3265,126 @@ pub(crate) mod test_reads {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_decision_tests {
+    use super::*;
+    use crate::automations::precheck::taint::{ExecutionGate, TaintAssessment, TaintProvenance, TriggerTrust};
+
+    fn make_pending_review(review_id: &str, version: &str) -> PendingReviewEvent {
+        PendingReviewEvent {
+            review_id: review_id.to_owned(),
+            subject: format!("Subject {review_id}"),
+            version: version.to_owned(),
+            record: vec![(format!("rec:{review_id}"), version.to_owned())],
+            assessment: TaintAssessment {
+                trust: TriggerTrust::Untrusted,
+                gate: ExecutionGate::ReviewBeforeSend,
+                requires_review: true,
+                provenance: TaintProvenance {
+                    trust: TriggerTrust::Untrusted,
+                    source_kind: "github_pull_request".into(),
+                    actor: Some("external-author".into()),
+                    origin: Some("acme/repo#1".into()),
+                    tags: vec!["taint:untrusted".into()],
+                    reason: "Untrusted external PR".into(),
+                },
+            },
+            payload_summary: "{}".into(),
+            queued_at: "2026-12-21T12:00:00Z".into(),
+            event_at: Some("2026-12-21T11:59:00Z".into()),
+            approved: false,
+            approved_at: None,
+        }
+    }
+
+    #[test]
+    fn reject_pending_review_version_checks_expected_version_and_handles_missing() {
+        let _home = crate::store::temp_home();
+        let automation_id = "auto-reject-version";
+        let mut state = SourceSeen {
+            source: "test-source".into(),
+            ..SourceSeen::default()
+        };
+        state
+            .pending_reviews
+            .insert("pr:1".into(), make_pending_review("pr:1", "sha-v2"));
+        save_seen(automation_id, &state).unwrap();
+
+        // Blank expected_version fails closed.
+        assert!(reject_pending_review_version(automation_id, "pr:1", "   ").is_err());
+
+        // Stale version fails with version-mismatch error and leaves review intact.
+        let err = reject_pending_review_version(automation_id, "pr:1", "sha-v1").unwrap_err();
+        assert!(err.to_string().contains("version changed since inspection"));
+        assert_eq!(list_pending_reviews(automation_id).unwrap().len(), 1);
+
+        // Missing review returns Ok(false) without error.
+        assert!(!reject_pending_review_version(automation_id, "pr:999", "sha-v1").unwrap());
+
+        // Matching version rejects, marks seen, and returns Ok(true).
+        assert!(reject_pending_review_version(automation_id, "pr:1", "sha-v2").unwrap());
+        assert!(list_pending_reviews(automation_id).unwrap().is_empty());
+        let saved = load_seen(automation_id).unwrap().unwrap();
+        assert!(saved.events.contains_key("rec:pr:1"));
+
+        // Second rejection of the now-gone review returns Ok(false).
+        assert!(!reject_pending_review_version(automation_id, "pr:1", "sha-v2").unwrap());
+    }
+
+    #[test]
+    fn concurrent_approve_and_reject_on_same_automation_serialize_without_lost_updates() {
+        let _home = crate::store::temp_home();
+        let automation_id = "auto-concurrent-decisions";
+        let mut state = SourceSeen {
+            source: "test-source".into(),
+            ..SourceSeen::default()
+        };
+        for idx in 0..8 {
+            let id = format!("pr:{idx}");
+            state
+                .pending_reviews
+                .insert(id.clone(), make_pending_review(&id, &format!("v-{idx}")));
+        }
+        save_seen(automation_id, &state).unwrap();
+
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        std::thread::scope(|scope| {
+            for idx in 0..8 {
+                let b = barrier.clone();
+                scope.spawn(move || {
+                    b.wait();
+                    let id = format!("pr:{idx}");
+                    let ver = format!("v-{idx}");
+                    if idx % 2 == 0 {
+                        approve_pending_review_version(automation_id, &id, &ver).unwrap();
+                    } else {
+                        assert!(reject_pending_review_version(automation_id, &id, &ver).unwrap());
+                    }
+                });
+            }
+        });
+
+        let final_state = load_seen(automation_id).unwrap().unwrap();
+        // Every even review MUST remain present and approved; every odd review MUST be removed and marked seen.
+        for idx in 0..8 {
+            let id = format!("pr:{idx}");
+            if idx % 2 == 0 {
+                let entry = final_state
+                    .pending_reviews
+                    .get(&id)
+                    .expect("approved review must not be overwritten by concurrent reject");
+                assert!(entry.approved, "review {id} must be approved");
+            } else {
+                assert!(
+                    !final_state.pending_reviews.contains_key(&id),
+                    "rejected review {id} must not be resurrected by concurrent approve"
+                );
+                assert!(
+                    final_state.events.contains_key(&format!("rec:{id}")),
+                    "rejected review {id} must remain recorded in seen events"
+                );
+            }
+        }
+    }
+}

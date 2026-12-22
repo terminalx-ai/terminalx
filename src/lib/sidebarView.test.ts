@@ -66,6 +66,22 @@ describe("sidebar view choices", () => {
     expect(sidebarStatusOf(finished, { tabs: [{ status: "idle", activity: "needs_permission" }] })).toBe("needs_attention");
     // Stale coarse status on session.rowStatus does not override fresh non-empty session.tabs.
     expect(sidebarStatusOf(session("s3", { tabs: [tab("idle")], rowStatus: { tabs: [{ status: "waiting" }] } }))).toBe("idle");
+    expect(
+      sidebarStatusOf(
+        session("s3-resolved", {
+          tabs: [tab("in_progress")],
+          rowStatus: { tabs: [{ status: "waiting", activity: "needs_permission" }] },
+        }),
+      ),
+    ).toBe("running");
+    expect(
+      sidebarStatusOf(
+        session("s3-done", {
+          tabs: [tab("idle")],
+          rowStatus: { tabs: [{ status: "waiting", activity: "needs_permission" }] },
+        }),
+      ),
+    ).toBe("idle");
 
     // Completed hidden swarm worker tabs do not keep a read coordinator session in Unread.
     expect(

@@ -13,7 +13,7 @@ import { resetSideQuestionsForTest } from "@/lib/sideQuestions";
 import { getDraft, setDraft } from "@/lib/drafts";
 import type { AgentEvent } from "@/types/events";
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(() => {
   cleanup();
@@ -132,24 +132,24 @@ describe("RightPanelNewTabHub", () => {
       </TooltipProvider>,
     );
 
-    // Open More overflow menu and verify every secondary entry is present.
+    // Plugins sits in the primary list; secondary entries live in the More overflow menu.
+    expect(screen.getByTestId("hub-open-plugins")).toBeTruthy();
     fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
-    expect(await screen.findByTestId("hub-menu-plugins")).toBeTruthy();
-    expect(screen.getByTestId("hub-menu-branch")).toBeTruthy();
+    expect(await screen.findByTestId("hub-menu-branch")).toBeTruthy();
     expect(screen.getByTestId("hub-menu-artifacts")).toBeTruthy();
     expect(screen.getByTestId("hub-menu-ports")).toBeTruthy();
     expect(screen.getByTestId("hub-menu-computer")).toBeTruthy();
     expect(screen.getByTestId("hub-menu-refresh")).toBeTruthy();
     expect(screen.getByTestId("hub-toggle-legacy-dock").textContent).toContain("Hide bottom terminal dock");
 
-    fireEvent.click(screen.getByTestId("hub-menu-plugins"));
-    expect(onOpenHubTab).toHaveBeenCalledWith("plugins");
+    fireEvent.click(screen.getByTestId("hub-menu-artifacts"));
+    expect(onOpenCoreTab).toHaveBeenCalledWith("artifacts");
 
-    // Searching "plugins" surfaces the secondary action directly as a result row.
+    // Searching "plugins" surfaces Plugins directly as a result row.
     const input = screen.getByTestId("hub-search-input");
     fireEvent.change(input, { target: { value: "plugins" } });
     fireEvent.click(screen.getByTestId("hub-open-plugins"));
-    expect(onOpenHubTab).toHaveBeenCalledTimes(2);
+    expect(onOpenHubTab).toHaveBeenCalledWith("plugins");
   });
 
   it("renders all Overview sections (Pull Requests, Subagents, Background Tasks, Goals, Artifacts, Uploads) with collapsible headers and click routing", () => {

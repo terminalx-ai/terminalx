@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { Alert, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ChevronDown, ChevronRight, Ellipsis, Pause, Play, Plus } from "lucide-react-native";
@@ -43,7 +43,14 @@ import { GlassIconButton } from "@mobile/ui/glass";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { withTextSizePage } from "@mobile/ui/text-size";
+import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
+import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
+import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
+
+const LazyBotDetailView = lazy(() =>
+  import("../bot/[botId]").then((m) => ({ default: m.BotDetailView })),
+);
 
 type BotsViewMode = "byBot" | "byStatus";
 
@@ -91,10 +98,22 @@ function BotsScreen() {
   );
   const now = useNow();
   const words = useHostWords();
+  const [selectedBot, setSelectedBot] = useState<{
+    botId: string;
+    name?: string;
+    tab?: string;
+    sessionId?: string;
+    tabId?: string;
+    sessionTitle?: string;
+    compose?: string;
+  } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const layout = useAppViewportLayout({ sidebarCollapsed });
+  const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
 
   if (!host) {
     return (
-      <Screen title="Bots">
+      <Screen title="Bots" maxWidth={480}>
         <EmptyState
           title="Choose a computer"
           detail="Connect to a paired computer to see its bots."
@@ -105,7 +124,7 @@ function BotsScreen() {
   }
   if (overview.offered === false) {
     return (
-      <Screen title="Bots">
+      <Screen title="Bots" maxWidth={480}>
         <EmptyState title="Bots are off" detail={botsOffDetail(host.platform)} />
       </Screen>
     );
@@ -149,6 +168,16 @@ function BotsScreen() {
 
   const openEntry = (entry: NeedsYouEntry) => {
     if (entry.kind === "item") return setOpen({ botId: entry.botId, number: entry.item.number });
+    if (layout.isSplit) {
+      setSelectedBot({
+        botId: entry.botId,
+        name: bots.get(entry.botId)?.name,
+        sessionId: entry.sessionId,
+        tabId: entry.tabId,
+        sessionTitle: entry.sessionTitle,
+      });
+      return;
+    }
     // An agent's question in one of the bot's sessions is answered on its card there.
     router.push({
       pathname: "/session/[sessionId]",
@@ -162,6 +191,10 @@ function BotsScreen() {
   };
 
   const openBotDetail = (bot: Bot) => {
+    if (layout.isSplit) {
+      setSelectedBot({ botId: bot.id, name: bot.name });
+      return;
+    }
     router.push({
       pathname: "/bot/[botId]",
       params: { botId: bot.id, name: bot.name },
@@ -169,6 +202,10 @@ function BotsScreen() {
   };
 
   const openBotNewSession = (bot: Bot) => {
+    if (layout.isSplit) {
+      setSelectedBot({ botId: bot.id, name: bot.name, compose: "1" });
+      return;
+    }
     router.push({
       pathname: "/bot/[botId]",
       params: { botId: bot.id, name: bot.name, compose: "1" },
@@ -176,6 +213,16 @@ function BotsScreen() {
   };
 
   const openBotSession = (bot: Bot, session: BotSessionRowItem) => {
+    if (layout.isSplit) {
+      setSelectedBot({
+        botId: bot.id,
+        name: bot.name,
+        ...(session.sessionId ? { sessionId: session.sessionId } : {}),
+        ...(session.tabId ? { tabId: session.tabId } : {}),
+        ...(session.title ? { sessionTitle: session.title } : {}),
+      });
+      return;
+    }
     router.push({
       pathname: "/bot/[botId]",
       params: {
@@ -299,7 +346,13 @@ function BotsScreen() {
       </View>
     ) : undefined;
 
-  return (
+  const activeBot = selectedBot && team.some((b) => b.id === selectedBot.botId)
+    ? selectedBot
+    : team[0]
+      ? { botId: team[0].id, name: team[0].name }
+      : null;
+
+  const masterList = (
     <Screen
       title="Bots"
       titleActions={titleActions}
@@ -431,6 +484,7 @@ function BotsScreen() {
                     statusKind={statusKind}
                     sessions={sessions}
                     expanded={expanded}
+                    selected={layout.isSplit && activeBot?.botId === bot.id}
                     now={now}
                     canManage={canAuthor}
                     onToggleExpand={() => toggleExpand(bot.id, expanded)}
@@ -542,12 +596,17 @@ function BotsScreen() {
           bot={managingBot}
           moveTargets={moveTargets}
           busy={fleet.mutating}
-          onEdit={() =>
+          onEdit={() => {
+            if (layout.isSplit) {
+              setSelectedBot({ botId: managingBot.id, name: managingBot.name, tab: "Settings" });
+              setManagingBotId(null);
+              return;
+            }
             router.push({
               pathname: "/bot/[botId]",
               params: { botId: managingBot.id, name: managingBot.name, tab: "Settings" },
-            })
-          }
+            });
+          }}
           onMove={async (destination) => {
             const res = await fleet.moveBot(managingBot.id, destination);
             if (res.ok) await overview.refresh();
@@ -562,6 +621,43 @@ function BotsScreen() {
         />
       ) : null}
     </Screen>
+  );
+
+  if (!layout.isSplit) return masterList;
+
+  return (
+    <AdaptiveSplitLayout
+      testID="bots-split-layout"
+      options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
+      sidebarCollapsed={sidebarCollapsed}
+      onToggleSidebar={toggleSidebar}
+      master={masterList}
+      hasSelection={Boolean(activeBot)}
+      detail={
+        activeBot ? (
+          <Suspense fallback={<SplitDetailPlaceholder title="Loading bot…" detail="Opening bot details." />}>
+            <LazyBotDetailView
+              key={`${activeBot.botId}:${activeBot.sessionId ?? ""}:${activeBot.tab ?? ""}:${activeBot.compose ?? ""}`}
+              botId={activeBot.botId}
+              name={activeBot.name}
+              tab={activeBot.tab}
+              sessionId={activeBot.sessionId}
+              tabId={activeBot.tabId}
+              sessionTitle={activeBot.sessionTitle}
+              compose={activeBot.compose}
+              embedded
+              onDeleted={() => setSelectedBot(null)}
+            />
+          </Suspense>
+        ) : null
+      }
+      emptyDetail={
+        <SplitDetailPlaceholder
+          title="Select a bot"
+          detail="Choose a bot from the sidebar to review its work, duties, and live sessions."
+        />
+      }
+    />
   );
 }
 
@@ -629,6 +725,7 @@ function ExpandableBotCard({
   statusKind,
   sessions,
   expanded,
+  selected = false,
   now,
   canManage,
   onToggleExpand,
@@ -642,6 +739,7 @@ function ExpandableBotCard({
   statusKind: BotStatusKind;
   sessions: readonly BotSessionRowItem[];
   expanded: boolean;
+  selected?: boolean;
   now: number;
   canManage: boolean;
   onToggleExpand(): void;
@@ -655,7 +753,10 @@ function ExpandableBotCard({
   const avatarDot: BotStatusKind | null = statusKind === "quiet" ? null : statusKind;
 
   return (
-    <Card testID={`bot-card-${bot.id}`}>
+    <Card
+      testID={`bot-card-${bot.id}`}
+      style={selected ? { borderColor: palette.accent, backgroundColor: palette.selected } : undefined}
+    >
       <View style={styles.teamOuter}>
         <Pressable
           testID={`bot-expand-${bot.id}`}

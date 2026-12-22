@@ -92,7 +92,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -164,6 +164,7 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.fork": "checkpoints/1",
   "session.handoff": "handoff/1",
   "session.handoffContext": "handoff/1",
+  "session.handoffFence": "handoff/1",
   "runtime.agents": "agents/1",
   "antigravity.status": "antigravity-login/1",
   "antigravity.start": "antigravity-login/1",
@@ -211,6 +212,7 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "swarm.postMessage": "swarm/1",
   "swarm.addWorker": "swarm/1",
   "swarm.killWorker": "swarm/1",
+  "swarm.switchModel": "swarm/1",
   "swarm.getSticky": "swarm/1",
   "swarm.setSticky": "swarm/1",
 };
@@ -250,6 +252,7 @@ export const MUTATING_METHODS = new Set([
   "session.reset",
   "session.fork",
   "session.handoff",
+  "session.handoffFence",
   "bots.answer",
   "bots.import",
   "bots.remove",
@@ -288,6 +291,7 @@ export const MUTATING_METHODS = new Set([
   "swarm.postMessage",
   "swarm.addWorker",
   "swarm.killWorker",
+  "swarm.switchModel",
   "swarm.setSticky",
 ]);
 
@@ -1102,8 +1106,12 @@ export interface RuntimeSwarmSnapshot {
 export interface RuntimeSwarmStickyConfig {
   enabled?: boolean;
   workers?: number | null;
+  coordinatorAgent?: string | null;
   coordinatorModel?: string | null;
+  coordinatorEffort?: string | null;
+  workerAgent?: string | null;
   workerModel?: string | null;
+  workerEffort?: string | null;
   workspaceMode?: RuntimeSwarmWorkspaceMode | null;
   machineTarget?: RuntimeSwarmMachineTarget | null;
 }
@@ -1116,7 +1124,7 @@ export type RuntimeSwarmBoardEvent =
   | { kind: "memberKilled"; swarmId: string; name: string }
   | { kind: "planUpdated"; swarmId: string; goal: string; tasks: RuntimeSwarmPlanTask[]; threads: RuntimeSwarmThread[] }
   | { kind: "overviewPublished"; swarmId: string; overview: Record<string, unknown> }
-  | { kind: "memberModelSwitched"; swarmId: string; name: string; model: string; desiredModel?: string; appliedModel?: string }
+  | { kind: "memberModelSwitched"; swarmId: string; name: string; model: string; agent?: string | null; effort?: string | null; desiredModel?: string; appliedModel?: string }
   | { kind: "hostStatsUpdated"; swarmId: string; hostStats: Record<string, unknown> }
   | { kind: "stickyUpdated"; scopeKey: string; config: RuntimeSwarmStickyConfig };
 
@@ -1924,6 +1932,8 @@ export class WorkspaceRpcClient {
     projectId?: string;
     /** `session-base/1` (PRO-348): the branch the new worktree is cut from; the project's default branch without it. */
     baseRef?: string | null;
+    /** Optional validated checkout/worktree directory inside the workspace/project to launch in directly (e.g. post-transfer handoff). */
+    cwd?: string | null;
     /**
      * The create's idempotency id, when the caller keeps it: pressing Create
      * again after the connection gave up is then the same request, and the
@@ -1933,6 +1943,7 @@ export class WorkspaceRpcClient {
   }): Promise<{ sessionId: string; tabId: string; tab?: AgentTabInfo; session?: RuntimeSession; pipeline?: RuntimeIssuePipeline | null; pipelineNote?: string | null; startError?: string | null }> {
     if (params.repository && !this.hasCapability("session-repository/1")) throw new Error("cloud_repository_session_runtime_update_required");
     if (params.baseRef && !this.hasCapability("session-base/1")) throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot start a session from another branch.", "session.create");
+    if (params.cwd && !this.hasCapability("session-cwd/1")) throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot start a session in an explicit transferred checkout.", "session.create");
     const { clientRequestId, ...rest } = params;
     const defined = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined && value !== null && value !== ""));
     return this.mutate("session.create", defined, clientRequestId);
@@ -2060,6 +2071,20 @@ export class WorkspaceRpcClient {
   /** What a tab's conversation hands on (`handoff/1`): its context read on the runtime, with the runtime's own transcript path. */
   handoffContext(sessionId: string, tabId: string): Promise<import("./continuation").ContinuationContext> {
     return this.call("session.handoffContext", { sessionId, tabId });
+  }
+
+  /** Authoritative source-tab handoff fencing on this runtime (`handoff/1`). */
+  handoffFence(
+    params: {
+      sessionId: string;
+      tabId: string;
+      op: "tryFence" | "markHandedOff" | "markIndeterminate" | "unfence";
+      handoffId: string;
+      targetHostId?: string;
+    },
+    clientRequestId?: string,
+  ): Promise<{ ok?: boolean; removed?: boolean }> {
+    return this.mutate("session.handoffFence", { ...params }, clientRequestId);
   }
 
   /** A machine's projects (`machine/1`). */
@@ -2480,7 +2505,9 @@ export class WorkspaceRpcClient {
       title: string;
       goal: string;
       rootDir?: string;
+      coordinatorAgent?: string;
       coordinatorModel?: string;
+      coordinatorEffort?: string;
       sessionId?: string;
       tabId?: string;
       projectId?: string;
@@ -2517,7 +2544,9 @@ export class WorkspaceRpcClient {
       name: string;
       brief: string;
       role?: string;
+      agent?: string;
       model?: string;
+      effort?: string;
       workspaceMode?: RuntimeSwarmWorkspaceMode;
       machineTarget?: RuntimeSwarmMachineTarget;
       ownedSlice?: string;
@@ -2531,6 +2560,21 @@ export class WorkspaceRpcClient {
     clientRequestId?: string,
   ): Promise<RuntimeSwarmMember> {
     const result = await this.mutate<{ member: RuntimeSwarmMember }>("swarm.addWorker", { ...params }, clientRequestId);
+    return result.member;
+  }
+
+  /** `swarm/1`: switch a member's model, agent (provider), and/or effort. */
+  async switchSwarmWorkerModel(
+    params: {
+      swarmId: string;
+      name: string;
+      model?: string;
+      agent?: string | null;
+      effort?: string | null;
+    },
+    clientRequestId?: string,
+  ): Promise<RuntimeSwarmMember> {
+    const result = await this.mutate<{ member: RuntimeSwarmMember }>("swarm.switchModel", { ...params }, clientRequestId);
     return result.member;
   }
 
@@ -2559,8 +2603,12 @@ export class WorkspaceRpcClient {
       reset?: boolean;
       enabled?: boolean;
       workers?: number | null;
+      coordinatorAgent?: string | null;
       coordinatorModel?: string | null;
+      coordinatorEffort?: string | null;
+      workerAgent?: string | null;
       workerModel?: string | null;
+      workerEffort?: string | null;
       workspaceMode?: RuntimeSwarmWorkspaceMode | null;
       machineTarget?: RuntimeSwarmMachineTarget | null;
     },

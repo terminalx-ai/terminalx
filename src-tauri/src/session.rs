@@ -21,6 +21,107 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// Monotonic clock for turn durations that excludes OS suspend/sleep time on
+/// Windows (`QueryUnbiasedInterruptTime`), matching Linux `CLOCK_MONOTONIC` and
+/// macOS `mach_absolute_time` (which already pause during OS sleep).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ActiveInstant {
+    #[cfg(windows)]
+    ticks_100ns: u64,
+    #[cfg(not(windows))]
+    inner: Instant,
+}
+
+impl ActiveInstant {
+    pub fn now() -> Self {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
+            }
+            let mut ticks_100ns: u64 = 0;
+            // SAFETY: `QueryUnbiasedInterruptTime` writes one `u64` to the valid
+            // out-pointer; available on all Windows 7+ systems.
+            let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks_100ns) };
+            debug_assert_ne!(ok, 0, "QueryUnbiasedInterruptTime failed");
+            Self { ticks_100ns }
+        }
+        #[cfg(not(windows))]
+        {
+            Self { inner: Instant::now() }
+        }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        Self::now().saturating_duration_since(*self)
+    }
+
+    pub fn saturating_duration_since(&self, earlier: Self) -> Duration {
+        #[cfg(windows)]
+        {
+            let diff_100ns = self.ticks_100ns.saturating_sub(earlier.ticks_100ns);
+            Duration::from_nanos(diff_100ns.saturating_mul(100))
+        }
+        #[cfg(not(windows))]
+        {
+            self.inner.saturating_duration_since(earlier.inner)
+        }
+    }
+
+    pub fn checked_sub(&self, duration: Duration) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let sub_100ns = u64::try_from(duration.as_nanos() / 100).ok()?;
+            self.ticks_100ns.checked_sub(sub_100ns).map(|ticks_100ns| Self { ticks_100ns })
+        }
+        #[cfg(not(windows))]
+        {
+            self.inner.checked_sub(duration).map(|inner| Self { inner })
+        }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn from_ticks_100ns(ticks_100ns: u64) -> Self {
+        Self { ticks_100ns }
+    }
+}
+
+impl std::ops::Sub<Duration> for ActiveInstant {
+    type Output = Self;
+
+    fn sub(self, rhs: Duration) -> Self::Output {
+        self.checked_sub(rhs).expect("overflow when subtracting duration from ActiveInstant")
+    }
+}
+
+/// Format `value` as a single-line TOML basic string (`"..."`) suitable for use
+/// as a TOML table key. Unlike `toml::Value::String`'s `Display`, which emits a
+/// multiline literal string (`'''...'''`) when a Windows path contains both `\`
+/// and `'` (invalid as a TOML key), a basic string is always valid as a key.
+fn toml_basic_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{08}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c == '\u{7F}' => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 use anyhow::{anyhow, bail, Context, Result};
 #[path = "session_compaction.rs"]
 #[allow(dead_code)] // Admission is intentionally not connected to a producer yet.
@@ -106,9 +207,15 @@ fn computer_launch(
     Ok((guest.env, crate::container_vm::VmLaunch { args: guest.args, note: None }))
 }
 
+struct StructuredLaunchInputs {
+    env: std::collections::BTreeMap<String, String>,
+    extra_args: Vec<String>,
+    system_prompt_append: Option<String>,
+}
+
 // Apply only to agent conversations. Title generation and other one-shot
 // helpers must not start planning or call a tool to announce their work.
-const STEP_GUIDANCE: &str = "For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
+const STEP_GUIDANCE: &str = "When starting a non-trivial task, briefly confirm what you understood and how you plan to execute it in one or two concise sentences before diving into long tool runs, and share brief progress updates at key milestones so the user knows you are not stuck (skip for trivial one-step requests). For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
 
 /// The one appended prompt a terminal launch of `tab` gives its agent: the
 /// workspace's prompts, the desktop tools' note, a sparse checkout's folders
@@ -1405,7 +1512,7 @@ pub struct TabRuntime {
     /// A compact boundary observed during this command, not proof a model turn ended.
     compact_completed: bool,
     compact_boundary_at: Option<chrono::DateTime<chrono::FixedOffset>>,
-    pub turn_started_at: Option<Instant>,
+    pub turn_started_at: Option<ActiveInstant>,
     turn_usage: crate::harness::metrics::CompletedUsage,
     /// The open turn is a slash command's, with no work seen yet. The CLI
     /// runs `/help` or `/model` by itself and no `Stop` closes it, so the
@@ -1529,7 +1636,7 @@ pub(crate) enum McpQuestionOutcome {
 struct PtyCompletion {
     result: Result<Option<String>, RecoveryKind>,
     generation: u64,
-    started_at: Option<Instant>,
+    started_at: Option<ActiveInstant>,
     finished: chrono::DateTime<chrono::Utc>,
 }
 
@@ -1626,7 +1733,7 @@ impl TabRuntime {
         self.open_turn();
         if fresh {
             if was_open { self.turn_generation = self.turn_generation.saturating_add(1); }
-            self.turn_started_at = Some(Instant::now());
+            self.turn_started_at = Some(ActiveInstant::now());
             self.turn_by_command = command;
             self.compact_completed = false;
             self.compact_boundary_at = None;
@@ -1840,6 +1947,8 @@ pub struct SessionManager {
     /// Live Swarm host runtime (PRO-623), lazily opened on first Swarm access
     /// or eagerly initialized by the headless/local runtime on boot.
     swarm_host: Arc<std::sync::OnceLock<Arc<crate::swarm_host::SwarmHost>>>,
+    /// Active cross-device handoff fences blocking concurrent sends on fenced source tabs.
+    handoff_fences: Arc<crate::fleet::SessionFenceRegistry>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -2540,7 +2649,7 @@ impl SessionManager {
         tab_id: &str,
         cwd: &str,
         permission_mode: &str,
-    ) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
+    ) -> StructuredLaunchInputs {
         let launch_key = format!("{session_id}/{tab_id}");
         self.build_structured_stdio_env_and_args_inner(
             provider,
@@ -2558,7 +2667,7 @@ impl SessionManager {
         launch_key: &str,
         cwd: &str,
         permission_mode: &str,
-    ) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
+    ) -> StructuredLaunchInputs {
         use crate::structured_chat::provider::ProviderKind;
 
         let mut env: std::collections::BTreeMap<String, String> =
@@ -2610,10 +2719,14 @@ impl SessionManager {
             extra_args.extend(codex_stdio::shell_words(&cloud_cfg.args));
         }
         let design_note = crate::design_context::agent_note(Path::new(cwd));
-        extra_args.extend(crate::cloud_config::prompt_argv(
-            provider.as_str(),
-            &[cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE), design_note.as_deref()],
-        ));
+        let prompt_notes = [cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE), design_note.as_deref()];
+        let cli_prompt_args = crate::cloud_config::prompt_argv(provider.as_str(), &prompt_notes);
+        let system_prompt_append = if cli_prompt_args.is_empty() {
+            crate::bots::chat::join_notes(&prompt_notes)
+        } else {
+            extra_args.extend(cli_prompt_args);
+            None
+        };
         if *provider == ProviderKind::Claude && !crate::harness::claude::trust::is_trusted(cwd) {
             extra_args.push("--setting-sources".to_string());
             extra_args.push("user".to_string());
@@ -2666,7 +2779,11 @@ impl SessionManager {
             }
         }
 
-        (env, extra_args)
+        StructuredLaunchInputs {
+            env,
+            extra_args,
+            system_prompt_append,
+        }
     }
 
     /// Build a [`crate::structured_chat::provider::StructuredSessionConfig`] for
@@ -2691,7 +2808,11 @@ impl SessionManager {
             log::warn!("prepare the Claude Code config for {}: {err:#}", cwd);
         }
         let permission_mode = index::permission_mode_or_default(permission_mode.as_deref());
-        let (mut env, mut extra_args) = self.build_structured_stdio_env_and_args_inner(
+        let StructuredLaunchInputs {
+            mut env,
+            mut extra_args,
+            system_prompt_append,
+        } = self.build_structured_stdio_env_and_args_inner(
             &provider,
             None,
             "prewarm/standby",
@@ -2798,7 +2919,7 @@ impl SessionManager {
             api_key: None,
             gcp_project: None,
             gcp_location: None,
-            system_prompt_append: None,
+            system_prompt_append,
             mcp_servers: Vec::new(),
         }
     }
@@ -2970,6 +3091,7 @@ impl SessionManager {
     }
 
     /// `StructuredStdio` tab without holding `Mutex<TabRuntime>`.
+    #[cfg(test)]
     fn prepare_structured_stdio_launch(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -3010,7 +3132,11 @@ impl SessionManager {
             }
         }
         let permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
-        let (mut env, mut extra_args) = self.build_structured_stdio_env_and_args(
+        let StructuredLaunchInputs {
+            mut env,
+            mut extra_args,
+            system_prompt_append,
+        } = self.build_structured_stdio_env_and_args(
             &provider,
             &session_id,
             &tab_id,
@@ -3054,7 +3180,7 @@ impl SessionManager {
             // Scope the restriction to this launch. A dotted -c key would split
             // worktree paths such as .raccoon/worktrees into multiple TOML keys.
             let cwd = crate::paths::canonicalize(tab_cwd).unwrap_or_else(|_| PathBuf::from(tab_cwd));
-            let key = toml::Value::String(cwd.to_string_lossy().into_owned());
+            let key = toml_basic_string(&cwd.to_string_lossy());
             extra_args.push("-c".into());
             extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
         }
@@ -3301,7 +3427,7 @@ impl SessionManager {
             api_key,
             gcp_project,
             gcp_location,
-            system_prompt_append: None,
+            system_prompt_append,
             mcp_servers,
         };
         ((provider, session_key, config, on_event), minted_provider_session_id)
@@ -3468,9 +3594,9 @@ impl SessionManager {
                 }
                 if !rt.turn_open {
                     rt.open_turn();
-                    rt.turn_started_at = Some(Instant::now());
+                    rt.turn_started_at = Some(ActiveInstant::now());
                 }
-                if matches!(rt.status, TabStatus::Completed | TabStatus::Idle) && rt.pending.is_empty() {
+                if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
                 }
             }
@@ -3489,9 +3615,9 @@ impl SessionManager {
             {
                 if !rt.turn_open {
                     rt.open_turn();
-                    rt.turn_started_at = Some(Instant::now());
+                    rt.turn_started_at = Some(ActiveInstant::now());
                 }
-                if matches!(rt.status, TabStatus::Completed | TabStatus::Idle) && rt.pending.is_empty() {
+                if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
                 }
             }
@@ -3632,9 +3758,15 @@ impl SessionManager {
                 rt.pending.remove(request_id);
                 if rt.pending.is_empty()
                     && rt.status == TabStatus::Waiting
+                    && rt.recovery.is_none()
                     && reason.as_deref() != Some("Lapsed")
                 {
-                    self.set_status(&mut rt, TabStatus::InProgress);
+                    let next_status = if rt.turn_open {
+                        TabStatus::InProgress
+                    } else {
+                        TabStatus::Idle
+                    };
+                    self.set_status(&mut rt, next_status);
                 }
             }
             if is_live_activity
@@ -4038,20 +4170,27 @@ impl SessionManager {
 
         // If the driver restarted while a synthetic `tool-ask:` card was open
         // and the user replies directly in chat, clear the stale card now.
-        if needs_start && Self::only_synthetic_tool_ask_pending(&rt) {
-            let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
-            for request_id in stale_ids {
-                self.publish(
-                    &mut rt,
-                    Payload::PermissionDecided {
-                        request_id,
-                        tool_use_id: None,
-                        allowed: true,
-                        label: "Answered in chat".into(),
-                        automatic: true,
-                    },
-                    None,
-                );
+        // When steering an already-live driver, drop the synthetic entry from
+        // `rt.pending` immediately so row status moves from Needs attention to
+        // Running at once while the driver emits `RuntimeRequestResolved`.
+        if Self::only_synthetic_tool_ask_pending(&rt) {
+            if needs_start {
+                let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
+                for request_id in stale_ids {
+                    self.publish(
+                        &mut rt,
+                        Payload::PermissionDecided {
+                            request_id,
+                            tool_use_id: None,
+                            allowed: true,
+                            label: "Answered in chat".into(),
+                            automatic: true,
+                        },
+                        None,
+                    );
+                }
+            } else if steering_mid_turn {
+                rt.pending.clear();
             }
         }
 
@@ -4124,7 +4263,7 @@ impl SessionManager {
         );
         if !steering_mid_turn {
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
         }
         drop(rt);
 
@@ -4261,6 +4400,7 @@ impl SessionManager {
             test_screens: Arc::default(),
             resume_fallback_tried: Arc::default(),
             swarm_host: Arc::new(std::sync::OnceLock::new()),
+            handoff_fences: Arc::new(crate::fleet::SessionFenceRegistry::open_default()),
         };
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,
@@ -4372,6 +4512,17 @@ impl SessionManager {
             let structured_out = matches!(&rt.engine, Engine::StructuredStdio(_))
                 .then(|| self.structured_chat.last_activity(&rt.session_id, &rt.tab_id))
                 .flatten();
+            let latest_out = match (semantic_out, structured_out) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            let quiet = latest_out.map_or(silent, |t| now.saturating_duration_since(t).min(silent));
+            // An in-flight tool execution (e.g. `gh pr checks --watch`, test
+            // suite, long build) or active provider subagents on a live agent
+            // process are active work, not a silent stall with unknown outcome.
+            let active_work_in_flight =
+                (rt.has_open_tool_call() || !rt.structured_active_subagents.is_empty())
+                    && self.tab_process_alive(&rt);
             if let Some(at) = rt.stalled_at {
                 if rt.last_activity > at
                     || semantic_out.is_some_and(|t| t > at)
@@ -4382,34 +4533,14 @@ impl SessionManager {
                 }
                 continue;
             }
-            let latest_out = match (semantic_out, structured_out) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            let quiet = latest_out.map_or(silent, |t| now.saturating_duration_since(t).min(silent));
-            // A CLI the reader started by hand answers its own questions in
-            // its own screen, and nothing says when it is doing so: silence
-            // there is not a stall the app can call.
-            let by_hand = matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some());
-            // An in-flight tool execution (e.g. `gh pr checks --watch`, test
-            // suite, long build) or active provider subagents on a live agent
-            // process are active work, not a silent stall with unknown outcome.
-            let active_work_in_flight =
-                (rt.has_open_tool_call() || !rt.structured_active_subagents.is_empty())
-                    && self.tab_process_alive(&rt);
-            if !by_hand
-                && !active_work_in_flight
-                && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
+            if !active_work_in_flight
+                && !rt.awaiting_answer()
+                && recovery::is_stale(
+                    rt.turn_open && rt.status == TabStatus::InProgress,
+                    quiet,
+                    self.stall_timeout(&rt, patience),
+                )
             {
-                // Codex can reason silently for several minutes between tools.
-                // Give a confirmed turn one extra interval, measured from the
-                // same last output so a hung server still reaches the deadline.
-                if quiet < patience.stall * 2
-                    && matches!(rt.engine, Engine::StructuredStdio(_))
-                    && self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id)
-                {
-                    continue;
-                }
                 let kind = if matches!(&rt.engine, Engine::Cli(p) if p.awaiting_delivery.is_some()) {
                     RecoveryKind::DeliveryUnconfirmed
                 } else {
@@ -4420,6 +4551,37 @@ impl SessionManager {
                 self.needs_recovery(&mut rt, kind, source);
                 rt.stalled_at = Some(now);
             }
+        }
+    }
+
+    /// Mid-turn silence threshold before the watcher raises a non-destructive
+    /// `RecoveryKind::Timeout` warning, or `None` when a live structured provider
+    /// owns its own turn lifecycle and should not be timed out for silence.
+    fn stall_timeout(&self, rt: &TabRuntime, patience: recovery::Patience) -> Option<Duration> {
+        match &rt.engine {
+            Engine::StructuredStdio(state) => {
+                if !self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id) {
+                    // Bounded wait while a structured provider is still starting up,
+                    // finishing its handshake (`initialize` / `session/new` / `system/init`),
+                    // awaiting `turn/start` confirmation on a warm pooled server, or if
+                    // its child exited without delivering an exit callback.
+                    return Some(patience.stall);
+                }
+                // Healthy confirmed structured turns (Claude, Codex, Pi, OpenCode, etc.)
+                // return `None` — their turns end via protocol frames, process exit, or
+                // explicit Stop. Only dialects with an opt-in quirk (e.g. Antigravity at
+                // 15m) warn on mid-turn silence.
+                state.provider.turn_inactivity_timeout()
+            }
+            // A CLI the reader started by hand answers its own questions in
+            // its own screen, and nothing says when it is doing so: silence
+            // there is not a stall the app can call.
+            Engine::Cli(p) if p.by_hand.is_some() => None,
+            Engine::Cli(_)
+            | Engine::CodexStdio(_)
+            | Engine::Acp(_)
+            | Engine::OpenCode(_)
+            | Engine::None => Some(patience.stall),
         }
     }
 
@@ -4480,13 +4642,12 @@ impl SessionManager {
     /// A CLI that is no longer there to ask (stopped, exited, left the
     /// terminal, starting again) asks nothing: a question shown is taken down.
     fn watch_screen_prompt(&self, rt: &mut TabRuntime, drawn: Option<Instant>, quiet: Option<Duration>) {
-        let pane = match &rt.engine {
-            Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => Some(p.pane_id.clone()),
-            _ => None,
+        let (pane, ready_marked) = match &rt.engine {
+            Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => (Some(p.pane_id.clone()), p.ready.marked()),
+            _ => (None, false),
         };
         let live = pane.as_ref().is_some_and(|pane| self.terminals.is_running(pane))
-            && self.left_the_terminal(rt).is_none()
-            && matches!(&rt.engine, Engine::Cli(p) if p.ready.marked());
+            && self.left_the_terminal(rt).is_none();
         let key = rt.key();
         let (Some(pane), true) = (pane, live) else {
             self.screen_prompt_scans.lock().unwrap().remove(&key);
@@ -4529,7 +4690,7 @@ impl SessionManager {
                 }
                 Some(prompt)
             }
-            None if composer == tui::Composer::Unseen && state.box_seen && quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
+            None if ready_marked && composer == tui::Composer::Unseen && state.box_seen && quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
                 state.unread_passes = state.unread_passes.saturating_add(1);
                 if state.unread_passes < 2 && state.shown.is_none() {
                     return;
@@ -4610,7 +4771,7 @@ impl SessionManager {
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
-        let (pane, writer) = {
+        let (pane, writer, was_ready) = {
             let rt = rt_arc.lock().unwrap();
             let Engine::Cli(p) = &rt.engine else { bail!("This agent does not ask questions in its terminal.") };
             if p.harness != CliKind::Claude {
@@ -4624,7 +4785,7 @@ impl SessionManager {
             if !rt.pending.is_empty() {
                 bail!("The agent is asking something else first. Answer that request, then this question.");
             }
-            (p.pane_id.clone(), self.writers.lock().unwrap().get(&p.pane_id).cloned())
+            (p.pane_id.clone(), self.writers.lock().unwrap().get(&p.pane_id).cloned(), p.ready.marked())
         };
         let still_up = |what: &str| -> Result<(tui::ScreenPrompt, bool)> {
             let read = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), screen.application_cursor()));
@@ -4634,7 +4795,7 @@ impl SessionManager {
                 _ => bail!("That question is no longer showing in the agent's terminal."),
             }
         };
-        {
+        let trust_approved = {
             // Nothing else types into the pane meanwhile.
             let _typing = match writer.as_ref().map(|writer| writer.try_lock()) {
                 Some(Err(std::sync::TryLockError::WouldBlock)) => bail!("A message is being typed into the agent right now. Try again in a moment."),
@@ -4643,6 +4804,7 @@ impl SessionManager {
                 None => None,
             };
             let (prompt, application) = still_up("answering")?;
+            let trust_approved = claude::pty::is_trust_approval(&prompt, choice);
             match choice {
                 None => {
                     if prompt.dismiss.is_none() {
@@ -4675,6 +4837,19 @@ impl SessionManager {
                         bail!("The agent's terminal did not move to that option. Open the terminal to answer there.");
                     }
                     self.terminals.write(&pane, tui::SUBMIT).context("Could not reach the agent's terminal")?;
+                }
+            }
+            trust_approved
+        };
+        // Only record persistent hash-bound agent trust when the local owner
+        // explicitly accepts Claude Code's pre-startup folder trust dialog (S-04).
+        if trust_approved && !was_ready && policy.is_none() {
+            if let Ok(entry) = index::get(session_id) {
+                if let Some(tab) = entry.tab(tab_id) {
+                    let tab_cwd = tab.effective_cwd(&entry.cwd);
+                    if let Err(error) = store::configuration::approve_agent_trust(Path::new(tab_cwd)) {
+                        log::warn!("record explicit agent trust approval for {tab_cwd}: {error:#}");
+                    }
                 }
             }
         }
@@ -5540,14 +5715,46 @@ impl SessionManager {
         }
         let resumed = match rt.recovery {
             // An in-flight tool can finish even while the provider refuses new work.
-            Some(RecoveryKind::UsageLimit | RecoveryKind::SignedOut) => provider_reply,
-            Some(RecoveryKind::Failed | RecoveryKind::Timeout | RecoveryKind::Disconnected | RecoveryKind::Capacity | RecoveryKind::Tool) => true,
-            _ => false,
+            Some(
+                RecoveryKind::UsageLimit
+                | RecoveryKind::SignedOut
+                | RecoveryKind::ContextLimit
+                | RecoveryKind::DeliveryUnconfirmed
+                | RecoveryKind::Unsent,
+            ) => provider_reply,
+            Some(
+                RecoveryKind::Failed
+                | RecoveryKind::Timeout
+                | RecoveryKind::Disconnected
+                | RecoveryKind::Capacity
+                | RecoveryKind::PermissionExpired
+                | RecoveryKind::Tool,
+            ) => true,
+            None => false,
         };
         // A late result after a failed ending cannot reopen the turn, but real
         // progress always disproves a prior silence/timeout warning.
         if !rt.stopping && ((rt.turn_open && resumed) || rt.recovery == Some(RecoveryKind::Timeout)) {
             self.clear_recovery_on_progress(rt, "progress");
+        } else if !rt.stopping
+            && rt.turn_open
+            && rt.status == TabStatus::Waiting
+            && rt.recovery.is_none()
+            && !rt.awaiting_answer()
+            && (provider_reply
+                || (main
+                    && matches!(
+                        payload,
+                        Payload::ModelRequestStarted
+                            | Payload::Reasoning { .. }
+                            | Payload::Delta(Delta::ThinkingDelta { .. })
+                            | Payload::ToolCallCompleted { .. }
+                    )))
+        {
+            // Waiting with no open ask or recovery (e.g. CLI TUI `permission_prompt`
+            // notification or a lapsed ask whose agent resumed): real agent progress
+            // proves the wait is resolved, so transition back to Running.
+            self.set_status(rt, TabStatus::InProgress);
         }
     }
 
@@ -5590,8 +5797,8 @@ impl SessionManager {
 
     fn set_status(&self, rt: &mut TabRuntime, status: TabStatus) {
         // A failed launch also completes a turn and settles to idle. Keep its
-        // reason until work actually starts again.
-        if status == TabStatus::InProgress { rt.setup_failed = false; }
+        // reason until work actually starts again or completes cleanly.
+        if matches!(status, TabStatus::InProgress | TabStatus::Completed) { rt.setup_failed = false; }
         if matches!(status, TabStatus::Idle | TabStatus::Completed) && rt.last_background_tasks.is_empty() {
             self.row_prs.clear_background(&rt.key());
         }
@@ -5723,20 +5930,31 @@ impl SessionManager {
     }
 
     fn reconcile_lapsed_under_rt(&self, rt: &mut TabRuntime, events: &mut Vec<AgentEvent>) {
-        let mut open: Vec<(String, Option<String>)> = Vec::new();
+        let mut open: Vec<(String, Option<String>, bool)> = Vec::new();
         for ev in events.iter() {
             match &ev.payload {
                 Payload::PermissionRequested { request_id, tool_use_id, .. } | Payload::QuestionsAsked { request_id, tool_use_id, .. } => {
-                    open.push((request_id.clone(), Some(tool_use_id.clone())));
+                    open.push((request_id.clone(), Some(tool_use_id.clone()), false));
                 }
-                Payload::PermissionDecided { request_id, .. } => open.retain(|(r, _)| r != request_id),
+                Payload::PermissionDecided { request_id, .. } => open.retain(|(r, _, _)| r != request_id),
+                Payload::TurnCompleted { .. }
+                | Payload::UserMessage { queued: false, .. }
+                | Payload::TurnStarted { .. }
+                | Payload::Conversation { .. }
+                    if ev.subagent.is_none() =>
+                {
+                    for (_, _, superseded) in &mut open {
+                        *superseded = true;
+                    }
+                }
                 _ => {}
             }
         }
         if !open.is_empty() {
-            let lapsed: Vec<_> = open.into_iter().filter(|(r, _)| !rt.pending.contains_key(r)).collect();
-            for (request_id, tool_use_id) in lapsed {
-                let ev = self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id, allowed: false, label: "Lapsed".into(), automatic: true }, None);
+            let stale: Vec<_> = open.into_iter().filter(|(r, _, _)| !rt.pending.contains_key(r)).collect();
+            for (request_id, tool_use_id, superseded) in stale {
+                let label = if superseded { "Cancelled" } else { "Lapsed" };
+                let ev = self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id, allowed: false, label: label.into(), automatic: true }, None);
                 events.push(ev);
             }
         }
@@ -5960,6 +6178,11 @@ impl SessionManager {
     /// Whether the tab is currently busy (open turn, pending asks, or queued prompts).
     pub fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
         !self.pipeline_idle(session_id, tab_id)
+    }
+
+    /// Access the live cross-device handoff fence registry for this runtime.
+    pub fn handoff_fences(&self) -> &Arc<crate::fleet::SessionFenceRegistry> {
+        &self.handoff_fences
     }
 
     /// Access (or lazily open) this runtime's live [`SwarmHost`](crate::swarm_host::SwarmHost).
@@ -6398,7 +6621,9 @@ impl SessionManager {
                 && runtime.turn_open
                 && runtime.pending.is_empty()
                 && runtime.stalled_at.is_some()
-                && runtime.recovery == Some(RecoveryKind::Timeout);
+                && runtime.recovery == Some(RecoveryKind::Timeout)
+                && (!matches!(&runtime.engine, Engine::StructuredStdio(_))
+                    || self.structured_chat.has_confirmed_live_turn(&runtime.session_id, &runtime.tab_id));
             // An agent sitting at its sign-in screen is not working, whatever
             // its tab says (PRO-78): it must not hold off the idle suspend.
             let turn = running
@@ -7098,6 +7323,9 @@ impl SessionManager {
         session_id: &str, tab_id: &str, mut prompt: PromptText,
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin,
     ) -> Result<SendOutcome> {
+        // Authoritative cross-device handoff fence enforced under per-tab admission lock,
+        // covering ordinary, confirmed, mobile, member, and programmatic sends atomically.
+        self.handoff_fences.ensure_writable(session_id, tab_id)?;
         // Serialize note delivery with other sends; failed admission leaves the note pending.
         let revert_send = crate::checkpoints::send_lock(session_id, tab_id);
         let _revert_send = revert_send.lock().unwrap();
@@ -7400,7 +7628,7 @@ impl SessionManager {
             recovery::diagnose_send(&rt.diagnostics_path(), event.seq, "delivered", serde_json::json!({ "since_sent_ms": 0 }));
         }
         rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(&mut rt, TabStatus::InProgress);
         Ok(SendOutcome { queued: false, events, in_input: false })
     }
@@ -8045,16 +8273,30 @@ impl SessionManager {
     }
 
     /// Clear every open ask without answering the agent's own requests (its
-    /// turn or process is gone), but tell each built-in MCP question asker at
-    /// once that its question was cancelled: dropping the sender wakes it
-    /// instead of leaving it to wait out its timeout, and its card closes.
+    /// turn or process is gone), waking any parked MCP question or CLI hook
+    /// and closing every open card so a completed turn never leaves orphaned
+    /// asks in `rt.pending` or the transcript (which would otherwise resurrect
+    /// `Needs attention` or `PermissionExpired` on reload).
     fn clear_asks_cancelling_mcp_questions(&self, rt: &mut TabRuntime) {
-        let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
-        for request_id in asks {
+        let asks: Vec<(String, PendingAsk)> = rt.pending.drain().collect();
+        for (request_id, ask) in asks {
             self.secret_handles.revoke_for_request(&request_id);
-            if rt.mcp_questions.remove(&request_id).is_some() {
-                self.publish(rt, Payload::PermissionDecided { request_id, tool_use_id: None, allowed: false, label: "Cancelled".into(), automatic: true }, None);
+            rt.mcp_questions.remove(&request_id);
+            if let Engine::Cli(p) = &mut rt.engine {
+                drop(p.decisions.remove(&request_id));
             }
+            let tool_use_id = (!ask.tool_use_id.is_empty()).then_some(ask.tool_use_id);
+            self.publish(
+                rt,
+                Payload::PermissionDecided {
+                    request_id,
+                    tool_use_id,
+                    allowed: false,
+                    label: "Cancelled".into(),
+                    automatic: true,
+                },
+                None,
+            );
         }
         rt.mcp_questions.clear();
     }
@@ -8195,7 +8437,7 @@ impl SessionManager {
             None,
         );
         rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
         Some(next)
     }
@@ -9857,6 +10099,29 @@ impl SessionManager {
         self.admit_new_tab(session_id, tab, || {
             crate::session_ops::add_swarm_worker_tab_entry_with_cwd(session_id, tab, worker_name, cwd)
         })
+    }
+
+    /// Add an agent tab with an optional working directory override (e.g. local handoff worktree preservation).
+    pub fn add_tab_on_with_cwd(
+        &self,
+        session_id: &str,
+        tab: &crate::session_ops::NewTab,
+        account: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<index::TabEntry> {
+        let mut added = self.add_tab_on(session_id, tab, account)?;
+        if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            let dir_owned = dir.to_string();
+            let tab_id = added.id.clone();
+            index::update_session(session_id, |entry| {
+                if let Some(t) = entry.tab_mut(&tab_id) {
+                    t.set_cwd_override(Some(dir_owned.clone()));
+                }
+                Ok(())
+            })?;
+            added.set_cwd_override(Some(dir_owned));
+        }
+        Ok(added)
     }
 
     /// The checks every new agent tab passes before `add` puts it in its session.
@@ -12858,6 +13123,10 @@ impl SessionManager {
                 codex::pty::blocking_screen(&out)
             })
         };
+        let has_terminal_prompt = || {
+            ready.announces_start()
+                && self.terminals.screen(pane, claude::pty::terminal_prompt).flatten().is_some()
+        };
         loop {
             if self.delivery_revoked(shared, mobile) {
                 return Readiness::Cancelled;
@@ -12876,9 +13145,20 @@ impl SessionManager {
                 return Readiness::TimedOut;
             }
             if Instant::now() >= deadline {
+                if has_terminal_prompt() {
+                    return Readiness::Ready;
+                }
                 return blocked().map_or(Readiness::TimedOut, Readiness::Blocked);
             }
             if let Some(quiet) = self.terminals.quiet_for(pane) {
+                // Claude Code's interactive dialogs (such as the folder trust
+                // prompt) can be answered directly in chat via TerminalPromptCard.
+                // Hand off to `wait_for_empty_input` as soon as the dialog has
+                // settled so the card surfaces immediately and no keystrokes
+                // are ever typed into a default "No, exit" choice.
+                if quiet >= tui::READY_SETTLE && has_terminal_prompt() {
+                    return Readiness::Ready;
+                }
                 // Codex fires no SessionStart hook before the first prompt, so once
                 // its interactive composer is already painted empty and settled for
                 // READY_SETTLE (300ms), skip the remaining ~2.7s READY_QUIET wait.
@@ -12892,6 +13172,9 @@ impl SessionManager {
                     return Readiness::Ready;
                 }
                 if quiet >= tui::READY_QUIET {
+                    if has_terminal_prompt() {
+                        return Readiness::Ready;
+                    }
                     if let Some(message) = blocked() {
                         return Readiness::Blocked(message);
                     }
@@ -12956,10 +13239,6 @@ impl SessionManager {
             Engine::Cli(p) => (p.harness, p.ready.clone()),
             _ => return InputWait::Type("unseen"),
         };
-        let reader = match kind {
-            CliKind::Claude => claude::pty::composer,
-            CliKind::Codex => codex::pty::composer,
-        };
         // When the box was first seen holding something, and whether the
         // prompt has been said to be waiting on it since.
         let mut held_since: Option<Instant> = None;
@@ -12967,9 +13246,54 @@ impl SessionManager {
         let mut last_choice = false;
         let max_wait = input_occupied_timeout();
         let outcome = loop {
-            match self.terminals.screen(pane, reader).unwrap_or(tui::Composer::Unseen) {
-                tui::Composer::Empty => break InputWait::Type(if held_since.is_some() { "cleared" } else { "empty" }),
-                tui::Composer::Unseen if held_since.is_none() => break InputWait::Type("unseen"),
+            let screen_state = match kind {
+                CliKind::Claude => {
+                    let (composer, prompt) = self
+                        .terminals
+                        .screen(pane, |screen| (claude::pty::composer(screen), claude::pty::terminal_prompt(screen)))
+                        .unwrap_or((tui::Composer::Unseen, None));
+                    if let Some(prompt) = prompt {
+                        // Surface the interactive prompt in chat immediately so
+                        // the user can answer it (e.g. Claude's folder trust
+                        // dialog) without waiting for the watcher, and never
+                        // fall through to typing Enter into a default "No, exit".
+                        let mut rt = rt_arc.lock().unwrap();
+                        if rt.pending.is_empty()
+                            && matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, &ready) && p.by_hand.is_none())
+                        {
+                            self.screen_prompt_is(&mut rt, Some(prompt));
+                        }
+                        tui::Composer::Choice
+                    } else if composer == tui::Composer::Unseen
+                        && held_since.is_none()
+                        && !ready.marked()
+                        && self.terminals.read_output(pane).and_then(|out| claude::pty::blocking_screen(&out)).is_some()
+                    {
+                        tui::Composer::Choice
+                    } else {
+                        composer
+                    }
+                }
+                CliKind::Codex => self.terminals.screen(pane, codex::pty::composer).unwrap_or(tui::Composer::Unseen),
+            };
+            match screen_state {
+                tui::Composer::Empty => {
+                    // Re-acquire the writer lock and re-verify the screen once
+                    // under it so nothing (e.g. a follow-up dialog) appeared
+                    // between dropping `held` and typing.
+                    if held.is_none() {
+                        *held = Some(ticket.take());
+                        continue;
+                    }
+                    break InputWait::Type(if held_since.is_some() { "cleared" } else { "empty" });
+                }
+                tui::Composer::Unseen if held_since.is_none() => {
+                    if held.is_none() {
+                        *held = Some(ticket.take());
+                        continue;
+                    }
+                    break InputWait::Type("unseen");
+                }
                 tui::Composer::Unseen => {}
                 screen @ (tui::Composer::Holds(_) | tui::Composer::Choice) => {
                     let choice = matches!(screen, tui::Composer::Choice);
@@ -13018,7 +13342,6 @@ impl SessionManager {
             }
             *held = None;
             std::thread::sleep(tui::INPUT_POLL);
-            *held = Some(ticket.take());
         };
         if waiting {
             let withdrawn = matches!(outcome, InputWait::Withdrawn | InputWait::TimedOut { .. }).then_some(seq).flatten();
@@ -13486,7 +13809,7 @@ impl SessionManager {
                         if frame.event == "PostToolUse" && rt.recovery.is_some() { return HookReply::default(); }
                         rt.open_turn();
                         rt.turn_opener = Some(("hook", if frame.event == "PreToolUse" { "pre_tool_use" } else { "post_tool_use" }));
-                        rt.turn_started_at = Some(Instant::now());
+                        rt.turn_started_at = Some(ActiveInstant::now());
                     }
                     // A tool running is work: the turn is not a bare command's.
                     rt.turn_by_command = false;
@@ -14758,16 +15081,28 @@ impl SessionManager {
                     prompt.sent_at = now;
                 }
             }
-            // A stopped turn is not waiting for answers: an Escape pressed in
-            // the agent's own terminal ends it with a card still open here.
+            // A turn that ended is no longer waiting for answers: an aborted
+            // turn denies parked requests, and a completed/errored turn clears
+            // any orphaned pending asks so it cannot stay stuck in Needs attention.
             if aborted {
                 self.cancel_asks(rt);
+            } else if main && !rt.pending.is_empty() {
+                self.clear_asks_cancelling_mcp_questions(rt);
             }
             // An interrupted turn hands over to the next queued message like
             // one that finished (#427): Escape stops a turn, not the queue. A
             // hard stop has emptied the queue before it closes the turn.
             if self.drain_provider_queue(rt) { return; }
-            self.set_status(rt, if rt.recovery.is_some() { TabStatus::Waiting } else if aborted { TabStatus::Idle } else { TabStatus::Completed });
+            let next_status = if worked {
+                TabStatus::Completed
+            } else if rt.recovery.is_some() {
+                TabStatus::Waiting
+            } else if aborted {
+                TabStatus::Idle
+            } else {
+                TabStatus::Completed
+            };
+            self.set_status(rt, next_status);
             if main && (worked || (aborted && rt.held_queue.next.is_some())) { self.schedule_held(rt); }
             if main && !matches!(rt.engine, Engine::Cli(_)) {
                 if let Some(outcome) = swarm_turn_outcome {
@@ -14852,7 +15187,7 @@ impl SessionManager {
             self.apply_actions(rt, actions);
             if sent {
                 rt.open_turn();
-                rt.turn_started_at = Some(Instant::now());
+                rt.turn_started_at = Some(ActiveInstant::now());
                 self.set_status(rt, TabStatus::InProgress);
                 return true;
             }
@@ -16360,7 +16695,7 @@ impl SessionManager {
                 continue;
             }
             rt.open_turn();
-            rt.turn_started_at = Some(Instant::now());
+            rt.turn_started_at = Some(ActiveInstant::now());
             self.set_status(&mut rt, TabStatus::InProgress);
             let _ = Attempt::Applied;
             return;

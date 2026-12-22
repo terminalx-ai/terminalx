@@ -324,6 +324,55 @@ describe("folder projects", () => {
     await waitFor(() => expect(sessions.startSessionIn).toHaveBeenCalledWith("/tmp/empty-folder", null));
   });
 
+  it("orders projects alphabetically ascending by default and filters them with the project search bar", async () => {
+    const sessions = await import("@/lib/sessions");
+    store.projects = [
+      { path: "/tmp/wintermute", name: "wintermute", kind: "git" },
+      { path: "/tmp/degenx", name: "degenx-v2", kind: "git" },
+      { path: "/tmp/jepa", name: "JEPA", kind: "folder" },
+      { path: "/tmp/june", name: "june", kind: "folder" },
+      { path: "/tmp/totemv2", name: "totemv2", kind: "git" },
+    ];
+    store.selectedProject = "/tmp/june";
+    renderView();
+    fireEvent.click(screen.getByTestId("project-chip"));
+    const menu = await screen.findByRole("menu");
+    const optionNames = () =>
+      [...menu.querySelectorAll('[role="menuitem"][data-project-option]')].map((el) => el.textContent?.trim());
+    expect(optionNames()).toEqual(["degenx-v2", "JEPA", "june", "totemv2", "wintermute"]);
+
+    const search = within(menu).getByTestId("project-picker-search");
+    await waitFor(() => expect(document.activeElement).toBe(search));
+
+    // Pressing Enter on an empty search box does not switch projects.
+    vi.mocked(sessions.selectProject).mockClear();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(sessions.selectProject).not.toHaveBeenCalled();
+
+    fireEvent.change(search, { target: { value: "je" } });
+    expect(optionNames()).toEqual(["JEPA"]);
+
+    // Closing and reopening via the chip resets the query and re-focuses the search input.
+    fireEvent.click(screen.getByTestId("project-chip"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.click(screen.getByTestId("project-chip"));
+    const reopened = await screen.findByRole("menu");
+    const reopenedSearch = within(reopened).getByTestId("project-picker-search") as HTMLInputElement;
+    expect(reopenedSearch.value).toBe("");
+    await waitFor(() => expect(document.activeElement).toBe(reopenedSearch));
+
+    fireEvent.change(reopenedSearch, { target: { value: "does-not-exist" } });
+    expect([...reopened.querySelectorAll('[role="menuitem"][data-project-option]')]).toEqual([]);
+    expect(within(reopened).getByTestId("project-picker-empty")).toBeTruthy();
+
+    fireEvent.click(within(reopened).getByRole("button", { name: "Clear project search" }));
+    expect([...reopened.querySelectorAll('[role="menuitem"][data-project-option]')].map((el) => el.textContent?.trim())).toEqual(["degenx-v2", "JEPA", "june", "totemv2", "wintermute"]);
+
+    fireEvent.change(reopenedSearch, { target: { value: "totem" } });
+    fireEvent.keyDown(reopenedSearch, { key: "Enter" });
+    await waitFor(() => expect(sessions.selectProject).toHaveBeenCalledWith("/tmp/totemv2"));
+  });
+
   it("starts Git projects on a new branch, with the branch picker in the tray and worktree/issue/start-from tucked in +", async () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "preview_workspace_name") return "quiet-fox";
@@ -368,7 +417,7 @@ describe("starting a quick chat", () => {
     expect(selectSession).toHaveBeenCalledWith("quick-1");
     // Only local transcription preferences, agent readiness and the agent's
     // accounts (#980) were read; no project session was made, and no git was read.
-    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(["agent_accounts_list", "check_agent_readiness", "check_agent_readiness", "transcription_personalization_load"]);
+    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(["agent_accounts_list", "check_agent_readiness", "check_agent_readiness", "swarm_get_sticky", "transcription_personalization_load"]);
   });
 
   it("can be pointed at a folder first, which is passed as the working directory and not added as a project", async () => {
@@ -937,8 +986,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(screen.queryByTestId("agent-setup-notice")).toBeNull();
 
     fireEvent.click(screen.getByTestId("agent-menu"));
-    fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Agent/ }), { key: "ArrowRight" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^Codex/, hidden: true }));
+    fireEvent.click(await screen.findByTestId("model-picker-agent-codex"));
     const notice = await screen.findByTestId("agent-setup-notice");
     expect(screen.getAllByTestId("agent-setup-notice")).toHaveLength(1);
     expect(notice.textContent).toContain("Codex is signed out.");
@@ -991,7 +1039,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
   });
 
   it("drops an agent picked for setup when dismissed, or when another agent is picked, so a later sign-in never switches the chat (#1064 review)", async () => {
-    store.harnesses = [harness, { ...harness, id: "codex", name: "Codex", installable: true, installUrl: "https://example.com/codex" }, { ...harness, id: "gemini", name: "Gemini" }];
+    store.harnesses = [harness, { ...harness, id: "codex", name: "Codex", installable: true, installUrl: "https://example.com/codex" }, { ...harness, id: "antigravity", name: "Antigravity" }];
     let codex = "signed_out";
     const original = invoke.getMockImplementation()!;
     invoke.mockImplementation((command, args) => command === "check_agent_readiness"
@@ -1001,8 +1049,8 @@ describe("what the new-session view says about the project and the agents (PRO-2
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
     const pick = async (name: string) => {
       fireEvent.click(screen.getByTestId("agent-menu"));
-      fireEvent.keyDown(screen.getByRole("menuitem", { name: /^Agent/ }), { key: "ArrowRight" });
-      fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`^${name}`), hidden: true }));
+      const rail = await screen.findByTestId("model-picker-agent");
+      fireEvent.click(within(rail).getByRole("menuitem", { name: new RegExp(`^${name}`), hidden: true }));
       for (const menu of screen.queryAllByRole("menu", { hidden: true }).reverse()) fireEvent.keyDown(menu, { key: "Escape" });
     };
 
@@ -1012,15 +1060,15 @@ describe("what the new-session view says about the project and the agents (PRO-2
 
     await pick("Codex");
     await screen.findByTestId("agent-setup-notice");
-    await pick("Gemini");
-    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Gemini · Bypass"));
+    await pick("Antigravity");
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Antigravity · Bypass"));
     expect(screen.queryByTestId("agent-setup-notice")).toBeNull();
 
     codex = "ready";
     act(() => window.dispatchEvent(new Event("focus")));
     await waitFor(() => expect(invoke.mock.calls.filter(([command, args]) => command === "check_agent_readiness" && args.harness === "codex").length).toBeGreaterThan(1));
     await act(async () => {});
-    expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Gemini · Bypass");
+    expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Antigravity · Bypass");
   });
 
   it("omits the legacy footer bar while selecting the ready agent", async () => {

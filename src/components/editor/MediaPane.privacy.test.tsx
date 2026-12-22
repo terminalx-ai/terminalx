@@ -7,7 +7,7 @@ import { FileDiff } from "@/components/changes/FileDiff";
 import { MediaPane } from "./MediaPane";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const native = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", async (original) => ({ ...(await original<object>()), invoke: native }));

@@ -16,7 +16,23 @@ let again = false;
 /** Monotonic counter incremented on every live tab status transition so an in-flight poll never overwrites a newer idle/active state. */
 let statusEpoch = 0;
 const localEpochBySession = new Map<string, number>();
-const TRANSIENT_ACTIVE_ACTIVITIES = new Set([
+const CLEARED_ON_IN_PROGRESS = new Set([
+  "needs_permission",
+  "needs_answer",
+  "review_plan",
+  "setup_failed",
+  "stopping",
+  "background",
+]);
+const CLEARED_ON_COMPLETED = new Set([
+  "stopping",
+  "setting_up",
+  "needs_permission",
+  "needs_answer",
+  "review_plan",
+  "setup_failed",
+]);
+const CLEARED_ON_IDLE = new Set([
   "stopping",
   "setting_up",
   "needs_permission",
@@ -101,10 +117,12 @@ export function syncSessionTabStatus(
     const nextTabs = tabs.map((tab, idx) => {
       const prevTab = sameLength ? current.tabs[idx] : undefined;
       let activity = prevTab?.activity ?? null;
-      if (tab.status === "idle" || tab.status === "completed") {
-        if (activity && TRANSIENT_ACTIVE_ACTIVITIES.has(activity)) activity = null;
-      } else if (tab.status === "in_progress" && activity === "background") {
-        activity = null;
+      if (tab.status === "idle") {
+        if (activity && CLEARED_ON_IDLE.has(activity)) activity = null;
+      } else if (tab.status === "completed") {
+        if (activity && CLEARED_ON_COMPLETED.has(activity)) activity = null;
+      } else if (tab.status === "in_progress") {
+        if (activity && CLEARED_ON_IN_PROGRESS.has(activity)) activity = null;
       }
       return { status: tab.status, activity };
     });

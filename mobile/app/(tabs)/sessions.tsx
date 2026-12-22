@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Archive, ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
@@ -40,12 +40,16 @@ import { UnifiedDashboardView } from "@mobile/components/fleet/UnifiedDashboardV
 import { useHostWords } from "@mobile/state/host-words";
 import { useMacPins } from "@mobile/state/mac-pins";
 import { connectionUsable, connectionWords, useConnectionState } from "@mobile/state/connection-view";
-import { Button, EmptyState } from "@mobile/ui/primitives";
+import { Button, CenteredReadingColumn, EmptyState } from "@mobile/ui/primitives";
+import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
+import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
+import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
 import { ConnectionLine } from "@mobile/ui/ConnectionLine";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { MachineGlyph, useDeviceMenu } from "@mobile/ui/DeviceMenu";
 import { MachineSwitcher, type MachineSwitcherPoolSummary, type PooledMachineInfo } from "@mobile/ui/MachineSwitcher";
 import { requestPairing } from "@mobile/state/pairing-request";
+import { takeSplitSession } from "@mobile/state/split-session-handoff";
 import type { PairedMachine } from "@mobile/state/machines";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { SessionListRow } from "@mobile/ui/SessionListRow";
@@ -63,6 +67,10 @@ import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLargeText, withTextSizePage } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
+
+const LazySessionDetailView = lazy(() =>
+  import("../session/[sessionId]").then((m) => ({ default: m.SessionDetailView })),
+);
 
 type SessionsGroupBy = "project" | "status";
 
@@ -156,6 +164,15 @@ function SessionsScreen() {
     visible: false,
     sessionId: null,
   });
+  const [selectedSession, setSelectedSession] = useState<{
+    sessionId: string;
+    tabId?: string;
+    hostId?: string;
+    title?: string;
+  } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const layout = useAppViewportLayout({ sidebarCollapsed });
+  const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
 
   const poolSnapshot = useSyncExternalStore(
     app.hostPool ? app.hostPool.subscribe : noopPoolSubscribe,
@@ -476,12 +493,16 @@ function SessionsScreen() {
         const ok = await app.connectHost(targetHost);
         if (!ok) return;
       }
+      if (layout.isSplit) {
+        setSelectedSession({ sessionId, tabId, hostId, title: item.title });
+        return;
+      }
       router.push({
         pathname: "/session/[sessionId]",
         params: { sessionId, tabId, hostId, title: item.title },
       });
     },
-    [app.activeHost?.id, app.connectHost, app.hosts, router],
+    [app.activeHost?.id, app.connectHost, app.hosts, layout.isSplit, router],
   );
 
   const openUnifiedCloudWorkspace = useCallback(
@@ -501,11 +522,79 @@ function SessionsScreen() {
     [router],
   );
 
+  const pendingHandoffRef = useRef<{ sessionId: string; hostId?: string } | null>(null);
+
+  // Apply one-shot session handoff (e.g. when tapping a session from the Machines split pane).
+  useFocusEffect(
+    useCallback(() => {
+      const target = takeSplitSession();
+      if (target) {
+        pendingHandoffRef.current = { sessionId: target.sessionId, hostId: target.hostId };
+        setSelectedSession(target);
+      }
+    }, []),
+  );
+
+  // In split mode (tablets, iPad, foldables / iPhone Duo), auto-select the first visible
+  // session when none is selected or when the selected session disappears after host switch.
+  const firstVisibleRow = useMemo<ChatRow | null>(() => {
+    for (const section of visibleSections) {
+      for (const entry of section.data) {
+        if (!isCloudRow(entry)) return entry;
+      }
+    }
+    return null;
+  }, [visibleSections]);
+
+  useEffect(() => {
+    if (!layout.isSplit || isUnified || !app.activeHost) return;
+    const hostId = app.activeHost.id;
+    const existsInHost = selectedSession
+      ? app.sessions.some((s) => s.id === selectedSession.sessionId)
+      : false;
+    const stillValid =
+      selectedSession
+      && (!selectedSession.hostId || selectedSession.hostId === hostId)
+      && existsInHost;
+    if (stillValid) {
+      if (pendingHandoffRef.current?.sessionId === selectedSession.sessionId) {
+        pendingHandoffRef.current = null;
+      }
+      return;
+    }
+    // Preserve a freshly handed-off session while the target host's session list is still hydrating.
+    const pending = pendingHandoffRef.current;
+    if (
+      pending
+      && selectedSession
+      && pending.sessionId === selectedSession.sessionId
+      && (!pending.hostId || pending.hostId === hostId)
+      && app.sessions.length === 0
+    ) {
+      return;
+    }
+    if (pending && (!selectedSession || pending.sessionId !== selectedSession.sessionId || (pending.hostId && pending.hostId !== hostId))) {
+      pendingHandoffRef.current = null;
+    }
+    if (firstVisibleRow) {
+      setSelectedSession({
+        sessionId: firstVisibleRow.session.id,
+        tabId: firstVisibleRow.tabId,
+        hostId,
+        title: firstVisibleRow.title,
+      });
+    } else if (selectedSession) {
+      setSelectedSession(null);
+    }
+  }, [app.activeHost, app.sessions, firstVisibleRow, isUnified, layout.isSplit, selectedSession]);
+
   if (!isUnified && !app.activeHost) {
     return (
       <View style={[styles.page, { backgroundColor: palette.page }]}>
-        <EmptyState title="Choose a computer" detail="Connect to a paired computer before opening its sessions." />
-        <Button label="Open Machines" onPress={() => router.navigate("/(tabs)")} />
+        <CenteredReadingColumn maxWidth={440} style={{ gap: 12 }}>
+          <EmptyState title="Choose a computer" detail="Connect to a paired computer before opening its sessions." />
+          <Button label="Open Machines" onPress={() => router.navigate("/(tabs)")} />
+        </CenteredReadingColumn>
       </View>
     );
   }
@@ -513,6 +602,10 @@ function SessionsScreen() {
   const host = app.activeHost;
   const open = (row: ChatRow, tabId = row.tabId) => {
     if (!host) return;
+    if (layout.isSplit) {
+      setSelectedSession({ sessionId: row.session.id, tabId, hostId: host.id, title: row.title });
+      return;
+    }
     router.push({ pathname: "/session/[sessionId]", params: { sessionId: row.session.id, tabId, hostId: host.id, title: row.title } });
   };
   const openCloud = (row: CloudPinRow) => router.push({ pathname: "/cloud/[workspaceId]", params: { workspaceId: row.item.workspace.id, orgId: row.orgId, title: row.title } });
@@ -826,13 +919,20 @@ function SessionsScreen() {
           {/* Only once the phone has really failed to reach the Mac: it keeps trying by itself meanwhile. */}
           {!isUnified && state === "waiting" ? <Button label="Try again" kind="secondary" onPress={app.retryConnection} style={styles.retry} /> : null}
           {!isUnified && state === "held" ? <Button label="Reconnect" kind="secondary" onPress={() => app.connection.restart("reconnect was chosen", true)} style={styles.retry} /> : null}
-          {issuesShortcut}
-          {automationsShortcut}
-          {transferShortcut}
+          {!layout.isSplit ? issuesShortcut : null}
+          {!layout.isSplit ? automationsShortcut : null}
+          {!layout.isSplit ? transferShortcut : null}
           <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={20} color={palette.ink} strokeWidth={1.6} /> : <Search size={20} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
           <GlassIconButton testID="new-session" label="New session" size={40} icon={<Plus size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} />
           {!isUnified && host ? <GlassIconButton label="Machine options" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => menu.open(host)} /> : null}
         </View>
+        {layout.isSplit && (issuesShortcut || automationsShortcut || transferShortcut) ? (
+          <View style={styles.splitShortcutsRow}>
+            {issuesShortcut}
+            {automationsShortcut}
+            {transferShortcut}
+          </View>
+        ) : null}
         {bulkEnabled ? <SessionBulkActions selection={selection} count={selectableRows.length} hostName={hostName} />
           : isUnified && menu.machines.paired.length > 0 ? (
             <Button testID="bulk-choose-machine" label="Choose a computer to select sessions" size="small"
@@ -1018,10 +1118,8 @@ function SessionsScreen() {
     />
   ) : undefined;
 
-  return (
+  const masterPane = (
     <View style={[styles.screen, { backgroundColor: palette.page }]}>
-      {menu.element}
-      {switcher}
       {header}
       {isUnified && unifiedModel ? (
         <UnifiedDashboardView
@@ -1156,6 +1254,7 @@ function SessionsScreen() {
                   first={index === 0}
                   last={index === section.data.length - 1}
                   inPinned={section.key === PINNED_SECTION}
+                  active={layout.isSplit && selectedSession?.sessionId === item.session.id}
                   selected={selection.selecting ? selection.isSelected(item.session.id) : undefined}
                   selectionDisabled={selection.busy}
                   onToggleSelection={() => selection.toggle(item.session.id)}
@@ -1206,6 +1305,51 @@ function SessionsScreen() {
           </Pressable>
         </View>
       ) : null}
+    </View>
+  );
+
+  const detailPane = selectedSession ? (
+    <Suspense fallback={<SplitDetailPlaceholder title="Loading session…" detail="Opening conversation." />}>
+      <LazySessionDetailView
+        key={`${selectedSession.hostId ?? ""}:${selectedSession.sessionId}`}
+        sessionId={selectedSession.sessionId}
+        tabId={selectedSession.tabId}
+        hostId={selectedSession.hostId}
+        title={selectedSession.title}
+        embedded
+        onSelectTab={(nextTabId) => {
+          setSelectedSession((prev) => (prev ? { ...prev, tabId: nextTabId } : prev));
+        }}
+      />
+    </Suspense>
+  ) : null;
+
+  return (
+    <View style={[styles.screen, { backgroundColor: palette.page }]}>
+      {menu.element}
+      {switcher}
+      {layout.isSplit ? (
+        <AdaptiveSplitLayout
+          testID="sessions-split-layout"
+          options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
+          master={masterPane}
+          hasSelection={Boolean(selectedSession)}
+          detail={detailPane}
+          emptyDetail={
+            <SplitDetailPlaceholder
+              title="Select a session"
+              detail="Choose a session from the sidebar to read its conversation and reply, or start a new one."
+              icon={(color) => <Layers size={22} color={color} strokeWidth={1.7} />}
+              actionLabel="New session"
+              onAction={() => router.push("/session/new")}
+            />
+          }
+        />
+      ) : (
+        masterPane
+      )}
 
       {/* PRO-629 Lifecycle Modals & Sheets */}
       <SessionLifecycleSheet
@@ -1279,6 +1423,7 @@ const styles = StyleSheet.create({
   header: { gap: 10, paddingHorizontal: 16, paddingTop: 2, paddingBottom: 8 },
   topBar: { flexDirection: "row", alignItems: "center", gap: 10 },
   topBarWrap: { flexWrap: "wrap" },
+  splitShortcutsRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
   hostName: { flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9, minHeight: 44 },
   hostTitles: { flexShrink: 1, gap: 1 },
   nameLine: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },

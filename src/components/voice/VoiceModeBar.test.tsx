@@ -19,7 +19,7 @@ import { createInitialVoiceModeState } from "@/lib/voiceMode";
 import { VoiceModeBar } from "./VoiceModeBar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(cleanup);
 

@@ -3,7 +3,7 @@ import { onDraftInjected } from "@/lib/drafts";
 import { captureReviewSend, markReviewsSent, pendingReviewCount, restoreReviewSend } from "@/lib/reviewComments";
 import { SetupCheckCoach } from "@/components/cloudSetup/SetupCheckCoach";
 import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
-import { ContextPopover } from "./UsagePopovers";
+import { ContextPopover, LongContextWarningBar } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
@@ -70,7 +70,7 @@ import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
 import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 import type { ModelSwitchRequest } from "@/lib/favourites";
-import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
@@ -238,6 +238,8 @@ export function Composer({
   contextMax,
   turns = NO_TURNS,
   compacting = false,
+  onCompact,
+  onContinueInNewChat,
   handoffs,
   disabledReason,
   disabled = false,
@@ -399,6 +401,10 @@ export function Composer({
   contextMax?: number;
   turns?: readonly Turn[];
   compacting?: boolean;
+  /** Compact the conversation in place (defaults to sending `/compact` via `onSend`). */
+  onCompact?: () => Promise<void> | void;
+  /** Continue this session in a new chat with a context summary (proactive long-context warning). */
+  onContinueInNewChat?: () => void;
   /** One-click next steps above the input: a prompt put in the composer for the reader to send, or (`run`) something the app does itself. */
   handoffs?: Handoff[];
   disabledReason?: string | null;
@@ -585,6 +591,8 @@ export function Composer({
   const [switched, setSwitched] = useState<{ to: string; from: string } | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const textProps = usePromptTextProps();
+  const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
+  const useRichEditor = richEditorOverride ?? richComposerPref;
   // A file dropped from this computer can be mentioned only to an agent that runs here.
   const mentionDropped = !remote;
   const attach = useAttachments({ sharedDraft: attachmentDraft, textareaRef: ref, draft, onDraftChange, mentionFiles: mentionDropped, anyFile: attachFiles ?? !remote });
@@ -602,13 +610,21 @@ export function Composer({
     const el = ref.current;
     if (!el || !(el instanceof HTMLTextAreaElement)) return;
     const previous = el.style.height;
+    const previousOverflow = el.style.overflowY;
+    el.style.overflowY = "hidden";
     el.style.height = "0px";
     const content = el.scrollHeight;
-    el.style.height = content > 0 ? Math.min(content, MAX_HEIGHT) + "px" : previous;
+    if (content > 0) {
+      el.style.height = Math.min(content, MAX_HEIGHT) + "px";
+      el.style.overflowY = content > MAX_HEIGHT ? "auto" : "hidden";
+    } else {
+      el.style.height = previous;
+      el.style.overflowY = previousOverflow;
+    }
   }, []);
 
   // autoFocus follows the selected tab, so a switch re-fits before paint.
-  useLayoutEffect(fit, [fit, draft, autoFocus]);
+  useLayoutEffect(fit, [fit, draft, autoFocus, useRichEditor]);
 
   // Focus and place caret at the end when external review comments or image annotations inject into this tab's draft (PRO-612).
   useEffect(() => {
@@ -650,7 +666,7 @@ export function Composer({
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [fit]);
+  }, [fit, useRichEditor]);
 
   // Until the web fonts settle the fallback face measures short, and the
   // explicit height hides that from the observer; fit once more when they do.
@@ -1003,10 +1019,8 @@ export function Composer({
     [orchestratorSettings, remote, swarmSession?.projectPath, cwd, stickySwarm],
   );
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
-  const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
   const autocorrectOn = useSyncExternalStore(subscribePrefs, autocorrectPrefOn, autocorrectPrefOn);
   const contextQuotaIndicator = useSyncExternalStore(subscribePrefs, () => getPrefs().contextQuotaIndicator, () => getPrefs().contextQuotaIndicator);
-  const useRichEditor = richEditorOverride ?? richComposerPref;
   const commandNames = useMemo(
     () => new Set([...ALL_PLUGIN_COMMAND_NAMES, ...commands.map((c) => c.name), ...pluginCommands.map((c) => c.name)]),
     [commands, pluginCommands],
@@ -1303,7 +1317,9 @@ export function Composer({
       const launchScopeKey = sessionId ?? `tab:${tab.id}`;
       const launchSwarm = async (forceNewTask = false) => {
         try {
+          const coordinatorAgent = parsedSwarm.coordinatorAgent ?? (tab.harness?.trim() || undefined);
           const coordinatorModel = parsedSwarm.coordinatorModel ?? (tab.model?.trim() || undefined);
+          const coordinatorEffort = parsedSwarm.coordinatorEffort ?? (tab.effort?.trim() || undefined);
           const localRootDir = parsedSwarm.rootDir || cwd || ".";
           const explicitRemoteRootDir = parsedSwarm.rootDir?.trim() || undefined;
           const snapshot = await createSwarm(
@@ -1315,7 +1331,9 @@ export function Composer({
                   ? { rootDir: explicitRemoteRootDir }
                   : {}
                 : { rootDir: localRootDir }),
+              ...(coordinatorAgent ? { coordinatorAgent } : {}),
               ...(coordinatorModel ? { coordinatorModel } : {}),
+              ...(coordinatorEffort ? { coordinatorEffort } : {}),
               ...(sessionId ? { sessionId } : {}),
               ...(projectId ? { projectId } : {}),
               tabId: tab.id,
@@ -1337,7 +1355,9 @@ export function Composer({
           const effectiveRootDir = snapshot.rootDir || (remoteSwarmClient ? explicitRemoteRootDir : localRootDir);
           const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
             swarmId: snapshot.swarmId,
+            tabAgent: coordinatorAgent ?? null,
             tabModel: coordinatorModel ?? null,
+            tabEffort: coordinatorEffort ?? null,
             title: snapshot.title,
             rootDir: effectiveRootDir,
           });
@@ -1898,6 +1918,21 @@ export function Composer({
         requested={tab.requestedFastMode}
         onDismiss={onDismissFastModeNotice}
       />
+      {!disabled && !planOpen && (
+        <LongContextWarningBar
+          sessionKey={sendScope}
+          used={contextUsed}
+          max={contextMax}
+          harness={tab.harness}
+          model={tab.requestedModel || tab.model}
+          reportedModel={reportedModel}
+          compacting={compacting}
+          compactDisabled={disabled || !!heldReason || busy || sending}
+          continueDisabled={disabled}
+          onCompact={onCompact ?? (() => onSend("/compact", []))}
+          onContinueInNewChat={onContinueInNewChat}
+        />
+      )}
       {sidekickSettings.enabled && sidekickDelegations.length > 0 && (
         <div
           data-testid="composer-sidekick-delegations"
@@ -2224,7 +2259,7 @@ export function Composer({
             rows={1}
             placeholder={placeholder}
             style={commandChip.textStyle}
-            className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
+            className="block max-h-60 w-full resize-none overflow-y-hidden scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
           />
           </div>
         )}
@@ -2325,7 +2360,7 @@ export function Composer({
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="start"
-              className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin"
+              className={AGENT_MODEL_MENU_CONTENT_CLASS}
             >
               <AgentModelMenu
                 context="running"

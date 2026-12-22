@@ -1,86 +1,53 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  FolderGit2,
-  LayoutGrid,
-  Loader2,
-  Monitor,
-  Pencil,
-  Plus,
-  Search,
-  Server,
-  Settings,
-  Shield,
-  X,
-  Zap,
-} from "@/icons";
-import { AgentMark } from "@/components/AgentMark";
+import { createPortal } from "react-dom";
+import { LayoutGrid, Loader2, X } from "@/icons";
+import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
-import { Switch } from "@/components/ui/controls";
 import { errorMessage } from "@/lib/api";
+import { moveBot, type MoveStep } from "@/lib/botMove";
+import { patchBotPrefs } from "@/lib/botPrefs";
 import { createBot, loadBotTemplates, useBotStore } from "@/lib/bots";
 import { cn } from "@/lib/cn";
-import { prettyModelId, useModels } from "@/lib/models";
-import { familyNow, isMac } from "@/lib/platform";
+import { useModels } from "@/lib/models";
+import { isMac } from "@/lib/platform";
 import { openBot, useSessionStore } from "@/lib/sessions";
 import type { Bot, BotAccess, BotCreateOptions, BotRoleTemplate } from "@/types/bots";
+import { BotAgentPicker } from "./BotAgentPicker";
+import { BotHostPicker } from "./BotHostPicker";
 import {
-  BOT_AVATARS,
-  BotMascotAvatar,
   defaultAvatarForRole,
-  setBotAvatarId,
+  resolveBotAvatarBg,
+  setBotAvatarConfig,
   type BotAvatarId,
 } from "./BotMascotAvatar";
+import { BotPicturePopover } from "./BotPicturePopover";
+import { BotProjectPicker } from "./BotProjectPicker";
+import { BotTemplatesModal } from "./BotTemplatesModal";
+import { buildBotHostOptions } from "./botHostOptions";
 import { useCloudChoices, useMachineChoices } from "./useBotPlace";
 
-type OpenMenu = null | "avatar" | "host" | "agent" | "project" | "template" | "permissions";
+type OpenMenu = null | "avatar" | "host" | "agent" | "project";
 
-const EFFORT_OPTIONS: { value: string; label: string }[] = [
-  { value: "", label: "Default" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "Extra high" },
-  { value: "max", label: "Max" },
-];
+const BOT_NAME_MAX_LENGTH = 80;
+const BOT_PURPOSE_MAX_LENGTH = 4000;
+const PURPOSE_COUNTER_FROM = Math.floor(BOT_PURPOSE_MAX_LENGTH * 0.8);
 
-const PERMISSION_OPTIONS: { value: BotAccess; label: string; note: string }[] = [
-  { value: "full", label: "Full access", note: "Runs commands, edits files, and acts without asking." },
-  { value: "askOutward", label: "Ask outward", note: "Works locally; asks before pushing or messaging." },
-  { value: "readReport", label: "Read & report", note: "Reads code and writes reports only." },
-];
-
-/** Agents the runtime currently supports for bots (role, memory & access enforcement). */
-const BOT_SUPPORTED_HARNESSES = new Set(["claude", "codex"]);
-
-const FALLBACK_MODELS: Record<string, { id: string; label: string }[]> = {
-  claude: [
-    { id: "claude-opus-4-6", label: "Opus" },
-    { id: "claude-sonnet-4-6", label: "Sonnet" },
-    { id: "claude-haiku-4-5", label: "Haiku" },
-  ],
-  codex: [
-    { id: "gpt-5.4", label: "GPT-5.4" },
-    { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
-  ],
+const MOVE_STEP_LABELS: Record<MoveStep, string> = {
+  connecting: "Connecting to host…",
+  reading: "Preparing bot…",
+  sending: "Moving bot to host…",
+  settling: "Finishing setup…",
+  bringing: "Moving bot…",
 };
 
-function localHostLabel(): string {
-  const family = familyNow();
-  if (family === "windows") return "Local Windows";
-  if (family === "macos") return "Local Mac";
-  return "Local Linux";
-}
-
-function shortModelLabel(id: string, displayName?: string): string {
-  const raw = (displayName || prettyModelId(id) || id).trim();
-  if (/opus/i.test(raw) && raw.length > 16) return "Opus";
-  if (/sonnet/i.test(raw) && raw.length > 16) return "Sonnet";
-  if (/haiku/i.test(raw) && raw.length > 16) return "Haiku";
-  return raw;
+function suggestFreeBotName(base: string, existingBots: readonly Bot[]): string {
+  const taken = new Set(existingBots.map((b) => b.name.trim().toLowerCase()));
+  const clean = base.trim().replace(/\s+\d+$/, "") || base.trim();
+  for (let n = 2; n < 1000; n += 1) {
+    const candidate = `${clean} ${n}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${clean} ${Date.now()}`;
 }
 
 export function NewBotModal({
@@ -89,13 +56,15 @@ export function NewBotModal({
   onClose,
   onCreated,
   onManageHosts,
-  onOpenTemplatesPage,
+  onManageProjects,
+  onOpenTemplatesPage: _onOpenTemplatesPage,
 }: {
   open: boolean;
   initialRoleId?: string | null;
   onClose: () => void;
   onCreated?: (bot: Bot) => void;
   onManageHosts?: () => void;
+  onManageProjects?: (projectPath?: string | null) => void;
   onOpenTemplatesPage?: (roleId?: string) => void;
 }) {
   const botStore = useBotStore();
@@ -106,27 +75,33 @@ export function NewBotModal({
 
   const [templates, setTemplates] = useState<BotRoleTemplate[] | null>(botStore.templates);
   const [roleTemplateId, setRoleTemplateId] = useState<string>(initialRoleId ?? "cto");
+  const [appliedTemplateTitle, setAppliedTemplateTitle] = useState<string | null>(null);
   const [avatarId, setAvatarId] = useState<BotAvatarId>(() =>
     initialRoleId ? defaultAvatarForRole(initialRoleId) : "mochi",
   );
+  const [avatarColor, setAvatarColor] = useState<string | null>(null);
+  const [customImage, setCustomImage] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [hostKey, setHostKey] = useState<string>("local");
   const [useDefaultAgent, setUseDefaultAgent] = useState(true);
-  const [activeHarness, setActiveHarness] = useState<string>("claude");
   const [selectedHarness, setSelectedHarness] = useState<string>("");
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [effort, setEffort] = useState<string>("");
   const [fastMode, setFastMode] = useState(false);
   const [access, setAccess] = useState<BotAccess>("full");
   const [linkedProjectPath, setLinkedProjectPath] = useState<string | null>(null);
-  const [agentSearch, setAgentSearch] = useState("");
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [moveStep, setMoveStep] = useState<MoveStep | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const nameRef = useRef<HTMLInputElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
+  const userEditedRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const lastInitialRoleRef = useRef<string | null>(null);
 
   // Load templates when modal opens.
   useEffect(() => {
@@ -136,16 +111,37 @@ export function NewBotModal({
       return;
     }
     let live = true;
-    loadBotTemplates().then((list) => { if (live) setTemplates(list); }, () => {});
-    return () => { live = false; };
+    loadBotTemplates().then(
+      (list) => {
+        if (live) setTemplates(list);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
   }, [open, botStore.templates]);
 
-  // Reset form state whenever opened with a new initialRoleId.
+  // Reset form state only when the modal transitions open (or initialRoleId changes while open),
+  // never wiping user input when templates finish loading asynchronously.
   useEffect(() => {
-    if (!open) return;
-    const picked = initialRoleId ? templates?.find((t) => t.id === initialRoleId) ?? null : null;
-    setRoleTemplateId(initialRoleId ?? templates?.[0]?.id ?? "cto");
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const opening = !wasOpenRef.current || lastInitialRoleRef.current !== initialRoleId;
+    if (!opening) return;
+    wasOpenRef.current = true;
+    lastInitialRoleRef.current = initialRoleId;
+    userEditedRef.current = false;
+
+    const list = botStore.templates ?? templates;
+    const picked = initialRoleId ? list?.find((t) => t.id === initialRoleId) ?? null : null;
+    setRoleTemplateId(initialRoleId ?? list?.[0]?.id ?? "cto");
+    setAppliedTemplateTitle(picked ? picked.title : null);
     setAvatarId(initialRoleId ? defaultAvatarForRole(initialRoleId) : "mochi");
+    setAvatarColor(null);
+    setCustomImage(null);
     setName(picked ? picked.title : "");
     setDescription(picked ? picked.description : "");
     setHostKey("local");
@@ -156,29 +152,46 @@ export function NewBotModal({
     setFastMode(false);
     setAccess(picked?.recommendedAccess ?? "full");
     setLinkedProjectPath(null);
-    setAgentSearch("");
     setOpenMenu(null);
+    setTemplatesOpen(false);
+    setSubmitted(false);
     setError(null);
     setBusy(false);
+    setMoveStep(null);
+
     const id = window.setTimeout(() => nameRef.current?.focus(), 20);
     return () => window.clearTimeout(id);
+  }, [open, initialRoleId, botStore.templates, templates]);
+
+  // If opened with an initialRoleId before templates loaded, hydrate once templates arrive
+  // as long as the user hasn't edited the form yet.
+  useEffect(() => {
+    if (!open || !initialRoleId || userEditedRef.current || !templates?.length) return;
+    const picked = templates.find((t) => t.id === initialRoleId);
+    if (!picked) return;
+    setRoleTemplateId(picked.id);
+    setAppliedTemplateTitle(picked.title);
+    setAvatarId(defaultAvatarForRole(picked.id));
+    setName((prev) => prev || picked.title);
+    setDescription((prev) => prev || picked.description);
+    setAccess(picked.recommendedAccess ?? "full");
   }, [open, initialRoleId, templates]);
 
-  // Close on Escape (first close any open popover, then the modal).
+  // Escape hierarchy: Templates modal (handled inside itself) -> open popover -> NewBotModal.
   useEffect(() => {
-    if (!open) return;
+    if (!open || templatesOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         if (openMenu) setOpenMenu(null);
-        else onClose();
+        else if (!busy) onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, openMenu, onClose]);
+  }, [open, openMenu, templatesOpen, busy, onClose]);
 
-  // Close popovers on outside click inside modal.
+  // Close popovers on outside click.
   useEffect(() => {
     if (!open || !openMenu) return;
     const onMouseDown = (event: MouseEvent) => {
@@ -190,127 +203,164 @@ export function NewBotModal({
     return () => window.removeEventListener("mousedown", onMouseDown);
   }, [open, openMenu]);
 
-  const harnessChoices = useMemo(() => {
-    const supported = sessions.harnesses.filter((h) => BOT_SUPPORTED_HARNESSES.has(h.id.toLowerCase()));
-    if (supported.length > 0) return supported;
-    return [
-      { id: "claude", name: "Claude Code" },
-      { id: "codex", name: "Codex" },
-    ];
-  }, [sessions.harnesses]);
-
-  useEffect(() => {
-    if (!harnessChoices.some((h) => h.id === activeHarness) && harnessChoices[0]) {
-      setActiveHarness(harnessChoices[0].id);
-    }
-  }, [harnessChoices, activeHarness]);
-
-  const visibleModels = useMemo(() => {
-    const q = agentSearch.trim().toLowerCase();
-    const fromStore = allModels
-      .filter((m) => BOT_SUPPORTED_HARNESSES.has(m.harness.toLowerCase()))
-      .filter((m) => (q ? true : m.harness === activeHarness))
-      .map((m) => ({
-        harness: m.harness,
-        id: m.id,
-        label: shortModelLabel(m.id, m.label),
-        fullName: m.label || prettyModelId(m.id),
-      }));
-    const list =
-      fromStore.length > 0
-        ? fromStore
-        : (FALLBACK_MODELS[activeHarness] ?? FALLBACK_MODELS.claude ?? []).map((m) => ({
-            harness: activeHarness,
-            id: m.id,
-            label: m.label,
-            fullName: m.label,
-          }));
-    if (!q) return list;
-    return list.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.fullName.toLowerCase().includes(q) ||
-        item.id.toLowerCase().includes(q) ||
-        item.harness.toLowerCase().includes(q),
-    );
-  }, [allModels, activeHarness, agentSearch]);
-
-  const hostOptions = useMemo(() => {
-    const items: { key: string; label: string; kind: "local" | "remote"; note?: string }[] = [
-      { key: "local", label: localHostLabel(), kind: "local" },
-    ];
-    for (const machine of machineChoices) {
-      items.push({ key: machine.place.key, label: machine.name, kind: "remote", note: machine.unavailable });
-    }
-    for (const cloud of cloudChoices) {
-      items.push({ key: cloud.place.key, label: cloud.name, kind: "remote", note: cloud.unavailable ?? cloud.note });
-    }
-    return items;
-  }, [machineChoices, cloudChoices]);
-
+  const hostOptions = useMemo(
+    () => buildBotHostOptions(machineChoices, cloudChoices),
+    [machineChoices, cloudChoices],
+  );
   const selectedHost = hostOptions.find((h) => h.key === hostKey) ?? hostOptions[0]!;
   const linkedProject = sessions.projects.find((p) => p.path === linkedProjectPath) ?? null;
 
-  const agentSummary = useMemo(() => {
-    if (useDefaultAgent || !selectedModel) return "Chat default";
-    const found = allModels.find((m) => m.id === selectedModel);
-    return shortModelLabel(selectedModel, found?.label);
-  }, [useDefaultAgent, selectedModel, allModels]);
+  const trimmedName = name.trim();
+  const duplicateBot = useMemo(
+    () =>
+      trimmedName
+        ? botStore.bots.find((b) => b.name.trim().toLowerCase() === trimmedName.toLowerCase()) ?? null
+        : null,
+    [botStore.bots, trimmedName],
+  );
+  const nameSuggestion = useMemo(
+    () => (duplicateBot ? suggestFreeBotName(trimmedName, botStore.bots) : null),
+    [duplicateBot, trimmedName, botStore.bots],
+  );
 
-  const activePermission = PERMISSION_OPTIONS.find((p) => p.value === access) ?? PERMISSION_OPTIONS[0]!;
+  const nameError =
+    submitted && !trimmedName
+      ? "Add a name"
+      : duplicateBot
+        ? `A bot named "${duplicateBot.name}" already exists.`
+        : null;
+  const hostError = submitted && selectedHost.unavailable ? `${selectedHost.label} is unavailable (${selectedHost.unavailable}).` : null;
+  const purposeTooLong = description.length > BOT_PURPOSE_MAX_LENGTH;
+
+  const topBandColor = customImage ? null : resolveBotAvatarBg(avatarId, avatarColor);
 
   const applyTemplate = (template: BotRoleTemplate) => {
+    userEditedRef.current = true;
+    const previousTemplate = appliedTemplateTitle;
     setRoleTemplateId(template.id);
+    setAppliedTemplateTitle(template.title);
     setAvatarId(defaultAvatarForRole(template.id));
-    if (!name.trim()) setName(template.title);
+    setAvatarColor(null);
+    setCustomImage(null);
+    if (!name.trim() || (previousTemplate && name.trim() === previousTemplate)) {
+      const freeName = botStore.bots.some(
+        (b) => b.name.trim().toLowerCase() === template.title.toLowerCase(),
+      )
+        ? suggestFreeBotName(template.title, botStore.bots)
+        : template.title;
+      setName(freeName);
+    }
     setDescription(template.description);
     setAccess(template.recommendedAccess ?? "full");
+    setTemplatesOpen(false);
     setOpenMenu(null);
+    window.setTimeout(() => nameRef.current?.focus(), 20);
+  };
+
+  const resetToBlankBot = (initialPurpose?: string) => {
+    userEditedRef.current = true;
+    const previousTemplate = appliedTemplateTitle;
+    setAppliedTemplateTitle(null);
+    setRoleTemplateId(templates?.[0]?.id ?? "cto");
+    if (previousTemplate && name.trim() === previousTemplate) {
+      setName("");
+    }
+    if (initialPurpose !== undefined) {
+      setDescription(initialPurpose);
+    } else if (previousTemplate) {
+      setDescription("");
+    }
+    setAccess("full");
+    setTemplatesOpen(false);
+    setOpenMenu(null);
+    window.setTimeout(() => nameRef.current?.focus(), 20);
   };
 
   const handleSubmit = async () => {
-    const trimmed = name.trim();
-    if (!trimmed || busy) return;
+    if (busy) return;
+    setSubmitted(true);
+    if (!trimmedName) {
+      nameRef.current?.focus();
+      return;
+    }
+    if (purposeTooLong || selectedHost.unavailable) {
+      return;
+    }
+
     setBusy(true);
     setError(null);
+    setOpenMenu(null);
+    setMoveStep(null);
+
     const chosenTemplateId = roleTemplateId || templates?.[0]?.id || "cto";
     const options: BotCreateOptions = { access };
     if (!useDefaultAgent && selectedHarness) options.harness = selectedHarness;
     if (!useDefaultAgent && selectedModel) options.model = selectedModel;
     if (effort) options.effort = effort;
+
     const desc = description.trim();
-    const projectLine = linkedProject ? `\n\n## Linked project\n\n- ${linkedProject.name} (\`${linkedProject.path}\`)\n` : "";
+    const projectLine = linkedProject
+      ? `\n\n## Linked project\n\n- ${linkedProject.name} (\`${linkedProject.path}\`)\n`
+      : "";
     if (desc || projectLine) {
-      options.roleText = `# ${trimmed}\n\n## What you do\n\n${desc || "Act as an autonomous teammate."}${projectLine}\n`;
+      options.roleText = `# ${trimmedName}\n\n## What you do\n\n${desc || "Act as an autonomous teammate."}${projectLine}\n`;
     }
+
     try {
-      const created = await createBot(chosenTemplateId, trimmed, options);
-      setBotAvatarId(created.id, avatarId);
+      const created = await createBot(chosenTemplateId, trimmedName, options);
+      setBotAvatarConfig(created.id, {
+        avatarId,
+        color: avatarColor,
+        customImage,
+      });
+
+      const effectiveHarness = !useDefaultAgent && selectedHarness ? selectedHarness : created.harness;
+      const effectiveModel = !useDefaultAgent && selectedModel ? selectedModel : created.model;
+      const prefPatch: { boundProject?: string; fastMode?: boolean } = {};
+      if (linkedProject) prefPatch.boundProject = linkedProject.path;
+      if (fastMode && supportsFastMode(effectiveHarness, effectiveModel || null)) {
+        prefPatch.fastMode = true;
+      }
+      if (Object.keys(prefPatch).length > 0) {
+        patchBotPrefs(created.id, prefPatch);
+      }
+
+      let finalBot = created;
+      if (selectedHost.place.kind !== "thisMac") {
+        const moved = await moveBot(created, selectedHost.place, (step) => setMoveStep(step));
+        finalBot = moved.bot;
+      }
+
       onClose();
-      if (onCreated) onCreated(created);
-      else openBot(created.id);
+      if (onCreated) onCreated(finalBot);
+      else openBot(finalBot.id);
     } catch (cause) {
       setError(errorMessage(cause));
       setBusy(false);
+      setMoveStep(null);
     }
   };
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      className="pointer-events-auto fixed inset-0 z-(--z-dialog) flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target !== event.currentTarget) return;
+        if (openMenu) {
+          setOpenMenu(null);
+          return;
+        }
+        if (!busy) onClose();
       }}
       data-testid="new-bot-modal-backdrop"
     >
       <div
-        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-bot-modal-title"
-        className="relative w-full max-w-[540px] rounded-2xl border border-hairline-strong bg-background shadow-elevated"
+        className="relative flex max-h-[calc(100dvh-2rem)] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-background shadow-elevated"
         data-testid="new-bot-modal"
         onKeyDown={(event) => {
           if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -319,14 +369,22 @@ export function NewBotModal({
           }
         }}
       >
-        {/* Subtle top sheen on modal header */}
+        {/* Dynamic top sheen tinted with selected avatar background */}
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 top-0 h-28 rounded-t-2xl bg-gradient-to-b from-white/[0.06] via-white/[0.015] to-transparent"
+          style={
+            topBandColor
+              ? { background: `linear-gradient(180deg, color-mix(in srgb, ${topBandColor} 28%, transparent), transparent)` }
+              : undefined
+          }
+          className={cn(
+            "pointer-events-none absolute inset-x-0 top-0 h-24 rounded-t-2xl",
+            !topBandColor && "bg-gradient-to-b from-white/[0.06] via-white/[0.015] to-transparent",
+          )}
         />
 
         <form
-          className="relative flex flex-col gap-4 px-5 pt-4 pb-5"
+          className="relative flex min-h-0 flex-1 flex-col gap-4 px-5 pt-4 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
             void handleSubmit();
@@ -334,510 +392,250 @@ export function NewBotModal({
           data-testid="bots-hire-form"
         >
           {/* Header */}
-          <div className="flex items-center justify-between gap-2">
-            <h2 id="new-bot-modal-title" className="text-sm font-semibold text-foreground">
-              New bot
-            </h2>
+          <div className="flex shrink-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 id="new-bot-modal-title" className="text-sm font-semibold text-foreground">
+                New bot
+              </h2>
+              {appliedTemplateTitle && (
+                <span
+                  data-testid="new-bot-applied-template"
+                  className="inline-flex items-center gap-1 rounded-full border border-hairline-strong bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground"
+                >
+                  <span>Template: {appliedTemplateTitle}</span>
+                  <button
+                    type="button"
+                    aria-label="Clear template"
+                    onClick={() => resetToBlankBot()}
+                    className="rounded-full p-0.5 hover:bg-surface-hover hover:text-foreground"
+                  >
+                    <X className="size-2.5" />
+                  </button>
+                </span>
+              )}
+            </div>
             <button
               type="button"
+              disabled={busy}
               onClick={onClose}
               aria-label="Close"
-              className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
               data-testid="new-bot-modal-close"
             >
               <X className="size-4" />
             </button>
           </div>
 
-          {/* Avatar + Large Inline Name */}
-          <div className="flex items-center gap-4 pt-1">
-            <div className="relative shrink-0">
-              <button
-                type="button"
-                data-new-bot-trigger
-                onClick={() => setOpenMenu((cur) => (cur === "avatar" ? null : "avatar"))}
-                aria-label="Choose bot avatar"
-                className="group relative rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                data-testid="new-bot-avatar-trigger"
-              >
-                <BotMascotAvatar avatarId={avatarId} size="xl" />
-                <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-full border border-hairline-strong bg-background text-muted-foreground shadow-sm transition-colors group-hover:bg-card group-hover:text-foreground">
-                  <Pencil className="size-3.5" />
-                </span>
-              </button>
+          <div className="-mx-5 min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-0.5 scrollbar-thin">
+            {/* Avatar + Inline Name + Duplicate suggestion */}
+            <div className="flex items-center gap-4 pt-1">
+              <BotPicturePopover
+                open={openMenu === "avatar"}
+                onOpenChange={(next) => setOpenMenu(next ? "avatar" : null)}
+                avatarId={avatarId}
+                color={avatarColor}
+                customImage={customImage}
+                disabled={busy}
+                onAvatarChange={(next) => {
+                  userEditedRef.current = true;
+                  setAvatarId(next);
+                }}
+                onColorChange={(hex) => {
+                  userEditedRef.current = true;
+                  setAvatarColor(hex);
+                }}
+                onCustomImageChange={(dataUrl) => {
+                  userEditedRef.current = true;
+                  setCustomImage(dataUrl);
+                }}
+              />
 
-              {openMenu === "avatar" && (
-                <div
-                  data-new-bot-popover
-                  className="absolute left-0 top-[calc(100%+10px)] z-30 w-64 rounded-xl border border-hairline-strong bg-popover p-2.5 shadow-elevated"
-                  data-testid="new-bot-avatar-picker"
-                >
-                  <p className="mb-2 px-1 text-2xs font-medium uppercase tracking-[.06em] text-faint">
-                    Choose avatar
+              <div className="min-w-0 flex-1">
+                <input
+                  ref={nameRef}
+                  value={name}
+                  maxLength={BOT_NAME_MAX_LENGTH}
+                  disabled={busy}
+                  onChange={(event) => {
+                    userEditedRef.current = true;
+                    setName(event.target.value);
+                  }}
+                  placeholder="Name"
+                  aria-label="Bot name"
+                  aria-invalid={Boolean(submitted && !trimmedName) || undefined}
+                  spellCheck={false}
+                  autoComplete="off"
+                  className={cn(
+                    "w-full min-w-0 rounded-lg bg-transparent text-2xl font-semibold tracking-tight text-foreground outline-none placeholder:text-muted-foreground/65",
+                    submitted && !trimmedName && "ring-1 ring-destructive px-2 py-0.5",
+                  )}
+                  data-testid="bots-hire-name"
+                />
+                {nameError && (
+                  <p role="alert" data-testid="new-bot-name-error" className="mt-1 text-xs text-destructive">
+                    {nameError}
                   </p>
-                  <div className="grid grid-cols-4 gap-2">
-                    {BOT_AVATARS.map((item) => {
-                      const picked = item.id === avatarId;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            setAvatarId(item.id);
-                            setOpenMenu(null);
-                          }}
-                          title={item.label}
-                          className={cn(
-                            "flex flex-col items-center gap-1 rounded-xl p-1 transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                            picked
-                              ? "bg-selected ring-2 ring-accent/70"
-                              : "hover:bg-surface-hover",
-                          )}
-                          data-testid={`new-bot-avatar-${item.id}`}
-                        >
-                          <BotMascotAvatar avatarId={item.id} size="md" />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <input
-              ref={nameRef}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Name"
-              aria-label="Bot name"
-              spellCheck={false}
-              autoComplete="off"
-              className="min-w-0 flex-1 bg-transparent text-2xl font-semibold tracking-tight text-foreground outline-none placeholder:text-muted-foreground/65"
-              data-testid="bots-hire-name"
-            />
-          </div>
-
-          {/* Description textarea */}
-          <textarea
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            placeholder="Who it is and what it does"
-            aria-label="Who it is and what it does"
-            rows={4}
-            className="min-h-[116px] w-full resize-none rounded-xl border border-hairline-strong bg-well/60 px-3.5 py-3 text-sm leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground/65 focus:border-ring/60"
-            data-testid="new-bot-description"
-          />
-
-          {/* Host + Agent two-column pickers */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {/* Host */}
-            <div className="relative flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-muted-foreground">Host</span>
-              <button
-                type="button"
-                data-new-bot-trigger
-                onClick={() => setOpenMenu((cur) => (cur === "host" ? null : "host"))}
-                aria-expanded={openMenu === "host"}
-                className={cn(
-                  "flex h-10 w-full items-center gap-2.5 rounded-xl border bg-well/50 px-3 text-left text-sm text-foreground outline-none transition-colors hover:border-hairline-strong focus-visible:ring-2 focus-visible:ring-ring/40",
-                  openMenu === "host" ? "border-ring/70 ring-2 ring-ring/20" : "border-hairline-strong",
                 )}
-                data-testid="new-bot-host-trigger"
-              >
-                {selectedHost.kind === "local" ? (
-                  <Monitor className="size-4 shrink-0 text-muted-foreground" />
-                ) : (
-                  <Server className="size-4 shrink-0 text-muted-foreground" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{selectedHost.label}</span>
-                {openMenu === "host" ? (
-                  <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" />
-                ) : (
-                  <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                )}
-              </button>
-
-              {openMenu === "host" && (
-                <div
-                  data-new-bot-popover
-                  className="absolute left-0 top-[calc(100%+6px)] z-30 w-full min-w-[260px] rounded-xl border border-hairline-strong bg-popover p-1.5 shadow-elevated"
-                  data-testid="new-bot-host-menu"
-                >
-                  <div className="flex flex-col gap-0.5">
-                    {hostOptions.map((item) => {
-                      const active = item.key === hostKey;
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={() => {
-                            setHostKey(item.key);
-                            setOpenMenu(null);
-                          }}
-                          className={cn(
-                            "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors",
-                            active ? "bg-selected font-medium text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                          )}
-                        >
-                          {item.kind === "local" ? (
-                            <Monitor className="size-4 shrink-0" />
-                          ) : (
-                            <Server className="size-4 shrink-0" />
-                          )}
-                          <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                          {item.note && <span className="shrink-0 text-2xs text-faint">{item.note}</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="my-1.5 h-px bg-hairline" />
+                {nameSuggestion && (
                   <button
                     type="button"
                     onClick={() => {
-                      setOpenMenu(null);
-                      onManageHosts?.();
+                      userEditedRef.current = true;
+                      setName(nameSuggestion);
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-hover"
+                    data-testid="new-bot-name-suggestion"
+                    className="mt-1.5 inline-flex h-6 max-w-full items-center rounded-md border border-hairline-strong bg-well/70 px-2 text-2xs font-medium text-foreground transition-colors hover:bg-surface-hover"
                   >
-                    <Plus className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1">Add host</span>
-                    <ChevronRight className="size-3.5 shrink-0 text-faint" />
+                    <span className="truncate">Use {nameSuggestion}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onManageHosts?.();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-hover"
-                  >
-                    <Settings className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1">Manage hosts</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Agent */}
-            <div className="relative flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-muted-foreground">Agent</span>
-              <button
-                type="button"
-                data-new-bot-trigger
-                onClick={() => setOpenMenu((cur) => (cur === "agent" ? null : "agent"))}
-                aria-expanded={openMenu === "agent"}
-                className={cn(
-                  "flex h-10 w-full items-center gap-2.5 rounded-xl border bg-well/50 px-3 text-left text-sm outline-none transition-colors hover:border-hairline-strong focus-visible:ring-2 focus-visible:ring-ring/40",
-                  openMenu === "agent" ? "border-ring/70 ring-2 ring-ring/20" : "border-hairline-strong",
-                  useDefaultAgent ? "text-muted-foreground" : "text-foreground",
-                )}
-                data-testid="new-bot-agent-trigger"
-              >
-                {useDefaultAgent ? (
-                  <span aria-hidden className="size-2 shrink-0 rounded-full bg-muted-foreground/70" />
-                ) : (
-                  <AgentMark id={selectedHarness || activeHarness} brand decorative className="size-4 shrink-0" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{agentSummary}</span>
-                {openMenu === "agent" ? (
-                  <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" />
-                ) : (
-                  <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                )}
-              </button>
-
-              {openMenu === "agent" && (
-                <div
-                  data-new-bot-popover
-                  className="absolute right-0 top-[calc(100%+6px)] z-40 w-[min(460px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
-                  data-testid="new-bot-agent-menu"
-                >
-                  {/* Chat default row */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUseDefaultAgent(true);
-                      setSelectedHarness("");
-                      setSelectedModel("");
-                      setOpenMenu(null);
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-2.5 border-b border-hairline px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-surface-hover",
-                      useDefaultAgent ? "font-medium text-foreground" : "text-muted-foreground",
-                    )}
-                  >
-                    <span aria-hidden className="size-2 shrink-0 rounded-full bg-muted-foreground/70" />
-                    <span className="flex-1">Chat default</span>
-                    {useDefaultAgent && <Check className="size-4 text-foreground" />}
-                  </button>
-
-                  {/* Search models */}
-                  <div className="p-2.5 pb-2">
-                    <label className="flex h-9 items-center gap-2 rounded-lg border border-hairline bg-well px-2.5 text-xs focus-within:border-ring/50">
-                      <Search className="size-3.5 shrink-0 text-faint" />
-                      <input
-                        value={agentSearch}
-                        onChange={(event) => setAgentSearch(event.target.value)}
-                        placeholder="Search all agents & models..."
-                        aria-label="Search all agents and models"
-                        spellCheck={false}
-                        className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
-                      />
-                    </label>
-                  </div>
-
-                  {/* 3-pane Agent + Models + Effort/Fast */}
-                  <div className="flex min-h-[220px] px-2.5 pb-2.5">
-                    {/* Agent icon rail */}
-                    <div className="flex w-10 shrink-0 flex-col items-center gap-1.5 pr-2">
-                      {harnessChoices.map((harness) => {
-                        const active = harness.id === activeHarness;
-                        return (
-                          <button
-                            key={harness.id}
-                            type="button"
-                            title={harness.name}
-                            aria-label={harness.name}
-                            onClick={() => setActiveHarness(harness.id)}
-                            className={cn(
-                              "grid size-8 place-items-center rounded-lg transition-colors",
-                              active ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                            )}
-                          >
-                            <AgentMark id={harness.id} brand decorative className="size-4" />
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Model list */}
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-xl border border-hairline bg-card/50 p-1.5">
-                      {visibleModels.length === 0 ? (
-                        <p className="px-2.5 py-3 text-xs text-faint">No matching models</p>
-                      ) : (
-                        visibleModels.slice(0, 8).map((item) => {
-                          const picked = !useDefaultAgent && selectedModel === item.id;
-                          return (
-                            <button
-                              key={`${item.harness}:${item.id}`}
-                              type="button"
-                              onClick={() => {
-                                setUseDefaultAgent(false);
-                                setSelectedHarness(item.harness);
-                                setSelectedModel(item.id);
-                              }}
-                              className={cn(
-                                "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors",
-                                picked ? "bg-selected font-medium text-foreground" : "text-foreground/90 hover:bg-surface-hover",
-                              )}
-                            >
-                              <span className="truncate">{item.label}</span>
-                              {picked && <Check className="size-3.5 shrink-0 text-foreground" />}
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
-
-                    {/* Effort + Fast */}
-                    <div className="ml-2 flex w-36 shrink-0 flex-col rounded-xl border border-hairline bg-card/50 p-1.5">
-                      <span className="px-2 pb-1 pt-0.5 text-2xs font-medium text-faint">Effort</span>
-                      <div className="flex flex-col gap-0.5">
-                        {EFFORT_OPTIONS.map((opt) => {
-                          const picked = effort === opt.value;
-                          return (
-                            <button
-                              key={opt.value || "default"}
-                              type="button"
-                              onClick={() => setEffort(opt.value)}
-                              className={cn(
-                                "flex items-center justify-between rounded-lg px-2 py-1 text-left text-xs transition-colors",
-                                picked ? "bg-selected font-medium text-foreground" : "text-foreground/85 hover:bg-surface-hover",
-                              )}
-                            >
-                              <span>{opt.label}</span>
-                              {picked && <Check className="size-3.5 text-foreground" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="my-1.5 h-px bg-hairline" />
-                      <label className="flex cursor-pointer items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Zap className="size-3.5 text-faint" /> Fast
-                        </span>
-                        <Switch size="sm" checked={fastMode} onCheckedChange={setFastMode} aria-label="Fast mode" />
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Permissions footer */}
-                  <div className="relative flex items-center justify-between border-t border-hairline bg-card/40 px-3.5 py-2.5">
-                    <span className="text-xs text-muted-foreground">Permissions</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const idx = PERMISSION_OPTIONS.findIndex((p) => p.value === access);
-                        const next = PERMISSION_OPTIONS[(idx + 1) % PERMISSION_OPTIONS.length]!;
-                        setAccess(next.value);
-                      }}
-                      title={activePermission.note}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-hairline-strong bg-well px-2.5 py-1 text-xs text-foreground transition-colors hover:border-foreground/30"
-                      data-testid="new-bot-permissions-cycle"
-                    >
-                      {access === "full" && (
-                        <span className="rounded bg-card px-1.5 py-px text-2xs text-muted-foreground">Default</span>
-                      )}
-                      <Shield className={cn("size-3.5", access === "full" ? "text-warning" : "text-info")} />
-                      <span className={cn("font-medium", access === "full" ? "text-warning" : "text-foreground")}>
-                        {activePermission.label}
-                      </span>
-                      <ChevronDown className="size-3 text-muted-foreground" />
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Link to a project pill */}
-          <div className="relative flex flex-wrap items-center gap-2 pt-0.5">
-            {linkedProject ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline-strong bg-well px-3 py-1.5 text-xs text-foreground">
-                <FolderGit2 className="size-3.5 text-muted-foreground" />
-                <span className="max-w-[260px] truncate">{linkedProject.name}</span>
-                <button
-                  type="button"
-                  onClick={() => setLinkedProjectPath(null)}
-                  aria-label="Unlink project"
-                  className="ml-0.5 rounded-full p-0.5 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-                >
-                  <X className="size-3" />
-                </button>
-              </span>
-            ) : (
-              <button
-                type="button"
-                data-new-bot-trigger
-                onClick={() => setOpenMenu((cur) => (cur === "project" ? null : "project"))}
-                className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-hairline-strong px-3.5 py-1.5 text-xs text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
-                data-testid="new-bot-link-project"
-              >
-                <Plus className="size-3.5" /> Link to a project
-              </button>
-            )}
-
-            {openMenu === "project" && (
-              <div
-                data-new-bot-popover
-                className="absolute left-0 top-[calc(100%+6px)] z-30 w-72 rounded-xl border border-hairline-strong bg-popover p-1.5 shadow-elevated"
-              >
-                {sessions.projects.length === 0 ? (
-                  <p className="px-2.5 py-2 text-xs text-faint">No projects added yet.</p>
-                ) : (
-                  <div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto scrollbar-thin">
-                    {sessions.projects.map((project) => (
-                      <button
-                        key={project.path}
-                        type="button"
-                        onClick={() => {
-                          setLinkedProjectPath(project.path);
-                          setOpenMenu(null);
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-surface-hover"
-                      >
-                        <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                      </button>
-                    ))}
-                  </div>
                 )}
               </div>
+            </div>
+
+            {/* Description / Identity textarea */}
+            <div>
+              <textarea
+                value={description}
+                disabled={busy}
+                maxLength={BOT_PURPOSE_MAX_LENGTH}
+                onChange={(event) => {
+                  userEditedRef.current = true;
+                  setDescription(event.target.value);
+                }}
+                placeholder="Who it is and what it does"
+                aria-label="Who it is and what it does"
+                aria-invalid={purposeTooLong || undefined}
+                rows={4}
+                className={cn(
+                  "min-h-[116px] w-full resize-none rounded-xl border bg-well/60 px-3.5 py-3 text-sm leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-foreground/65 focus:border-ring/60 disabled:opacity-60",
+                  purposeTooLong ? "border-destructive" : "border-hairline-strong",
+                )}
+                data-testid="new-bot-description"
+              />
+              {description.length >= PURPOSE_COUNTER_FROM && (
+                <p
+                  className={cn(
+                    "mt-1 text-right text-2xs tabular-nums",
+                    purposeTooLong ? "text-destructive" : "text-faint",
+                  )}
+                >
+                  {description.length}/{BOT_PURPOSE_MAX_LENGTH}
+                </p>
+              )}
+            </div>
+
+            {/* Host + Agent two-column pickers */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <BotHostPicker
+                open={openMenu === "host"}
+                onOpenChange={(next) => setOpenMenu(next ? "host" : null)}
+                options={hostOptions}
+                selectedKey={hostKey}
+                onSelect={(key) => {
+                  userEditedRef.current = true;
+                  setHostKey(key);
+                }}
+                onManageHosts={onManageHosts}
+                errorText={hostError}
+                disabled={busy}
+              />
+
+              <BotAgentPicker
+                open={openMenu === "agent"}
+                onOpenChange={(next) => setOpenMenu(next ? "agent" : null)}
+                harnesses={sessions.harnesses}
+                allModels={allModels}
+                useDefaultAgent={useDefaultAgent}
+                selectedHarness={selectedHarness}
+                selectedModel={selectedModel}
+                effort={effort}
+                fastMode={fastMode}
+                access={access}
+                disabled={busy}
+                onSelectChatDefault={() => {
+                  userEditedRef.current = true;
+                  setUseDefaultAgent(true);
+                  setSelectedHarness("");
+                  setSelectedModel("");
+                  setEffort("");
+                  setFastMode(false);
+                }}
+                onSelectModel={(harness, modelId) => {
+                  userEditedRef.current = true;
+                  setUseDefaultAgent(false);
+                  setSelectedHarness(harness);
+                  setSelectedModel(modelId);
+                  if (!supportsFastMode(harness, modelId)) {
+                    setFastMode(false);
+                  }
+                }}
+                onEffortChange={(nextEffort) => {
+                  userEditedRef.current = true;
+                  setEffort(nextEffort);
+                }}
+                onFastModeChange={(nextFast) => {
+                  userEditedRef.current = true;
+                  setFastMode(nextFast);
+                }}
+                onAccessChange={(nextAccess) => {
+                  userEditedRef.current = true;
+                  setAccess(nextAccess);
+                }}
+              />
+            </div>
+
+            {/* Link to a project pill */}
+            <BotProjectPicker
+              open={openMenu === "project"}
+              onOpenChange={(next) => setOpenMenu(next ? "project" : null)}
+              projects={sessions.projects}
+              selectedPath={linkedProjectPath}
+              onSelectPath={(path) => {
+                userEditedRef.current = true;
+                setLinkedProjectPath(path);
+              }}
+              onManageProjects={onManageProjects}
+              disabled={busy}
+            />
+
+            {error && (
+              <MachineHostError
+                error={error}
+                onRestarted={() => setError(null)}
+                onFailed={setError}
+                className="rounded-xl bg-destructive/10 px-3 py-2 text-xs"
+              />
             )}
           </div>
 
-          {error && (
-            <MachineHostError
-              error={error}
-              onRestarted={() => setError(null)}
-              onFailed={setError}
-              className="rounded-xl bg-destructive/10 px-3 py-2 text-xs"
-            />
-          )}
-
           {/* Footer: Template + Create Ctrl ↵ */}
-          <div className="relative flex items-center justify-end gap-2.5 pt-2">
-            <div className="relative">
-              <button
-                type="button"
-                data-new-bot-trigger
-                onClick={() => setOpenMenu((cur) => (cur === "template" ? null : "template"))}
-                className="inline-flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover"
-                data-testid="new-bot-template-trigger"
-              >
-                <LayoutGrid className="size-4 text-muted-foreground" />
-                <span>Template</span>
-              </button>
+          <div className="relative flex shrink-0 items-center justify-end gap-2.5 pt-1">
+            {moveStep && (
+              <span className="mr-auto text-xs text-muted-foreground" role="status">
+                {MOVE_STEP_LABELS[moveStep]}
+              </span>
+            )}
 
-              {openMenu === "template" && (
-                <div
-                  data-new-bot-popover
-                  className="absolute bottom-[calc(100%+8px)] right-0 z-30 w-80 rounded-xl border border-hairline-strong bg-popover p-1.5 shadow-elevated"
-                  data-testid="new-bot-template-menu"
-                >
-                  <p className="px-2.5 py-1 text-2xs font-medium uppercase tracking-[.06em] text-faint">
-                    Start from a template
-                  </p>
-                  <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto scrollbar-thin">
-                    {(templates ?? []).map((template) => {
-                      const active = template.id === roleTemplateId;
-                      return (
-                        <button
-                          key={template.id}
-                          type="button"
-                          onClick={() => applyTemplate(template)}
-                          className={cn(
-                            "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors",
-                            active ? "bg-selected" : "hover:bg-surface-hover",
-                          )}
-                        >
-                          <BotMascotAvatar avatarId={defaultAvatarForRole(template.id)} size="sm" className="mt-0.5" />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-xs font-medium text-foreground">{template.title}</span>
-                            <span className="block line-clamp-1 text-2xs text-muted-foreground">{template.description}</span>
-                          </span>
-                          {active && <Check className="mt-1 size-3.5 shrink-0 text-foreground" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {onOpenTemplatesPage && (
-                    <>
-                      <div className="my-1 h-px bg-hairline" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenMenu(null);
-                          onClose();
-                          onOpenTemplatesPage(roleTemplateId);
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-                      >
-                        <span>Browse all templates</span>
-                        <ChevronRight className="size-3.5" />
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setOpenMenu(null);
+                setTemplatesOpen(true);
+              }}
+              className="inline-flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
+              data-testid="new-bot-template-trigger"
+            >
+              <LayoutGrid className="size-4 text-muted-foreground" />
+              <span>Template</span>
+            </button>
 
             <button
               type="submit"
-              disabled={!name.trim() || busy}
+              disabled={!trimmedName || busy || Boolean(selectedHost.unavailable) || purposeTooLong}
               className={cn(
                 "inline-flex h-9 items-center gap-2 rounded-lg px-4 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                !name.trim() || busy
+                !trimmedName || busy || Boolean(selectedHost.unavailable) || purposeTooLong
                   ? "cursor-not-allowed bg-foreground/25 text-background/60"
                   : "bg-foreground text-background hover:bg-foreground/90",
               )}
@@ -852,6 +650,16 @@ export function NewBotModal({
           </div>
         </form>
       </div>
-    </div>
+
+      <BotTemplatesModal
+        open={templatesOpen}
+        templates={templates ?? []}
+        selectedRoleId={roleTemplateId}
+        onSelectTemplate={applyTemplate}
+        onBlankBot={resetToBlankBot}
+        onClose={() => setTemplatesOpen(false)}
+      />
+    </div>,
+    document.body,
   );
 }

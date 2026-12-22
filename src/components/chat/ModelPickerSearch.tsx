@@ -46,30 +46,32 @@ export function ModelSearchInput({
   shortcutHint?: string;
 }) {
   return (
-    <div className="sticky -top-1.5 z-10 flex items-center gap-1.5 border-b border-hairline bg-popover px-2 py-1.5" data-testid="model-picker-search-wrap">
-      <Search aria-hidden className="size-3 shrink-0 text-faint" />
-      <input
-        ref={inputRef}
-        type="text"
-        aria-label="Search models"
-        data-testid="model-picker-search"
-        value={value}
-        placeholder="Search models"
-        autoComplete="off"
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape") {
-            event.stopPropagation();
-          }
-        }}
-        className="w-full min-w-0 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
-      />
-      {shortcutHint && !value && (
-        <span className="shrink-0 font-mono text-2xs text-faint" aria-hidden>
-          {shortcutHint}
-        </span>
-      )}
+    <div className="sticky -top-1.5 z-10 bg-popover px-0.5 pb-1.5 pt-0.5" data-testid="model-picker-search-wrap">
+      <label className="flex h-8 items-center gap-2 rounded-lg border border-hairline bg-well px-2.5 text-xs focus-within:border-ring/50">
+        <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
+        <input
+          ref={inputRef}
+          type="text"
+          aria-label="Search models"
+          data-testid="model-picker-search"
+          value={value}
+          placeholder="Search all agents & models…"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") {
+              event.stopPropagation();
+            }
+          }}
+          className="w-full min-w-0 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+        />
+        {shortcutHint && !value && (
+          <span className="shrink-0 font-mono text-2xs text-faint" aria-hidden>
+            {shortcutHint}
+          </span>
+        )}
+      </label>
     </div>
   );
 }

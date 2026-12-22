@@ -44,11 +44,20 @@ pub enum VerifyTargetRuntime {
 impl VerifyTargetRuntime {
     pub fn display_label(self) -> &'static str {
         match self {
-            Self::CloudVm => "Cloud VM",
-            Self::LocalVm => "Local VM",
-            Self::LocalHost => "Local Host",
+            Self::CloudVm => "Cloud VM (Workspace Guest)",
+            Self::LocalVm => "Local VM (Attached Guest)",
+            Self::LocalHost => "Local Host (Detached Clone)",
         }
     }
+}
+
+/// Returns true when `path` is a synthetic remote Cloud VM path (such as
+/// `/workspace` or `/workspace/...`) that must NEVER be inspected on the host
+/// filesystem.
+pub fn is_synthetic_cloud_workspace_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    trimmed == "/workspace" || trimmed.starts_with("/workspace/")
 }
 
 /// Top-level request for a 1-click "Verify & Record PR" workflow run.
@@ -242,6 +251,21 @@ pub struct DevServerHint {
     pub url: String,
 }
 
+/// Read-only snapshot of bound guest VM runtimes currently available for
+/// isolated PR verification on this machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyRuntimeAvailability {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_vm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_vm_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_vm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_vm_reason: Option<String>,
+}
+
 /// Auto-inferred default verification checklist returned to callers before execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,6 +278,8 @@ pub struct SuggestedVerifyPlan {
     pub checklist: Vec<VerifyStepSpec>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_availability: Option<VerifyRuntimeAvailability>,
 }
 
 /// Normalized, fully validated verification plan ready for execution.
@@ -330,6 +356,25 @@ pub fn validate_head_sha(sha: &str) -> Result<String> {
         bail!("Invalid commit SHA. Expected 7 to 40 hexadecimal characters.");
     }
     Ok(trimmed.to_ascii_lowercase())
+}
+
+/// Strictly validate a guest VM or cloud workspace identifier to prevent shell
+/// metacharacters, path traversal, and CLI flag injection (`-` prefix).
+pub fn validate_vm_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || contains_control_chars(trimmed)
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('.')
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        bail!("Invalid VM identifier.");
+    }
+    Ok(trimmed.to_string())
 }
 
 pub fn validate_github_host(host: Option<&str>) -> Result<String> {
@@ -434,8 +479,10 @@ fn validate_step_spec(step: &VerifyStepSpec) -> Result<VerifyStepSpec> {
                 || command.len() > 512
                 || contains_control_chars(&command)
                 || command.chars().any(|c| c.is_whitespace())
+                || command.starts_with('-')
+                || command.contains('=')
             {
-                bail!("Step '{id}' command must be a single executable name or path without whitespace or control characters.");
+                bail!("Step '{id}' command must be a single executable name or path without whitespace, '=', leading '-', or control characters.");
             }
             if spec.args.len() > MAX_SHELL_ARGS {
                 bail!("Step '{id}' exceeds maximum argument count ({MAX_SHELL_ARGS}).");
@@ -622,23 +669,19 @@ pub fn validate_and_resolve_plan(request: &VerifyPrRequest) -> Result<ValidatedV
     let workspace_path = PathBuf::from(workspace_dir_trimmed);
 
     let vm_id = match request.vm_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(id) => {
-            if id.len() > 128
-                || contains_control_chars(id)
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            {
-                bail!("Invalid VM identifier.");
-            }
-            Some(id.to_string())
-        }
+        Some(id) => Some(validate_vm_id(id)?),
         None => None,
     };
 
     let (raw_checklist, inferred_checklist) = if request.checklist.is_empty() {
         let suggested = suggest_verification_plan(&workspace_path, request.target_runtime);
         if suggested.checklist.is_empty() {
+            if request.target_runtime != VerifyTargetRuntime::CloudVm && !workspace_path.is_dir() {
+                bail!(
+                    "Local workspace directory is not available on this host; select a checked-out local repository to package and verify on {}.",
+                    request.target_runtime.display_label()
+                );
+            }
             bail!(
                 "No verification steps were supplied and none could be inferred from the workspace."
             );
@@ -779,8 +822,25 @@ pub fn suggest_verification_plan(
     let mut warnings = Vec::new();
     let mut dev_server_hint = None;
 
-    if !workspace_dir.is_dir() {
-        warnings.push("Workspace directory does not exist locally; supply custom steps or select a checked-out workspace.".to_string());
+    if target_runtime == VerifyTargetRuntime::CloudVm
+        && (is_synthetic_cloud_workspace_path(workspace_dir) || !workspace_dir.is_dir())
+    {
+        warnings.push(
+            "Cloud workspace files live inside the remote Cloud VM and cannot be inspected locally; using a default Cloud VM checkout verification step (customize as needed)."
+                .to_string(),
+        );
+        checklist.push(VerifyStepSpec {
+            id: "cloud-verify-checkout".to_string(),
+            label: "Verify PR checkout state".to_string(),
+            kind: VerifyStepKind::ShellCommand(ShellCommandSpec {
+                command: "git".to_string(),
+                args: vec!["status".to_string(), "--short".to_string()],
+                cwd_relative: None,
+                timeout_secs: 60,
+                expected_exit_code: 0,
+                capture_frame_after: false,
+            }),
+        });
         return SuggestedVerifyPlan {
             workspace_dir: workspace_dir.display().to_string(),
             target_runtime,
@@ -788,6 +848,23 @@ pub fn suggest_verification_plan(
             dev_server_hint,
             checklist,
             warnings,
+            runtime_availability: None,
+        };
+    }
+
+    if !workspace_dir.is_dir() {
+        warnings.push(
+            "Local workspace directory is not available on this host; select a checked-out local repository to package and verify."
+                .to_string(),
+        );
+        return SuggestedVerifyPlan {
+            workspace_dir: workspace_dir.display().to_string(),
+            target_runtime,
+            detected_ecosystems,
+            dev_server_hint,
+            checklist,
+            warnings,
+            runtime_availability: None,
         };
     }
 
@@ -946,5 +1023,6 @@ pub fn suggest_verification_plan(
         dev_server_hint,
         checklist,
         warnings,
+        runtime_availability: None,
     }
 }

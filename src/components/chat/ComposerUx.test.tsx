@@ -835,7 +835,7 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
         unifiedModels={[
           { provider: "codex", model: "gpt-5.4", label: "GPT-5.4", efforts: ["medium", "high"], defaultEffort: "medium" },
           { provider: "claude", model: "claude-opus-5-5", label: "Opus 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
-          { provider: "opencode", model: "deepseek-r1", label: "DeepSeek R1", efforts: [], defaultEffort: null },
+          { provider: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon", efforts: [], defaultEffort: null },
         ]}
       />,
     );
@@ -857,13 +857,13 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
     fireEvent.click(screen.getByTestId("model-picker-favorite-unstar-claude-claude-opus-5-5"));
     expect(within(screen.getByTestId("model-picker-favourites")).getByText("Star a model to pin it here")).toBeTruthy();
 
-    // Search for DeepSeek R1, star it, clear search, and click it from Favourites -> applies cross-provider switch.
-    fireEvent.change(searchInput, { target: { value: "deepseek" } });
-    fireEvent.click(await screen.findByTestId("favorite-toggle-opencode-deepseek-r1"));
+    // Search for Gemini 4 Neon, star it, clear search, and click it from Favourites -> applies cross-provider switch.
+    fireEvent.change(searchInput, { target: { value: "neon" } });
+    fireEvent.click(await screen.findByTestId("favorite-toggle-antigravity-gemini-4-neon"));
     fireEvent.change(searchInput, { target: { value: "" } });
-    fireEvent.click(screen.getByTestId("model-picker-favorite-opencode-deepseek-r1"));
+    fireEvent.click(screen.getByTestId("model-picker-favorite-antigravity-gemini-4-neon"));
     expect(onApplyModelLoadout).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "opencode", model: "deepseek-r1" }),
+      expect.objectContaining({ provider: "antigravity", model: "gemini-4-neon" }),
       1,
     );
 

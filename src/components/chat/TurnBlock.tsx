@@ -10,7 +10,7 @@ import { ForkedFromLine, useParentChat } from "./ForkedFromLine";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
 import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, EllipsisVertical, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, EllipsisVertical, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X, TriangleAlert } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton, type EditablePromptFile } from "./MessageActions";
 import { isPastedTextFileName } from "@/lib/smartPaste";
@@ -53,7 +53,7 @@ import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { processingSignal } from "@/lib/statusSignals";
 import { MessageFiles, PastedMessageBlocks } from "./MessageFiles";
 import { mediaMentions } from "@/lib/chatMedia";
-import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/lib/recovery";
+import { CONTEXT_LIMIT_MESSAGE, INVALID_REQUEST_MESSAGE, classifyRecovery, isContextLimitError, isInvalidRequestError } from "@/lib/recovery";
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { BotMessageCard, botAuthored, HandoffNoteRow } from "@/components/bots/BotMessageCards";
@@ -64,8 +64,9 @@ import { parseSwarmChatMessage, parseSwarmUserPrompt, SwarmLaunchBubble, SwarmMe
  *
  * Once the agent has answered, the work folds behind one header line that
  * says what it did ("> 6 tool calls · 2 files edited", then the kinds of
- * tools). Opened, it lists the work in the order the agent did it, its own
- * words between the steps included. The footer is a single quiet row: how
+ * tools). Opened, it lists the internal work (tools, thoughts, subagents) in
+ * the order the agent did it, while the agent's normal messages stay outside
+ * the container. The footer is a single quiet row: how
  * long the turn took and when it ended, its cache hit and output speed, a
  * copy of the answer and a second opinion. A failed turn ends in one error
  * card, with Retry. The reader's own time sits inside their bubble.
@@ -148,8 +149,12 @@ interface TurnProps {
   onRetry?: (seq: number) => void;
   /** Take a failed turn's prompt to a new chat. */
   onRetryInNewChat?: (turn: Turn) => void;
-  /** Compact the conversation in place when a turn fails with a context-limit error (PRO-232). */
+  /** Open the summarized continuation / handoff flow for context-limit or HTTP 400 recovery. */
+  onContinueInNewChat?: () => void;
+  /** Compact the conversation in place when a turn fails with a context-limit or HTTP 400 invalid-request error (PRO-232). */
   onCompact?: () => void;
+  /** Consecutive trailing turns in this tab that failed with HTTP 400 (`invalid_request`). */
+  consecutiveInvalidRequestCount?: number;
   /**
    * Why an action this session cannot take here is off (#1289): shown as a
    * disabled control with that reason where the action would be, instead of
@@ -206,7 +211,9 @@ function TurnBody({
   workingSince,
   onRetry,
   onRetryInNewChat,
+  onContinueInNewChat,
   onCompact,
+  consecutiveInvalidRequestCount,
   forkUnavailable,
   resetUnavailable,
   secondOpinionUnavailable,
@@ -223,9 +230,9 @@ function TurnBody({
     toolItems,
     failure,
     work,
-    outsideWork,
+    completedLeadingOutside,
+    completedAfterOutside,
     foldedSteps,
-    trailingSteps,
     leadingOutside,
     liveInnerSteps,
     liveInnerOutside,
@@ -241,11 +248,14 @@ function TurnBody({
     const liveFlowWork = turn.live ? work.filter((w) => w.kind !== "queued") : work;
     const firstStep = liveFlowWork.findIndex(inFoldSummary);
     const lastFoldStep = liveFlowWork.reduce((last, w, i) => (inFoldSummary(w) ? i : last), -1);
-    const lastStep = work.reduce((last, w, i) => (outsideFold(w) ? last : i), -1);
+    const firstCompletedStep = work.findIndex((w) => !outsideFold(w));
     const leadingOutside = firstStep >= 0 ? liveFlowWork.slice(0, firstStep) : liveFlowWork;
-    const liveInnerSteps = firstStep >= 0 ? liveFlowWork.slice(firstStep, lastFoldStep + 1) : [];
-    const liveInnerOutside = liveInnerSteps.filter((w) => !inFoldSummary(w));
+    const liveInnerRange = firstStep >= 0 ? liveFlowWork.slice(firstStep, lastFoldStep + 1) : [];
+    const liveInnerSteps = liveInnerRange.filter(inFoldSummary);
+    const liveInnerOutside = liveInnerRange.filter((w) => !inFoldSummary(w));
     const liveTrailing = firstStep >= 0 ? liveFlowWork.slice(lastFoldStep + 1) : [];
+    const completedLeadingOutside = firstCompletedStep > 0 ? work.slice(0, firstCompletedStep).filter(outsideFold) : [];
+    const completedAfterOutside = (firstCompletedStep > 0 ? work.slice(firstCompletedStep) : work).filter(outsideFold);
     const hasRunningTool = work.some(
       (w) =>
         (w.kind === "tool" && !w.call.result && !w.call.abandoned) ||
@@ -257,9 +267,9 @@ function TurnBody({
       toolItems,
       failure,
       work,
-      outsideWork: work.filter(outsideFold),
-      foldedSteps: work.slice(0, lastStep + 1),
-      trailingSteps: work.slice(lastStep + 1),
+      completedLeadingOutside,
+      completedAfterOutside,
+      foldedSteps: work.filter((w) => !outsideFold(w)),
       leadingOutside,
       liveInnerSteps,
       liveInnerOutside,
@@ -696,28 +706,23 @@ function TurnBody({
               </>
             )}
           </button>
-          {expanded ? (
-            <>
-              <ActivityList
-                className="mt-1 mb-2.5 min-w-0 space-y-1.5 pl-4 scroll-pt-8"
-                testId="turn-fold-body"
-                liveCount={isActivelyProgressing ? turn.toolCount : undefined}
-              >
-                {effectiveFocus && <div className="break-words py-1 text-sm text-muted-foreground">{effectiveFocus}</div>}
-                {renderTimelineSteps(streamingToolNode)}
-                {streamingThinkingNodes}
-              </ActivityList>
-              {liveTrailing.map(row)}
-            </>
-          ) : (
-            <>
-              {liveInnerOutside.map(row)}
-              {liveTrailing.map(row)}
-            </>
+          {expanded && (
+            <ActivityList
+              className="mt-1 mb-2.5 min-w-0 space-y-1.5 pl-4 scroll-pt-8"
+              testId="turn-fold-body"
+              liveCount={isActivelyProgressing ? turn.toolCount : undefined}
+            >
+              {effectiveFocus && <div className="break-words py-1 text-sm text-muted-foreground">{effectiveFocus}</div>}
+              {renderTimelineSteps(streamingToolNode)}
+              {streamingThinkingNodes}
+            </ActivityList>
           )}
+          {liveInnerOutside.map(row)}
+          {liveTrailing.map(row)}
         </div>
       ) : foldable ? (
         <div className="mb-3.5">
+          {completedLeadingOutside.map(row)}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -741,32 +746,28 @@ function TurnBody({
               </span>
             )}
           </button>
-          {expanded ? (
-            <>
-              <ActivityList className="mt-1 mb-3 min-w-0 space-y-1.5 pl-4 scroll-pt-8" testId="turn-fold-body">
-                {completedStepsSummary?.allDone && turnSteps ? (
-                  <ActivityGroupRow
-                    key={turnSteps.latestKey}
-                    name="completed-steps"
-                    label={`${turnSteps.items[turnSteps.items.length - 1].title} finished`}
-                    defaultOpen={false}
-                  >
-                    {runningStepsNode}
-                  </ActivityGroupRow>
-                ) : runningStepsNode}
-                {foldedSteps.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {renderTimelineSteps()}
-                  </div>
-                ) : !runningStepsNode ? (
-                  <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
-                ) : null}
-              </ActivityList>
-              {trailingSteps.map(row)}
-            </>
-          ) : (
-            outsideWork.map(row)
+          {expanded && (
+            <ActivityList className="mt-1 mb-3 min-w-0 space-y-1.5 pl-4 scroll-pt-8" testId="turn-fold-body">
+              {completedStepsSummary?.allDone && turnSteps ? (
+                <ActivityGroupRow
+                  key={turnSteps.latestKey}
+                  name="completed-steps"
+                  label={`${turnSteps.items[turnSteps.items.length - 1].title} finished`}
+                  defaultOpen={false}
+                >
+                  {runningStepsNode}
+                </ActivityGroupRow>
+              ) : runningStepsNode}
+              {foldedSteps.length > 0 ? (
+                <div className="space-y-1.5">
+                  {renderTimelineSteps()}
+                </div>
+              ) : !runningStepsNode ? (
+                <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
+              ) : null}
+            </ActivityList>
           )}
+          {completedAfterOutside.map(row)}
         </div>
       ) : (
         <>
@@ -813,7 +814,20 @@ function TurnBody({
 
       {liveQueued.map(row)}
 
-      {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} onCompact={onCompact} retryInNewChatUnavailable={retryInNewChatUnavailable} signIn={signIn} />}
+      {failure && (
+        <FailureCard
+          turn={turn}
+          failure={failure}
+          linkContext={linkContext}
+          onRetry={onRetry}
+          onRetryInNewChat={onRetryInNewChat}
+          onContinueInNewChat={onContinueInNewChat}
+          onCompact={onCompact}
+          consecutiveInvalidRequestCount={consecutiveInvalidRequestCount}
+          retryInNewChatUnavailable={retryInNewChatUnavailable}
+          signIn={signIn}
+        />
+      )}
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} turnPrompt={turn.prompt?.text} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
@@ -876,7 +890,7 @@ function ThinkingElapsed({ since, active = true }: { since?: number; active?: bo
 /** A failed turn's one error: its words, the error rows that said the same and fold into it, and when it ended. */
 type Failure = { text: string; detail?: string; merged: Set<string>; seq?: number };
 
-function failureOf(turn: Turn): Failure | null {
+export function failureOf(turn: Turn): Failure | null {
   // A stopped turn did not fail: its reply reads as an answer and its footer says it stopped.
   if (!turn.completed || turn.completed.status === "ok" || turn.completed.status === "aborted") return null;
   const errors = turn.work.filter((w): w is Extract<WorkItem, { kind: "error" }> => w.kind === "error");
@@ -887,6 +901,39 @@ function failureOf(turn: Turn): Failure | null {
 }
 
 /**
+ * Count consecutive trailing turns (up to `endIndex`, inclusive) in the same
+ * tab that failed with a provider HTTP 400 / `INVALID_ARGUMENT`
+ * (`invalid_request`) error. Stops on any non-400 failure, compaction, or
+ * successful/aborted turn.
+ */
+export function countConsecutiveInvalidRequestFailures(
+  turns: readonly Turn[],
+  endIndex: number = turns.length - 1,
+): number {
+  if (!turns.length || endIndex < 0) return 0;
+  const start = Math.min(endIndex, turns.length - 1);
+  let count = 0;
+  for (let i = start; i >= 0; i--) {
+    const turn = turns[i];
+    const failure = failureOf(turn);
+    if (!failure) break;
+    // Stop counting if compaction happened within this turn.
+    if (turn.work.some((item) => item.kind === "compaction")) {
+      if (!isContextLimitError(failure.text, failure.detail) && isInvalidRequestError(failure.text, failure.detail)) {
+        count += 1;
+      }
+      break;
+    }
+    if (!isContextLimitError(failure.text, failure.detail) && isInvalidRequestError(failure.text, failure.detail)) {
+      count += 1;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
+/**
  * The way to sign an agent in again, from a signed-out turn's card: a button that does it (the app's own sign-in, or
  * the organization's agent logins), or, for someone who may not, a note saying who can.
  */
@@ -894,57 +941,183 @@ export interface FailureSignIn {
   label: string;
   onSignIn?: () => void;
   note?: string;
+  disabledReason?: string;
 }
 
 /**
  * A failed turn's error, once: what went wrong and when, then Retry (the same prompt, sent again) and Retry in a new
  * chat. Its time in view, in the tab in front, is told to the tab's recovery incidents (#815), as the error row was.
  */
-function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, onCompact, retryInNewChatUnavailable, signIn }: { turn: Turn; failure: Failure; linkContext?: { sessionId: string; cwd: string }; onRetry?: (seq: number) => void; onRetryInNewChat?: (turn: Turn) => void; onCompact?: () => void; retryInNewChatUnavailable?: string; signIn?: FailureSignIn }) {
+function FailureCard({
+  turn,
+  failure,
+  linkContext,
+  onRetry,
+  onRetryInNewChat,
+  onContinueInNewChat,
+  onCompact,
+  consecutiveInvalidRequestCount,
+  retryInNewChatUnavailable,
+  signIn,
+}: {
+  turn: Turn;
+  failure: Failure;
+  linkContext?: { sessionId: string; cwd: string };
+  onRetry?: (seq: number) => void;
+  onRetryInNewChat?: (turn: Turn) => void;
+  onContinueInNewChat?: () => void;
+  onCompact?: () => void;
+  consecutiveInvalidRequestCount?: number;
+  retryInNewChatUnavailable?: string;
+  signIn?: FailureSignIn;
+}) {
   const section = useSearchSection("failure");
   const reporter = useRecoveryReporter();
   const ref = useRef<HTMLDivElement>(null);
   const inView = useInView(ref, !!reporter?.active);
-  useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(failure.text), eventSeq: failure.seq, inView });
+  const contextLimit = isContextLimitError(failure.text, failure.detail);
+  const invalidRequest = !contextLimit && isInvalidRequestError(failure.text, failure.detail);
+  const repeatedInvalidRequest = invalidRequest && (consecutiveInvalidRequestCount ?? 0) >= 2;
+  const exposureReason = contextLimit
+    ? "context_limit"
+    : invalidRequest
+      ? "invalid_request"
+      : classifyRecovery(failure.text);
+  useExposure({ reporter, surface: "error_row", present: true, reason: exposureReason, eventSeq: failure.seq, inView });
   const [retrying, setRetrying] = useState(false);
   useEffect(() => {
     setRetrying(false);
   }, [failure.seq, turn.key]);
   const time = messageTime(turn.completed?.ts);
   const seq = turn.prompt?.seq;
-  const contextLimit = isContextLimitError(failure.text, failure.detail);
   const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => {
     if (retrying) return;
     setRetrying(true);
     onRetry(seq);
   } : undefined;
   const fresh = onRetryInNewChat && turn.prompt ? () => onRetryInNewChat(turn) : undefined;
+  const continueFresh = onContinueInNewChat ?? fresh;
   // Not offered here: the control stays, off, with why (#1289).
   const freshOff = !fresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
+  const continueFreshOff = !continueFresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
   // Signed out, retrying only fails again: the way to sign in comes first.
-  const signedOut = !contextLimit && classifyRecovery(failure.text) === "signed_out" ? signIn : undefined;
-  const hasActions = contextLimit ? !!(onCompact || fresh || freshOff || retry) : !!(signedOut?.onSignIn || retry || fresh || freshOff);
+  const signedOut = !contextLimit && !invalidRequest && classifyRecovery(failure.text) === "signed_out" ? signIn : undefined;
+  const hasActions = contextLimit || invalidRequest
+    ? !!(onCompact || continueFresh || continueFreshOff || retry)
+    : !!(signedOut?.onSignIn || retry || fresh || freshOff);
+  const invalidRequestRawDetail = failure.detail || (failure.text.trim() !== INVALID_REQUEST_MESSAGE ? failure.text : undefined);
   return (
-    <div ref={ref} role="alert" className="mb-3.5 rounded-panel border border-pill-error-border bg-pill-error-bg px-4 py-3 text-xs" data-testid="turn-failure" data-context-limit={contextLimit || undefined}>
+    <div
+      ref={ref}
+      role="alert"
+      className="mb-3.5 rounded-panel border border-pill-error-border bg-pill-error-bg px-4 py-3 text-xs"
+      data-testid="turn-failure"
+      data-context-limit={contextLimit || undefined}
+      data-invalid-request={invalidRequest || undefined}
+      data-repeated-invalid-request={repeatedInvalidRequest || undefined}
+    >
       <div className="flex items-start gap-2">
         <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div className="min-w-0 flex-1 select-text text-foreground">
           <div {...section} className="whitespace-pre-wrap wrap-anywhere font-medium">
-            {contextLimit ? CONTEXT_LIMIT_MESSAGE : <LinkedText text={failure.text} context={linkContext} citations />}
+            {contextLimit
+              ? CONTEXT_LIMIT_MESSAGE
+              : invalidRequest
+                ? "The provider rejected this request payload (HTTP 400)."
+                : <LinkedText text={failure.text} context={linkContext} citations />}
           </div>
+          {invalidRequest && (
+            <p className="mt-1 leading-relaxed text-foreground/85" data-testid="invalid-request-explanation">
+              This is commonly caused by long conversation history or oversized parallel tool calls — retrying in the same thread may repeat the error.
+            </p>
+          )}
+          {repeatedInvalidRequest && (
+            <div
+              className="mt-2 flex items-start gap-1.5 rounded-control border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+              data-testid="invalid-request-repeat-notice"
+            >
+              <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 text-foreground">
+                {consecutiveInvalidRequestCount} consecutive turns failed with HTTP 400 in this thread. Continuing in a new chat with a fresh context summary is recommended.
+              </span>
+            </div>
+          )}
           {contextLimit && failure.text.trim() !== CONTEXT_LIMIT_MESSAGE && <AgentSaid text={failure.detail || failure.text} searchPart="failure-detail" />}
-          {!contextLimit && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
+          {invalidRequest && invalidRequestRawDetail && <AgentSaid text={invalidRequestRawDetail} searchPart="failure-detail" />}
+          {!contextLimit && !invalidRequest && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
           {signedOut?.note && !signedOut.onSignIn && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.note}</p>}
+          {signedOut?.onSignIn && signedOut.disabledReason && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.disabledReason}</p>}
         </div>
         {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{time.short}</time>}
       </div>
       {hasActions && (
-        <div className="mt-2 flex flex-wrap items-center gap-2 pl-6">
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-6">
           {contextLimit ? (
-            <ContextLimitActions onCompact={onCompact} onContinueInNewSession={fresh} continueUnavailable={freshOff} />
+            <ContextLimitActions onCompact={onCompact} onContinueInNewSession={continueFresh} continueUnavailable={continueFreshOff} />
+          ) : invalidRequest ? (
+            repeatedInvalidRequest ? (
+              <>
+                {continueFresh && (
+                  <Button
+                    size="xs"
+                    variant="accent"
+                    onClick={continueFresh}
+                    data-testid="invalid-request-continue-recommended"
+                    data-recommended="true"
+                  >
+                    Continue in a new chat
+                    <span className="ml-0.5 rounded-full bg-accent-foreground/15 px-1.5 py-0.5 text-3xs font-medium">Recommended</span>
+                  </Button>
+                )}
+                {continueFreshOff && (
+                  <span title={continueFreshOff} data-testid="retry-in-new-chat-unavailable">
+                    <Button size="xs" variant="outline" disabled aria-label={`Continue in a new chat: ${continueFreshOff}`}>Continue in a new chat</Button>
+                  </span>
+                )}
+                {onCompact && (
+                  <Button size="xs" variant="secondary" onClick={onCompact}>
+                    <Shrink /> Compact now
+                  </Button>
+                )}
+                {retry && (
+                  <Button size="xs" variant="ghost" disabled={retrying} onClick={retry}>
+                    <RotateCcw /> Retry
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                {onCompact && (
+                  <Button size="xs" variant="default" onClick={onCompact}>
+                    <Shrink /> Compact now
+                  </Button>
+                )}
+                {continueFresh && (
+                  <Button size="xs" variant={onCompact ? "secondary" : "default"} onClick={continueFresh}>
+                    Continue in a new chat
+                  </Button>
+                )}
+                {continueFreshOff && (
+                  <span title={continueFreshOff} data-testid="retry-in-new-chat-unavailable">
+                    <Button size="xs" variant="outline" disabled aria-label={`Continue in a new chat: ${continueFreshOff}`}>Continue in a new chat</Button>
+                  </span>
+                )}
+                {retry && (
+                  <Button size="xs" variant="outline" disabled={retrying} onClick={retry}>
+                    <RotateCcw /> Retry
+                  </Button>
+                )}
+              </>
+            )
           ) : (
             <>
-              {signedOut?.onSignIn && <Button size="xs" onClick={signedOut.onSignIn} data-testid="turn-failure-sign-in">{signedOut.label}</Button>}
+              {signedOut?.onSignIn && (signedOut.disabledReason ? (
+                <span title={signedOut.disabledReason} data-testid="turn-failure-sign-in-unavailable">
+                  <Button size="xs" disabled aria-label={`${signedOut.label}: ${signedOut.disabledReason}`} data-testid="turn-failure-sign-in">{signedOut.label}</Button>
+                </span>
+              ) : (
+                <Button size="xs" onClick={signedOut.onSignIn} data-testid="turn-failure-sign-in">{signedOut.label}</Button>
+              ))}
               {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
               {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
               {freshOff && (

@@ -8,7 +8,7 @@ import { SidebarSortList, SortableStatusGroups, useSidebarSortable } from "./Sid
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 // The app mounts one TooltipProvider at its root; the drag handles' tooltips need it here too.
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 function Row({ id }: { id: string }) {
   const sort = useSidebarSortable(id);

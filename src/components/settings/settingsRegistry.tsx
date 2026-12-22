@@ -669,6 +669,30 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.profiles" }, layout: "content", hideDescription: true,
   }),
   defineSetting({
+    id: "mcp.externalServer", section: "mcp", title: "Enable External MCP Server",
+    description: "Run a local loopback Streamable HTTP + OAuth 2.1 MCP server (127.0.0.1) so ChatGPT, Grok, Groq API, Muse, Cursor, or Claude Desktop can connect. Off by default.",
+    searchTerms: ["mcp", "external", "server", "http", "oauth", "chatgpt", "grok", "groq", "muse", "cursor", "claude", "tunnel", "pin"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.enabled" },
+  }),
+  defineSetting({
+    id: "mcp.externalReadOnly", section: "mcp", title: "Read-only mode",
+    description: "Restrict external MCP clients to read-only tools and resources (inspect projects, sessions, diffs, and terminals without modifying state). On by default.",
+    searchTerms: ["mcp", "external", "read-only", "readonly", "write", "security", "policy"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.readOnly" },
+  }),
+  defineSetting({
+    id: "mcp.externalAllowMachines", section: "mcp", title: "Allow paired remote machines",
+    description: "Allow authorized external MCP clients to operate paired remote machines. Off by default to prevent cross-machine lateral access; also requires the mcp:machines OAuth scope.",
+    searchTerms: ["mcp", "external", "machines", "paired", "remote", "cross-machine", "security"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.allowPairedMachines" },
+  }),
+  defineSetting({
+    id: "mcp.externalAllowCloud", section: "mcp", title: "Allow Cloud workspaces",
+    description: "Allow authorized external MCP clients to access Cloud workspaces. Off by default; also requires the mcp:cloud OAuth scope.",
+    searchTerms: ["mcp", "external", "cloud", "workspaces", "remote", "security"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.allowCloud" },
+  }),
+  defineSetting({
     id: "mcp.gatewayEnabled", section: "mcp", title: "Enable Executor MCP Gateway",
     description: "Opt in to injecting an external MCP gateway (such as executor.sh) alongside TerminalX's built-in MCP tools for new Claude Code, Codex, and ACP sessions. Off by default.",
     searchTerms: ["mcp", "gateway", "executor", "executor.sh", "enable", "opt-in", "tools"], scope: "user",
@@ -952,15 +976,15 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "swarm.coordinatorModel", section: "swarm", title: "Default coordinator model",
-    description: "Leave empty to inherit the active tab's model when starting a /swarm.",
-    searchTerms: ["orchestrator", "swarm", "coordinator", "model", "default", "inherit"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmCoordinatorModel" },
+    description: "Choose a provider, model, and reasoning effort, or leave unset to inherit the active tab when starting a /swarm.",
+    searchTerms: ["orchestrator", "swarm", "coordinator", "agent", "provider", "model", "effort", "default", "inherit"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmCoordinatorAgent, orchestrator.swarmCoordinatorModel, orchestrator.swarmCoordinatorEffort" },
   }),
   defineSetting({
     id: "swarm.workerModel", section: "swarm", title: "Default worker model",
-    description: "Leave empty so new swarm workers inherit the coordinator's model.",
-    searchTerms: ["orchestrator", "swarm", "worker", "model", "default", "inherit"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkerModel" },
+    description: "Choose a provider, model, and reasoning effort, or leave unset so new swarm workers inherit the coordinator.",
+    searchTerms: ["orchestrator", "swarm", "worker", "agent", "provider", "model", "effort", "default", "inherit"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkerAgent, orchestrator.swarmWorkerModel, orchestrator.swarmWorkerEffort" },
   }),
   defineSetting({
     id: "swarm.workspaceMode", section: "swarm", title: "Default worker workspace",
@@ -973,6 +997,12 @@ export const SETTINGS_ROWS = [
     description: "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
     searchTerms: ["orchestrator", "swarm", "members", "workers", "limit", "max"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmMaxMembers" },
+  }),
+  defineSetting({
+    id: "swarm.defaultTarget", section: "swarm", title: "Default execution target",
+    description: "Where new swarm sessions and workers execute by default: Local, Auto (best available device), a paired machine, or a Cloud VM.",
+    searchTerms: ["orchestrator", "swarm", "target", "device", "machine", "cloud", "vm", "local", "auto", "default"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmDefaultTarget" },
   }),
   // PRO-375: data privacy mode moved from General to Account; links to its old id still open it (MOVED_ROWS).
   defineSetting({
@@ -1030,6 +1060,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#notifications" },
     // Linkable (design 09.04/09.33): local desktop notification switch; reversible with the same switch.
     linkable: { enable: async () => { await setDesktopNotifications(true); } },
+  }),
+  defineSetting({
+    id: "notifications.mobilePush", section: "notifications", title: "Mobile push notifications",
+    description: "Choose which notifications this Mac may send to paired mobile devices over APNs/FCM push.",
+    searchTerms: ["notifications", "mobile", "push", "apns", "fcm", "iphone", "phone", "ios", "android"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#mobilePush" },
   }),
   defineSetting({
     id: "general.mentionNotifications", section: "notifications", title: "Mention notifications",
@@ -1762,10 +1798,15 @@ const MOVED_ROWS: Readonly<Record<string, SettingId>> = {
   "connections": "integrations.github",
   "orchestrator.swarmEnabledByDefault": "swarm.enabledByDefault",
   "orchestrator.swarmDefaultWorkers": "swarm.defaultWorkers",
+  "orchestrator.swarmCoordinatorAgent": "swarm.coordinatorModel",
   "orchestrator.swarmCoordinatorModel": "swarm.coordinatorModel",
+  "orchestrator.swarmCoordinatorEffort": "swarm.coordinatorModel",
+  "orchestrator.swarmWorkerAgent": "swarm.workerModel",
   "orchestrator.swarmWorkerModel": "swarm.workerModel",
+  "orchestrator.swarmWorkerEffort": "swarm.workerModel",
   "orchestrator.swarmWorkspaceMode": "swarm.workspaceMode",
   "orchestrator.swarmMaxMembers": "swarm.maxMembers",
+  "orchestrator.swarmDefaultTarget": "swarm.defaultTarget",
 };
 export function settingById(id: string): SettingRegistration | undefined { return byId.get(id) ?? (Object.hasOwn(MOVED_ROWS, id) ? byId.get(MOVED_ROWS[id]) : undefined); }
 export function settingsInSection(section: SettingsSection): readonly SettingRegistration[] { return SETTINGS_ROWS.filter((row) => row.section === section); }

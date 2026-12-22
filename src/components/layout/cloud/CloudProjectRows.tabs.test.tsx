@@ -10,7 +10,7 @@ import { threeAgentSession, threeAgentTab, threeAgentWorkspace } from "./cloudSe
 import { CloudProjectGroup, WorkspaceRows } from "./CloudProjectRows";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const render: typeof baseRender = (ui, options) => baseRender(ui, { wrapper: TooltipProvider, ...options });
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 // Multi-provider cloud sessions keep a single compact sidebar row with overlapping
 // ProviderIconStack badges (matching Local PC ConversationRow) and zero nested child rows.

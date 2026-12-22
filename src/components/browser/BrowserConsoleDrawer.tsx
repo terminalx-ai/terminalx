@@ -16,6 +16,7 @@ import {
   X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { copyText } from "@/lib/clipboard";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -313,7 +314,7 @@ export function BrowserConsoleDrawer({
 
   const handleCopyEntry = async (key: string, entry: BrowserConsoleEntry) => {
     try {
-      await navigator.clipboard?.writeText(formatConsoleEntryForCopy(entry));
+      await copyText(formatConsoleEntryForCopy(entry));
       setCopiedKey(key);
       if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1400);
@@ -326,7 +327,7 @@ export function BrowserConsoleDrawer({
     const payload = formatConsoleEntriesForChat(filtered.length ? filtered : entries, pageUrl);
     if (!payload) return;
     try {
-      await navigator.clipboard?.writeText(payload);
+      await copyText(payload);
       setCopiedBundle(true);
       if (bundleTimerRef.current != null) window.clearTimeout(bundleTimerRef.current);
       bundleTimerRef.current = window.setTimeout(() => setCopiedBundle(false), 1400);

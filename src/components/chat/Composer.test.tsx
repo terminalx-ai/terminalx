@@ -63,6 +63,7 @@ const { resetComposerHistory, sentMessages } = await import("./useComposerHistor
 const { buildTranscript } = await import("@/lib/transcript");
 const { RECOVERY_PROMPT } = await import("@/lib/recovery");
 const { resetAttachmentNotices, useAttachmentNotices } = await import("@/lib/attachmentNotices");
+const { resetLongContextWarningDismissals } = await import("./UsagePopovers");
 
 const tab: TabEntry = {
   id: "tab-1",
@@ -98,6 +99,7 @@ function nativeFiles(read: (path: string) => unknown = (path) => ({ name: path.s
 beforeEach(() => {
   resetComposerHistory();
   resetAttachmentNotices();
+  resetLongContextWarningDismissals();
   dragDropListener.mockResolvedValue(vi.fn());
   invoke.mockReset();
   openDialog.mockReset();
@@ -124,9 +126,13 @@ async function clickAttach() {
   fireEvent.click(screen.getByTestId("composer-overflow-attach"));
 }
 
-/** Open a row's submenu (Agent, Model, Effort) in the open model picker and return it. */
+/** Return the Agent, Model, or Effort pane inside the open 3-pane model picker. */
 async function openRow(name: RegExp): Promise<HTMLElement> {
   const top = (await screen.findAllByRole("menu", { hidden: true }))[0]!;
+  const section = name.test("Agent") ? "agent" : name.test("Model") ? "model" : name.test("Effort") ? "effort" : null;
+  if (section) {
+    return within(top).getByTestId(`model-picker-${section}`);
+  }
   fireEvent.keyDown(within(top).getByRole("menuitem", { name, hidden: true }), { key: "ArrowRight" });
   return waitFor(() => {
     const menus = screen.getAllByRole("menu", { hidden: true });
@@ -135,21 +141,21 @@ async function openRow(name: RegExp): Promise<HTMLElement> {
   });
 }
 
-/** Close an open submenu, back to the picker. */
+/** Close an open submenu (no-op for inline panes in the 3-pane picker). */
 async function closeRow(sub: HTMLElement) {
+  if (sub.getAttribute("data-picker-section")) return;
   fireEvent.keyDown(sub, { key: "ArrowLeft" });
   await waitFor(() => expect(screen.getAllByRole("menu", { hidden: true })).toHaveLength(1));
 }
 
-/** The open picker's choices, the Model submenu's and then the Effort submenu's, as `[text, ticked, disabled]`. */
+/** The open picker's choices, the Model pane's and then the Effort pane's, as `[text, ticked, disabled]`. */
 async function pickerChoices(): Promise<{ text: string; ticked: boolean; disabled: boolean }[]> {
   const rows: { text: string; ticked: boolean; disabled: boolean }[] = [];
   const top = (await screen.findAllByRole("menu", { hidden: true }))[0]!;
-  for (const name of [/^Model/, /^Effort/]) {
-    if (!within(top).queryByRole("menuitem", { name, hidden: true })) continue;
-    const sub = await openRow(name);
-    rows.push(...within(sub).queryAllByRole("menuitemradio", { hidden: true }).map((item) => ({ text: item.textContent ?? "", ticked: item.getAttribute("aria-checked") === "true", disabled: item.getAttribute("aria-disabled") === "true" })));
-    await closeRow(sub);
+  for (const section of ["model", "effort"] as const) {
+    const pane = within(top).queryByTestId(`model-picker-${section}`);
+    if (!pane) continue;
+    rows.push(...within(pane).queryAllByRole("menuitemradio", { hidden: true }).map((item) => ({ text: item.textContent ?? "", ticked: item.getAttribute("aria-checked") === "true", disabled: item.getAttribute("aria-disabled") === "true" })));
   }
   return rows;
 }
@@ -510,8 +516,8 @@ describe("composer pickers", () => {
     render(<Composer {...props} hasConversation agentHandoff={{ id: "claude", name: "Claude Code", run }} />);
     mouseClick(screen.getByTestId("model-picker"));
     const top = await screen.findByRole("menu");
-    // Agent, Model and Effort are rows that each open a submenu.
-    expect(within(top).getByTestId("model-picker-agent").textContent).toBe("AgentCodex");
+    // Agent rail, Model pane, and Effort pane are rendered inline in the 3-pane picker.
+    expect(within(top).getByTestId("model-picker-agent").textContent).toContain("Codex");
     expect(top.textContent).not.toContain("prompt cache");
     expect(screen.queryByRole("note")).toBeNull();
     const agents = await openRow(/^Agent/);
@@ -525,7 +531,7 @@ describe("composer pickers", () => {
   it("the model picker opens on a real mouse click and closes on a second one", async () => {
     const models = await import("@/lib/models");
     render(<TestComposer onSend={vi.fn()} />);
-    for (const [name, label] of [[/Default/, "Model"]] as const) {
+    for (const [name, label] of [[/Default/, "Favourites"]] as const) {
       mouseClick(picker(name));
       const menu = await screen.findByRole("menu");
       expect(menu.textContent).toContain(label);
@@ -1798,7 +1804,8 @@ it("does not compact while its machine is away", async () => {
   render(<Composer tab={tab} busy={false} draft="" onDraftChange={vi.fn()} onSend={send} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} contextUsed={90000} contextMax={100000} heldReason="Can't send until Mac mini is back" />);
   await openPlusMenu();
   fireEvent.click(screen.getByRole("button", { name: "Context 90% used" }));
-  const compact = (await screen.findByRole("button", { name: "Compact now" })) as HTMLButtonElement;
+  const dialog = await screen.findByRole("dialog", { name: "Context and session details" });
+  const compact = within(dialog).getByRole("button", { name: "Compact now" }) as HTMLButtonElement;
   expect(compact.disabled).toBe(true);
   fireEvent.click(compact);
   expect(send).not.toHaveBeenCalled();
@@ -1811,13 +1818,52 @@ it("compacts from the ring through the CLI send path while keeping the draft", a
   const view = render(<Composer {...props} />);
   await openPlusMenu();
   fireEvent.click(screen.getByRole("button", { name: "Context 90% used" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Compact now" }));
+  const dialog = await screen.findByRole("dialog", { name: "Context and session details" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Compact now" }));
   await waitFor(() => expect(send).toHaveBeenCalledWith("/compact", []));
   expect(change).not.toHaveBeenCalled();
   view.rerender(<Composer {...props} busy />);
   await openPlusMenu();
   fireEvent.click(screen.getByRole("button", { name: "Context 90% used" }));
-  expect((await screen.findByRole("button", { name: "Compact now" }) as HTMLButtonElement).disabled).toBe(true);
+  const busyDialog = await screen.findByRole("dialog", { name: "Context and session details" });
+  expect((within(busyDialog).getByRole("button", { name: "Compact now" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("shows proactive long-context warning bar above the composer with Compact now, Continue in new chat, and per-tab dismiss", async () => {
+  const send = vi.fn();
+  const onContinueInNewChat = vi.fn();
+  const baseProps = {
+    tab,
+    busy: false,
+    draft: "keep me",
+    onDraftChange: vi.fn(),
+    onSend: send,
+    onStop: vi.fn(),
+    onSetModel: vi.fn(),
+    onSetEffort: vi.fn(),
+    onSetMode: vi.fn(),
+    onContinueInNewChat,
+  };
+  const view = render(<Composer {...baseProps} contextUsed={120_000} contextMax={1_000_000} />);
+  expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
+
+  // Crosses 200k tokens even on a 1M context window.
+  view.rerender(<Composer {...baseProps} contextUsed={300_000} contextMax={1_000_000} />);
+  const bar = screen.getByTestId("long-context-warning-bar");
+  expect(bar.textContent).toContain("Long session (~300k tokens)");
+  expect(bar.textContent).toContain("avoid provider 400 errors");
+
+  fireEvent.click(within(bar).getByRole("button", { name: "Compact now" }));
+  await waitFor(() => expect(send).toHaveBeenCalledWith("/compact", []));
+  fireEvent.click(within(bar).getByRole("button", { name: "Continue in new chat" }));
+  expect(onContinueInNewChat).toHaveBeenCalledOnce();
+
+  // Dismiss hides for current tab, resets cleanly on another tab.
+  fireEvent.click(screen.getByTestId("long-context-warning-dismiss"));
+  expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
+  view.rerender(<Composer {...baseProps} tab={{ ...tab, id: "tab-2" }} contextUsed={76_000} contextMax={100_000} />);
+  const secondBar = screen.getByTestId("long-context-warning-bar");
+  expect(secondBar.textContent).toContain("76% of context");
 });
 
 describe("attaching any file (PRO-290)", () => {
@@ -2377,6 +2423,42 @@ describe("chat-only chips", () => {
     const chip = screen.getByTestId("linked-dir-chip");
     expect(chip.textContent).toContain("Linked ~/code/other");
     expect(restingOutline(chip)).toEqual([]);
+  });
+});
+
+describe("composer textarea scrollbar gating", () => {
+  it("keeps overflowY hidden while content fits within MAX_HEIGHT and switches to auto only when overflowing", () => {
+    let measuredScrollHeight = 31;
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "scrollHeight");
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", {
+      configurable: true,
+      get: () => measuredScrollHeight,
+    });
+    try {
+      const { rerender } = render(
+        <Composer tab={tab} busy={false} draft="short line" onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />,
+      );
+      const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect(box.style.height).toBe("31px");
+      expect(box.style.overflowY).toBe("hidden");
+
+      measuredScrollHeight = 320;
+      rerender(
+        <Composer tab={tab} busy={false} draft={"line\n".repeat(15)} onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />,
+      );
+      expect(box.style.height).toBe("240px");
+      expect(box.style.overflowY).toBe("auto");
+
+      measuredScrollHeight = 54;
+      rerender(
+        <Composer tab={tab} busy={false} draft={"line 1\nline 2"} onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />,
+      );
+      expect(box.style.height).toBe("54px");
+      expect(box.style.overflowY).toBe("hidden");
+    } finally {
+      if (scrollHeightDesc) Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", scrollHeightDesc);
+      else delete (HTMLTextAreaElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+    }
   });
 });
 
