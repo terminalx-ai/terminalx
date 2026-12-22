@@ -37,11 +37,11 @@ describe("FoldBody", () => {
     expect(screen.getByTestId("fold").className).not.toContain("transition");
   });
 
-  it("snaps without a transition when the app's animations are off", () => {
+  it("keeps its motion when the raccoon is hidden, which stills nothing else", () => {
     setPrefs({ animations: false });
     try {
       render(<FoldBody open testId="fold">Rows</FoldBody>);
-      expect(screen.getByTestId("fold").className).not.toContain("transition");
+      expect(screen.getByTestId("fold").className).toContain("transition");
     } finally {
       setPrefs({ animations: true });
     }

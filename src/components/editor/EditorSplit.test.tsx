@@ -429,7 +429,7 @@ it("shows or hides the editor pane with one toggle at a time: Hide last in the s
 
   expect(toggles()).toHaveLength(1);
   const hide = screen.getByRole("button", { name: "Hide editor pane" });
-  expect(hide.getAttribute("aria-pressed")).toBe("true");
+  expect(hide.getAttribute("data-state")).toBe("open");
   expect(hide.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-close");
   const strip = screen.getByRole("tablist", { name: "Open files" });
   expect(Array.from(strip.querySelectorAll("button")).at(-1)).toBe(hide);
@@ -437,7 +437,7 @@ it("shows or hides the editor pane with one toggle at a time: Hide last in the s
   fireEvent.click(hide);
   expect(toggles()).toHaveLength(1);
   const show = screen.getByRole("button", { name: "Show editor pane" });
-  expect(show.getAttribute("aria-pressed")).toBe("false");
+  expect(show.getAttribute("data-state")).toBe("closed");
   const icon = show.querySelector("svg");
   expect(icon?.getAttribute("data-icon")).toBe("panel-right");
   expect(icon?.getAttribute("class") ?? "").not.toContain("rotate");

@@ -674,8 +674,9 @@ describe("status grouping shortcuts and last-response descending order", () => {
 
     const { isMac } = await import("@/lib/platform");
     const mod = isMac ? "⌘" : "Ctrl+";
+    // The rows in reach: a folded group's stay in the page, inert, so it can fold open smoothly.
     const rowBadges = () =>
-      [...screen.getByTestId("conversation-list").querySelectorAll("[data-row-sessions]")].map((el) => [
+      [...screen.getByTestId("conversation-list").querySelectorAll("[data-row-sessions]")].filter((el) => !el.closest("[inert]")).map((el) => [
         el.getAttribute("data-row-sessions"),
         el.querySelector('[data-testid="quick-jump-badge"]')?.textContent ?? null,
       ]);
@@ -695,26 +696,31 @@ describe("status grouping shortcuts and last-response descending order", () => {
     act(() => { fireEvent.keyDown(window, { key: "2", code: "Digit2", metaKey: isMac, ctrlKey: !isMac }); });
     expect(store.getSessionStore().selectedSessionId).toBe("run-old");
 
-    // Collapsing the Running group immediately reassigns ⌘1..⌘3 to the visible Idle rows.
+    // Collapsing the Running group renumbers the rows still drawn: the open session, kept under its header, then Idle.
     fireEvent.click(screen.getByRole("button", { name: "Running 2" }));
     expect(rowBadges()).toEqual([
-      ["idle-newest-reply", `${mod}1`],
-      ["idle-mid-reply", `${mod}2`],
-      ["idle-oldest-reply", `${mod}3`],
-    ]);
-
-    // Switching Group By to None reassigns ⌘1..⌘5 strictly by last response descending across all sessions.
-    act(() => prefs.setPrefs({ sidebarLayout: "list", sidebarGroupBy: "none" }));
-    expect(rowBadges()).toEqual([
-      ["idle-newest-reply", `${mod}1`],
-      ["run-new", `${mod}2`],
+      ["run-old", `${mod}1`],
+      ["idle-newest-reply", `${mod}2`],
       ["idle-mid-reply", `${mod}3`],
       ["idle-oldest-reply", `${mod}4`],
-      ["run-old", `${mod}5`],
     ]);
 
-    // Mod+1 now jumps to idle-newest-reply.
-    act(() => { fireEvent.keyDown(window, { key: "1", code: "Digit1", metaKey: isMac, ctrlKey: !isMac }); });
+    // Group By None numbers them as that list draws them: active sessions, then idle ones, each by last response.
+    act(() => prefs.setPrefs({ sidebarLayout: "list", sidebarGroupBy: "none" }));
+    expect(rowBadges()).toEqual([
+      ["run-new", `${mod}1`],
+      ["run-old", `${mod}2`],
+      ["idle-newest-reply", `${mod}3`],
+      ["idle-mid-reply", `${mod}4`],
+      ["idle-oldest-reply", `${mod}5`],
+    ]);
+    // Folded, its Idle group's rows give up their numbers.
+    fireEvent.click(screen.getByRole("button", { name: "Idle 3" }));
+    expect(rowBadges().map(([, badge]) => badge)).toEqual([`${mod}1`, `${mod}2`]);
+    fireEvent.click(screen.getByRole("button", { name: "Idle 3" }));
+
+    // Mod+3 now jumps to idle-newest-reply.
+    act(() => { fireEvent.keyDown(window, { key: "3", code: "Digit3", metaKey: isMac, ctrlKey: !isMac }); });
     expect(store.getSessionStore().selectedSessionId).toBe("idle-newest-reply");
 
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });

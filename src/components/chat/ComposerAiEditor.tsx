@@ -294,12 +294,15 @@ export function ComposerAiEditor({
 
   return (
     <Popover open={open} onOpenChange={(next) => (next && disabled && !hideTrigger ? undefined : onOpenChange(next))}>
-      <PopoverTrigger asChild>
-        {hideTrigger ? (
+      {hideTrigger ? (
+        <PopoverTrigger asChild>
           <span aria-hidden className="sr-only" />
-        ) : (
-          // aria-disabled, not disabled: the button stays focusable and hoverable so its reason can be read.
-          <WithTooltip label={reason ?? "AI Editor: fix, restyle or translate"}>
+        </PopoverTrigger>
+      ) : (
+        // The tooltip goes around the trigger: inside it, the trigger's click would stop at the tooltip.
+        // aria-disabled, not disabled: the button stays focusable and hoverable so its reason can be read.
+        <WithTooltip label={reason ?? "AI Editor: fix, restyle or translate"}>
+          <PopoverTrigger asChild>
             <Button
               variant="ghost"
               size="icon-sm"
@@ -310,9 +313,9 @@ export function ComposerAiEditor({
             >
               <Sparkles className="size-3.5" aria-hidden />
             </Button>
-          </WithTooltip>
-        )}
-      </PopoverTrigger>
+          </PopoverTrigger>
+        </WithTooltip>
+      )}
       <PopoverContent
         label="AI Editor"
         side="top"

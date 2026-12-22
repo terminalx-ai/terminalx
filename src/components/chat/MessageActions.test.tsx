@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./Chat";
 import { buildTurnLink, parseTurnAnchorHash, turnAnchorHash } from "./MessageActions";
@@ -6,6 +6,9 @@ import { buildTranscript } from "@/lib/transcript";
 import { setPrefs } from "@/lib/prefs";
 import { stopReading } from "@/lib/readAloud";
 import type { AgentEvent } from "@/types/events";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const copyMock = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("@/lib/clipboard", () => ({ copyText: copyMock }));

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CombinedDiffView } from "./CombinedDiffView";
 import {
@@ -9,6 +9,9 @@ import {
 import type { GitSource } from "@/lib/gitSource";
 import type { ChangedFile } from "@/types/session";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(cleanup);
 

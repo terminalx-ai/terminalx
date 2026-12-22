@@ -1,10 +1,13 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MessageTime } from "./MessageTime";
 import { TurnBlock } from "./TurnBlock";
 import { buildTranscript, messageTime } from "@terminalx/portable/transcript";
 import type { AgentEvent, Payload } from "@terminalx/portable/events";
 import { turnRows } from "../../../mobile/src/ui/transcript-rows";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, invoke: vi.fn() }));
 afterEach(cleanup);

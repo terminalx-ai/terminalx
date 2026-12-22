@@ -1,9 +1,12 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TurnBlock } from "./TurnBlock";
 import { extractTurnFocus, extractTurnSteps, RunningStepsBox, summarizeTurnSteps } from "./RunningStepsBox";
 import type { Turn } from "@/lib/transcript";
 import { setPrefs } from "@/lib/prefs";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),

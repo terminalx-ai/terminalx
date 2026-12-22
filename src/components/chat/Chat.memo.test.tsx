@@ -1,9 +1,12 @@
 import { Profiler } from "react";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render as baseRender } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent } from "@/types/events";
 import { Chat } from "./Chat";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("./Markdown", () => ({
   Markdown: ({ text }: { text: string }) => <div data-testid="md">{text}</div>,

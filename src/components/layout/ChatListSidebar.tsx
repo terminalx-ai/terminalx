@@ -129,8 +129,8 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const navRef = useRef<HTMLElement | null>(null);
   const scrollRestore = useSidebarScrollRestore(navRef);
   const statusLocalSessions = useMemo(
-    () => (byStatus && showLocal && !showArchived ? conversations.filter((session) => isLocalKey(session.id)) : []),
-    [byStatus, showLocal, showArchived, conversations],
+    () => (showLocal && !showArchived ? conversations.filter((session) => isLocalKey(session.id)) : []),
+    [showLocal, showArchived, conversations],
   );
   const liveRowFacts = useSessionRowFacts(statusLocalSessions);
   const quickJumpValue = useMemo(() => {
@@ -140,10 +140,11 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         if (slots.size >= 9 || slots.has(id)) return;
         slots.set(id, slots.size + 1);
       };
-      const pushStatusGroups = (items: readonly SessionEntry[], scope: string) => {
+      // Numbered as drawn: a filter opens every group, and a folded one still shows the open session's row.
+      const pushStatusGroups = (items: readonly SessionEntry[], scope: string, foldsOnlyIdle = false) => {
         for (const group of groupSessionsByStatus(items, liveRowFacts)) {
-          if (!isFoldOpen(prefs.sidebarSections, `status:${scope}:${group.status}`, true)) continue;
-          for (const s of group.sessions) push(s.id);
+          const open = filter.active || (foldsOnlyIdle && group.status !== "idle") || isFoldOpen(prefs.sidebarSections, `status:${scope}:${group.status}`, true);
+          for (const s of group.sessions) if (open || s.id === store.selectedSessionId) push(s.id);
         }
       };
       if (!byStatus && pinned.length > 0 && (!visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true))) {
@@ -162,7 +163,8 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
       if (byStatus) {
         pushStatusGroups(ungroupedConversations, "local");
       } else {
-        for (const s of live) push(s.id);
+        // The flat list draws active sessions first, then a folding Idle group (ActivityList).
+        pushStatusGroups(live, "list", true);
         const removedOpen =
           isFoldOpen(prefs.sidebarSections, "removed-workspaces:chats", false) ||
           filter.active ||

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { StrictMode } from "react";
 import { revealInFileManager } from "@/lib/platform";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceRpcClient, type WorkspaceConnectionState, type WorkspaceTransport } from "@terminalx/portable/workspace";
 import { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
@@ -12,6 +12,8 @@ import type { TextSearch } from "@/lib/api";
 import { cloudFileSource, fileSourceFor, StaleRequestError, type FileSource, type SourceEntry } from "@/lib/workspaceFiles";
 import { CloudFilesView, CloudSearch, cloudRoot } from "./CloudFiles";
 import { WorkspacePlaceProvider } from "./workspacePlace";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@/lib/api", () => ({ fs: { listDir: vi.fn() }, api: {} }));
 vi.mock("@/lib/changes", () => ({ useWorkingChanges: () => ({ files: [], loading: false, head: null }) }));

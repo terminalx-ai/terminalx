@@ -1,9 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MutableRefObject } from "react";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import type { VncActions, VncFitMode, VncQuality, VncState } from "@/components/computer/VncView";
 import { CloudDesktopPane, formatGapMs } from "./CloudDesktopPane";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 const fixture = vi.hoisted(() => ({
   fail: null as ((error: unknown) => void) | null,
@@ -30,7 +33,8 @@ vi.mock("@/lib/sessions", () => ({
   getSessions: () => ({ selectedSessionId: "sess-cloud" }),
 }));
 
-vi.mock("@terminalx/portable/workspaceFiles", () => ({
+vi.mock("@terminalx/portable/workspaceFiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@terminalx/portable/workspaceFiles")>()),
   writeRemoteFile: fixture.writeRemoteFile,
 }));
 

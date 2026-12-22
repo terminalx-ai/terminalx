@@ -847,31 +847,31 @@ it("keeps Agent Edits rail closed by default below 680px, opens on one click, an
     await screen.findByTestId("combined-diff-view");
 
     const toggle = screen.getByTestId("toggle-agent-edits-rail");
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-state")).toBe("closed");
     expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
 
     // Single click opens the overlay rail.
     fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("data-state")).toBe("open");
     expect(screen.getByTestId("agent-edits-rail")).toBeTruthy();
 
     // Picking a file dismisses the narrow overlay.
     fireEvent.click(screen.getByTestId("agent-edit-item-src/b.ts"));
     expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-state")).toBe("closed");
 
     // Reopen and dismiss via Escape.
     fireEvent.click(toggle);
     expect(screen.getByTestId("agent-edits-rail")).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-state")).toBe("closed");
 
     // Reopen and dismiss via backdrop click.
     fireEvent.click(toggle);
     fireEvent.click(screen.getByTestId("agent-edits-rail-backdrop"));
     expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-state")).toBe("closed");
   } finally {
     rectSpy.mockRestore();
   }

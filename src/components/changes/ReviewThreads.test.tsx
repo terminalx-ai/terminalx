@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GitHubThreadComment, ReviewThreads, ReviewThreadCard, REVIEW_REFRESH_MS } from "./ReviewThreads";
 import { reviewSnapshot as snapshot, reviewThread as thread } from "@/test/reviewThreads";
@@ -7,6 +7,9 @@ import { onThreadJump, type ReviewThread, type ReviewThreads as Snapshot } from 
 import { getDraft, setDraft } from "@/lib/drafts";
 import { showError } from "@/lib/errorToasts";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 vi.mock("@/components/chat/Markdown", () => ({ Markdown: ({ text }: { text: string }) => <div>{text}</div> }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ sessions: [{ id: "session", activeTab: "tab" }] }) }));

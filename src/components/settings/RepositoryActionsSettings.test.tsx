@@ -1,8 +1,11 @@
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { visibleActions, type RepositoryAction } from "@/lib/repositoryActions";
 import { RepositoryActionsSettings } from "./RepositoryActionsSettings";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
 afterEach(cleanup);
 const dev: RepositoryAction = { id: "dev", name: "Dev", icon: "play", command: "pnpm dev", concurrent: false, runAfterSetup: false, hidden: false };

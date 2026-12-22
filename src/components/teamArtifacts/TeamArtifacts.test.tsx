@@ -319,7 +319,7 @@ it("shows or hides the overview's Team panel with one toggle at a time, the icon
   expect(toggles()).toHaveLength(1);
   const hide = screen.getByRole("button", { name: "Hide team panel" });
   expect(icon(hide)).toBe("panel-right-close");
-  expect(hide.getAttribute("aria-pressed")).toBe("true");
+  expect(hide.getAttribute("data-state")).toBe("open");
   expect(within(panel.querySelector("header")!).getAllByRole("button").at(-1)).toBe(hide);
 
   fireEvent.click(hide);
@@ -327,7 +327,7 @@ it("shows or hides the overview's Team panel with one toggle at a time, the icon
   expect(toggles()).toHaveLength(1);
   const show = screen.getByRole("button", { name: "Show team panel" });
   expect(icon(show)).toBe("panel-right");
-  expect(show.getAttribute("aria-pressed")).toBe("false");
+  expect(show.getAttribute("data-state")).toBe("closed");
 
   fireEvent.click(show);
   expect(await screen.findByTestId("team-panel")).toBeTruthy();
