@@ -1197,8 +1197,629 @@ impl ControlService {
             "bots.post" | "bots.reply" => self.bot_channels(command, params),
             "bots.message" => self.bot_message(params),
             "bots.dutyOff" => self.bot_duty_off(params),
+            "automations.list"
+            | "automations.show"
+            | "automations.runs"
+            | "automations.create"
+            | "automations.update"
+            | "automations.setEnabled"
+            | "automations.run"
+            | "automations.delete" => self.automations(command, params, sender),
             other => Err(ControlError::invalid(format!(
                 "Unknown control command {other}."
+            ))),
+        }
+    }
+
+    /// Automations (`automations.*`): list, inspect, create, update, toggle,
+    /// run now, or delete automations through the live runtime host so the
+    /// process write lock, `"Start from now"` source baseline reset, and
+    /// `automations_changed` UI refresh all run cleanly.
+    fn automations(&self, command: &str, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
+        use crate::automations::{
+            self,
+            sources::{AutomationEventSource, IssueEvent, PullRequestEvent},
+            Automation, AutomationInput, AutomationSchedule, AutomationWorkspace,
+            ScheduleKind, SchedulePreset,
+        };
+        use crate::store::automations as automation_store;
+
+        let caller = Caller::of(&self.manager, &params);
+        let is_read = matches!(command, "automations.list" | "automations.show" | "automations.runs");
+        // S-08: block orchestration workers even when resolved by OS peer-PID without a scoped tab token.
+        if !is_read && caller.is_orchestration_worker(&params) {
+            return Err(ControlError::new(
+                "forbidden",
+                format!("An orchestration worker cannot invoke `{command}`."),
+                Some("Leave automation changes to the lead session or a person.".into()),
+            ));
+        }
+        let is_agent = matches!(sender, Sender::Agent(_)) || caller.cap.is_some() || caller.placed.is_some();
+        let caller_effective_mode: Option<String> = caller.cap.as_ref().map(|cap| {
+            let mut mode = cap.permission_mode.clone();
+            if let Ok(entry) = index::get(&cap.session_id) {
+                if let Some(tab) = entry.tab(&cap.tab_id) {
+                    if permission_mode_rank(&tab.permission_mode) < permission_mode_rank(&mode)
+                        || (mode == "bypassPermissions" && tab.permission_mode == "auto")
+                    {
+                        mode = tab.permission_mode.clone();
+                    }
+                }
+            }
+            mode
+        });
+
+        let host = self.manager.automation_host();
+        let resolve_in = |pool: &[Automation], trimmed: &str| -> Result<Option<Automation>, ControlError> {
+            if let Some(exact) = pool.iter().find(|a| a.id == trimmed) {
+                return Ok(Some(exact.clone()));
+            }
+            let by_prefix: Vec<Automation> = pool
+                .iter()
+                .filter(|a| a.id.starts_with(trimmed))
+                .cloned()
+                .collect();
+            if by_prefix.len() == 1 {
+                return Ok(Some(by_prefix.into_iter().next().unwrap()));
+            }
+            if by_prefix.len() > 1 {
+                return Err(ControlError::new(
+                    "ambiguous_selector",
+                    format!("Multiple automations match id prefix `{trimmed}`."),
+                    Some("Pass the full automation id from `terminalx automations list --json`.".into()),
+                ));
+            }
+            let by_name: Vec<Automation> = pool
+                .iter()
+                .filter(|a| a.name.eq_ignore_ascii_case(trimmed))
+                .cloned()
+                .collect();
+            if by_name.len() == 1 {
+                return Ok(Some(by_name.into_iter().next().unwrap()));
+            }
+            if by_name.len() > 1 {
+                return Err(ControlError::new(
+                    "ambiguous_selector",
+                    format!("Multiple automations are named `{trimmed}`."),
+                    Some("Pass the automation id from `terminalx automations list --json`.".into()),
+                ));
+            }
+            Ok(None)
+        };
+        let resolve_automation = |selector: &str, prefer_non_duty: bool| -> Result<Automation, ControlError> {
+            let trimmed = selector.trim();
+            if trimmed.is_empty() {
+                return Err(ControlError::invalid("automation id or name is required."));
+            }
+            let all = automation_store::list().map_err(ControlError::internal)?;
+            if prefer_non_duty {
+                let standalone: Vec<Automation> = all
+                    .iter()
+                    .filter(|a| !crate::bots::duties::is_duty(a))
+                    .cloned()
+                    .collect();
+                if let Some(found) = resolve_in(&standalone, trimmed)? {
+                    return Ok(found);
+                }
+            }
+            resolve_in(&all, trimmed)?
+                .ok_or_else(|| ControlError::not_found(format!("Automation `{trimmed}` not found.")))
+        };
+
+        let automation_selector = |p: &Value| -> Result<String, ControlError> {
+            optional_string(p, "automation")
+                .or_else(|| optional_string(p, "id"))
+                .ok_or_else(|| ControlError::invalid("automation id or name is required."))
+        };
+
+        let resolve_automation_project_path = |raw: &str, require_registered: bool| -> Result<String, ControlError> {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(ControlError::invalid("project or projectPath is required."));
+            }
+            if let Ok(project) = resolve_project(trimmed) {
+                return Ok(project.path);
+            }
+            if require_registered {
+                return Err(ControlError::not_found(format!(
+                    "Project `{trimmed}` is not a registered TerminalX project. Pass a project from `terminalx projects list`."
+                )));
+            }
+            let path = Path::new(trimmed);
+            if path.is_absolute() && path.is_dir() {
+                return Ok(canonical_or_original(trimmed));
+            }
+            Err(ControlError::not_found(format!(
+                "Project `{trimmed}` not found. Pass a registered project name/path or an existing absolute directory path."
+            )))
+        };
+
+        let validate_event_source = |source: &AutomationEventSource| -> Result<(), ControlError> {
+            match source {
+                AutomationEventSource::Unsupported(_) => Err(ControlError::invalid(
+                    "Unsupported `eventTrigger.source.kind` or malformed event source fields.",
+                )),
+                AutomationEventSource::GithubPullRequest(pr) => {
+                    if let Some(PullRequestEvent::Unsupported(bad)) =
+                        pr.events.iter().find(|ev| matches!(ev, PullRequestEvent::Unsupported(_)))
+                    {
+                        return Err(ControlError::invalid(format!(
+                            "Unsupported pull request event `{bad}`. Use opened, pushed, updated, closed, reviewRequested, or checkFailed."
+                        )));
+                    }
+                    Ok(())
+                }
+                AutomationEventSource::LinearIssue(s) => {
+                    if let Some(IssueEvent::Unsupported(bad)) =
+                        s.events.iter().find(|ev| matches!(ev, IssueEvent::Unsupported(_)))
+                    {
+                        return Err(ControlError::invalid(format!(
+                            "Unsupported issue event `{bad}`. Use created, updated, or deleted."
+                        )));
+                    }
+                    Ok(())
+                }
+                AutomationEventSource::GithubIssue(s) => {
+                    if let Some(IssueEvent::Unsupported(bad)) =
+                        s.events.iter().find(|ev| matches!(ev, IssueEvent::Unsupported(_)))
+                    {
+                        return Err(ControlError::invalid(format!(
+                            "Unsupported issue event `{bad}`. Use created, updated, or deleted."
+                        )));
+                    }
+                    Ok(())
+                }
+                AutomationEventSource::JiraIssue(s) => {
+                    if let Some(IssueEvent::Unsupported(bad)) =
+                        s.events.iter().find(|ev| matches!(ev, IssueEvent::Unsupported(_)))
+                    {
+                        return Err(ControlError::invalid(format!(
+                            "Unsupported issue event `{bad}`. Use created, updated, or deleted."
+                        )));
+                    }
+                    Ok(())
+                }
+                AutomationEventSource::Bot(_) => Ok(()),
+            }
+        };
+
+        let normalize_schedule = |value: Option<Value>, has_trigger: bool, existing: Option<&AutomationSchedule>| -> Result<AutomationSchedule, ControlError> {
+            let now_rfc3339 = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            match value {
+                Some(Value::Null) | None => {
+                    if let Some(prev) = existing {
+                        return Ok(prev.clone());
+                    }
+                    if has_trigger {
+                        return Ok(AutomationSchedule {
+                            kind: ScheduleKind::Preset,
+                            preset: Some(SchedulePreset::Daily),
+                            cron: None,
+                            hour: Some(9),
+                            minute: Some(0),
+                            weekdays: Vec::new(),
+                            timezone: "UTC".into(),
+                            dtstart: now_rfc3339,
+                            unknown: Default::default(),
+                        });
+                    }
+                    Err(ControlError::invalid(
+                        "Provide `schedule` (preset, cron, or once) or a trigger (`eventTrigger` or `issueTrigger`).",
+                    ))
+                }
+                Some(Value::Object(mut map)) => {
+                    if map.get("timezone").and_then(Value::as_str).map(str::trim).is_none_or(str::is_empty) {
+                        map.insert("timezone".into(), json!("UTC"));
+                    }
+                    if map.get("dtstart").and_then(Value::as_str).map(str::trim).is_none_or(str::is_empty) {
+                        map.insert("dtstart".into(), json!(now_rfc3339));
+                    }
+                    serde_json::from_value(Value::Object(map))
+                        .map_err(|e| ControlError::invalid(format!("Invalid automation schedule: {e}")))
+                }
+                Some(other) => serde_json::from_value(other)
+                    .map_err(|e| ControlError::invalid(format!("Invalid automation schedule: {e}"))),
+            }
+        };
+
+        let parse_bool_field = |obj: &serde_json::Map<String, Value>, key: &str, default: bool| -> Result<bool, ControlError> {
+            match obj.get(key) {
+                None | Some(Value::Null) => Ok(default),
+                Some(Value::Bool(v)) => Ok(*v),
+                Some(_) => Err(ControlError::invalid(format!("`{key}` must be a boolean."))),
+            }
+        };
+
+        let parse_u32_field = |obj: &serde_json::Map<String, Value>, key: &str, default: u32| -> Result<u32, ControlError> {
+            match obj.get(key) {
+                None | Some(Value::Null) => Ok(default),
+                Some(Value::Number(n)) => n
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| ControlError::invalid(format!("`{key}` must be a non-negative integer."))),
+                Some(_) => Err(ControlError::invalid(format!("`{key}` must be a non-negative integer."))),
+            }
+        };
+
+        let build_input = |raw: &Value, existing: Option<&Automation>| -> Result<AutomationInput, ControlError> {
+            let Some(top_obj) = raw.as_object() else {
+                return Err(ControlError::invalid("Automation input must be a JSON object."));
+            };
+            let merged_obj: serde_json::Map<String, Value> = match top_obj.get("input") {
+                None | Some(Value::Null) => top_obj.clone(),
+                Some(Value::Object(inner)) => {
+                    let mut combined = inner.clone();
+                    for (k, v) in top_obj {
+                        if !matches!(k.as_str(), "input" | "automation" | "id") {
+                            combined.insert(k.clone(), v.clone());
+                        }
+                    }
+                    combined
+                }
+                Some(_) => return Err(ControlError::invalid("`input` must be a JSON object.")),
+            };
+            let obj = &merged_obj;
+
+            let name = match obj.get("name") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Null) | None => existing
+                    .map(|e| e.name.clone())
+                    .ok_or_else(|| ControlError::invalid("Automation `name` is required."))?,
+                Some(_) => return Err(ControlError::invalid("`name` must be a string.")),
+            };
+
+            let enabled = parse_bool_field(obj, "enabled", existing.map(|e| e.enabled).unwrap_or(true))?;
+
+            // Resolve sessionId early (supporting id prefixes) so both project inference and `save_definition` get the full id.
+            let resolved_session: Option<SessionEntry> = if obj.contains_key("sessionId") {
+                match obj.get("sessionId") {
+                    Some(Value::Null) | None => None,
+                    Some(Value::String(s)) if s.trim().is_empty() => None,
+                    Some(Value::String(s)) => Some(resolve_session(s.trim())?),
+                    Some(_) => return Err(ControlError::invalid("`sessionId` must be a string.")),
+                }
+            } else {
+                None
+            };
+            let session_id = if obj.contains_key("sessionId") {
+                resolved_session.as_ref().map(|s| s.id.clone())
+            } else {
+                existing.and_then(|e| e.session_id.clone())
+            };
+
+            let project_path = if let Some(p) = obj
+                .get("projectPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                resolve_automation_project_path(p, is_agent)?
+            } else if let Some(p) = obj
+                .get("project")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                resolve_automation_project_path(p, is_agent)?
+            } else if let Some(prev) = existing {
+                prev.project_path.clone()
+            } else if let Some(session) = resolved_session.as_ref() {
+                if !session.project_path.is_empty() {
+                    session.project_path.clone()
+                } else {
+                    session.cwd.clone()
+                }
+            } else {
+                return Err(ControlError::invalid("Automation `project` or `projectPath` is required."));
+            };
+
+            let harness = obj
+                .get("harness")
+                .or_else(|| obj.get("agent"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| existing.map(|e| e.harness.clone()))
+                .ok_or_else(|| ControlError::invalid("Automation `harness` (or `agent`) is required."))?;
+
+            let model = match obj.get("model") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Null) | None => existing.map(|e| e.model.clone()).unwrap_or_default(),
+                Some(_) => return Err(ControlError::invalid("`model` must be a string.")),
+            };
+
+            let effort = if obj.contains_key("effort") {
+                match obj.get("effort") {
+                    Some(Value::Null) | None => None,
+                    Some(Value::String(s)) => {
+                        let t = s.trim();
+                        if t.is_empty() { None } else { Some(t.to_string()) }
+                    }
+                    Some(_) => return Err(ControlError::invalid("`effort` must be a string.")),
+                }
+            } else {
+                existing.and_then(|e| e.effort.clone())
+            };
+
+            let explicit_mode = match obj.get("mode") {
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Some(Value::String(_)) | Some(Value::Null) | None => None,
+                Some(_) => return Err(ControlError::invalid("`mode` must be a string.")),
+            };
+            let tab_forbids_bypass = caller_effective_mode
+                .as_deref()
+                .is_some_and(|m| m != "bypassPermissions");
+            if tab_forbids_bypass && explicit_mode.as_deref() == Some("bypassPermissions") {
+                return Err(ControlError::new(
+                    "forbidden",
+                    "A tab that is not in `bypassPermissions` mode cannot create or update an automation with `mode: bypassPermissions`.",
+                    Some("Omit `mode` or use `auto` (or ask a person to change it in TerminalX).".into()),
+                ));
+            }
+            let mode = explicit_mode
+                .or_else(|| existing.map(|e| e.mode.clone()))
+                .unwrap_or_else(|| {
+                    if tab_forbids_bypass {
+                        caller_effective_mode
+                            .clone()
+                            .unwrap_or_else(|| "auto".into())
+                    } else {
+                        index::DEFAULT_PERMISSION_MODE.into()
+                    }
+                });
+
+            let prompt = match obj.get("prompt") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Null) | None => existing
+                    .map(|e| e.prompt.clone())
+                    .ok_or_else(|| ControlError::invalid("Automation `prompt` is required."))?,
+                Some(_) => return Err(ControlError::invalid("`prompt` must be a string.")),
+            };
+
+            let workspace = if let Some(ws) = obj.get("workspace").filter(|v| !v.is_null()) {
+                serde_json::from_value::<AutomationWorkspace>(ws.clone())
+                    .map_err(|e| ControlError::invalid(format!("Invalid workspace (expected `newWorktree` or `session`): {e}")))?
+            } else if let Some(prev) = existing {
+                prev.workspace
+            } else if session_id.is_some() {
+                AutomationWorkspace::Session
+            } else {
+                AutomationWorkspace::NewWorktree
+            };
+
+            let reuse_session = parse_bool_field(
+                obj,
+                "reuseSession",
+                existing.map(|e| e.reuse_session).unwrap_or(false),
+            )?;
+
+            let archive_on_complete = parse_bool_field(
+                obj,
+                "archiveOnComplete",
+                existing.map(|e| e.archive_on_complete).unwrap_or(false),
+            )?;
+
+            let keep_latest_run_visible = parse_bool_field(
+                obj,
+                "keepLatestRunVisible",
+                existing.map(|e| e.keep_latest_run_visible).unwrap_or(false),
+            )?;
+
+            let base_ref = if obj.contains_key("baseRef") {
+                match obj.get("baseRef") {
+                    Some(Value::Null) | None => None,
+                    Some(Value::String(s)) => {
+                        let t = s.trim();
+                        if t.is_empty() { None } else { Some(t.to_string()) }
+                    }
+                    Some(_) => return Err(ControlError::invalid("`baseRef` must be a string.")),
+                }
+            } else {
+                existing.and_then(|e| e.base_ref.clone())
+            };
+
+            let precheck: Option<automations::AutomationPrecheck> = if obj.contains_key("precheck") {
+                let parsed: Option<automations::AutomationPrecheck> =
+                    serde_json::from_value(obj["precheck"].clone())
+                        .map_err(|e| ControlError::invalid(format!("Invalid precheck: {e}")))?;
+                if is_agent && parsed.is_some() {
+                    return Err(ControlError::new(
+                        "forbidden",
+                        "Agent tabs cannot configure shell `precheck` commands on automations.",
+                        Some("Ask a person to add the precheck in TerminalX.".into()),
+                    ));
+                }
+                parsed
+            } else {
+                existing.and_then(|e| e.precheck.clone())
+            };
+
+            let missed_run_grace_minutes = parse_u32_field(
+                obj,
+                "missedRunGraceMinutes",
+                existing.map(|e| e.missed_run_grace_minutes).unwrap_or(60),
+            )?;
+
+            let run_timeout_minutes = if obj.contains_key("runTimeoutMinutes") {
+                serde_json::from_value(obj["runTimeoutMinutes"].clone())
+                    .map_err(|e| ControlError::invalid(format!("Invalid runTimeoutMinutes: {e}")))?
+            } else {
+                existing.and_then(|e| e.run_timeout_minutes)
+            };
+
+            let issue_trigger = if obj.contains_key("issueTrigger") {
+                serde_json::from_value(obj["issueTrigger"].clone())
+                    .map_err(|e| ControlError::invalid(format!("Invalid issueTrigger: {e}")))?
+            } else {
+                existing.and_then(|e| e.issue_trigger.clone())
+            };
+
+            let event_trigger = if obj.contains_key("eventTrigger") {
+                let parsed: Option<automations::AutomationEventTrigger> =
+                    serde_json::from_value(obj["eventTrigger"].clone())
+                        .map_err(|e| ControlError::invalid(format!("Invalid eventTrigger: {e}")))?;
+                if let Some(ref trigger) = parsed {
+                    validate_event_source(&trigger.source)?;
+                }
+                Some(parsed)
+            } else {
+                existing.map(|e| e.event_trigger.clone())
+            };
+
+            let pipeline: Option<crate::issue_pipeline::LaunchOptions> = if obj.contains_key("pipeline") {
+                let parsed: Option<crate::issue_pipeline::LaunchOptions> =
+                    serde_json::from_value(obj["pipeline"].clone())
+                        .map_err(|e| ControlError::invalid(format!("Invalid pipeline: {e}")))?;
+                if is_agent && parsed.as_ref().is_some_and(|p| p.auto_merge) {
+                    return Err(ControlError::new(
+                        "forbidden",
+                        "Agent tabs cannot turn on `pipeline.autoMerge` on an automation.",
+                        Some("Ask a person to enable automatic merge in TerminalX.".into()),
+                    ));
+                }
+                parsed
+            } else {
+                existing.and_then(|e| e.pipeline.clone())
+            };
+
+            let has_trigger = issue_trigger.is_some()
+                || event_trigger.as_ref().is_some_and(Option::is_some);
+            let schedule = normalize_schedule(
+                obj.get("schedule").cloned(),
+                has_trigger,
+                existing.map(|e| &e.schedule),
+            )?;
+
+            Ok(AutomationInput {
+                name,
+                enabled,
+                project_path,
+                harness,
+                model,
+                effort,
+                mode,
+                prompt,
+                workspace,
+                session_id,
+                reuse_session,
+                archive_on_complete,
+                keep_latest_run_visible,
+                base_ref,
+                schedule,
+                precheck,
+                missed_run_grace_minutes,
+                run_timeout_minutes,
+                issue_trigger,
+                event_trigger,
+                pipeline,
+            })
+        };
+
+        let check_bot_read = |automation: &Automation| -> Result<(), ControlError> {
+            if let Some(bot_id) = caller.bot.as_deref() {
+                if crate::bots::duties::is_duty(automation)
+                    && crate::bots::duties::owner(automation).is_none_or(|o| o.id != bot_id)
+                {
+                    return Err(caller.forbidden("read another bot's duty"));
+                }
+            }
+            Ok(())
+        };
+
+        match command {
+            "automations.list" => {
+                let include_duties = match params.get("includeDuties") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(v)) => *v,
+                    Some(_) => return Err(ControlError::invalid("`includeDuties` must be a boolean.")),
+                };
+                let project_filter = optional_string(&params, "project")
+                    .map(|sel| resolve_automation_project_path(&sel, false))
+                    .transpose()?;
+                let mut list = automation_store::list().map_err(ControlError::internal)?;
+                if !include_duties {
+                    list.retain(|a| !crate::bots::duties::is_duty(a));
+                } else if let Some(bot_id) = caller.bot.as_deref() {
+                    list.retain(|a| {
+                        !crate::bots::duties::is_duty(a)
+                            || crate::bots::duties::owner(a).is_some_and(|o| o.id == bot_id)
+                    });
+                }
+                if let Some(path) = project_filter {
+                    let canon = projects::canonical(&path).unwrap_or(path);
+                    list.retain(|a| {
+                        projects::canonical(&a.project_path).unwrap_or_else(|_| a.project_path.clone()) == canon
+                    });
+                }
+                Ok(json!({ "automations": list }))
+            }
+            "automations.show" => {
+                let selector = automation_selector(&params)?;
+                let automation = resolve_automation(&selector, false)?;
+                check_bot_read(&automation)?;
+                Ok(json!({ "automation": automation }))
+            }
+            "automations.runs" => {
+                let selector = automation_selector(&params)?;
+                let automation = resolve_automation(&selector, false)?;
+                check_bot_read(&automation)?;
+                let limit = params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| usize::try_from(n).unwrap_or(100).clamp(1, 100))
+                    .unwrap_or(50);
+                let mut runs = automation_store::list_runs(&automation.id)
+                    .map_err(ControlError::internal)?;
+                runs.truncate(limit);
+                Ok(json!({ "automationId": automation.id, "runs": runs }))
+            }
+            "automations.create" => {
+                let input = build_input(&params, None)?;
+                let created = automations::save_definition(&host, None, input)
+                    .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+                Ok(json!({ "automation": created }))
+            }
+            "automations.update" => {
+                let selector = automation_selector(&params)?;
+                let existing = resolve_automation(&selector, true)?;
+                let input = build_input(&params, Some(&existing))?;
+                let updated = automations::save_definition(&host, Some(&existing.id), input)
+                    .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+                Ok(json!({ "automation": updated }))
+            }
+            "automations.setEnabled" => {
+                let selector = automation_selector(&params)?;
+                let enabled = params
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| ControlError::invalid("`enabled` boolean is required."))?;
+                let existing = resolve_automation(&selector, true)?;
+                let mut patch = json!({ "enabled": enabled });
+                if let Some(obj) = patch.as_object_mut() {
+                    obj.insert("automation".into(), json!(existing.id));
+                }
+                let input = build_input(&patch, Some(&existing))?;
+                let updated = automations::save_definition(&host, Some(&existing.id), input)
+                    .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+                Ok(json!({ "automation": updated }))
+            }
+            "automations.run" => {
+                let selector = automation_selector(&params)?;
+                let existing = resolve_automation(&selector, true)?;
+                let run = automations::precheck::run_now(&host, &existing.id)
+                    .map_err(|e| ControlError::new("unavailable", format!("{e:#}"), None::<String>))?;
+                Ok(json!({ "run": run }))
+            }
+            "automations.delete" => {
+                let selector = automation_selector(&params)?;
+                let existing = resolve_automation(&selector, true)?;
+                automations::remove_definition(&host, &existing.id)
+                    .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+                Ok(json!({ "id": existing.id, "deleted": true }))
+            }
+            other => Err(ControlError::invalid(format!(
+                "Unknown automations command {other}."
             ))),
         }
     }
@@ -3957,6 +4578,9 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "runs.show",
     "bots.list",
     "bots.show",
+    "automations.list",
+    "automations.show",
+    "automations.runs",
     "cloud.status",
     "cloud.projects.list",
     "cloud.sessions.list",
@@ -4579,6 +5203,11 @@ impl Caller {
                     | "pipelines.autoMerge"
                     | "pipelines.resolveConflicts"
                     | "pipelines.act"
+                    | "automations.create"
+                    | "automations.update"
+                    | "automations.setEnabled"
+                    | "automations.run"
+                    | "automations.delete"
             ) || command.starts_with("share.")
                 || command.strip_prefix("machine.").is_some_and(|a| LIMITED_MACHINE_ACTIONS.contains(&a)))
         {
@@ -4777,6 +5406,11 @@ impl Caller {
                     | "vm.call"
                     | "vm.tools"
                     | "vm.screenshot"
+                    | "automations.create"
+                    | "automations.update"
+                    | "automations.setEnabled"
+                    | "automations.run"
+                    | "automations.delete"
             );
         if matches!(command, "bots.resume" | "bots.resumeAll") {
             return Err(ControlError::new(
@@ -9487,6 +10121,271 @@ mod tests {
 
         crate::hooks::TEST_CALLER_PID.with(|c| c.set(None));
         service.manager.terminals().kill(&chat.tabs[0].pane_id());
+    }
+
+    #[test]
+    fn automations_control_round_trip_and_scoped_tab_gates() {
+        let _home = crate::store::temp_home();
+        let repo = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let project = projects::ensure(&repo.path().to_string_lossy()).unwrap();
+
+        let (service, sink) = headless_service();
+        let saw_changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_changed_flag = saw_changed.clone();
+        sink.listen("automations_changed", Box::new(move |_| {
+            saw_changed_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+
+        // 1. Create a GitHub PR event-triggered automation without passing schedule:
+        //    schedule is auto-defaulted, live store is updated, and `automations_changed` is emitted.
+        let created = service
+            .execute(
+                "automations.create",
+                json!({
+                    "name": "Review incoming PRs",
+                    "project": project.name,
+                    "agent": "claude",
+                    "prompt": "Review this PR thoroughly",
+                    "eventTrigger": {
+                        "source": {
+                            "kind": "githubPullRequest",
+                            "repo": "acme/widgets",
+                            "events": ["opened", "pushed"],
+                            "labels": []
+                        },
+                        "pollIntervalMinutes": 5,
+                        "maxRunsPerTick": 2
+                    }
+                }),
+                "auto-create-1",
+            )
+            .unwrap();
+        let id = created["automation"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["automation"]["name"], "Review incoming PRs");
+        assert_eq!(created["automation"]["enabled"], true);
+        assert_eq!(created["automation"]["eventTrigger"]["source"]["repo"], "acme/widgets");
+        assert!(
+            saw_changed.load(std::sync::atomic::Ordering::SeqCst),
+            "creating an automation must emit automations_changed for live UI refresh"
+        );
+
+        // 2. List & show by id prefix and by name.
+        let listed = service.execute("automations.list", json!({}), "auto-list").unwrap();
+        assert_eq!(listed["automations"].as_array().unwrap().len(), 1);
+        let shown = service
+            .execute("automations.show", json!({ "automation": &id[..8] }), "auto-show")
+            .unwrap();
+        assert_eq!(shown["automation"]["id"], id);
+
+        // 3. Partial update preserves existing fields and updates prompt.
+        let updated = service
+            .execute(
+                "automations.update",
+                json!({ "automation": id, "prompt": "Updated PR review instructions" }),
+                "auto-update",
+            )
+            .unwrap();
+        assert_eq!(updated["automation"]["prompt"], "Updated PR review instructions");
+        assert_eq!(updated["automation"]["eventTrigger"]["source"]["repo"], "acme/widgets");
+
+        // 4. Disable and re-enable via automations.setEnabled.
+        let disabled = service
+            .execute("automations.setEnabled", json!({ "automation": id, "enabled": false }), "auto-off")
+            .unwrap();
+        assert_eq!(disabled["automation"]["enabled"], false);
+        let enabled = service
+            .execute("automations.setEnabled", json!({ "automation": id, "enabled": true }), "auto-on")
+            .unwrap();
+        assert_eq!(enabled["automation"]["enabled"], true);
+
+        // 5. Scoped tab gates: restricted (plan) tab can read, cannot create; auto tab can create;
+        //    orchestration worker cannot create.
+        let plan_cap = crate::hooks::TabCapability {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            launch_id: "l1".into(),
+            permission_mode: "plan".into(),
+            bot_id: None,
+            bot_access: None,
+            orchestration_role: "standard".into(),
+        };
+        let auto_cap = crate::hooks::TabCapability {
+            permission_mode: "auto".into(),
+            ..plan_cap.clone()
+        };
+        let worker_cap = crate::hooks::TabCapability {
+            permission_mode: "auto".into(),
+            orchestration_role: "worker".into(),
+            ..plan_cap.clone()
+        };
+        let caller_with = |cap: crate::hooks::TabCapability| Caller {
+            bot: None,
+            name: String::new(),
+            paused: false,
+            access: crate::bots::BotAccess::Full,
+            verified: false,
+            session: None,
+            resolved_entry: None,
+            placed: None,
+            peer: None,
+            cap: Some(cap),
+            gone: false,
+            incomplete: false,
+        };
+        assert!(caller_with(plan_cap.clone()).gate("automations.list", &json!({})).is_ok());
+        assert!(caller_with(plan_cap.clone()).gate("automations.show", &json!({})).is_ok());
+        assert!(caller_with(plan_cap).gate("automations.create", &json!({})).is_err());
+        assert!(caller_with(auto_cap).gate("automations.create", &json!({})).is_ok());
+        assert!(caller_with(worker_cap).gate("automations.create", &json!({})).is_err());
+
+        // 6. Reject unknown eventTrigger kinds, unknown PR events, and bad field types.
+        for bad_params in [
+            json!({
+                "name": "Bad kind",
+                "project": project.name,
+                "agent": "claude",
+                "prompt": "x",
+                "eventTrigger": { "source": { "kind": "githubPr", "repo": "acme/widgets", "events": ["opened"] } }
+            }),
+            json!({
+                "name": "Bad event",
+                "project": project.name,
+                "agent": "claude",
+                "prompt": "x",
+                "eventTrigger": { "source": { "kind": "githubPullRequest", "repo": "acme/widgets", "events": ["review_requested"] } }
+            }),
+            json!({
+                "name": "Bad enabled",
+                "project": project.name,
+                "agent": "claude",
+                "prompt": "x",
+                "enabled": "false",
+                "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0 }
+            }),
+        ] {
+            let err = service.execute("automations.create", bad_params, "auto-bad").unwrap_err();
+            assert_eq!(err.code, "invalid_arguments", "{err:?}");
+        }
+
+        // 7. Scoped `auto` tab clamps automation mode to `auto` and rejects bypassPermissions,
+        //    shell precheck, pipeline.autoMerge, and unregistered projectPath.
+        let unreg = tempfile::tempdir().unwrap();
+        let auto_tab = crate::hooks::TabCapability {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            launch_id: "l1".into(),
+            permission_mode: "auto".into(),
+            bot_id: None,
+            bot_access: None,
+            orchestration_role: "standard".into(),
+        };
+        crate::hooks::with_caller_capability(Some(auto_tab), || {
+            let clamped = service
+                .execute(
+                    "automations.create",
+                    json!({
+                        "name": "Auto clamped",
+                        "project": project.name,
+                        "agent": "claude",
+                        "prompt": "Check",
+                        "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0 }
+                    }),
+                    "auto-clamp",
+                )
+                .unwrap();
+            assert_eq!(clamped["automation"]["mode"], "auto");
+            let clamped_id = clamped["automation"]["id"].as_str().unwrap().to_string();
+
+            assert_eq!(
+                service
+                    .execute(
+                        "automations.create",
+                        json!({
+                            "name": "Escalate",
+                            "project": project.name,
+                            "agent": "claude",
+                            "prompt": "Check",
+                            "mode": "bypassPermissions",
+                            "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0 }
+                        }),
+                        "auto-esc",
+                    )
+                    .unwrap_err()
+                    .code,
+                "forbidden"
+            );
+            assert_eq!(
+                service
+                    .execute(
+                        "automations.create",
+                        json!({
+                            "name": "Shell",
+                            "project": project.name,
+                            "agent": "claude",
+                            "prompt": "Check",
+                            "precheck": { "command": "echo hi" },
+                            "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0 }
+                        }),
+                        "auto-pre",
+                    )
+                    .unwrap_err()
+                    .code,
+                "forbidden"
+            );
+            assert_eq!(
+                service
+                    .execute(
+                        "automations.create",
+                        json!({
+                            "name": "AutoMerge",
+                            "project": project.name,
+                            "agent": "claude",
+                            "prompt": "Check",
+                            "pipeline": { "autoMerge": true },
+                            "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0 }
+                        }),
+                        "auto-merge",
+                    )
+                    .unwrap_err()
+                    .code,
+                "forbidden"
+            );
+            assert_eq!(
+                service
+                    .execute(
+                        "automations.create",
+                        json!({
+                            "name": "Unregistered",
+                            "projectPath": unreg.path().to_string_lossy(),
+                            "agent": "claude",
+                            "prompt": "Check",
+                            "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0 }
+                        }),
+                        "auto-unreg",
+                    )
+                    .unwrap_err()
+                    .code,
+                "not_found"
+            );
+            service.execute("automations.delete", json!({ "automation": clamped_id }), "auto-del-clamp").unwrap();
+        });
+
+        // 8. Runs & delete.
+        let runs = service
+            .execute("automations.runs", json!({ "automation": id }), "auto-runs")
+            .unwrap();
+        assert_eq!(runs["runs"].as_array().unwrap().len(), 0);
+        let deleted = service
+            .execute("automations.delete", json!({ "automation": id }), "auto-del")
+            .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert!(crate::store::automations::list().unwrap().is_empty());
     }
 }
 

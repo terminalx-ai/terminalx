@@ -43,6 +43,7 @@ pub const FULL_READ_ONLY_TOOLS: &[&str] = &[
     "diff_comments",
     "issues_list",
     "issues_view",
+    "automations_list",
     "browser_snapshot",
     "browser_screenshot",
     "browser_inspect",
@@ -59,6 +60,7 @@ fn read_only_actions_for(tool: &str) -> Option<&'static [&'static str]> {
         "runs_manage" => Some(&["list", "show"]),
         "bots_manage" => Some(&["list", "show"]),
         "bots_items_manage" => Some(&["items_list", "items_show", "memory_list"]),
+        "automations_manage" => Some(&["show", "runs"]),
         "machines_manage" => Some(&["list", "status"]),
         "cloud_manage" => Some(&["status"]),
         "share_manage" => Some(&["list"]),
@@ -678,6 +680,69 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                     "line": { "type": "string", "description": "Exact memory note text to forget (for `memory_forget`)." },
                     "number": { "type": "integer", "minimum": 1, "description": "Optional 1-based line number to disambiguate `memory_forget`." },
                     "place": { "type": "string", "description": "Optional memory scope/place." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        // --- Automations ---
+        json!({
+            "name": "automations_list",
+            "description": "List saved TerminalX automations (scheduled, GitHub issue, Linear issue, Jira issue, or GitHub PR triggers).",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string", "description": "Optional project id, name, or folder path filter." },
+                    "includeDuties": { "type": "boolean", "description": "Include bot duties alongside standalone automations (default false)." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "automations_create",
+            "description": "Create a new TerminalX automation through the live app (holds the live write lock, refreshes the UI via `automations_changed`, and clears source seen state so the live scheduler initializes \"Start from now\" PR/event baselines on its next poll).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name", "prompt"],
+                "properties": {
+                    "name": { "type": "string", "description": "Automation display name." },
+                    "enabled": { "type": "boolean", "description": "Start enabled (default true)." },
+                    "project": { "type": "string", "description": "Project id, name, or folder path." },
+                    "projectPath": { "type": "string", "description": "Explicit project folder path (alternative to `project`)." },
+                    "harness": { "type": "string", "description": "Agent harness id (e.g. `claude`, `codex`, `opencode`, `gemini`)." },
+                    "agent": { "type": "string", "description": "Alias for `harness`." },
+                    "model": { "type": "string", "description": "Optional model id override." },
+                    "effort": { "type": "string", "description": "Optional reasoning effort." },
+                    "mode": { "type": "string", "description": "Permission mode (defaults to the runtime unattended mode)." },
+                    "prompt": { "type": "string", "description": "Prompt sent to the agent when the automation runs." },
+                    "workspace": { "type": "string", "enum": ["newWorktree", "session"], "description": "Workspace mode (default `newWorktree`, or `session` when `sessionId` is provided)." },
+                    "sessionId": { "type": "string", "description": "Target session id when `workspace` is `session`." },
+                    "reuseSession": { "type": "boolean", "description": "Reuse the target session across runs (`workspace: session` only)." },
+                    "archiveOnComplete": { "type": "boolean", "description": "Archive each run's session when it completes." },
+                    "keepLatestRunVisible": { "type": "boolean", "description": "Keep the newest completed run's session visible in the sidebar." },
+                    "baseRef": { "type": "string", "description": "Optional git base ref for new worktrees." },
+                    "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
+                    "eventTrigger": { "type": "object", "description": "Event trigger (`source`: `{ kind: \"githubPullRequest\"|\"linearIssue\"|\"githubIssue\"|\"jiraIssue\", ... }`, `pollIntervalMinutes`, `maxRunsPerTick`, `maxRunsPerDay`)." },
+                    "issueTrigger": { "type": "object", "description": "GitHub issue search trigger (`provider`: \"github\", `repo`, `query`, `pollIntervalMinutes`, `maxRunsPerTick`, `runOnExisting`, `report`, `maxRunsPerDay`)." },
+                    "precheck": { "type": "object", "description": "Optional precheck command (`command`, `timeoutSeconds`)." },
+                    "missedRunGraceMinutes": { "type": "integer", "minimum": 0, "description": "Grace window in minutes for missed scheduled runs (default 60)." },
+                    "runTimeoutMinutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Optional per-run timeout in minutes (1–1440)." },
+                    "pipeline": { "type": "object", "description": "Optional Autopilot pipeline launch options." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "automations_manage",
+            "description": "Inspect, view runs, update, enable/disable, run immediately, or delete a TerminalX automation (`show`, `runs`, `update`, `enable`, `disable`, `run`, `delete`).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action", "automation"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["show", "runs", "update", "enable", "disable", "run", "delete"] },
+                    "automation": { "type": "string", "description": "Automation id, id prefix, or name." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max runs to return (for `runs`)." },
+                    "input": { "type": "object", "description": "Fields to update (for `update`)." }
                 },
                 "additionalProperties": false
             }
@@ -1542,6 +1607,41 @@ pub fn full_control_request(
             };
             Ok((cmd.into(), Value::Object(given), default_timeout))
         }
+        "automations_list" => Ok((
+            "automations.list".into(),
+            json!({
+                "project": opt_str(&given, "project"),
+                "includeDuties": opt_bool(&given, "includeDuties"),
+            }),
+            default_timeout,
+        )),
+        "automations_create" => Ok((
+            "automations.create".into(),
+            Value::Object(given),
+            Duration::from_secs(60),
+        )),
+        "automations_manage" => {
+            let action = take_action(&mut given)?;
+            match action.as_str() {
+                "show" | "runs" | "update" | "run" | "delete" => Ok((
+                    format!("automations.{action}"),
+                    Value::Object(given),
+                    Duration::from_secs(60),
+                )),
+                "enable" | "disable" => {
+                    given.insert("enabled".into(), json!(action == "enable"));
+                    Ok((
+                        "automations.setEnabled".into(),
+                        Value::Object(given),
+                        default_timeout,
+                    ))
+                }
+                other => Err(ToolError::new(
+                    "invalid_arguments",
+                    format!("Unknown automations_manage action: {other}"),
+                )),
+            }
+        }
         "machines_manage" => {
             let action = take_action(&mut given)?;
             if !matches!(action.as_str(), "list" | "status" | "add" | "remove") {
@@ -2185,5 +2285,75 @@ mod tests {
         assert_eq!(stdio_cfg["mcpServers"]["terminalx"]["args"], json!(["mcp", "--full", "--read-only"]));
         let http_cfg = client_config_json("terminalx", true, "127.0.0.1", 7742, false);
         assert_eq!(http_cfg["mcpServers"]["terminalx"]["url"], "http://127.0.0.1:7742/mcp");
+    }
+
+    #[test]
+    fn full_mode_automations_tools_route_and_enforce_read_only() {
+        let caller = json!({ "session": null, "tab": null, "cwd": "/tmp" });
+
+        let (cmd, params, _) = full_control_request(
+            "automations_list",
+            json!({ "project": "api", "includeDuties": true }),
+            caller.clone(),
+        )
+        .unwrap();
+        assert_eq!(cmd, "automations.list");
+        assert_eq!(params, json!({ "project": "api", "includeDuties": true }));
+
+        let (cmd, params, _) = full_control_request(
+            "automations_create",
+            json!({
+                "name": "PR review",
+                "project": "api",
+                "agent": "claude",
+                "prompt": "Review PR",
+                "eventTrigger": {
+                    "source": { "kind": "githubPullRequest", "repo": "acme/api", "events": ["opened"] },
+                    "pollIntervalMinutes": 5,
+                    "maxRunsPerTick": 2
+                }
+            }),
+            caller.clone(),
+        )
+        .unwrap();
+        assert_eq!(cmd, "automations.create");
+        assert_eq!(params["name"], "PR review");
+        assert_eq!(params["eventTrigger"]["source"]["kind"], "githubPullRequest");
+
+        let (cmd, params, _) = full_control_request(
+            "automations_manage",
+            json!({ "action": "enable", "automation": "a1" }),
+            caller.clone(),
+        )
+        .unwrap();
+        assert_eq!(cmd, "automations.setEnabled");
+        assert_eq!(params["enabled"], true);
+
+        let (cmd, params, _) = full_control_request(
+            "automations_manage",
+            json!({ "action": "disable", "automation": "a1" }),
+            caller.clone(),
+        )
+        .unwrap();
+        assert_eq!(cmd, "automations.setEnabled");
+        assert_eq!(params["enabled"], false);
+
+        let (cmd, params, _) = full_control_request(
+            "automations_manage",
+            json!({ "action": "runs", "automation": "a1", "limit": 10 }),
+            caller,
+        )
+        .unwrap();
+        assert_eq!(cmd, "automations.runs");
+        assert_eq!(params["limit"], 10);
+
+        // Read-only policy allows automations_list and automations_manage(show|runs),
+        // and blocks automations_create and mutating automations_manage actions.
+        assert!(validate_full_tool_call("automations_list", &json!({}), true).is_ok());
+        assert!(validate_full_tool_call("automations_manage", &json!({ "action": "show", "automation": "a1" }), true).is_ok());
+        assert!(validate_full_tool_call("automations_manage", &json!({ "action": "runs", "automation": "a1" }), true).is_ok());
+        assert!(validate_full_tool_call("automations_create", &json!({ "name": "x", "prompt": "y" }), true).is_err());
+        assert!(validate_full_tool_call("automations_manage", &json!({ "action": "delete", "automation": "a1" }), true).is_err());
+        assert!(validate_full_tool_call("automations_manage", &json!({ "action": "enable", "automation": "a1" }), true).is_err());
     }
 }

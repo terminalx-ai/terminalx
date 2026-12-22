@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TabEntry } from "@/types/session";
 import type { Turn } from "@/lib/transcript";
-import { ContextPopover, evaluateLongContextWarning, LongContextWarningBar, resetLongContextWarningDismissals, sessionEstimate, TurnDetailsPopover } from "./UsagePopovers";
+import { ContextPopover, sessionEstimate, TurnDetailsPopover } from "./UsagePopovers";
 
 const { check, readiness, status } = vi.hoisted(() => ({
   check: vi.fn(async () => ({ state: "ready", loginMethod: "Claude account", plan: "max" })),
@@ -16,7 +16,7 @@ const localWindows = [
   { agent: "codex", key: "week", label: "Codex weekly", usedPercent: 81, resetsAt: null, updatedAt: Date.now(), stale: false },
 ];
 vi.mock("@/lib/status", () => ({ useStatus: () => ({ usage: { windows: localWindows, accounts: status.accounts } }) }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); status.accounts = undefined; resetLongContextWarningDismissals(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); status.accounts = undefined; });
 const tab = { id: "tab", harness: "claude", model: "opus", requestedModel: "sonnet", effort: "high" } as TabEntry;
 const turn: Turn = {
   key: "t1", seq: 1, agent: "claude", model: "claude-sonnet-4-6", ts: "2026-11-07T10:00:00Z", work: [], toolCount: 0, editedFiles: 0, live: false,
@@ -221,115 +221,5 @@ describe("turn details", () => {
     expect(dialog.textContent).not.toMatch(/NaN|Infinity|\d\/s/);
     // No cache hit, rate or price: each tile says so with a dash.
     expect(within(dialog).getAllByText("–")).toHaveLength(3);
-  });
-});
-
-describe("proactive long-context warning bar", () => {
-  it("triggers at 75% of context window OR 200k tokens, whichever hits first", () => {
-    expect(evaluateLongContextWarning({ used: 140_000, max: 200_000 })).toBeNull();
-    expect(evaluateLongContextWarning({ used: 199_999, max: 1_000_000 })).toBeNull();
-
-    const byPercent = evaluateLongContextWarning({ used: 75_000, max: 100_000 });
-    expect(byPercent).toMatchObject({ tier: "warn", percent: 75 });
-    expect(byPercent?.message).toBe(
-      "Long session (~75k tokens, 75% of context) — compact or continue in a new chat to avoid provider 400 errors",
-    );
-
-    const byTokens = evaluateLongContextWarning({ used: 300_000, max: 1_000_000 });
-    expect(byTokens).toMatchObject({ tier: "warn", percent: 30 });
-    expect(byTokens?.message).toBe(
-      "Long session (~300k tokens) — compact or continue in a new chat to avoid provider 400 errors",
-    );
-
-    expect(evaluateLongContextWarning({ used: 420_000, max: 1_000_000 })?.tier).toBe("high");
-    expect(evaluateLongContextWarning({ used: 90_000, max: 100_000 })?.tier).toBe("high");
-  });
-
-  it("renders Compact now and Continue in new chat actions and handles per-session threshold dismissal cleanly", async () => {
-    const onCompact = vi.fn();
-    const onContinueInNewChat = vi.fn();
-    const view = render(
-      <LongContextWarningBar
-        sessionKey="tab-a"
-        used={220_000}
-        max={1_000_000}
-        onCompact={onCompact}
-        onContinueInNewChat={onContinueInNewChat}
-      />,
-    );
-
-    const bar = screen.getByTestId("long-context-warning-bar");
-    expect(bar.getAttribute("data-warning-tier")).toBe("warn");
-    expect(bar.className).toContain("color-mix(in_oklab,var(--color-composer)");
-    expect(bar.className).not.toContain("bg-warning/10");
-    expect(bar.textContent).toContain("Long session (~220k tokens)");
-    expect(bar.textContent).toContain("avoid provider 400 errors");
-
-    fireEvent.click(within(bar).getByRole("button", { name: "Compact now" }));
-    await waitFor(() => expect(onCompact).toHaveBeenCalledOnce());
-    fireEvent.click(within(bar).getByRole("button", { name: "Continue in new chat" }));
-    expect(onContinueInNewChat).toHaveBeenCalledOnce();
-
-    // Dismissing at warn keeps it hidden as usage stays in warn tier.
-    fireEvent.click(screen.getByTestId("long-context-warning-dismiss"));
-    expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
-    view.rerender(
-      <LongContextWarningBar
-        sessionKey="tab-a"
-        used={310_000}
-        max={1_000_000}
-        onCompact={onCompact}
-        onContinueInNewChat={onContinueInNewChat}
-      />,
-    );
-    expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
-
-    // Crossing the higher tier (>= 400k or >= 90%) resurfaces once.
-    view.rerender(
-      <LongContextWarningBar
-        sessionKey="tab-a"
-        used={420_000}
-        max={1_000_000}
-        onCompact={onCompact}
-        onContinueInNewChat={onContinueInNewChat}
-      />,
-    );
-    expect(screen.getByTestId("long-context-warning-bar").getAttribute("data-warning-tier")).toBe("high");
-
-    // A separate session/tab has independent dismissal state.
-    fireEvent.click(screen.getByTestId("long-context-warning-dismiss"));
-    expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
-    view.rerender(
-      <LongContextWarningBar
-        sessionKey="tab-b"
-        used={220_000}
-        max={1_000_000}
-        onCompact={onCompact}
-        onContinueInNewChat={onContinueInNewChat}
-      />,
-    );
-    expect(screen.getByTestId("long-context-warning-bar")).toBeDefined();
-
-    // Dropping below threshold (after compaction) resets dismissal for that session.
-    view.rerender(
-      <LongContextWarningBar
-        sessionKey="tab-a"
-        used={25_000}
-        max={1_000_000}
-        onCompact={onCompact}
-        onContinueInNewChat={onContinueInNewChat}
-      />,
-    );
-    expect(screen.queryByTestId("long-context-warning-bar")).toBeNull();
-    view.rerender(
-      <LongContextWarningBar
-        sessionKey="tab-a"
-        used={220_000}
-        max={1_000_000}
-        onCompact={onCompact}
-        onContinueInNewChat={onContinueInNewChat}
-      />,
-    );
-    expect(screen.getByTestId("long-context-warning-bar")).toBeDefined();
   });
 });

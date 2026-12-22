@@ -326,6 +326,28 @@ try {
         Assert-TestEqual $threwOwn $true "query '$selector' rejected with own_app_protected"
     }
 
+    # allowOwnApp setting lifts own-app refusal for both dev and release selectors, keeping password managers blocked.
+    $ownAppAllowed = [pscustomobject]@{
+        pid = 9999
+        executablePath = "C:\Program Files\TerminalX\terminalx.exe"
+        executableName = "terminalx"
+        appIdentifier = "com.terminalx.dev"
+        releaseBundleId = "com.terminalx.next"
+        appNames = @("TerminalX", "Raccoon")
+        windowClasses = @("terminalx", "raccoon")
+        allowOwnWindowsForTests = $false
+        allowOwnApp = $true
+    }
+    Assert-TestEqual (Test-TerminalXOwnAppIdentity -TargetPid 9999 -Names @("TerminalX") -OwnApp $ownAppAllowed) $false "allowOwnApp lifts owner pid protection"
+    Assert-TestEqual (Test-TerminalXOwnAppIdentity -TargetPid 42 -Names @("com.terminalx.next") -OwnApp $ownAppAllowed) $false "allowOwnApp lifts release bundle protection"
+    Assert-TerminalXQueryAllowed "TerminalX" $ownAppAllowed
+    Assert-TerminalXQueryAllowed "com.terminalx.next" $ownAppAllowed
+    $threwPw = $false
+    try { Assert-TerminalXQueryAllowed "1Password" $ownAppAllowed } catch {
+        if ($_.Exception.Message -like "appBlocked*") { $threwPw = $true }
+    }
+    Assert-TestEqual $threwPw $true "allowOwnApp keeps password managers blocked"
+
     # S-26: coordinate bounds enforcement
     $frame = New-TerminalXFrame 100 200 300 200
     $validPt = Get-TerminalXScreenPoint ([pscustomobject]@{ x = 50; y = 75; element = $null }) $frame
