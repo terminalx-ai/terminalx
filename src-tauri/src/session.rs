@@ -1949,6 +1949,8 @@ pub struct SessionManager {
     swarm_host: Arc<std::sync::OnceLock<Arc<crate::swarm_host::SwarmHost>>>,
     /// Active cross-device handoff fences blocking concurrent sends on fenced source tabs.
     handoff_fences: Arc<crate::fleet::SessionFenceRegistry>,
+    /// Automatic usage-limit / rate-limit recovery worker for sessions and Swarm workers.
+    auto_resume: Arc<crate::session_recovery::AutoResumeWorker>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -4401,7 +4403,39 @@ impl SessionManager {
             resume_fallback_tried: Arc::default(),
             swarm_host: Arc::new(std::sync::OnceLock::new()),
             handoff_fences: Arc::new(crate::fleet::SessionFenceRegistry::open_default()),
+            auto_resume: if cfg!(test) {
+                crate::session_recovery::AutoResumeWorker::new(None)
+            } else {
+                crate::session_recovery::AutoResumeWorker::open_default()
+            },
         };
+        {
+            struct ManagerAutoResumeDispatcher(SessionManager);
+            impl crate::session_recovery::AutoResumeDispatcher for ManagerAutoResumeDispatcher {
+                fn dispatch_auto_resume(
+                    &self,
+                    entry: &crate::session_recovery::AutoResumeEntry,
+                    prompt: &str,
+                ) -> Result<()> {
+                    let _ = self.0.send(
+                        &entry.session_id,
+                        &entry.tab_id,
+                        prompt.to_string(),
+                        Vec::new(),
+                    )?;
+                    Ok(())
+                }
+            }
+            let mut dispatch_mgr = manager.clone();
+            drop(dispatch_mgr.watcher_lifetime.take());
+            manager.auto_resume.attach_runtime(
+                Arc::clone(&manager.sink),
+                Arc::new(ManagerAutoResumeDispatcher(dispatch_mgr)),
+            );
+            if !cfg!(test) {
+                manager.auto_resume.start_background_loop();
+            }
+        }
         let mut watcher = manager.clone();
         // The polling copy must not keep its own lifetime alive. In particular,
         // dropping a test fixture must release its thread and retained state.
@@ -8762,8 +8796,51 @@ impl SessionManager {
         }
     }
 
+    /// Access the automatic usage-limit recovery worker owned by this session manager.
+    pub fn auto_resume(&self) -> Arc<crate::session_recovery::AutoResumeWorker> {
+        Arc::clone(&self.auto_resume)
+    }
+
+    fn auto_resume_observe(&self, rt: &TabRuntime, payload: &Payload) {
+        match payload {
+            Payload::UserMessage { queued: false, .. } => {
+                self.auto_resume.on_manual_resume(&rt.session_id, &rt.tab_id);
+                return;
+            }
+            Payload::TurnCompleted { status: TurnStatus::Ok, .. } => {
+                self.auto_resume.on_turn_succeeded(&rt.session_id, &rt.tab_id);
+                return;
+            }
+            _ => {}
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Some(reset) = crate::session_recovery::extract_rate_limit_reset(payload, now_ms) {
+            let swarm_member = self
+                .swarm_host
+                .get()
+                .and_then(|host| host.manager().lookup_member_by_tab(&rt.session_id, &rt.tab_id));
+            let (is_swarm_worker, swarm_id, worker_name) = match swarm_member {
+                Some((sid, name)) => (true, Some(sid), Some(name)),
+                None => (false, None, None),
+            };
+            let _ = self.auto_resume.arm_at(
+                crate::session_recovery::ArmAutoResumeRequest {
+                    session_id: rt.session_id.clone(),
+                    tab_id: rt.tab_id.clone(),
+                    resets_at_ms: reset.resets_at_ms,
+                    window: reset.window,
+                    is_swarm_worker,
+                    swarm_id,
+                    worker_name,
+                },
+                now_ms,
+            );
+        }
+    }
+
     /// Kill the agent but keep resume state, so the next prompt resumes.
     pub fn stop(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        self.auto_resume.on_session_stopped(session_id, tab_id);
         self.secret_handles.revoke_for_tab(session_id, tab_id);
         self.stop_with(session_id, tab_id, false)?;
         self.observer.automation_cancelled(session_id, tab_id, "The automation agent was stopped.");
@@ -10160,6 +10237,7 @@ impl SessionManager {
     /// recorded.
     pub fn switch_account(&self, session_id: &str, tab_id: &str, account: &str) -> Result<bool> {
         let restarted = self.switch_account_on(session_id, tab_id, account)?;
+        self.auto_resume.on_account_switched(session_id, tab_id);
         // The person's own move: automatic switching leaves it there until
         // that account is full (#981).
         self.account_moved_by_hand(session_id, tab_id, account);
@@ -14947,6 +15025,7 @@ impl SessionManager {
             }
             self.account_switch_observe(rt, &payload);
             self.agent_failover_observe(rt, &payload);
+            self.auto_resume_observe(rt, &payload);
         }
         match &payload {
             Payload::TurnStarted { provider_session_id: Some(pid), .. } => {

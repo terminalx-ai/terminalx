@@ -160,6 +160,7 @@ mod media_types;
 mod attachments;
 pub mod artifacts;
 pub mod artifact_preview;
+pub mod session_recovery;
 pub mod environment_recipes;
 pub mod enterprise_secrets;
 pub mod os_sandbox;
@@ -586,6 +587,7 @@ pub fn run() {
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
         .manage(remote_dev_proxy::RemoteDevProxyRegistry::shared())
         .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
+        .manage(session_recovery::AutoResumeWorker::open_default())
         .manage(secret_handle_store)
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
             let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
@@ -1901,6 +1903,11 @@ pub fn run() {
             commands::sessions_handoff_fence,
             commands::sessions_handoff_device,
             swarm_board::commands::swarm_remote_turn_completed,
+            session_recovery::commands::session_auto_resume_arm,
+            session_recovery::commands::session_auto_resume_cancel,
+            session_recovery::commands::session_auto_resume_snooze,
+            session_recovery::commands::session_auto_resume_get,
+            session_recovery::commands::session_auto_resume_list,
             mcp_gateway::mcp_gateway_get_config,
             mcp_gateway::mcp_gateway_save_config,
             mcp_gateway::mcp_gateway_set_token,
@@ -2030,6 +2037,7 @@ pub fn run() {
                 // agent PTYs here too so their MCP pipes receive EOF, just as
                 // they do when an individual session is stopped (PRO-116).
                 if let Some(manager) = state.manager() {
+                    manager.auto_resume().shutdown();
                     manager.closing();
                 }
                 state.host.kill_all();

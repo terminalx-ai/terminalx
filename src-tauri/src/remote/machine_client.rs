@@ -1158,8 +1158,11 @@ pub async fn pair_through_relay(invite: &crate::machine_wire::MachineRelay, me: 
 // ------------------------------------------------------------------ the supervisor
 
 enum Command {
-    /// Wake, a network change or a route probe: check the link, or retry now.
+    /// A network change or route probe: check the link, or retry now.
     Nudge,
+    /// System wake from sleep: cancel stale pre-sleep probes, tighten any
+    /// in-flight liveness check to bounded `WAKE_LIVENESS_TIMEOUT`, and probe fast.
+    Wake,
     /// "Try again": a nudge that also leaves `accessRemoved` and `needsUpdate`.
     TryAgain,
     /// The signed-in account or the machine's route setting changed: the
@@ -1246,6 +1249,10 @@ impl MachineSupervisor {
 
     pub fn nudge(&self) {
         let _ = self.shared.commands.send(Command::Nudge);
+    }
+
+    pub fn wake(&self) {
+        let _ = self.shared.commands.send(Command::Wake);
     }
 
     pub fn try_again(&self) {
@@ -1583,7 +1590,7 @@ impl Run {
                             _ = self.stopped.changed() => break 'own,
                             command = commands.recv() => match command {
                                 // Retry at once, with the backoff from its start.
-                                Some(Command::Nudge | Command::TryAgain) => {
+                                Some(Command::Nudge | Command::Wake | Command::TryAgain) => {
                                     self.attempt = 0;
                                     self.failover.clear_backoffs();
                                     break;
@@ -1941,6 +1948,33 @@ impl Run {
                             }
                             None
                         }
+                        Some(Command::Wake) => {
+                            // Cancel any pre-sleep background probe that may be stuck on a half-open socket.
+                            if let Some(bg) = self.background.take() {
+                                bg.cancel().await;
+                            }
+                            let now_std = Instant::now();
+                            let wake_cap = super::wake_reconnect::bounded_wake_check_deadline(None, now_std);
+                            let wake_deadline = tokio::time::Instant::now()
+                                + wake_cap.saturating_duration_since(now_std);
+                            match &mut check {
+                                Some((_, _, existing_deadline)) => {
+                                    // Tighten pre-sleep heartbeat (10s) down to bounded 3s wake probe timeout.
+                                    if *existing_deadline > wake_deadline {
+                                        *existing_deadline = wake_deadline;
+                                    }
+                                }
+                                None => {
+                                    let id = self.own_request(&live);
+                                    check = Some((id, now_std, wake_deadline));
+                                }
+                            }
+                            self.failover.clear_non_flapping_backoffs();
+                            if live.route.kind().rank() > RouteKind::Local.rank() {
+                                self.start_probe(live.route.kind(), true).await;
+                            }
+                            None
+                        }
                         Some(Command::TryAgain) => {
                             if check.is_none() {
                                 let id = self.own_request(&live);
@@ -2102,10 +2136,18 @@ impl Owners {
         }
     }
 
-    /// Nudge every owner: a wake or a network change.
+    /// Nudge every owner: a network change.
     pub fn nudge_all(&self) {
         for supervisor in self.all() {
             supervisor.nudge();
+        }
+    }
+
+    /// Wake every owner after system sleep: cancels stale pre-sleep probes and
+    /// tightens liveness checks to bounded post-sleep timeouts.
+    pub fn wake_all(&self) {
+        for supervisor in self.all() {
+            supervisor.wake();
         }
     }
 }

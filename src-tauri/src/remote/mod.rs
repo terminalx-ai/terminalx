@@ -47,5 +47,6 @@ pub mod ports;
 pub mod protocol;
 pub mod server;
 pub(crate) mod session_target;
+pub mod wake_reconnect;
 #[cfg(test)]
 mod swarm_tests;

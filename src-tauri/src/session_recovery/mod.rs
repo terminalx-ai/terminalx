@@ -1,0 +1,896 @@
+//! Automatic usage-limit and rate-limit recovery worker.
+//!
+//! Detects structured `usage_limit` / rate-limit errors carrying a reset
+//! timestamp (`resetsAt`, `resetAt`, `retry-after`, etc.) on active sessions
+//! and Swarm workers, and arms an idempotent, user-cancellable, snoozable
+//! auto-resume timer:
+//! - Wait duration is strictly capped at 24 hours (`MAX_WAIT_MS`).
+//! - Retry budget is strictly bounded per turn/window (`MAX_AUTO_RESUMES_PER_WINDOW`).
+//! - Every armed entry carries a persistent idempotent `dispatch_id` recorded
+//!   on disk before dispatch so restarts never double-fire.
+//! - Dispatches `"Continue where you left off."` once the reset window passes
+//!   unless cancelled, snoozed, manually resumed, or account-switched.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use chrono::DateTime;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::events::{Payload, TurnStatus};
+use crate::recovery::RecoveryKind;
+use crate::sink::EventSink;
+
+#[cfg(feature = "desktop")]
+pub mod commands;
+
+#[cfg(test)]
+mod tests;
+
+/// Exact prompt sent automatically once a rate-limit reset window passes.
+pub const AUTO_RESUME_PROMPT: &str = "Continue where you left off.";
+/// Tauri / EventSink event emitted whenever an auto-resume timer changes state.
+pub const SESSION_AUTO_RESUME_EVENT: &str = "session_auto_resume_changed";
+/// Maximum allowed wait duration before auto-resume fires (24 hours).
+pub const MAX_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
+/// Small safety buffer added past a provider reset timestamp for clock skew.
+pub const RESET_SKEW_BUFFER_MS: i64 = 2_000;
+/// Default user snooze increment (15 minutes).
+pub const DEFAULT_SNOOZE_MS: i64 = 15 * 60 * 1000;
+/// Minimum user snooze increment (1 minute).
+pub const MIN_SNOOZE_MS: i64 = 60 * 1000;
+/// Maximum automatic resumes allowed per turn/window before requiring user action.
+pub const MAX_AUTO_RESUMES_PER_WINDOW: u32 = 3;
+/// Persisted ring buffer of already-dispatched idempotent IDs.
+pub const MAX_DISPATCHED_HISTORY: usize = 256;
+/// Persistence filename under TerminalX home directory.
+pub const STORE_FILE: &str = "session-auto-resume.json";
+/// Tolerance when treating a repeated rate-limit event as the same reset window.
+const SAME_WINDOW_TOLERANCE_MS: i64 = 5_000;
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn entry_key(session_id: &str, tab_id: &str) -> String {
+    format!("{session_id}\0{tab_id}")
+}
+
+/// Lifecycle state of an auto-resume timer for a single `(session_id, tab_id)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoResumeStatus {
+    Armed,
+    Snoozed,
+    Dispatching,
+    Dispatched,
+    Cancelled,
+    Exhausted,
+    Failed,
+}
+
+impl AutoResumeStatus {
+    pub fn is_pending(self) -> bool {
+        matches!(self, Self::Armed | Self::Snoozed)
+    }
+}
+
+/// Extracted rate-limit reset metadata from an agent event payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitReset {
+    pub resets_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    pub source: String,
+}
+
+/// Request to arm an automatic resume timer for a session tab or Swarm worker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmAutoResumeRequest {
+    pub session_id: String,
+    pub tab_id: String,
+    pub resets_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    #[serde(default)]
+    pub is_swarm_worker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_name: Option<String>,
+}
+
+/// Serializable state of one session/tab auto-resume entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoResumeEntry {
+    pub session_id: String,
+    pub tab_id: String,
+    /// Persistent idempotent receipt identifier ensuring restarts never double-fire.
+    pub dispatch_id: String,
+    pub status: AutoResumeStatus,
+    /// Original reset timestamp reported by the provider (epoch ms).
+    pub resets_at_ms: i64,
+    /// Scheduled dispatch timestamp (epoch ms) after skew buffer, cap, or snooze.
+    pub resume_at_ms: i64,
+    pub armed_at_ms: i64,
+    pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    pub capped: bool,
+    pub attempts_used: u32,
+    pub max_attempts: u32,
+    pub snooze_count: u32,
+    pub is_swarm_worker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// Live change event published over `SESSION_AUTO_RESUME_EVENT`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoResumeEvent {
+    pub action: String,
+    pub entry: AutoResumeEntry,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedState {
+    version: u32,
+    entries: Vec<AutoResumeEntry>,
+    dispatched_ids: Vec<String>,
+}
+
+/// Runtime callback that actually sends the auto-resume prompt to a tab or Swarm worker.
+pub trait AutoResumeDispatcher: Send + Sync + 'static {
+    fn dispatch_auto_resume(&self, entry: &AutoResumeEntry, prompt: &str) -> Result<()>;
+}
+
+/// Normalize an epoch timestamp that may be expressed in seconds or milliseconds.
+pub fn normalize_epoch_ms(raw: i64) -> Option<i64> {
+    if raw <= 0 {
+        return None;
+    }
+    // Epoch seconds (e.g. 1_791_745_200) vs milliseconds (e.g. 1_791_745_200_000).
+    let ms = if raw < 10_000_000_000 {
+        raw.checked_mul(1_000)?
+    } else {
+        raw
+    };
+    // Sanity floor: 2020-01-01T00:00:00Z in ms.
+    if ms < 1_577_836_800_000 {
+        return None;
+    }
+    Some(ms)
+}
+
+/// Parse a structured or semi-structured rate-limit reset timestamp from provider error text.
+///
+/// Recognizes:
+/// - `resetsAt` / `resetAt` / `resets_at` / `reset_at` (epoch seconds, epoch ms, or RFC3339/ISO-8601)
+/// - `retry-after-ms` / `retry_after_ms` / `retryAfterMs`
+/// - `retry-after` / `retry_after` / `retryAfter` (relative seconds or HTTP/ISO date)
+pub fn parse_reset_timestamp_from_text(text: &str, now_ms: i64) -> Option<i64> {
+    use std::sync::OnceLock;
+
+    static RESET_ISO_RE: OnceLock<Regex> = OnceLock::new();
+    static RESET_NUM_RE: OnceLock<Regex> = OnceLock::new();
+    static RETRY_AFTER_MS_RE: OnceLock<Regex> = OnceLock::new();
+    static RETRY_AFTER_SEC_RE: OnceLock<Regex> = OnceLock::new();
+
+    let iso_re = RESET_ISO_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:"?(?:resets?[_-]?at)"?\s*[:=]\s*"?)(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))"#,
+        )
+        .expect("valid iso reset regex")
+    });
+    if let Some(caps) = iso_re.captures(text) {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(&caps[1]) {
+            return Some(dt.timestamp_millis());
+        }
+    }
+
+    let num_re = RESET_NUM_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:"?(?:resets?[_-]?at)"?\s*[:=]\s*"?)(\d{9,16})\b"#)
+            .expect("valid numeric reset regex")
+    });
+    if let Some(caps) = num_re.captures(text) {
+        if let Ok(raw) = caps[1].parse::<i64>() {
+            if let Some(ms) = normalize_epoch_ms(raw) {
+                return Some(ms);
+            }
+        }
+    }
+
+    let retry_ms_re = RETRY_AFTER_MS_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:"?retry[_-]?after[_-]?ms"?\s*[:=]\s*"?)(\d{1,10})\b"#)
+            .expect("valid retry-after-ms regex")
+    });
+    if let Some(caps) = retry_ms_re.captures(text) {
+        if let Ok(delta) = caps[1].parse::<i64>() {
+            if delta > 0 {
+                return now_ms.checked_add(delta.min(MAX_WAIT_MS));
+            }
+        }
+    }
+
+    let retry_sec_re = RETRY_AFTER_SEC_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:"?retry[_-]?after"?\s*[:=]\s*"?)(\d{1,7})(?:\s*(?:s|sec|secs|seconds))?\b"#)
+            .expect("valid retry-after regex")
+    });
+    if let Some(caps) = retry_sec_re.captures(text) {
+        if let Ok(secs) = caps[1].parse::<i64>() {
+            if secs > 0 {
+                let delta = secs.saturating_mul(1_000).min(MAX_WAIT_MS);
+                return now_ms.checked_add(delta);
+            }
+        }
+    }
+
+    None
+}
+
+/// Extract a structured usage-limit / rate-limit reset timestamp from a runtime event payload.
+pub fn extract_rate_limit_reset(payload: &Payload, now_ms: i64) -> Option<RateLimitReset> {
+    match payload {
+        Payload::RateLimited {
+            status,
+            resets_at,
+            window,
+            message,
+        } => {
+            if let Some(raw) = *resets_at {
+                let raw_i64 = i64::try_from(raw).ok()?;
+                let resets_at_ms = normalize_epoch_ms(raw_i64)?;
+                // Only auto-arm when rejected or when a reset timestamp is explicitly attached to a hard stop.
+                if status.as_deref() == Some("allowed_warning") {
+                    return None;
+                }
+                return Some(RateLimitReset {
+                    resets_at_ms,
+                    window: window.clone(),
+                    source: "rate_limited".to_string(),
+                });
+            }
+            if status.as_deref() == Some("rejected") {
+                if let Some(msg) = message.as_deref() {
+                    if let Some(resets_at_ms) = parse_reset_timestamp_from_text(msg, now_ms) {
+                        return Some(RateLimitReset {
+                            resets_at_ms,
+                            window: window.clone(),
+                            source: "rate_limited_message".to_string(),
+                        });
+                    }
+                }
+            }
+            None
+        }
+        Payload::Error { message, .. } => {
+            let kind = RecoveryKind::classify(message);
+            if !matches!(kind, RecoveryKind::UsageLimit | RecoveryKind::Capacity) {
+                return None;
+            }
+            let resets_at_ms = parse_reset_timestamp_from_text(message, now_ms)?;
+            Some(RateLimitReset {
+                resets_at_ms,
+                window: None,
+                source: "error_payload".to_string(),
+            })
+        }
+        Payload::TurnCompleted {
+            status: TurnStatus::Error,
+            final_text,
+            detail,
+            ..
+        } => {
+            let mut combined = String::new();
+            if let Some(text) = final_text.as_deref() {
+                combined.push_str(text);
+            }
+            if let Some(d) = detail.as_deref() {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(d);
+            }
+            if combined.trim().is_empty() {
+                return None;
+            }
+            let kind = RecoveryKind::classify(&combined);
+            if !matches!(kind, RecoveryKind::UsageLimit | RecoveryKind::Capacity) {
+                return None;
+            }
+            let resets_at_ms = parse_reset_timestamp_from_text(&combined, now_ms)?;
+            Some(RateLimitReset {
+                resets_at_ms,
+                window: None,
+                source: "turn_completed_error".to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+struct WorkerState {
+    entries: HashMap<String, AutoResumeEntry>,
+    dispatched_order: VecDeque<String>,
+    dispatched_set: HashSet<String>,
+    /// Tabs currently inside `dispatch_auto_resume` so the synthetic user message
+    /// produced by our own dispatch does not self-cancel the entry.
+    self_dispatching: HashSet<String>,
+}
+
+impl WorkerState {
+    fn empty() -> Self {
+        Self {
+            entries: HashMap::new(),
+            dispatched_order: VecDeque::new(),
+            dispatched_set: HashSet::new(),
+            self_dispatching: HashSet::new(),
+        }
+    }
+
+    fn record_dispatched_id(&mut self, dispatch_id: &str) {
+        if self.dispatched_set.insert(dispatch_id.to_string()) {
+            self.dispatched_order.push_back(dispatch_id.to_string());
+            while self.dispatched_order.len() > MAX_DISPATCHED_HISTORY {
+                if let Some(evicted) = self.dispatched_order.pop_front() {
+                    self.dispatched_set.remove(&evicted);
+                }
+            }
+        }
+    }
+
+    fn snapshot_persisted(&self) -> PersistedState {
+        let mut entries: Vec<AutoResumeEntry> = self.entries.values().cloned().collect();
+        entries.sort_by(|a, b| a.resume_at_ms.cmp(&b.resume_at_ms));
+        PersistedState {
+            version: 1,
+            entries,
+            dispatched_ids: self.dispatched_order.iter().cloned().collect(),
+        }
+    }
+
+    fn next_due_ms(&self) -> Option<i64> {
+        self.entries
+            .values()
+            .filter(|entry| entry.status.is_pending())
+            .map(|entry| entry.resume_at_ms)
+            .min()
+    }
+}
+
+/// Persistent, idempotent background worker managing usage-limit auto-resume timers.
+pub struct AutoResumeWorker {
+    state: Mutex<WorkerState>,
+    wake: Condvar,
+    store_path: Option<PathBuf>,
+    sink: Mutex<Option<Arc<dyn EventSink>>>,
+    dispatcher: Mutex<Option<Arc<dyn AutoResumeDispatcher>>>,
+    shutdown: AtomicBool,
+    loop_started: AtomicBool,
+}
+
+impl AutoResumeWorker {
+    /// Create a worker backed by `$TERMINALX_HOME/session-auto-resume.json`.
+    pub fn open_default() -> Arc<Self> {
+        let path = crate::store::root().ok().map(|dir| dir.join(STORE_FILE));
+        Self::new(path)
+    }
+
+    /// Create a worker with an explicit persistence file path (or `None` for in-memory only).
+    pub fn new(store_path: Option<PathBuf>) -> Arc<Self> {
+        let state = store_path
+            .as_deref()
+            .and_then(load_persisted)
+            .unwrap_or_else(WorkerState::empty);
+        Arc::new(Self {
+            state: Mutex::new(state),
+            wake: Condvar::new(),
+            store_path,
+            sink: Mutex::new(None),
+            dispatcher: Mutex::new(None),
+            shutdown: AtomicBool::new(false),
+            loop_started: AtomicBool::new(false),
+        })
+    }
+
+    /// Wire the event sink and prompt dispatcher (called once by `SessionManager`).
+    pub fn attach_runtime(
+        &self,
+        sink: Arc<dyn EventSink>,
+        dispatcher: Arc<dyn AutoResumeDispatcher>,
+    ) {
+        *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+        *self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(dispatcher);
+        self.wake.notify_all();
+    }
+
+    /// Start the background deadline loop (idempotent: only one thread spawns).
+    pub fn start_background_loop(self: &Arc<Self>) {
+        if self.loop_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let _ = std::thread::Builder::new()
+            .name("session-auto-resume".to_string())
+            .spawn(move || {
+                while let Some(worker) = weak.upgrade() {
+                    if worker.shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let now = now_epoch_ms();
+                    let _ = worker.process_due(now);
+                    let guard = worker.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if worker.shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let wait = match guard.next_due_ms() {
+                        Some(due) => {
+                            let remaining = (due - now_epoch_ms()).max(50);
+                            Duration::from_millis(remaining.min(30_000) as u64)
+                        }
+                        None => Duration::from_secs(30),
+                    };
+                    let _ = worker.wake.wait_timeout(guard, wait);
+                }
+            });
+    }
+
+    /// Stop the background loop cleanly.
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
+    fn emit(&self, action: &str, entry: &AutoResumeEntry) {
+        let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(sink) = sink {
+            sink.emit(
+                SESSION_AUTO_RESUME_EVENT,
+                &AutoResumeEvent {
+                    action: action.to_string(),
+                    entry: entry.clone(),
+                },
+            );
+        }
+    }
+
+    fn persist_snapshot(&self, snapshot: &PersistedState) {
+        if let Some(path) = self.store_path.as_deref() {
+            if let Err(err) = write_persisted_atomic(path, snapshot) {
+                log::warn!("session_recovery: failed persisting auto-resume state: {err:#}");
+            }
+        }
+    }
+
+    /// Arm an automatic resume timer for `(session_id, tab_id)` at `resets_at_ms`.
+    pub fn arm(&self, req: ArmAutoResumeRequest) -> Result<AutoResumeEntry, String> {
+        self.arm_at(req, now_epoch_ms())
+    }
+
+    /// Deterministic clock variant of [`Self::arm`] used by unit tests and runtime callers.
+    pub fn arm_at(
+        &self,
+        req: ArmAutoResumeRequest,
+        now_ms: i64,
+    ) -> Result<AutoResumeEntry, String> {
+        if req.session_id.trim().is_empty() || req.tab_id.trim().is_empty() {
+            return Err("session_id and tab_id are required".to_string());
+        }
+        let resets_at_ms = normalize_epoch_ms(req.resets_at_ms)
+            .ok_or_else(|| "invalid reset timestamp".to_string())?;
+        let raw_target = resets_at_ms.saturating_add(RESET_SKEW_BUFFER_MS);
+        let max_target = now_ms.saturating_add(MAX_WAIT_MS);
+        let capped = raw_target > max_target;
+        let resume_at_ms = raw_target.min(max_target).max(now_ms.saturating_add(1_000));
+
+        let key = entry_key(&req.session_id, &req.tab_id);
+        let (entry, action, snapshot) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut prior_attempts = 0u32;
+
+            if let Some(existing) = state.entries.get(&key) {
+                prior_attempts = existing.attempts_used;
+                // Idempotent re-arm for the same reset window while pending: keep existing
+                // dispatch_id and snooze state intact so repeated rate-limit events do not churn.
+                if existing.status.is_pending()
+                    && (existing.resets_at_ms - resets_at_ms).abs() <= SAME_WINDOW_TOLERANCE_MS
+                {
+                    return Ok(existing.clone());
+                }
+            }
+
+            if prior_attempts >= MAX_AUTO_RESUMES_PER_WINDOW {
+                let exhausted = AutoResumeEntry {
+                    session_id: req.session_id,
+                    tab_id: req.tab_id,
+                    dispatch_id: format!("ar-exhausted-{}", uuid::Uuid::new_v4().simple()),
+                    status: AutoResumeStatus::Exhausted,
+                    resets_at_ms,
+                    resume_at_ms,
+                    armed_at_ms: now_ms,
+                    updated_at_ms: now_ms,
+                    window: req.window,
+                    capped,
+                    attempts_used: prior_attempts,
+                    max_attempts: MAX_AUTO_RESUMES_PER_WINDOW,
+                    snooze_count: 0,
+                    is_swarm_worker: req.is_swarm_worker,
+                    swarm_id: req.swarm_id,
+                    worker_name: req.worker_name,
+                    cancel_reason: None,
+                    last_error: Some(
+                        "Automatic resume budget reached for this turn window.".to_string(),
+                    ),
+                };
+                state.entries.insert(key, exhausted.clone());
+                let snap = state.snapshot_persisted();
+                (exhausted, "exhausted", snap)
+            } else {
+                let armed = AutoResumeEntry {
+                    session_id: req.session_id,
+                    tab_id: req.tab_id,
+                    dispatch_id: format!("ar-{}", uuid::Uuid::new_v4().simple()),
+                    status: AutoResumeStatus::Armed,
+                    resets_at_ms,
+                    resume_at_ms,
+                    armed_at_ms: now_ms,
+                    updated_at_ms: now_ms,
+                    window: req.window,
+                    capped,
+                    attempts_used: prior_attempts,
+                    max_attempts: MAX_AUTO_RESUMES_PER_WINDOW,
+                    snooze_count: 0,
+                    is_swarm_worker: req.is_swarm_worker,
+                    swarm_id: req.swarm_id,
+                    worker_name: req.worker_name,
+                    cancel_reason: None,
+                    last_error: None,
+                };
+                state.entries.insert(key, armed.clone());
+                let snap = state.snapshot_persisted();
+                (armed, "armed", snap)
+            }
+        };
+
+        self.persist_snapshot(&snapshot);
+        self.wake.notify_all();
+        self.emit(action, &entry);
+        log::info!(
+            "session_recovery: auto-resume state={action} wait_ms={} attempt={}/{} swarm_worker={}",
+            (entry.resume_at_ms - now_ms).max(0),
+            entry.attempts_used,
+            entry.max_attempts,
+            entry.is_swarm_worker,
+        );
+        Ok(entry)
+    }
+
+    /// Snooze a pending auto-resume timer by `snooze_ms` (default 15m, clamped 1m..=24h).
+    pub fn snooze(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        snooze_ms: Option<i64>,
+    ) -> Result<Option<AutoResumeEntry>, String> {
+        self.snooze_at(session_id, tab_id, snooze_ms, now_epoch_ms())
+    }
+
+    pub fn snooze_at(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        snooze_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<Option<AutoResumeEntry>, String> {
+        let delta = snooze_ms
+            .unwrap_or(DEFAULT_SNOOZE_MS)
+            .clamp(MIN_SNOOZE_MS, MAX_WAIT_MS);
+        let key = entry_key(session_id, tab_id);
+        let updated = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(existing) = state.entries.get_mut(&key) else {
+                return Ok(None);
+            };
+            if !existing.status.is_pending() {
+                return Ok(Some(existing.clone()));
+            }
+            let max_target = now_ms.saturating_add(MAX_WAIT_MS);
+            let next_target = existing.resume_at_ms.max(now_ms).saturating_add(delta);
+            existing.capped = next_target > max_target;
+            existing.resume_at_ms = next_target.min(max_target);
+            existing.status = AutoResumeStatus::Snoozed;
+            existing.snooze_count = existing.snooze_count.saturating_add(1);
+            existing.updated_at_ms = now_ms;
+            let cloned = existing.clone();
+            let snap = state.snapshot_persisted();
+            (cloned, snap)
+        };
+        self.persist_snapshot(&updated.1);
+        self.wake.notify_all();
+        self.emit("snoozed", &updated.0);
+        log::info!(
+            "session_recovery: snoozed auto-resume (snooze_count={}, wait_ms={})",
+            updated.0.snooze_count,
+            (updated.0.resume_at_ms - now_ms).max(0),
+        );
+        Ok(Some(updated.0))
+    }
+
+    /// Cancel an active auto-resume timer for `(session_id, tab_id)`.
+    pub fn cancel(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        reason: &str,
+    ) -> Result<Option<AutoResumeEntry>, String> {
+        self.cancel_at(session_id, tab_id, reason, now_epoch_ms())
+    }
+
+    pub fn cancel_at(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<Option<AutoResumeEntry>, String> {
+        let key = entry_key(session_id, tab_id);
+        let cancelled = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(existing) = state.entries.get_mut(&key) else {
+                return Ok(None);
+            };
+            if !existing.status.is_pending() {
+                return Ok(Some(existing.clone()));
+            }
+            existing.status = AutoResumeStatus::Cancelled;
+            existing.cancel_reason = Some(reason.to_string());
+            existing.updated_at_ms = now_ms;
+            let cloned = existing.clone();
+            let snap = state.snapshot_persisted();
+            (cloned, snap)
+        };
+        self.persist_snapshot(&cancelled.1);
+        self.wake.notify_all();
+        self.emit("cancelled", &cancelled.0);
+        log::info!("session_recovery: cancelled auto-resume (reason={reason})");
+        Ok(Some(cancelled.0))
+    }
+
+    /// Called when the user manually sends a message to `(session_id, tab_id)`.
+    /// Ignored if the message is our own in-flight auto-resume dispatch.
+    pub fn on_manual_resume(&self, session_id: &str, tab_id: &str) {
+        self.on_manual_resume_at(session_id, tab_id, now_epoch_ms());
+    }
+
+    pub fn on_manual_resume_at(&self, session_id: &str, tab_id: &str, now_ms: i64) {
+        let key = entry_key(session_id, tab_id);
+        let is_self = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .self_dispatching
+            .contains(&key);
+        if is_self {
+            return;
+        }
+        let _ = self.cancel_at(session_id, tab_id, "manual_resume", now_ms);
+    }
+
+    /// Called when the tab switches accounts so a stale timer never fires on the new account.
+    pub fn on_account_switched(&self, session_id: &str, tab_id: &str) {
+        let _ = self.cancel_at(session_id, tab_id, "account_switched", now_epoch_ms());
+    }
+
+    /// Called when the user stops or closes the tab/session.
+    pub fn on_session_stopped(&self, session_id: &str, tab_id: &str) {
+        let _ = self.cancel_at(session_id, tab_id, "session_stopped", now_epoch_ms());
+    }
+
+    /// Called when a turn finishes cleanly (`TurnStatus::Ok`), resetting the per-turn budget.
+    pub fn on_turn_succeeded(&self, session_id: &str, tab_id: &str) {
+        self.on_turn_succeeded_at(session_id, tab_id, now_epoch_ms());
+    }
+
+    pub fn on_turn_succeeded_at(&self, session_id: &str, tab_id: &str, now_ms: i64) {
+        let key = entry_key(session_id, tab_id);
+        let cleared = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(mut removed) = state.entries.remove(&key) else {
+                return;
+            };
+            removed.updated_at_ms = now_ms;
+            let snap = state.snapshot_persisted();
+            (removed, snap)
+        };
+        self.persist_snapshot(&cleared.1);
+        self.emit("cleared", &cleared.0);
+    }
+
+    /// Query the current auto-resume entry for `(session_id, tab_id)`, if any.
+    pub fn get(&self, session_id: &str, tab_id: &str) -> Option<AutoResumeEntry> {
+        let key = entry_key(session_id, tab_id);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .get(&key)
+            .cloned()
+    }
+
+    /// List all tracked auto-resume entries ordered by scheduled fire time.
+    pub fn list(&self) -> Vec<AutoResumeEntry> {
+        let mut entries: Vec<AutoResumeEntry> = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .values()
+            .cloned()
+            .collect();
+        entries.sort_by(|a, b| a.resume_at_ms.cmp(&b.resume_at_ms));
+        entries
+    }
+
+    /// Process every due pending timer at `now_ms`.
+    ///
+    /// Claims each due entry atomically and persists its `dispatch_id` receipt
+    /// BEFORE invoking the dispatcher so a crash or restart never double-fires.
+    pub fn process_due(&self, now_ms: i64) -> usize {
+        let dispatcher = self
+            .dispatcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(dispatcher) = dispatcher else {
+            return 0;
+        };
+
+        let claimed: Vec<(String, AutoResumeEntry, PersistedState)> = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let due_keys: Vec<String> = state
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.status.is_pending() && entry.resume_at_ms <= now_ms)
+                .map(|(k, _)| k.clone())
+                .collect();
+
+            let mut out = Vec::new();
+            for key in due_keys {
+                let already_dispatched = state
+                    .entries
+                    .get(&key)
+                    .is_some_and(|e| state.dispatched_set.contains(&e.dispatch_id));
+                if already_dispatched {
+                    if let Some(entry) = state.entries.get_mut(&key) {
+                        entry.status = AutoResumeStatus::Dispatched;
+                        entry.updated_at_ms = now_ms;
+                    }
+                    continue;
+                }
+                let dispatch_id = match state.entries.get_mut(&key) {
+                    Some(entry) => {
+                        entry.status = AutoResumeStatus::Dispatching;
+                        entry.updated_at_ms = now_ms;
+                        entry.dispatch_id.clone()
+                    }
+                    None => continue,
+                };
+                // Record receipt BEFORE sending so restart never double-fires.
+                state.record_dispatched_id(&dispatch_id);
+                state.self_dispatching.insert(key.clone());
+                let entry_clone = state.entries.get(&key).cloned().expect("claimed entry");
+                let snap = state.snapshot_persisted();
+                out.push((key, entry_clone, snap));
+            }
+            out
+        };
+
+        let mut dispatched_count = 0usize;
+        for (key, entry, pre_snap) in claimed {
+            self.persist_snapshot(&pre_snap);
+            self.emit("dispatching", &entry);
+
+            let result = dispatcher.dispatch_auto_resume(&entry, AUTO_RESUME_PROMPT);
+
+            let (final_entry, action, post_snap) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.self_dispatching.remove(&key);
+                let final_entry = if let Some(current) = state.entries.get_mut(&key) {
+                    current.updated_at_ms = now_ms;
+                    match &result {
+                        Ok(()) => {
+                            current.status = AutoResumeStatus::Dispatched;
+                            current.attempts_used = current.attempts_used.saturating_add(1);
+                            current.last_error = None;
+                        }
+                        Err(err) => {
+                            current.status = AutoResumeStatus::Failed;
+                            current.attempts_used = current.attempts_used.saturating_add(1);
+                            current.last_error = Some(crate::recovery::redact(&err.to_string()));
+                        }
+                    }
+                    current.clone()
+                } else {
+                    entry
+                };
+                let action = if result.is_ok() {
+                    "dispatched"
+                } else {
+                    "failed"
+                };
+                (final_entry, action, state.snapshot_persisted())
+            };
+
+            self.persist_snapshot(&post_snap);
+            self.emit(action, &final_entry);
+            if result.is_ok() {
+                dispatched_count += 1;
+                log::info!(
+                    "session_recovery: auto-resume dispatched (attempt={}/{}, swarm_worker={})",
+                    final_entry.attempts_used,
+                    final_entry.max_attempts,
+                    final_entry.is_swarm_worker,
+                );
+            } else {
+                log::warn!(
+                    "session_recovery: auto-resume dispatch failed (attempt={}/{})",
+                    final_entry.attempts_used,
+                    final_entry.max_attempts,
+                );
+            }
+        }
+
+        dispatched_count
+    }
+}
+
+fn load_persisted(path: &Path) -> Option<WorkerState> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let persisted: PersistedState = serde_json::from_str(&raw).ok()?;
+    let mut state = WorkerState::empty();
+    for id in persisted.dispatched_ids {
+        state.record_dispatched_id(&id);
+    }
+    for mut entry in persisted.entries {
+        // Any entry that was already recorded in dispatched_ids or caught mid-dispatch
+        // before a crash is finalized as Dispatched so a restart NEVER double-fires it.
+        if entry.status == AutoResumeStatus::Dispatching
+            || (entry.status.is_pending() && state.dispatched_set.contains(&entry.dispatch_id))
+        {
+            entry.status = AutoResumeStatus::Dispatched;
+        }
+        let key = entry_key(&entry.session_id, &entry.tab_id);
+        state.entries.insert(key, entry);
+    }
+    Some(state)
+}
+
+fn write_persisted_atomic(path: &Path, state: &PersistedState) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4().simple()));
+    let bytes = serde_json::to_vec_pretty(state)?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}

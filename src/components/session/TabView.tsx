@@ -85,6 +85,7 @@ import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidReques
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
+import { useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -1944,6 +1945,39 @@ export function TabView({
       setInlineSignIn(null);
     },
   } : null;
+  const autoResumeState = useSessionAutoResume(backend.logSessionId, tab.id, local);
+  const autoResumeSwitchTarget = tab.providerSessionId ? accountSwitch.withRoom[0] ?? null : null;
+  const autoResumeControl: AutoResumeControls | null = autoResumeState.entry
+    ? {
+        entry: autoResumeState.entry,
+        busy: autoResumeState.busy || recovering || !!accountSwitch.switching,
+        onCancel: () => autoResumeState.cancel(),
+        onSnooze: (ms) => autoResumeState.snooze(ms),
+        onSwitchAccount: autoResumeSwitchTarget
+          ? () => void accountSwitch.switchTo(autoResumeSwitchTarget)
+          : undefined,
+        switchAccountLabel: autoResumeSwitchTarget
+          ? `Switch to ${autoResumeSwitchTarget.label}`
+          : undefined,
+      }
+    : null;
+  const failureSignIn = signInAgent
+    ? {
+        label: "Sign in & retry",
+        onSignIn: () => void requestSignIn(),
+        inlineSignIn: inlineSignInView,
+        pending: loginPending === loginIncident && !loginIncident.cancelled,
+        disabledReason: signInBlockedReason ?? undefined,
+      }
+    : !local && signIn?.machine
+      ? {
+          label: "Sign in & retry",
+          remote: true,
+          harness: tab.harness,
+          machineId: parseMachineKey(backend.key)?.machineId,
+          disabledReason: !backend.caps.write ? (backend.readOnlyReason ?? "Read-only session") : undefined,
+        }
+      : cloudSignIn;
   const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
@@ -1964,6 +1998,7 @@ export function TabView({
         signInDisabledReason={signInBlockedReason}
         inlineSignIn={inlineSignInView}
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
+        autoResume={autoResumeControl}
         onContinue={continueElsewhere} orgLimit={orgLimit} />
   );
 
@@ -2389,7 +2424,8 @@ export function TabView({
       onReset={canReset ? handleReset : undefined}
       onRetryInNewChat={onRetryInNewChat}
       onContinueInNewChat={!readOnly && !viewing && !gate?.blocked && (local ? mayHandOff : Boolean(handoff)) ? continueElsewhere : undefined}
-      signIn={signInAgent ? { label: "Sign in again", onSignIn: () => void requestSignIn(), disabledReason: signInBlockedReason ?? undefined } : cloudSignIn}
+      signIn={failureSignIn}
+      autoResume={autoResumeControl}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
       heldReplacedSeqs={heldReplacedSeqs}
