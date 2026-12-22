@@ -1838,6 +1838,11 @@ pub fn load_arc() -> std::sync::Arc<Settings> {
     file::load_arc()
 }
 
+/// Fresh disk-backed check of `experimental.portfolio` under `settings.lock`.
+pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
+    file::portfolio_enabled_fresh()
+}
+
 pub fn load() -> Settings {
     let mut settings = file::load();
     settings.experimental.orchestrator_runs = false;
@@ -1870,7 +1875,7 @@ pub fn load() -> Settings {
 }
 
 pub fn save(s: &Settings) -> Result<()> {
-    let _delivery = crate::store::workstreams::lock_portfolio_delivery().ok();
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
     #[cfg(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
     {
         let res = save_linear_key_with_secrets(s, &crate::keychain::Keychain, file::save);

@@ -124,9 +124,31 @@ pub const TAB_ENV_VARS: [&str; 5] = [
 /// Number of session tools added when the setting is on.
 pub const SESSION_TOOL_COUNT: u32 = 9;
 
-/// The tools `tools/list` offers with the session tools on or off.
+/// The tools `tools/list` offers with explicit `session_tools` and
+/// `portfolio_tools` (`experimental.portfolio`) feature flags.
+pub fn tool_count_with_flags(session_tools: bool, portfolio_tools: bool) -> u32 {
+    let base = TOOL_NAMES
+        .iter()
+        .filter(|name| portfolio_tools || !is_portfolio_tool(name))
+        .count();
+    let session = if session_tools {
+        SESSION_TOOLS
+            .iter()
+            .filter(|(name, _, _)| portfolio_tools || !is_portfolio_tool(name))
+            .count()
+    } else {
+        0
+    };
+    (base + session) as u32
+}
+
+/// The tools `tools/list` offers with the session tools on or off, respecting
+/// the current `experimental.portfolio` setting.
 pub fn tool_count(session_tools: bool) -> u32 {
-    TOOL_COUNT + if session_tools { SESSION_TOOL_COUNT } else { 0 }
+    tool_count_with_flags(
+        session_tools,
+        crate::store::settings::load_arc().experimental.portfolio,
+    )
 }
 
 /// Whether the session tools are offered: the setting is on, and the server
@@ -240,9 +262,12 @@ fn is_portfolio_tool(name: &str) -> bool {
 }
 
 /// Tool descriptors `tools/list` returns: the built-in tools, then the session
-/// tools when they are on.
+/// tools when they are on, respecting the current `experimental.portfolio` setting.
 pub fn offered_tools(session_tools: bool) -> Vec<Value> {
-    offered_tools_with_flags(session_tools, true)
+    offered_tools_with_flags(
+        session_tools,
+        crate::store::settings::load_arc().experimental.portfolio,
+    )
 }
 
 /// Tool descriptors `tools/list` returns with explicit `session_tools` and
@@ -1540,7 +1565,7 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 /// Process a single JSON-RPC 2.0 message line in tab-scoped mode. Returns
 /// `None` for notifications (messages without an `id` field).
 pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bool) -> Option<Value> {
-    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools, portfolio_tools: Some(true) })
+    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools, portfolio_tools: None })
 }
 
 /// Process a single JSON-RPC 2.0 message line with the chosen [`McpExposureMode`].
@@ -1724,7 +1749,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         reader,
         writer,
         executor,
-        McpExposureMode::TabScoped { session_tools, portfolio_tools: Some(true) },
+        McpExposureMode::TabScoped { session_tools, portfolio_tools: None },
     )
 }
 
@@ -2191,7 +2216,12 @@ mod tests {
 
         let exec = RecordingExecutor::new();
         let mut out = Vec::new();
-        serve_stdio(Cursor::new(input.as_bytes()), &mut out, &exec, false).unwrap();
+        serve_stdio_with_mode(
+            Cursor::new(input.as_bytes()),
+            &mut out,
+            &exec,
+            McpExposureMode::TabScoped { session_tools: false, portfolio_tools: Some(true) },
+        ).unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out)
             .unwrap()
@@ -2338,19 +2368,43 @@ mod tests {
 
     #[test]
     fn the_session_tools_are_offered_and_run_only_when_turned_on() {
+        let _home = crate::store::temp_home();
         let exec = RecordingExecutor::new();
         let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-        let names = |on: bool| -> Vec<String> {
-            handle_message(&exec, list, on).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
+        // With experimental.portfolio off by default, public compatibility helpers
+        // (`tool_count`, `offered_tools`, `handle_message`) exclude Portfolio tools.
+        let default_names = |on: bool| -> Vec<String> {
+            handle_message(&exec, list, on).unwrap()["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap().to_string())
+                .collect()
         };
-        // Off: the built-in tools and nothing else.
+        assert_eq!(default_names(false).len() as u32, tool_count(false));
+        assert_eq!(default_names(true).len() as u32, tool_count(true));
+        assert_eq!(offered_tools(false).len() as u32, tool_count(false));
+        assert_eq!(offered_tools(true).len() as u32, tool_count(true));
+        for tool in PORTFOLIO_TOOL_NAMES {
+            assert!(!default_names(false).iter().any(|n| n == tool), "{tool} should stay hidden while portfolio is off");
+            assert!(!default_names(true).iter().any(|n| n == tool), "{tool} should stay hidden while portfolio is off");
+        }
+
+        let names = |on: bool| -> Vec<String> {
+            handle_message_with_mode(
+                &exec,
+                list,
+                McpExposureMode::TabScoped { session_tools: on, portfolio_tools: Some(true) },
+            ).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
+        };
+        // Off: the built-in tools and nothing else (with Portfolio explicitly enabled).
         assert_eq!(names(false), TOOL_NAMES.to_vec());
-        assert_eq!(names(false).len() as u32, tool_count(false));
-        assert_eq!(tool_count(false), TOOL_COUNT);
-        // On: the same built-in tools, then the four session tools.
+        assert_eq!(names(false).len() as u32, tool_count_with_flags(false, true));
+        assert_eq!(tool_count_with_flags(false, true), TOOL_COUNT);
+        // On: the same built-in tools, then all session tools.
         let on = names(true);
-        assert_eq!(on.len() as u32, tool_count(true));
-        assert_eq!(tool_count(true), TOOL_COUNT + SESSION_TOOL_COUNT);
+        assert_eq!(on.len() as u32, tool_count_with_flags(true, true));
+        assert_eq!(tool_count_with_flags(true, true), TOOL_COUNT + SESSION_TOOL_COUNT);
         assert_eq!(&on[..TOOL_COUNT as usize], &TOOL_NAMES[..]);
         assert_eq!(
             &on[TOOL_COUNT as usize..],
@@ -2369,7 +2423,11 @@ mod tests {
 
         // Off, a call to one is refused before it reaches the app, and says how to turn it on.
         for (tool, _, _) in SESSION_TOOLS {
-            let refused = handle_message(&exec, &call(tool, json!({})), false).unwrap();
+            let refused = handle_message_with_mode(
+                &exec,
+                &call(tool, json!({})),
+                McpExposureMode::TabScoped { session_tools: false, portfolio_tools: Some(true) },
+            ).unwrap();
             assert_eq!(refused["error"]["code"], -32602, "{tool}");
             assert!(refused["error"]["message"].as_str().unwrap().contains("Let agents start and prompt sessions"), "{tool}");
         }
@@ -2377,7 +2435,11 @@ mod tests {
 
         // On, each reaches the app.
         for (tool, _, _) in SESSION_TOOLS {
-            let ran = handle_message(&exec, &call(tool, json!({})), true).unwrap();
+            let ran = handle_message_with_mode(
+                &exec,
+                &call(tool, json!({})),
+                McpExposureMode::TabScoped { session_tools: true, portfolio_tools: Some(true) },
+            ).unwrap();
             assert_eq!(ran["result"]["isError"], false, "{tool}");
         }
         assert_eq!(exec.calls.lock().unwrap().len(), SESSION_TOOLS.len());

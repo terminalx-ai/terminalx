@@ -778,5 +778,74 @@ mod tests {
         .unwrap_err();
         assert!(arch_err.to_string().contains("archived"));
         assert!(index::get(&pm_sess.id).unwrap().archived);
+
+        // 4. Mobile/remote `update_session_meta` archival also serializes through the delivery
+        // gate and blocks subsequent guarded sends (never unarchiving the session).
+        workstreams::set_portfolio_manager(Some(other_sess.id.clone())).unwrap();
+        let meta_patch = crate::session_ops::SessionPatch { archived: Some(true), ..Default::default() };
+        crate::session_ops::update_session_meta(&other_sess.id, &meta_patch).unwrap();
+        let meta_err = crate::local_runtime::calls::execute(
+            &manager,
+            &event_sink,
+            "runtime.session.sendPortfolioManager",
+            send_params(&other_sess),
+        )
+        .unwrap_err();
+        assert!(meta_err.to_string().contains("archived"));
+        assert!(index::get(&other_sess.id).unwrap().archived);
+
+        // 5. External settings file edit disabling `experimental.portfolio` is observed
+        // immediately via fresh disk verification without waiting for the file watcher.
+        let (third_sess, _d3) = make_session("Third Manager");
+        workstreams::set_portfolio_manager(Some(third_sess.id.clone())).unwrap();
+        assert!(workstreams::verify_live_portfolio_manager(&third_sess.id).is_ok());
+        let settings_path = crate::store::root().unwrap().join("settings.json");
+        std::fs::write(&settings_path, r#"{"experimental":{"portfolio":false}}"#).unwrap();
+        let ext_err = workstreams::verify_live_portfolio_manager(&third_sess.id).unwrap_err();
+        assert!(ext_err.to_string().contains("turned off"));
+
+        // 6. Concurrent contention: holding `lock_portfolio_delivery()` blocks concurrent
+        // manager replacement, archival, and `settings::save`, and acquiring `admission::lock()`
+        // before archival never deadlocks with a concurrent guarded send verification.
+        std::fs::write(&settings_path, r#"{"experimental":{"portfolio":true}}"#).unwrap();
+        let guard = workstreams::lock_portfolio_delivery().unwrap();
+        let entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let entered_c = entered.clone();
+        let finished_c = finished.clone();
+        let target_id = third_sess.id.clone();
+        let handle = std::thread::spawn(move || {
+            entered_c.store(true, std::sync::atomic::Ordering::SeqCst);
+            let patch = crate::session_ops::SessionPatch { archived: Some(true), ..Default::default() };
+            crate::session_ops::update_session_meta(&target_id, &patch).unwrap();
+            finished_c.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        while !entered.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(
+            !finished.load(std::sync::atomic::Ordering::SeqCst),
+            "archival must wait for active portfolio delivery guard"
+        );
+        drop(guard);
+        handle.join().unwrap();
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(workstreams::verify_live_portfolio_manager(&third_sess.id).is_err());
+
+        // 7. Lock-order sanity: holding `admission::lock()` while calling `session_archive::set_archived`
+        // (matching `stop_all_confirmed` -> `stop` -> bot duty cleanup) completes without deadlocking.
+        let (fourth_sess, _d4) = make_session("Fourth Manager");
+        {
+            let _admission = crate::issue_pipeline::admission::lock();
+            crate::session_archive::set_archived(
+                sink.as_ref(),
+                &[fourth_sess.id.clone()],
+                true,
+                crate::session_archive::By::Person,
+            )
+            .unwrap();
+        }
+        assert!(index::get(&fourth_sess.id).unwrap().archived);
     }
 }

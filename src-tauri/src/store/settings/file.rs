@@ -516,6 +516,18 @@ pub(super) fn load() -> Settings {
     (*load_arc()).clone()
 }
 
+/// Read `experimental.portfolio` directly from disk under `settings.lock`,
+/// bypassing mtime/size stamp caching and watcher latency so external edits or
+/// concurrent saves/resets that disable Portfolio take effect immediately.
+pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
+    let path = super::file_path()?;
+    let _lock = crate::store::transaction::write_lock(&path.with_extension("lock"), Duration::from_secs(5))?;
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let state = files.entry(path.clone()).or_default();
+    refresh(&path, state);
+    Ok(state.good.experimental.portfolio)
+}
+
 /// True when the last read user settings file still had `experimental.orchestratorRuns: true`,
 /// so `store::settings::load()` can persist the forced-off migration (`false`) back to disk once.
 pub(super) fn has_enabled_orchestrator_runs() -> bool {
@@ -728,6 +740,7 @@ fn remove(document: &mut Value, path: &[String]) -> bool {
 /// it (the defaults). Every other byte of meaning, unknown keys included, stays.
 fn reset(path: &Path, key: &str) -> Result<Status> {
     let segments = key_path(key).filter(|segments| !segments.is_empty()).ok_or_else(|| anyhow::anyhow!("Unknown setting: {}", key.chars().filter(|c| !c.is_control()).take(200).collect::<String>()))?;
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
     crate::store::transaction::run(&path.with_extension("lock"), Duration::from_secs(5), || {
         let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
         let state = files.entry(path.to_owned()).or_default();

@@ -39,25 +39,64 @@ const MAX_DETAIL_CHARS: usize = 8_000;
 /// threads serialize without spinning and cross-process writers serialize via
 /// `transaction::run`.
 static WORKSTREAMS_MUTEX: Mutex<()> = Mutex::new(());
-/// Outermost delivery gate serializing guarded Portfolio Manager prompt
-/// delivery (`runtime.session.sendPortfolioManager`) against manager
-/// designation changes, session archival, and `experimental.portfolio` writes.
+/// Leaf-tier delivery gate serializing guarded Portfolio Manager prompt
+/// verification & physical writes (`runtime.session.sendPortfolioManager`)
+/// against manager designation changes, session archival/deletion, and
+/// `experimental.portfolio` writes/resets.
+///
+/// Strict acyclic lock order (NEVER acquired before `admission` or `TabRuntime`):
+/// `admission` -> `TabRuntime` / `sharing` -> `PORTFOLIO_DELIVERY_MUTEX / .delivery.lock`
+/// -> `index.lock` -> `settings.lock` -> `workstreams/.lock`.
 static PORTFOLIO_DELIVERY_MUTEX: Mutex<()> = Mutex::new(());
 
-/// Cross-process guard for [`lock_portfolio_delivery`]. Always acquired BEFORE
-/// `admission::lock_for`, `index.lock`, `workstreams/.lock`, and `settings.lock`.
+/// Cross-process guard for [`lock_portfolio_delivery`]. Always acquired AFTER
+/// `admission` / `TabRuntime` (when held) and BEFORE `index.lock`,
+/// `settings.lock`, and `workstreams/.lock`.
 pub(crate) struct PortfolioDeliveryGuard {
-    _file: Option<std::fs::File>,
+    _file: std::fs::File,
     _in_proc: std::sync::MutexGuard<'static, ()>,
 }
 
 pub(crate) fn lock_portfolio_delivery() -> Result<PortfolioDeliveryGuard> {
     let in_proc = PORTFOLIO_DELIVERY_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let file = match workstreams_dir() {
-        Ok(dir) => Some(store::transaction::write_lock(&dir.join(".delivery.lock"), LOCK_TIMEOUT)?),
-        Err(_) => None,
-    };
+    let dir = workstreams_dir()?;
+    let file = store::transaction::write_lock(&dir.join(".delivery.lock"), LOCK_TIMEOUT)?;
     Ok(PortfolioDeliveryGuard { _file: file, _in_proc: in_proc })
+}
+
+/// Verify under an active [`PortfolioDeliveryGuard`] that `experimental.portfolio`
+/// is enabled on disk, `session_id` is still the designated Portfolio Manager,
+/// and that session exists and is not archived.
+pub(crate) fn verify_live_portfolio_manager_locked(session_id: &str) -> Result<()> {
+    let dir = workstreams_dir()?;
+    crate::store::index::with_transaction_lock(|| {
+        if !crate::store::settings::portfolio_enabled_fresh()? {
+            bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+        }
+        let reports = {
+            let _in_proc = WORKSTREAMS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            let _file = store::transaction::write_lock(&lock_path(&dir), LOCK_TIMEOUT)?;
+            load_reports_in(&dir)?
+        };
+        if reports.portfolio_manager_session_id.as_deref() != Some(session_id) {
+            bail!("Portfolio Manager changed before the request could be delivered.");
+        }
+        let (live_sessions, _) = crate::store::index::load_sessions_and_sections_uncached()?;
+        let Some(entry) = live_sessions.iter().find(|s| s.id == session_id) else {
+            bail!("Portfolio Manager session no longer exists.");
+        };
+        if entry.archived {
+            bail!("Portfolio Manager session is archived and cannot receive Portfolio requests.");
+        }
+        Ok(())
+    })
+}
+
+/// Acquire [`lock_portfolio_delivery`] and verify `session_id` is still the live,
+/// non-archived Portfolio Manager while `experimental.portfolio` is enabled.
+pub(crate) fn verify_live_portfolio_manager(session_id: &str) -> Result<()> {
+    let _delivery = lock_portfolio_delivery()?;
+    verify_live_portfolio_manager_locked(session_id)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

@@ -4261,6 +4261,9 @@ pub async fn send_message(
     let m = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
         let files = files.unwrap_or_default();
+        if confirm_delivery.unwrap_or(false) && require_live_portfolio_manager.unwrap_or(false) {
+            return Err(err("Cannot combine confirmDelivery with requireLivePortfolioManager."));
+        }
         if confirm_delivery.unwrap_or(false) {
             if !files.is_empty() { return Err(err("A handoff cannot carry attached files.")); }
             m.send_confirmed(&session_id, &tab_id, text).map_err(err)

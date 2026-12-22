@@ -297,6 +297,7 @@ pub fn sweep(sink: &dyn EventSink, sweep: &Sweep) -> Result<Vec<SessionEntry>> {
         return Ok(Vec::new());
     }
     let now = index::now();
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
     let mut archived = index::update(|sessions| {
         let mut out = Vec::new();
         for session in sessions.iter_mut().filter(|session| due.contains(&session.id)) {

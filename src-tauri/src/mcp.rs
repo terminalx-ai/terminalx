@@ -1063,7 +1063,7 @@ localdb   npx db-mcp                   -                     disabled  Unsupport
         let on = with_builtin_server(base.clone(), true, false);
         assert_eq!(on.servers.len(), 2);
         assert_eq!(on.servers[0].name, "terminalx");
-        assert_eq!(on.servers[0].tool_count, Some(crate::mcp_server::TOOL_COUNT));
+        assert_eq!(on.servers[0].tool_count, Some(crate::mcp_server::tool_count(false)));
         assert!(on.servers[0].built_in);
         assert_eq!(on.servers[0].state, McpServerState::Connected);
         // With the session tools on, the row counts them too.
