@@ -1074,7 +1074,7 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.mentionNotifications" },
   }),
   defineSetting({
-    id: "general.readyToMergeNotifications", section: "notifications", title: "Ready to merge",
+    id: "notifications.readyToMerge", section: "notifications", title: "Ready to merge",
     description: "When Autopilot has a pull request ready for you to merge.",
     searchTerms: ["notifications", "general", "autopilot", "pipeline", "merge", "pull request", "ready"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.readyToMergeNotifications" },

@@ -135,7 +135,7 @@ export function NotificationsSettingsTab() {
           </div>
         )}
         <RegisteredSetting
-          setting="general.readyToMergeNotifications"
+          setting="notifications.readyToMerge"
           control={
             <Switch
               aria-label="Ready to merge"

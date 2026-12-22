@@ -156,6 +156,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "general.notifications",
   "notifications.mobilePush",
   "general.mentionNotifications",
+  "notifications.readyToMerge",
   "general.sounds",
   "general.hideSycophanticOpener",
   "general.restartWhenIdle",
