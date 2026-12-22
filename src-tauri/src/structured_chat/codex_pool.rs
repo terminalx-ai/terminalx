@@ -1046,6 +1046,13 @@ impl CodexProtocol {
                 out.outbound_frames.push(self.build_open_thread(None));
                 return out;
             }
+            if req_id.is_some() && req_id == self.pending_thread_req_id {
+                // Answered, with a refusal: the next prompt asks for a thread
+                // again instead of waiting for this one. The prompt that waited
+                // failed with it.
+                self.pending_thread_req_id = None;
+                self.pending_prompt = None;
+            }
             if looks_like_auth_error(&msg) {
                 out.events.push(StructuredEvent::AuthRequired {
                     provider: "codex".to_string(),
@@ -2516,6 +2523,31 @@ mod tests {
         let default = turn();
         assert!(default.get("model").is_none() && default.get("effort").is_none(), "{default}");
         driver.close_sync(Duration::from_secs(2)).unwrap();
+    }
+
+    /// Two chats on one server: a refusal ends the wait of the chat that asked,
+    /// and of no other.
+    #[test]
+    fn a_refused_thread_is_only_the_chats_that_asked_for_it() {
+        let ids = Arc::new(AtomicU64::new(2));
+        let chat = |tab: &str| {
+            let mut cfg = crate::structured_chat::tests::stand_in_agent(tab, None);
+            cfg.provider = ProviderKind::Codex;
+            let mut chat = CodexProtocol::with_id_counter(&cfg, Some(Arc::clone(&ids)));
+            chat.initialized = true;
+            let asked = chat.build_open_thread(Some(format!("for {tab}")));
+            (chat, asked["id"].clone())
+        };
+        let ((mut refused, id), (mut other, other_id)) = (chat("s1"), chat("s2"));
+        let refusal = json!({ "id": id, "error": { "code": -32600, "message": "This model is not available" } });
+        assert!(other.parse_frame(&refusal, 100).events.is_empty());
+        let events = refused.parse_frame(&refusal, 100).events;
+        assert!(matches!(&events[..], [StructuredEvent::TurnFailed { message, .. }] if message == "This model is not available"), "{events:?}");
+        assert!(refused.pending_thread_req_id.is_none() && refused.pending_prompt.is_none(), "its next prompt asks again");
+        assert!(other.pending_thread_req_id.is_some(), "the other still waits for its own answer");
+        let opened = other.parse_frame(&json!({ "id": other_id, "result": { "thread": { "id": "th-2" } } }), 100);
+        assert_eq!(opened.outbound_frames[0]["method"], "turn/start");
+        assert!(opened.outbound_frames[0].to_string().contains("for s2"));
     }
 
     #[test]
