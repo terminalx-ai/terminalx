@@ -170,6 +170,9 @@ fn looks_destructive_shell(command: &str) -> bool {
 
 impl OperatorScope {
     /// Evaluate whether `action` is permitted under this persona's `/operator` scope.
+    ///
+    /// Nothing calls this yet: residents are templates and do not run. Whatever
+    /// makes them run must ask here before each action.
     pub fn evaluate(&self, action: &OperatorAction) -> OperatorPolicyDecision {
         if !self.enabled {
             return OperatorPolicyDecision::Denied {

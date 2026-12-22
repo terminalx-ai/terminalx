@@ -490,6 +490,22 @@ fn commits_carry_the_callers_identity_never_the_workspaces() {
     assert_eq!(status["ahead"], 2);
 }
 
+/// Git names a file with `/` on every system, and what it names is compared
+/// with the path a phone or paired computer asked for.
+#[test]
+fn a_path_is_written_as_git_names_it() {
+    for (asked, named) in [("src/lib.rs", "src/lib.rs"), ("./src//deep/./lib.rs", "src/deep/lib.rs"), ("README.md", "README.md"), (".", ".")] {
+        assert_eq!(WorkspaceGit::repo_path(asked).unwrap(), named, "{asked}");
+    }
+    #[cfg(windows)]
+    assert_eq!(WorkspaceGit::repo_path("src\\deep\\lib.rs").unwrap(), "src/deep/lib.rs");
+    #[cfg(unix)]
+    assert_eq!(WorkspaceGit::repo_path("odd\\name/lib.rs").unwrap(), "odd\\name/lib.rs", "a backslash is part of a name here");
+    for refused in ["", "/etc/passwd", "../lib.rs", "src/../../lib.rs"] {
+        assert_eq!(WorkspaceGit::repo_path(refused).unwrap_err().code, "path_forbidden", "{refused:?}");
+    }
+}
+
 fn paths_are_repository_relative_and_pathspec_magic_is_literal() {
     let f = fixture();
     let remote = f.remote("origin");
