@@ -132,7 +132,9 @@ export function SessionHoverCard({ title, facts, notes, children }: { title: str
   const trigger = useRef<HTMLElement>(null);
   const [offset, setOffset] = useState(() => besideSidebar(null));
   return (
-    <Tooltip delayDuration={450} onOpenChange={(open) => { if (open) setOffset(besideSidebar(trigger.current)); }}>
+    // It has nothing to press, so it goes once the pointer leaves the row. Held open for a pointer on its way to it, it
+    // would stay over the row's own buttons, which lie on that way, and keep their tips from showing.
+    <Tooltip delayDuration={450} disableHoverableContent onOpenChange={(open) => { if (open) setOffset(besideSidebar(trigger.current)); }}>
       <TooltipTrigger asChild ref={trigger as Ref<HTMLButtonElement>}>{children}</TooltipTrigger>
       <TooltipContent side="right" align="start" sideOffset={offset.side} alignOffset={offset.align} className="block w-[280px] p-0 text-xs" data-testid="session-hover">
         <OpenCardBody title={title} facts={facts} notes={notes} />

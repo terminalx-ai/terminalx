@@ -260,4 +260,43 @@ describe("ChatTabMenu", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.getByTestId("session-chat-tab-menu")).toBeTruthy();
   });
+
+  it("gives up the chat's name in a narrow header, and keeps its dot, its position and its full name for screen readers", () => {
+    const { session, row } = makeRow([
+      makeTab("t1", "Investigate why the nightly export job times out"),
+      makeTab("t2", "Review", "waiting"),
+    ]);
+    mockUseTabRow.mockReturnValue(row);
+    render(<ChatTabMenu session={session} selected={{ kind: "agent", id: "t1" }} />);
+
+    expect(screen.getByTestId("session-chat-tab-menu-root").className).not.toMatch(/(?:^|\s)shrink-0(?:\s|$)/);
+    const trigger = screen.getByTestId("session-chat-tab-menu-trigger");
+    expect(trigger.className).not.toMatch(/(?:^|\s)shrink-0(?:\s|$)/);
+    // The name's column may go to nothing; what follows and leads it may not, so the chip's smallest width is theirs.
+    expect(screen.getByTestId("session-chat-tab-menu-name").className).toContain("grid-cols-[minmax(0,max-content)]");
+    expect(screen.getByTestId("session-chat-tab-menu-position").className).toContain("shrink-0");
+    expect(screen.getByTestId("session-chat-tab-menu-position").textContent).toBe("1/2");
+    expect(screen.getByTestId("session-chat-tab-menu-dot-waiting").className).toContain("shrink-0");
+    expect(trigger.getAttribute("aria-label")).toBe(
+      "Chats in this session (1 of 2): Investigate why the nightly export job times out. Another chat needs you",
+    );
+  });
+
+  it("opens its menu inside the window when the chip sits near the right edge", () => {
+    const { session, row } = makeRow([makeTab("t1", "Fix CI push"), makeTab("t2", "Review")]);
+    mockUseTabRow.mockReturnValue(row);
+    render(<ChatTabMenu session={session} selected={{ kind: "agent", id: "t1" }} />);
+    const root = screen.getByTestId("session-chat-tab-menu-root");
+    root.getBoundingClientRect = () => ({ left: 400, right: 470, top: 8, bottom: 32, width: 70, height: 24, x: 400, y: 8, toJSON: () => ({}) });
+    const before = window.innerWidth;
+    window.innerWidth = 640;
+    try {
+      fireEvent.click(screen.getByTestId("session-chat-tab-menu-trigger"));
+      const menu = screen.getByTestId("session-chat-tab-menu");
+      // 328 px wide, 8 px clear of the edge: it starts at 304, which is 96 before the chip.
+      expect(menu.style.left).toBe("-96px");
+    } finally {
+      window.innerWidth = before;
+    }
+  });
 });

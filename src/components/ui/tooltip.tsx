@@ -5,7 +5,28 @@ import { keycaps, useKeymap, type ShortcutId } from "@/lib/shortcuts";
 
 export const TooltipProvider = TooltipPrimitive.Provider;
 export const Tooltip = TooltipPrimitive.Root;
-export const TooltipTrigger = TooltipPrimitive.Trigger;
+
+/**
+ * A trigger whose tooltip also opens on focus, except when a dialog puts the focus there itself as it opens (it comes
+ * from outside the dialog, or from nowhere). Nobody asked for that tooltip, and as the topmost layer it would take
+ * the first Escape, so that the dialog needed a second one.
+ */
+export const TooltipTrigger = React.forwardRef<
+  React.ComponentRef<typeof TooltipPrimitive.Trigger>,
+  React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Trigger>
+>(({ onFocus, ...props }, ref) => (
+  <TooltipPrimitive.Trigger
+    ref={ref}
+    onFocus={(event) => {
+      onFocus?.(event);
+      const dialog = event.currentTarget.closest("[role='dialog'], [role='alertdialog']");
+      // Radix opens the tooltip unless the event is marked as handled.
+      if (dialog && !dialog.contains(event.relatedTarget)) event.preventDefault();
+    }}
+    {...props}
+  />
+));
+TooltipTrigger.displayName = "TooltipTrigger";
 
 export const TooltipContent = React.forwardRef<
   React.ComponentRef<typeof TooltipPrimitive.Content>,
