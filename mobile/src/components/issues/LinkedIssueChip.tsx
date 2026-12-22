@@ -64,13 +64,13 @@ export function LinkedIssueChip({ issueRef, pipeline, onPress }: LinkedIssueChip
       : pipeline?.stopped || pipeline?.state === "stopped"
         ? `Paused · ${progress.stageIndex + 1}/${progress.stageCount}`
         : `${progress.stageLabel} · ${progress.stageIndex + 1}/${progress.stageCount}`
-    : "Issue Pipeline";
+    : "Autopilot";
 
   return (
     <View style={styles.container}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Linked issue ${identifier}, ${stageSummary}. Open Issue Pipeline`}
+        accessibilityLabel={`Linked issue ${identifier}, ${stageSummary}. Open Autopilot`}
         testID="linked-issue-chip"
         onPress={onPress}
         style={({ pressed }) => [

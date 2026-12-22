@@ -1039,6 +1039,8 @@ export interface SanitizedPipeline {
   author: PipelineSessionRef;
   reviewer?: PipelineSessionRef;
   autoMerge: boolean;
+  /** The record of a run that is in Trial, or was until `leftAt`: `inTrial` says which. */
+  trial?: { decisions?: { commit: string; at: string; would: string; reason?: { kind: string; text: string } | null; outcome?: string | null }[]; leftAt?: string | null } | null;
   resolveConflicts: boolean;
   resolutions: number;
   resolver?: PipelineSessionRef;
@@ -1064,6 +1066,8 @@ export interface SanitizedPipeline {
 export interface IssuePipelineSettings {
   enabled: boolean;
   autoMerge?: boolean;
+  /** The project is in Trial: what it starts stops at Ready to merge. */
+  trial?: boolean;
   resolveConflicts?: boolean;
   maxResolutions: number;
   requirePerson: boolean;
