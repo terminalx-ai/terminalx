@@ -1437,7 +1437,9 @@ struct RouteStandIn {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+// Handed to the next runtime in the handover envelope (`session_handover`):
+// releases already send these fields in snake_case.
+#[serde(rename_all = "camelCase", rename_all_fields = "snake_case")]
 pub(crate) enum StructuredTaskCall {
     Launch { label: Option<String>, command: Option<String>, full_command: Option<String>, explicit: bool },
     Poll { task_id: String },

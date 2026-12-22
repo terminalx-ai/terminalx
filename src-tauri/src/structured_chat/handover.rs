@@ -270,7 +270,8 @@ pub struct StructuredAgentPayloadV1 {
 /// Provider-specific version 1 protocol state carried in [`StructuredAgentPayloadV1`].
 #[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+// Version 1 of the envelope is already sent between releases in snake_case.
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "snake_case")]
 pub enum StructuredDriverPayloadV1 {
     Claude {
         parser: Box<ClaudeParserSnapshot>,
