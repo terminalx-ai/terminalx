@@ -16,6 +16,8 @@ export interface PipelineFacts {
   note?: string | null;
   /** The stop a person answered the author out of; the author works on that answer. */
   answered?: { kind: string } | null;
+  /** Automatic CI fixing, once a failed check was handled: only what a headline needs of it. */
+  ciFix?: { round?: number; maxRounds?: number; phase?: string | null } | null;
 }
 
 /** Closed without merging: an ending, not a request. */
@@ -64,8 +66,29 @@ const WORKING: Record<string, string> = {
   merge: "Checking",
 };
 
+/**
+ * What a run at work on a failed check is doing; null where the ordinary words say it: checks awaited, a fix in
+ * review, a phase this build does not know. An older build has only `note`, whose word "checks" it looks for below.
+ */
+function ciFixHeadline({ stage, ciFix }: PipelineFacts): PipelineHeadline | null {
+  if (!ciFix || stage !== "merge") return null;
+  switch (ciFix.phase) {
+    case "rerun":
+      return { label: "Running checks again", tone: "info" };
+    case "authorBusy":
+      return { label: "Waiting for the author", tone: "info" };
+    case "reading":
+    case "fixing":
+      return { label: ciFix.round && ciFix.maxRounds ? `Fixing CI · ${ciFix.round} of ${ciFix.maxRounds}` : "Fixing CI", tone: "info" };
+    default:
+      return null;
+  }
+}
+
 /** Where a pipeline stands, in the two or three words a chip can hold. */
 export function pipelineHeadline(pipeline: PipelineFacts): PipelineHeadline {
+  const fixing = pipeline.state === "waiting" || pipeline.state === "working" ? ciFixHeadline(pipeline) : null;
+  if (fixing) return fixing;
   switch (pipeline.state) {
     case "merged":
       return { label: "Merged", tone: "merged" };
