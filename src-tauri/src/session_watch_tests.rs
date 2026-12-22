@@ -7273,12 +7273,13 @@ fn a_long_running_tool_call_past_max_turn_silence_is_not_prematurely_closed() {
 #[test]
 fn a_provider_that_fails_as_it_starts_ends_the_turn_it_was_started_for() {
     use std::os::unix::fs::PermissionsExt;
-    // Every request for a thread is refused, as Codex does without a sign-in.
+    // Every request for a thread is refused, as Codex does while it cannot load
+    // its configuration.
     let refuse = r#"while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
-    *'"method":"thread/start"'*) printf '{"id":%s,"error":{"code":-32600,"message":"Sign in first"}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"error":{"code":-32600,"message":"failed to load configuration: Model provider `nowhere` not found"}}\n' "$id" ;;
   esac
 done"#;
     let bin = tempfile::tempdir().unwrap();
@@ -7348,7 +7349,9 @@ done
 "#).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut wrong = Vec::new();
-    for words in ["Not logged in", "This model is not available"] {
+    // What Codex 0.177 says to a config.toml it cannot load, and words that read
+    // as a refused sign-in, which take another way through the app.
+    for words in ["failed to load configuration: Model provider `nowhere` not found", "Not logged in"] {
         for file in ["accepts", "asked"] { let _ = std::fs::remove_file(bin.path().join(file)); }
         std::fs::write(bin.path().join("words"), words).unwrap();
         let rig = Rig::of(CliKind::Codex, "");
@@ -7358,7 +7361,7 @@ done
             "created": index::now(), "modified": index::now(),
             "tabs": [{ "id": TAB, "harness": "codex", "transport": "structuredStdio", "created": index::now() }]
         })).unwrap();
-        index::save(&[entry.clone()]).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
         rig.manager.prewarm_structured_stdio_tab(&entry, entry.tab(TAB).unwrap());
         let until = Instant::now() + Duration::from_secs(30);
         while !(bin.path().join("asked").exists() && matches!(rig.rt.lock().unwrap().engine, Engine::StructuredStdio(_))) {
