@@ -14,7 +14,6 @@ import {
   Info,
   Layers,
   List,
-  Loader2,
   MessageSquarePlus,
   RotateCcw,
   ShieldAlert,
@@ -22,6 +21,8 @@ import {
   Sparkles,
   WandSparkles,
 } from "@/icons";
+import { AnalysisGapsNotice, type AnalysisGap } from "./AnalysisGaps";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
@@ -126,6 +127,8 @@ export interface SemanticReviewGuideProps {
   hideModeToggle?: boolean;
   /** Whether semantic analysis is in flight. */
   loading?: boolean;
+  /** Changed files the analysis did not see. */
+  gaps?: readonly AnalysisGap[];
   /** Error message if semantic analysis failed. */
   error?: string | null;
   /** Retry callback on analysis failure. */
@@ -217,6 +220,7 @@ export function SemanticReviewGuide({
   onViewModeChange,
   hideModeToggle = false,
   loading = false,
+  gaps = [],
   error = null,
   onRetry,
   workspaceDir,
@@ -599,6 +603,7 @@ export function SemanticReviewGuide({
       {/* Main Scrollable Stream */}
       <div className="min-h-0 flex-1 overflow-y-auto bg-well/25 p-3.5 scrollbar-thin">
         <div className="mx-auto max-w-4xl space-y-3.5">
+          {activeViewMode !== "flat" && !loading && !error && <AnalysisGapsNotice gaps={gaps} />}
           {activeViewMode === "flat" ? (
             <div
               data-testid="semantic-flat-handoff"
@@ -619,7 +624,7 @@ export function SemanticReviewGuide({
               className="space-y-2.5 rounded-xl border border-card-edge bg-card p-4 shadow-card"
             >
               <div className="flex items-center gap-2 text-xs font-medium text-foreground">
-                <Loader2 aria-hidden className="size-3.5 animate-spin text-accent" />
+                <ProcessingMark size={14} tone="current" decorative className="text-accent" />
                 <span>Analyzing semantic diff groups &amp; move blocks…</span>
               </div>
               <div className="h-3 w-2/3 animate-pulse rounded bg-well" />
@@ -1274,7 +1279,7 @@ export function SemanticReviewGuide({
                                                 >
                                                   {isDispatching ? (
                                                     <>
-                                                      <Loader2 aria-hidden className="size-3 animate-spin" />
+                                                      <ProcessingMark size={12} tone="current" decorative />
                                                       <span>Dispatching…</span>
                                                     </>
                                                   ) : isDispatched ? (

@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { copyText } from "@/lib/clipboard";
@@ -400,7 +401,7 @@ export function ExternalMcpSettings() {
           disabled={busy || tunnelBusy}
           onClick={() => void refresh()}
         >
-          <RefreshCw aria-hidden className={cn("size-3.5", busy && "animate-spin")} />
+          {busy ? <ProcessingMark size={14} tone="current" decorative /> : <RefreshCw aria-hidden className="size-3.5" />}
           Refresh
         </Button>
       </div>
@@ -498,32 +499,36 @@ export function ExternalMcpSettings() {
         <div className="flex flex-col gap-3 border-t border-hairline pt-3">
           {/* Endpoint, Port & HTTPS Tunnel */}
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="font-medium text-foreground">Loopback port</span>
-              <input
-                type="number"
-                min={1024}
-                max={65535}
-                value={portDraft}
-                disabled={busy}
-                onChange={(e) => setPortDraft(e.target.value)}
-                className={inputClass}
-              />
-              {portError && <span className="text-destructive">{portError}</span>}
-            </label>
+            <RegisteredSetting setting="mcp.externalPort">
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-foreground">Loopback port</span>
+                <input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  value={portDraft}
+                  disabled={busy}
+                  onChange={(e) => setPortDraft(e.target.value)}
+                  className={inputClass}
+                />
+                {portError && <span className="text-destructive">{portError}</span>}
+              </label>
+            </RegisteredSetting>
 
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="font-medium text-foreground">Custom HTTPS public URL (optional)</span>
-              <input
-                type="url"
-                placeholder="https://mcp.example.com"
-                value={publicUrlDraft}
-                disabled={busy || Boolean(status?.tunnelRunning)}
-                onChange={(e) => setPublicUrlDraft(e.target.value)}
-                className={inputClass}
-              />
-              {publicUrlError && <span className="text-destructive">{publicUrlError}</span>}
-            </label>
+            <RegisteredSetting setting="mcp.externalPublicUrl">
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-foreground">Custom HTTPS public URL (optional)</span>
+                <input
+                  type="url"
+                  placeholder="https://mcp.example.com"
+                  value={publicUrlDraft}
+                  disabled={busy || Boolean(status?.tunnelRunning)}
+                  onChange={(e) => setPublicUrlDraft(e.target.value)}
+                  className={inputClass}
+                />
+                {publicUrlError && <span className="text-destructive">{publicUrlError}</span>}
+              </label>
+            </RegisteredSetting>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

@@ -89,6 +89,15 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const mount = () => render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
 const region = (name: string) => screen.getByRole("region", { name: `${name} section` });
+/** Sessions on one branch are listed under their branch's row, which starts folded. */
+async function openBranch() {
+  const branch = screen.getByRole("button", { name: /^No branch/ });
+  // Asked again until it opens: dnd-kit swallows clicks for a moment after the last test's drop.
+  await waitFor(() => {
+    if (branch.getAttribute("aria-expanded") !== "true") fireEvent.click(branch);
+    expect(branch.getAttribute("aria-expanded")).toBe("true");
+  });
+}
 const rowItem = (id: string) => document.querySelector(`[data-row-sessions~="${id}"]`)!.closest("li")!;
 const moves = () => mocks.invoke.mock.calls.filter(([command, args]) => command === "edit_local_section" && args.edit.kind === "move").map(([, args]) => args.edit);
 const pointer = { isPrimary: true, button: 0, pointerId: 1 };
@@ -212,6 +221,7 @@ describe("dragging sessions in the simple layout", () => {
 
   it("moves a project-tree session into a section, and a sectioned one out by the main-list target", async () => {
     mount();
+    await openBranch();
     expect(within(region("Bugs")).getByText("Drag sessions here")).toBeTruthy();
     const two = rowItem("two");
     const members = two.querySelector("[data-row-sessions]")!.getAttribute("data-row-sessions")!.split(" ");
@@ -227,6 +237,7 @@ describe("dragging sessions in the simple layout", () => {
 
   it("leaves a project-tree session where it is when dropped outside the sections", async () => {
     mount();
+    await openBranch();
     await drag(rowItem("two"), 700);
     expect(moves()).toEqual([]);
   });
@@ -234,6 +245,7 @@ describe("dragging sessions in the simple layout", () => {
   it("raises the error toast when a move from the project tree fails", async () => {
     failMove = true;
     mount();
+    await openBranch();
     await drag(rowItem("two"), 275);
     await waitFor(() => expect(toasts.getErrorToasts().map((toast) => toast.title)).toEqual([expect.stringMatching(/^Couldn't move .+ to Bugs$/)]));
   });

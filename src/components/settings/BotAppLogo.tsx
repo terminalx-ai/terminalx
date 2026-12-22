@@ -21,7 +21,8 @@ import telegramLogo from "@/assets/connector-brands/telegram.svg";
 import todoistLogo from "@/assets/connector-brands/todoist.svg";
 import vercelLogo from "@/assets/connector-brands/vercel.svg";
 import zapierLogo from "@/assets/connector-brands/zapier.svg";
-import { Check, Link2, Loader2, X } from "@/icons";
+import { Check, Link2, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 
 /** Connector SVG assets mapped by catalog ID. */
@@ -149,7 +150,7 @@ export function BotAppLogo({
           data-testid={`bot-app-added-badge-${key}`}
         >
           {resolvedBadge === "waiting" ? (
-            <Loader2 className={cn("animate-spin", size === "xs" ? "size-2" : size === "lg" ? "size-3" : "size-2.5")} />
+            <ProcessingMark tone="current" decorative className={size === "xs" ? "size-2" : size === "lg" ? "size-3" : "size-2.5"} />
           ) : resolvedBadge === "failed" ? (
             <X className={size === "xs" ? "size-2" : size === "lg" ? "size-3" : "size-2.5"} />
           ) : (

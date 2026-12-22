@@ -6,7 +6,6 @@ import {
   Cpu,
   ExternalLink,
   Info,
-  Loader2,
   MessageSquarePlus,
   RotateCcw,
   Send,
@@ -16,6 +15,8 @@ import {
   WandSparkles,
   X,
 } from "@/icons";
+import { AnalysisGapsNotice, type AnalysisGap } from "./AnalysisGaps";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl, validateExternalWebUrl } from "@/lib/externalUrl";
@@ -56,6 +57,8 @@ export interface BugCatcherPanelProps {
   dispatchedIds?: ReadonlySet<string>;
   /** Whether semantic analysis is currently running. */
   loading?: boolean;
+  /** Changed files the analysis did not see. */
+  gaps?: readonly AnalysisGap[];
   /** Optional error message if semantic analysis failed. */
   error?: string | null;
   /** Optional retry action when analysis errored. */
@@ -235,7 +238,7 @@ export function InlinePrCommentComposer({
           >
             {posting ? (
               <>
-                <Loader2 aria-hidden className="size-3 animate-spin" />
+                <ProcessingMark size={12} tone="current" decorative />
                 <span>Posting…</span>
               </>
             ) : (
@@ -383,6 +386,7 @@ export function BugCatcherPanel({
   workspacePath,
   dispatchedIds: controlledDispatchedIds,
   loading = false,
+  gaps = [],
   error = null,
   onRetry,
   onAutofix,
@@ -703,6 +707,7 @@ export function BugCatcherPanel({
 
       {/* Findings List Body */}
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3 scrollbar-thin">
+        {!loading && !error && <AnalysisGapsNotice gaps={gaps} />}
         {loading ? (
           <div
             role="status"
@@ -710,7 +715,7 @@ export function BugCatcherPanel({
             className="space-y-2 rounded-xl border border-hairline bg-card p-3.5 text-xs text-muted-foreground"
           >
             <div className="flex items-center gap-2">
-              <Loader2 aria-hidden className="size-3.5 animate-spin text-accent" />
+              <ProcessingMark size={14} tone="current" decorative className="text-accent" />
               <span>Scanning diff for risks &amp; bugs…</span>
             </div>
             <div className="h-2.5 w-3/4 animate-pulse rounded bg-well" />
@@ -736,11 +741,13 @@ export function BugCatcherPanel({
             data-testid="bug-catcher-empty"
             className="flex flex-col items-center justify-center gap-2 rounded-xl border border-hairline bg-card px-4 py-8 text-center"
           >
-            <CheckCircle2 aria-hidden className="size-5 text-add" />
+            <CheckCircle2 aria-hidden className={cn("size-5", gaps.length ? "text-faint" : "text-add")} />
             <div className="space-y-0.5">
-              <p className="text-xs font-medium text-foreground">No findings detected</p>
+              <p className="text-xs font-medium text-foreground">{gaps.length ? "No findings in the files analyzed" : "No findings detected"}</p>
               <p className="text-2xs text-muted-foreground">
-                Static &amp; semantic checks found no issues in the current diff.
+                {gaps.length
+                  ? `${gaps.length === 1 ? "1 changed file was" : `${gaps.length} changed files were`} not checked.`
+                  : "Static & semantic checks found no issues in the current diff."}
               </p>
             </div>
           </div>
@@ -921,7 +928,7 @@ export function BugCatcherPanel({
                     >
                       {isDispatching ? (
                         <>
-                          <Loader2 aria-hidden className="size-3 animate-spin" />
+                          <ProcessingMark size={12} tone="current" decorative />
                           <span>Dispatching…</span>
                         </>
                       ) : isDispatched ? (

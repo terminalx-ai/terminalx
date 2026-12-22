@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, RotateCw, Search, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import {
@@ -418,7 +419,7 @@ export function ModelSelectionDialog({
                   data-testid={`${prefix}-refresh`}
                   className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground disabled:opacity-50"
                 >
-                  <RotateCw aria-hidden className={cn("size-3", refreshing && "animate-spin")} />
+                  {refreshing ? <ProcessingMark size={12} tone="current" decorative /> : <RotateCw aria-hidden className="size-3" />}
                   {refreshing ? "Refreshing…" : "Refresh"}
                 </button>
               </div>

@@ -26,7 +26,7 @@ import { pipelineSettings } from "@/lib/issuePipeline";
 import { openWorkspaceDelete } from "@/lib/dialogs";
 import { canDeleteMergedWorkspace, offersWorkspaceDelete, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { Landed, WorkspaceDisposition, WorkStatus } from "@/types/session";
-import { parseCloudWorkspaceKey } from "@/types/target";
+import { isRemotePath, parseCloudWorkspaceKey } from "@/types/target";
 import { Deployments, PrChecks, webUrl } from "./PrChecks";
 import { actionsRuns, checkCounts, isFailingCheck, runSignature, withPendingChecks, type PendingCheckRun } from "@/lib/checks";
 import type { PrCheck } from "@/lib/api";
@@ -789,7 +789,7 @@ export function PrPanel({
         const verifyWorkspaceDir = !source.cloud
           ? (cwd ?? null)
           : boundCloudVmId
-            ? (cwd && !cwd.startsWith("cloud:") ? cwd : "/workspace")
+            ? (cwd && !isRemotePath(cwd) ? cwd : "/workspace")
             : null;
         const verifyTarget = githubOnly && pr.state === "OPEN" && verifyWorkspaceDir
           ? parseGithubPrTarget(pr.url)
@@ -882,6 +882,7 @@ export function PrPanel({
                     variant={verifyOpen ? "secondary" : "outline"}
                     aria-expanded={verifyOpen}
                     data-testid="pr-verify-toggle"
+                    className="text-xs"
                     onClick={toggleVerify}
                   >
                     <VideoCamera className="size-3" />
@@ -1171,6 +1172,7 @@ function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, o
               variant={verifyOpen ? "secondary" : "outline"}
               aria-expanded={verifyOpen}
               data-testid="pr-verify-toggle"
+              className="text-xs"
               onClick={onToggleVerify}
             >
               <VideoCamera className="size-3" />

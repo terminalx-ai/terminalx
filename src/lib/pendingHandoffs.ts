@@ -60,12 +60,14 @@ globalThis.addEventListener?.("storage", (event: StorageEvent) => {
   for (const listener of listeners) listener();
 });
 
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
 export function usePendingHandoff(tabId: string): string | undefined {
   return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribe,
     () => held[tabId],
     () => undefined,
   );

@@ -121,7 +121,9 @@ describe("WorkspaceLifecycleDialog", () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(session.ended()).toBe(true);
     expect(session.state()).toEqual({ state: "idle" });
-    expect(mocks.applyCloudSnapshot).not.toHaveBeenCalled();
+    // The row says Deleting at once, instead of offering a workspace that is going away.
+    expect(mocks.applyCloudSnapshot).toHaveBeenCalledTimes(1);
+    expect(mocks.applyCloudSnapshot.mock.calls[0]![0]).toMatchObject({ operation: { action: "delete" } });
   });
 
   it("opened for Stop and switched to Archive keeps the connection too; a plain Delete closes it", async () => {

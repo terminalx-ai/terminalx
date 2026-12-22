@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setBadgeCo
 
 const { backend, FEATURE, tab: tabEntry } = await import("@/test/tabsBackend");
 const { bootSessions, refreshSessions, selectSession, getSessionStore } = await import("./sessions");
-const { bootBrowser, refreshBrowserPages } = await import("./browser");
+const { bootBrowser, isPanelBrowserPage, refreshBrowserPages } = await import("./browser");
 const { adoptPane, dropSessionTerminals, getTerminalState, openTerminal, setSelectedAgent } = await import("./terminal");
 const { getTabState, isTabMuted, layoutOf, resetTabLayouts } = await import("./tabLayouts");
 const { paneRow, closePeer, hasOwnTitle, peerAgent, peerKind, peerLabel, peerOrder, peerStateWords, workspaceRow } = await import("./sessionTabs");
@@ -65,10 +65,10 @@ beforeEach(async () => {
 });
 
 describe("the row of a workspace's tabs", () => {
-  it("lists every tab of the open workspace, across its sessions, in the order they were opened", () => {
-    expect(keys()).toEqual(["agent:a1", "agent:a2", "agent:a3", "agent:b1", "browser:page-feature", `terminal:${shell}`]);
-    // The same row from either of the workspace's sessions.
-    expect(keys("b")).toEqual(keys("a"));
+  it("lists the open session's tabs and its workspace's pages, in the order they were opened", () => {
+    expect(keys()).toEqual(["agent:a1", "agent:a2", "agent:a3", "browser:page-feature", `terminal:${shell}`]);
+    // Another session of the workspace is a row of its own in the sidebar, with its own tabs.
+    expect(keys("b")).toEqual(["agent:b1", "browser:page-feature"]);
   });
 
   it("never lists a tab of another workspace, whatever is asked of it", () => {
@@ -85,7 +85,7 @@ describe("the row of a workspace's tabs", () => {
 
   it("gives the sidebar each session's part of it, in the same order", () => {
     actions.moveTab(row(), pick("agent:a3"), 0);
-    expect(keys()).toEqual(["agent:a3", "agent:a1", "agent:a2", "agent:b1", "browser:page-feature", `terminal:${shell}`]);
+    expect(keys()).toEqual(["agent:a3", "agent:a1", "agent:a2", "browser:page-feature", `terminal:${shell}`]);
     const layout = layoutOf(getTabState(), FEATURE);
     const pages = row().tabs.flatMap((tab) => (tab.kind === "browser" ? [tab.page] : []));
     expect(peerOrder(sessionOf("a"), getTerminalState().panes, pages, layout).map((tab) => tab.key)).toEqual(["agent:a3", "agent:a1", "agent:a2", "browser:page-feature", `terminal:${shell}`]);
@@ -112,17 +112,27 @@ describe("the row of a workspace's tabs", () => {
     expect(peerStateWords(pick("agent:a2"))).toBe("working");
     expect(peerStateWords(pick("agent:a3"))).toBe("waiting for an answer");
     expect(peerStateWords(pick("agent:a3"), true)).toBe("needs attention");
-    expect(peerStateWords(pick("agent:b1"))).toBe("unread reply");
+    expect(peerStateWords(pick("agent:b1", "b"))).toBe("unread reply");
   });
 });
 
 describe("reordering", () => {
-  it("saves one order for the workspace, which moving a tab next to another session's does not change the owner of", () => {
-    actions.moveTab(row(), pick("agent:b1"), 1);
-    expect(keys()).toEqual(["agent:a1", "agent:b1", "agent:a2", "agent:a3", "browser:page-feature", `terminal:${shell}`]);
+  it("saves the order the reader gave the row", () => {
+    actions.moveTab(row(), pick("browser:page-feature"), 1);
+    expect(keys()).toEqual(["agent:a1", "browser:page-feature", "agent:a2", "agent:a3", `terminal:${shell}`]);
     expect(backend.callsOf("set_tab_layout")).toEqual([{ workspace: FEATURE, layout: { order: keys(), pinned: [], muted: [], titles: {} } }]);
-    expect(pick("agent:b1").sessionId).toBe("b");
     expect(sessionOf("a").tabs.map((tab) => tab.id)).toEqual(["a1", "a2", "a3"]);
+  });
+
+  it("keeps what was set on another session's tabs, which share the workspace's saved layout", async () => {
+    actions.setTabPinned(row("b"), pick("agent:b1", "b"), true);
+    actions.setTabMuted(row("b"), pick("agent:b1", "b"), true);
+    actions.setTabPinned(row(), pick("agent:a3"), true);
+    actions.moveTab(row(), pick("agent:a2"), 1);
+    await closePeer("a", pick("agent:a1"), row().tabs, null);
+    expect(pick("agent:b1", "b").pinned).toBe(true);
+    expect(isTabMuted(sessionOf("b"), "b1")).toBe(true);
+    expect(layoutOf(getTabState(), FEATURE).pinned).toEqual(["agent:b1", "agent:a3"]);
   });
 
   it("moves left, right, to the start and to the end, and stops at the ends", () => {
@@ -158,10 +168,11 @@ describe("reordering", () => {
   it("opens a new tab directly after the one it was asked from, in that tab's session", async () => {
     const key = await actions.newTab(row(), { kind: "terminal" }, pick("agent:a1"));
     expect(keys().slice(0, 3)).toEqual(["agent:a1", key, "agent:a2"]);
-    // After another session's tab: the new one is that session's, and that session is opened.
-    const agent = await actions.newTab(row(), { kind: "agent", harness: "codex", mode: "default" }, pick("agent:b1"));
-    expect(keys()[keys().indexOf("agent:b1") + 1]).toBe(agent);
-    expect(pick(agent).sessionId).toBe("b");
+    // From another session's row: the new one is that session's, and that session is opened.
+    const agent = await actions.newTab(row("b"), { kind: "agent", harness: "codex", mode: "default" }, pick("agent:b1", "b"));
+    expect(keys("b")[keys("b").indexOf("agent:b1") + 1]).toBe(agent);
+    expect(pick(agent, "b").sessionId).toBe("b");
+    expect(keys()).not.toContain(agent);
     expect(store().selectedSessionId).toBe("b");
     // A duplicate is a fresh conversation with the same provider and model.
     const copy = await actions.duplicateTab(row(), pick("agent:a2"));
@@ -171,18 +182,17 @@ describe("reordering", () => {
 });
 
 describe("the tab shortcuts", () => {
-  it("open a tab by its place in the row, and its session with it", () => {
+  it("open a tab by its place in the row, and never leave the session", () => {
     expect(actions.openTabAt(row(), 2)).toBe(true);
     expect(getTerminalState().selected.a).toEqual({ kind: "agent", id: "a2" });
-    // The fourth tab is the other session's: that session is opened on it.
+    // The fourth is the workspace's page: the other session's tab is not in the row.
     expect(actions.openTabAt(row(), 4)).toBe(true);
-    expect(store().selectedSessionId).toBe("b");
-    expect(getTerminalState().selected.b).toEqual({ kind: "agent", id: "b1" });
+    expect(getTerminalState().selected.a).toEqual({ kind: "browser", id: "page-feature" });
     // There is no ninth tab.
-    expect(actions.openTabAt(row("b"), 9)).toBe(false);
-    expect(store().selectedSessionId).toBe("b");
+    expect(actions.openTabAt(row(), 9)).toBe(false);
+    expect(getTerminalState().selected.a).toEqual({ kind: "browser", id: "page-feature" });
     // The last one, wherever the row ends.
-    actions.openTabAt(row("b"), row("b").tabs.length);
+    actions.openTabAt(row(), row().tabs.length);
     expect(store().selectedSessionId).toBe("a");
     expect(getTerminalState().selected.a).toEqual({ kind: "terminal", id: shell });
   });
@@ -203,28 +213,30 @@ describe("closing several tabs", () => {
   };
 
   it("names exactly the tabs each action closes", () => {
-    expect(plan("others", "agent:a2").targets).toEqual(["agent:a1", "agent:a3", "agent:b1", "browser:page-feature", `terminal:${shell}`]);
-    expect(plan("right", "agent:a3").targets).toEqual(["agent:b1", "browser:page-feature", `terminal:${shell}`]);
+    expect(plan("others", "agent:a2").targets).toEqual(["agent:a1", "agent:a3", "browser:page-feature", `terminal:${shell}`]);
+    expect(plan("right", "agent:a3").targets).toEqual(["browser:page-feature", `terminal:${shell}`]);
     expect(plan("left", "agent:a3").targets).toEqual(["agent:a1", "agent:a2"]);
     expect(plan("all", "agent:a3").targets).toEqual(keys());
     // Idle: an agent with nothing running. A shell that is still open is not idle, a page is not either.
-    expect(plan("idle", "agent:a3").targets).toEqual(["agent:a1", "agent:b1"]);
+    expect(plan("idle", "agent:a3").targets).toEqual(["agent:a1"]);
   });
 
   it("counts an exited shell as idle", () => {
     backend.emit("pty_exit", { id: shell, code: 0 });
-    expect(plan("idle", "agent:a1").targets).toEqual(["agent:a1", "agent:b1", `terminal:${shell}`]);
+    expect(plan("idle", "agent:a1").targets).toEqual(["agent:a1", `terminal:${shell}`]);
   });
 
   it("leaves pinned tabs open and says which it left", () => {
     actions.setTabPinned(row(), pick("agent:a1"), true);
-    actions.setTabPinned(row(), pick("agent:b1"), true);
-    for (const action of ["others", "left", "idle", "all"] as const) {
+    actions.setTabPinned(row(), pick("agent:a2"), true);
+    for (const action of ["others", "left", "all"] as const) {
       const made = plan(action, "agent:a3");
       expect(made.targets).not.toContain("agent:a1");
-      expect(made.targets).not.toContain("agent:b1");
-      expect(made.pinned).toEqual(["agent:a1", "agent:b1"]);
+      expect(made.targets).not.toContain("agent:a2");
+      expect(made.pinned).toEqual(["agent:a1", "agent:a2"]);
     }
+    // Only a1 is idle, so only it is said to be left out.
+    expect(plan("idle", "agent:a3")).toEqual({ targets: [], pinned: ["agent:a1"] });
     expect(plan("right", "agent:a3")).toEqual({ targets: ["browser:page-feature", `terminal:${shell}`], pinned: [] });
   });
 
@@ -240,17 +252,17 @@ describe("closing several tabs", () => {
     ]);
   });
 
-  it("closes the stated tabs through the usual close, and nothing of another workspace", async () => {
+  it("closes the stated tabs through the usual close, and nothing of another session or workspace", async () => {
     const targets = actions.planBulkClose("others", row().tabs, pick("agent:a2")).targets;
     await actions.closeTabs(row(), targets, { kind: "agent", id: "a1" });
-    expect(closedKeys().sort()).toEqual(["agent:a1", "agent:a3", "agent:b1", "browser:page-feature", `terminal:${shell}`].sort());
+    expect(closedKeys().sort()).toEqual(["agent:a1", "agent:a3", "browser:page-feature", `terminal:${shell}`].sort());
     expect(keys()).toEqual(["agent:a2"]);
     // The tab on screen was closed: the one that stays takes the view.
     expect(getTerminalState().selected.a).toEqual({ kind: "agent", id: "a2" });
     // The other workspace is as it was.
     expect(keys("other")).toEqual(["agent:o1", "browser:page-main", `terminal:${otherShell}`]);
-    // A session left with no tabs is still there: closing tabs archives and deletes nothing.
-    expect(sessionOf("b")).toMatchObject({ archived: false, tabs: [] });
+    // The other session keeps its tab, and closing tabs archives and deletes nothing.
+    expect(sessionOf("b").tabs.map((tab) => tab.id)).toEqual(["b1"]);
     expect(backend.calls.some((call) => ["delete_session", "set_session_archived"].includes(call.command))).toBe(false);
   });
 
@@ -273,7 +285,7 @@ describe("closing one tab", () => {
     expect(store()).toMatchObject({ selectedSessionId: null, view: "welcome" });
   });
 
-  it("hands the view to its neighbour, in another session if that is where the neighbour is", async () => {
+  it("hands the view to its neighbour, and never to another session", async () => {
     selectSession("b");
     setSelectedAgent("b", "b1");
     await closePeer("b", pick("agent:b1", "b"), row("b").tabs, { kind: "agent", id: "b1" });
@@ -281,9 +293,9 @@ describe("closing one tab", () => {
     expect(getTerminalState().selected.b).toEqual({ kind: "browser", id: "page-feature" });
     expect(store().selectedSessionId).toBe("b");
     await closePeer("b", pick("browser:page-feature", "b"), row("b").tabs, { kind: "browser", id: "page-feature" });
-    // Now the nearest tab is session a's shell: the view follows it there.
-    expect(store().selectedSessionId).toBe("a");
-    expect(getTerminalState().selected.a).toEqual({ kind: "terminal", id: shell });
+    // That was the session's last tab: Welcome, not a tab of session a.
+    expect(store()).toMatchObject({ selectedSessionId: null, view: "welcome" });
+    expect(sessionOf("a").tabs).toHaveLength(3);
   });
 });
 
@@ -313,7 +325,7 @@ describe("reopening a closed tab", () => {
     expect(await actions.reopenClosedTab(row())).toBe(false);
   });
 
-  it("reopens a page at its address, in its place", async () => {
+  it("reopens a page at its address, in the right panel", async () => {
     actions.moveTab(row(), pick("browser:page-feature"), 1);
     await closePeer("a", pick("browser:page-feature"), row().tabs, { kind: "agent", id: "a1" });
     await flush();
@@ -321,13 +333,18 @@ describe("reopening a closed tab", () => {
     expect(await actions.reopenClosedTab(row())).toBe(true);
     await flush();
     expect(backend.callsOf("browser_open_tab")).toEqual([{ workspace: FEATURE, url: "https://example.test/page-feature", profile: null }]);
-    expect(keys()[1]).toMatch(/^browser:page-new-/);
+    const reopened = backend.pages.at(-1)!;
+    expect(reopened.url).toBe("https://example.test/page-feature");
+    expect(isPanelBrowserPage(reopened.id)).toBe(true);
+    // A page of the panel is no tab of the row.
+    expect(keys()).toEqual(["agent:a1", "agent:a2", "agent:a3", `terminal:${shell}`]);
   });
 
-  it("is offered in the workspace the tab was closed in, not in another", async () => {
+  it("is offered in the session the tab was closed in, not in another", async () => {
     await closePeer("a", pick("agent:a1"), row().tabs, null);
     await flush();
-    expect(actions.canReopenTab(row("b"), getTabState())).toBe(true);
+    expect(actions.canReopenTab(row("a"), getTabState())).toBe(true);
+    expect(actions.canReopenTab(row("b"), getTabState())).toBe(false);
     expect(actions.canReopenTab(row("other"), getTabState())).toBe(false);
   });
 });
@@ -469,8 +486,13 @@ describe("reopening from welcome", () => {
     setPrefs({ shortcuts: { "session.reopenTab": ["mod+shift+y"] } });
     act(press);
     await waitFor(() => expect(store().selectedSessionId).not.toBeNull());
-    expect(row().tabs).toHaveLength(1);
-    expect(row().tabs[0].kind).toBe(mode === "browser" ? "browser" : "agent");
+    if (mode === "browser") {
+      // The page comes back in the right panel, not as a tab of the row.
+      expect(isPanelBrowserPage(backend.pages.at(-1)!.id)).toBe(true);
+      expect(row().tabs).toEqual([]);
+    } else {
+      expect(row().tabs.map((tab) => tab.kind)).toEqual(["agent"]);
+    }
     expect(backend.callsOf("pty_spawn")).toHaveLength(shells);
     expect(store().closedWorkspaceSessionId).toBeNull();
   });
@@ -490,31 +512,32 @@ describe("reopening from welcome", () => {
 
 describe("split pane actions", () => {
   it("keeps navigation and bulk-close plans within the focused pane", () => {
-    actions.moveTabToPane(row(), pick("agent:b1"), "right", { kind: "agent", id: "a1" });
-    expect(store().selectedSessionId).toBe("b");
+    actions.moveTabToPane(row(), pick("agent:a3"), "right", { kind: "agent", id: "a1" });
+    expect(store().selectedSessionId).toBe("a");
     const focused = paneRow(row());
-    expect(focused.tabs.map((tab) => tab.key)).toEqual(["agent:b1"]);
-    expect(actions.planBulkClose("all", focused.tabs, pick("agent:b1")).targets.map((tab) => tab.key)).toEqual(["agent:b1"]);
-    actions.stepTab(focused, { kind: "agent", id: "b1" }, 1);
-    expect(store().selectedSessionId).toBe("b");
+    expect(focused.tabs.map((tab) => tab.key)).toEqual(["agent:a3"]);
+    expect(actions.planBulkClose("all", focused.tabs, pick("agent:a3")).targets.map((tab) => tab.key)).toEqual(["agent:a3"]);
+    actions.stepTab(focused, { kind: "agent", id: "a3" }, 1);
+    expect(store().selectedSessionId).toBe("a");
   });
 
-  it("closes the last tab of a pane and selects a surviving sibling session", async () => {
-    actions.moveTabToPane(row(), pick("agent:b1"), "right", { kind: "agent", id: "a1" });
-    const focused = paneRow(row("b"));
-    await closePeer("b", focused.tabs[0], focused.tabs, { kind: "agent", id: "b1" });
+  it("closes the last tab of a pane and selects a tab of the other pane", async () => {
+    actions.moveTabToPane(row(), pick("agent:a3"), "right", { kind: "agent", id: "a1" });
+    const focused = paneRow(row());
+    await closePeer("a", focused.tabs[0], focused.tabs, { kind: "agent", id: "a3" });
     expect(store().selectedSessionId).toBe("a");
+    expect(getTerminalState().selected.a.id).not.toBe("a3");
     expect(row().layout.panes).toHaveLength(1);
-    expect(row().layout.panes?.[0].tabs).not.toContain("agent:b1");
-    expect(closedKeys()).toEqual(["agent:b1"]);
+    expect(row().layout.panes?.[0].tabs).not.toContain("agent:a3");
+    expect(closedKeys()).toEqual(["agent:a3"]);
   });
 
   it("bulk-closing a whole pane leaves the other pane open and selected", async () => {
-    actions.moveTabToPane(row(), pick("agent:b1"), "right", { kind: "agent", id: "a1" });
-    const focused = paneRow(row("b"));
-    await actions.closeTabs(focused, focused.tabs, { kind: "agent", id: "b1" });
+    actions.moveTabToPane(row(), pick("agent:a3"), "right", { kind: "agent", id: "a1" });
+    const focused = paneRow(row());
+    await actions.closeTabs(focused, focused.tabs, { kind: "agent", id: "a3" });
     expect(store().selectedSessionId).toBe("a");
-    expect(closedKeys()).toEqual(["agent:b1"]);
+    expect(closedKeys()).toEqual(["agent:a3"]);
     expect(row().tabs.some((tab) => tab.key === "agent:a1")).toBe(true);
   });
 });

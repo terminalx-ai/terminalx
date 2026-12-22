@@ -157,20 +157,21 @@ export function NotificationsSettingsTab() {
           </div>
         )}
         {MOBILE_PUSH_KIND_ROWS.map((row) => (
-          <SettingsCardRow
-            key={row.key}
-            disabled={!mobilePush.enabled}
-            label={row.label}
-            description={row.description}
-            control={
-              <Switch
-                aria-label={`Mobile push: ${row.label}`}
-                checked={mobilePush[row.key]}
-                disabled={mobilePushBusy || !mobilePush.enabled}
-                onCheckedChange={(checked) => void toggleMobilePush({ [row.key]: checked })}
-              />
-            }
-          />
+          <RegisteredSetting key={row.key} setting={`notifications.mobilePush.${row.key}`}>
+            <SettingsCardRow
+              disabled={!mobilePush.enabled}
+              label={row.label}
+              description={row.description}
+              control={
+                <Switch
+                  aria-label={`Mobile push: ${row.label}`}
+                  checked={mobilePush[row.key]}
+                  disabled={mobilePushBusy || !mobilePush.enabled}
+                  onCheckedChange={(checked) => void toggleMobilePush({ [row.key]: checked })}
+                />
+              }
+            />
+          </RegisteredSetting>
         ))}
       </SettingsCardGroup>
 

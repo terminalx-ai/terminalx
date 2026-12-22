@@ -390,7 +390,8 @@ describe("Bots: hiring (V2.1 Quick Hire)", () => {
     act(() => showBotsTeam());
     render(<Screen />);
     fireEvent.click(sidebar().getByRole("button", { name: "New Bot" }));
-    expect(await main().findByTestId("new-bot-modal")).toBeTruthy();
+    // The modal covers the whole window, so it is drawn outside the main pane.
+    expect(await screen.findByTestId("new-bot-modal")).toBeTruthy();
 
     cleanup();
     resetBotsForTests();
