@@ -286,6 +286,12 @@ describe("the calm local header", () => {
     expect(getPrefs().zenMode).toBe(true);
     // Zen mode draws its own quiet bar in place of the header.
     expect(await screen.findByTestId("zen-mode-bar")).toBeTruthy();
+    // It has a Restore button, as a maximized panel does, of the size of the one that was pressed.
+    const restore = screen.getByRole("button", { name: "Restore split view" });
+    expect(restore.className).toContain("size-7");
+    fireEvent.click(restore);
+    expect(getPrefs().zenMode).toBe(false);
+    expect(await screen.findByRole("button", { name: "Zen mode" })).toBeTruthy();
   });
 
   it("extends the calm single-row header to paired-machine sessions with only the machine chip, title, overview menu, and panel toggle", async () => {

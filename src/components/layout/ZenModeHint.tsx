@@ -1,14 +1,21 @@
+import { Button } from "@/components/ui/button";
+import { WithTooltip } from "@/components/ui/tooltip";
+import { Minimize2 } from "@/icons";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
+import { cn } from "@/lib/cn";
 import { useShortcutKeys } from "@/lib/hotkeys";
 import { setPrefs } from "@/lib/prefs";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { TITLEBAR_INSET } from "./AppShell";
+import { HEADER_ICON_BUTTON } from "./HeaderChrome";
 import { WindowControls } from "./WindowControls";
 
 /**
- * Minimal Zen mode title bar (PRO-134, design 03.10): keeps only the drag strip
- * and the subtle "Zen mode · ⌘. to leave" pill so the conversation and composer
- * have the whole window.
+ * Minimal Zen mode title bar (PRO-134, design 03.10): keeps only the drag strip,
+ * the subtle "Zen mode · ⌘. to leave" pill and a Restore button, so the
+ * conversation and composer have the whole window. Restore is where the header's
+ * own Zen button is with the side panel closed: before the panel toggle's 28px
+ * and the gutter of the sheet, neither of which is drawn here.
  */
 export function ZenModeBar() {
   const keys = useShortcutKeys("app.zenMode");
@@ -29,6 +36,18 @@ export function ZenModeBar() {
         {label}
       </button>
       <div className="ml-auto flex shrink-0 items-center">
+        <WithTooltip label="Restore split view" shortcut="app.zenMode">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Restore split view"
+            data-testid="zen-mode-restore"
+            className={cn(HEADER_ICON_BUTTON, "mr-[calc(30px+var(--card-gap,8px))] bg-veil-strong text-foreground")}
+            onClick={() => setPrefs({ zenMode: false })}
+          >
+            <Minimize2 />
+          </Button>
+        </WithTooltip>
         <WindowControls />
       </div>
     </header>
