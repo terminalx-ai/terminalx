@@ -67,6 +67,14 @@ vi.mock("@/lib/agentEvents", () => ({
 }));
 vi.mock("@/lib/swarmCommand", () => ({
   useActiveSwarmId: () => null,
+  useSessionSwarmInfo: () => ({
+    swarmId: null,
+    coordinatorTabIds: new Set(),
+    workerTabIds: new Set(),
+    resolving: false,
+  }),
+  resolveEffectiveSwarmId: (active: string | null, _sid?: string, resolved?: string | null) =>
+    active ?? resolved ?? null,
 }));
 vi.mock("@/lib/swarmClient", () => ({
   getSwarmSnapshot: vi.fn(async () => null),

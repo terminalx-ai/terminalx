@@ -1067,8 +1067,8 @@ fn cloud_launch_fixture(local: bool) {
     }
     let argv_raw = std::fs::read_to_string(bin.join("argv")).unwrap();
     if local {
-        // Outside a workspace: step guidance + the app server alone, and no browser hook socket.
-        let mut expected = crate::cloud_config::prompt_argv("codex", &[Some(STEP_GUIDANCE)]);
+        // Outside a workspace: step + swarm tool guidance + the app server alone, and no browser hook socket.
+        let mut expected = crate::cloud_config::prompt_argv("codex", &[Some(STEP_GUIDANCE), swarm_tool_guidance_note()]);
         expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
         assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
         let env = std::fs::read_to_string(bin.join("env")).unwrap();
@@ -1078,7 +1078,7 @@ fn cloud_launch_fixture(local: bool) {
         return;
     }
     let mut expected = vec!["-c".to_string(), "model_provider=\"route\"".to_string()];
-    expected.extend(crate::cloud_config::prompt_argv("codex", &[Some("brief"), Some(STEP_GUIDANCE)]));
+    expected.extend(crate::cloud_config::prompt_argv("codex", &[Some("brief"), Some(STEP_GUIDANCE), swarm_tool_guidance_note()]));
     expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
     assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
     let native = root.join("codex-native");
