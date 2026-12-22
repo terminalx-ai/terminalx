@@ -12,11 +12,16 @@ const strings = (node) => ts.isUnionTypeNode(node) && node.types.every((type) =>
 it("keeps every migrated preference enum in sync with its TypeScript type", () => {
   const defaults = JSON.parse(read("src/lib/userPreferenceDefaults.json"));
   const expected = {};
-  const prefs = ast("src/lib/prefs.ts").statements.find((node) => ts.isInterfaceDeclaration(node) && node.name.text === "Prefs");
+  const source = ast("src/lib/prefs.ts").statements;
+  // A union written in place, or under a name of its own in the same file.
+  const union = (type) => ts.isTypeReferenceNode(type)
+    ? strings(source.find((node) => ts.isTypeAliasDeclaration(node) && node.name.text === type.typeName.getText())?.type ?? type)
+    : strings(type);
+  const prefs = source.find((node) => ts.isInterfaceDeclaration(node) && node.name.text === "Prefs");
   expect(prefs).toBeDefined();
   for (const member of prefs.members) {
     if (!ts.isPropertySignature(member) || !member.type || !(member.name.getText() in defaults)) continue;
-    const values = strings(member.type);
+    const values = union(member.type);
     if (values) expected[member.name.getText()] = values;
   }
   const theme = ast("src/lib/theme.ts");
