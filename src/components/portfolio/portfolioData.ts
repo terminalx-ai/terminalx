@@ -197,27 +197,31 @@ export function resetPortfolioStoresForTests() {
   for (const l of quotaListeners) l();
 }
 
-export async function refreshPortfolioReports(): Promise<WorkstreamReportsState> {
+export async function refreshPortfolioReports(options?: {
+  throwOnError?: boolean;
+}): Promise<WorkstreamReportsState> {
   const seq = ++reportsRequestSeq;
   setReportsStore({ loading: true, error: null });
   try {
     const raw = await invoke<WorkstreamReportsState | null>("workstreams_reports_get");
-    if (seq !== reportsRequestSeq) {
-      return reportsStore.data;
-    }
     const data: WorkstreamReportsState = raw && typeof raw === "object"
       ? {
           portfolioManagerSessionId: raw.portfolioManagerSessionId ?? null,
           reports: raw.reports ?? {},
         }
       : EMPTY_REPORTS;
-    setReportsStore({ data, loaded: true, loading: false, error: null, updatedAt: new Date().toISOString() });
-    return data;
-  } catch (cause) {
     if (seq !== reportsRequestSeq) {
       return reportsStore.data;
     }
-    setReportsStore({ loaded: true, loading: false, error: errorMessage(cause) });
+    setReportsStore({ data, loaded: true, loading: false, error: null, updatedAt: new Date().toISOString() });
+    return data;
+  } catch (cause) {
+    if (seq === reportsRequestSeq) {
+      setReportsStore({ loaded: true, loading: false, error: errorMessage(cause) });
+    }
+    if (options?.throwOnError) {
+      throw cause;
+    }
     return reportsStore.data;
   }
 }
@@ -922,18 +926,18 @@ export function buildUnifiedPortfolioSessions(input: {
     const hasWaitingTab = session.tabs.some((tab) => tab.status === "waiting" || tab.pendingApprovals > 0);
     const hasWorkingTab = session.tabs.some((tab) => tab.status === "in_progress");
     const needs = hasWaitingTab || pipelineNeedsPerson(pipelinesBySession, session.id);
+    const canceled = session.manualStatus === "canceled";
     const status: UnifiedSessionStatus = needs
       ? "needs_attention"
       : hasWorkingTab
         ? "running"
-        : session.archived
-          ? "done"
-          : session.manualStatus === "canceled"
-            ? "idle"
-            : session.manualStatus === "done" ||
-                (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
-              ? "done"
-              : "idle";
+        : canceled
+          ? "idle"
+          : session.archived ||
+              session.manualStatus === "done" ||
+              (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
+            ? "done"
+            : "idle";
     const providers = session.tabs.map((tab) => {
       const norm = normalizeModelLabel(tab.harness, null);
       return { provider: norm.provider, model: norm.label, weight: 1 };
@@ -948,6 +952,7 @@ export function buildUnifiedPortfolioSessions(input: {
       status,
       needsAttention: needs,
       archived: session.archived,
+      canceled,
       modified: session.modified,
       created: session.created,
       lastMessageAt: session.lastMessageAt ?? null,
@@ -961,18 +966,18 @@ export function buildUnifiedPortfolioSessions(input: {
     const hasWaitingTab = session.tabs.some((tab) => tab.status === "waiting" || tab.failure);
     const hasWorkingTab = session.tabs.some((tab) => tab.status === "in_progress");
     const needs = hasWaitingTab || pipelineNeedsPerson(pipelinesBySession, session.id);
+    const canceled = session.manualStatus === "canceled";
     const status: UnifiedSessionStatus = needs
       ? "needs_attention"
       : hasWorkingTab
         ? "running"
-        : session.archived
-          ? "done"
-          : session.manualStatus === "canceled"
-            ? "idle"
-            : session.manualStatus === "done" ||
-                (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
-              ? "done"
-              : "idle";
+        : canceled
+          ? "idle"
+          : session.archived ||
+              session.manualStatus === "done" ||
+              (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
+            ? "done"
+            : "idle";
     const providers = session.tabs.map((tab) => {
       const norm = normalizeModelLabel(tab.harness, null);
       return { provider: norm.provider, model: norm.label, weight: 1 };
@@ -987,6 +992,7 @@ export function buildUnifiedPortfolioSessions(input: {
       status,
       needsAttention: needs,
       archived: session.archived,
+      canceled,
       modified: session.modified,
       created: session.created,
       lastMessageAt: session.lastMessageAt ?? null,

@@ -20,6 +20,7 @@ import {
   createPortfolioManagerSession,
   formatRelativeTime,
   openPortfolioThread,
+  refreshPortfolioReports,
   selectWorkstreamRows,
   sendPromptToPortfolioManager,
   usePortfolioChangelog,
@@ -133,32 +134,32 @@ export function PortfolioView() {
   const handleAskManager = useCallback(
     async (prompt?: string) => {
       setManagerError(null);
-      if (hasLivePortfolioManager && portfolioManagerId) {
-        const trimmed = prompt?.trim();
-        if (!trimmed) {
-          openPortfolioThread(portfolioManagerId);
-          return;
-        }
-        setAskingManager(true);
-        try {
-          await sendPromptToPortfolioManager(portfolioManagerId, trimmed, store.sessions);
-        } catch (cause) {
-          setManagerError(errorMessage(cause));
-        } finally {
-          setAskingManager(false);
-        }
-        return;
-      }
       setAskingManager(true);
       try {
-        await createPortfolioManagerSession(prompt);
+        // Resolve the authoritative Portfolio Manager from the backend so a
+        // pending or failed report refresh never routes pacing instructions to a stale thread.
+        const latest = await refreshPortfolioReports({ throwOnError: true });
+        const liveManagerId = latest.portfolioManagerSessionId ?? null;
+        const managerIsLive = Boolean(
+          liveManagerId && unifiedSessions.some((s) => s.id === liveManagerId && !s.archived),
+        );
+        const trimmed = prompt?.trim();
+        if (managerIsLive && liveManagerId) {
+          if (!trimmed) {
+            openPortfolioThread(liveManagerId);
+          } else {
+            await sendPromptToPortfolioManager(liveManagerId, trimmed, store.sessions);
+          }
+          return;
+        }
+        await createPortfolioManagerSession(trimmed);
       } catch (cause) {
         setManagerError(errorMessage(cause));
       } finally {
         setAskingManager(false);
       }
     },
-    [hasLivePortfolioManager, portfolioManagerId, store.sessions],
+    [unifiedSessions, store.sessions],
   );
 
   const overBudget = (quota.snapshot?.overBudgetCount ?? 0) > 0;

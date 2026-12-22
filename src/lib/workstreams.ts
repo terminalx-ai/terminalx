@@ -447,16 +447,21 @@ export function useWorkstreamChangelog(filter?: ChangelogFilter) {
 export async function publishWorkstreamReport(
   input: PublishWorkstreamReportInput,
 ): Promise<WorkstreamReport> {
+  const seq = ++reportsRequestSeq;
   const saved = await invoke<WorkstreamReport>("workstreams_report_publish", { input });
-  reportsRequestSeq += 1;
-  setReportsState({
-    reports: {
-      ...reportsState.reports,
-      [saved.sectionId]: saved,
-    },
-    loaded: true,
-    error: null,
-  });
+  if (seq === reportsRequestSeq) {
+    setReportsState({
+      reports: {
+        ...reportsState.reports,
+        [saved.sectionId]: saved,
+      },
+      loaded: true,
+      loading: false,
+      error: null,
+    });
+  } else {
+    void refreshWorkstreamReports().catch(() => {});
+  }
   refreshActiveChangelogs();
   return saved;
 }
@@ -472,15 +477,19 @@ export async function appendWorkstreamChangelog(
 export async function setPortfolioManager(
   sessionId: string | null,
 ): Promise<WorkstreamReportsState> {
+  const seq = ++reportsRequestSeq;
   const saved = await invoke<WorkstreamReportsState>("workstreams_portfolio_manager_set", {
     sessionId,
   });
-  reportsRequestSeq += 1;
   const next: WorkstreamReportsState = {
     portfolioManagerSessionId: saved?.portfolioManagerSessionId ?? null,
     reports: saved?.reports ?? reportsState.reports,
   };
-  setReportsState({ ...next, loaded: true, error: null });
+  if (seq === reportsRequestSeq) {
+    setReportsState({ ...next, loaded: true, loading: false, error: null });
+  } else {
+    void refreshWorkstreamReports().catch(() => {});
+  }
   return next;
 }
 

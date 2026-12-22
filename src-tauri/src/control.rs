@@ -4054,7 +4054,7 @@ const SESSION_TOOL_COMMANDS: &[&str] = &[
     "sessions.unpin",
 ];
 
-fn permission_mode_rank(mode: &str) -> u8 {
+pub(crate) fn permission_mode_rank(mode: &str) -> u8 {
     match mode {
         "plan" => 0,
         "manual" => 1,
@@ -4837,6 +4837,9 @@ impl Caller {
                     | "permissions.deny"
                     | "projects.add"
                     | "projects.remove"
+                    | "sessions.pin"
+                    | "sessions.unpin"
+                    | "sessions.status"
                     | "sessions.stop"
                     | "sessions.archive"
                     | "sessions.unarchive"
@@ -4911,10 +4914,7 @@ const OUTWARD_SAFE_ACTIONS: &[&str] = &["stop", "refresh"];
 fn is_portfolio_mutation(command: &str) -> bool {
     matches!(
         command,
-        "sessions.pin"
-            | "sessions.unpin"
-            | "sessions.status"
-            | "sections.manage"
+        "sections.manage"
             | "workstreams.report.publish"
             | "workstreams.changelog.append"
             | "workstreams.portfolioManager.set"

@@ -28,6 +28,37 @@ pub(crate) fn require_portfolio_enabled() -> Result<(), ControlError> {
     Ok(())
 }
 
+/// Revalidate the calling tab's live session, tab existence, non-worker role,
+/// and live permission mode directly against the locked `IndexFile` sessions so
+/// stale or downgraded tab capabilities cannot commit sidebar or session edits.
+fn ensure_live_scoped_tab_locked(
+    cap: &TabCapability,
+    sessions: &[SessionEntry],
+    action: &str,
+) -> Result<(), ControlError> {
+    if matches!(cap.orchestration_role.as_str(), "worker" | "verifier") {
+        return Err(forbidden(format!("An orchestration worker tab cannot {action}.")));
+    }
+    let Some(entry) = sessions.iter().find(|session| session.id == cap.session_id) else {
+        return Err(forbidden(format!("The calling session no longer exists and cannot {action}.")));
+    };
+    if crate::orchestration::guard::limited(entry) {
+        return Err(forbidden(format!("A limited orchestration worker cannot {action}.")));
+    }
+    let Some(tab) = entry.tab(&cap.tab_id) else {
+        return Err(forbidden(format!("The calling tab no longer exists and cannot {action}.")));
+    };
+    let rank = crate::control::permission_mode_rank(&cap.permission_mode)
+        .min(crate::control::permission_mode_rank(&tab.permission_mode));
+    if rank < 3 {
+        return Err(forbidden(format!(
+            "This tab cannot {action} in `{}` mode: auto or bypass-permissions mode is required.",
+            tab.permission_mode
+        )));
+    }
+    Ok(())
+}
+
 /// Role-scoped authorization evaluated against the locked `IndexFile` state for
 /// agent callers invoking `sessions.pin`, `sessions.unpin`, or `sessions.status`.
 /// Human CLI callers (`Sender::Person`) stay unrestricted.
@@ -45,6 +76,7 @@ fn authorize_session_sidebar_mutation_locked(
     let Some(c) = cap else {
         return Err(forbidden("Agent sidebar mutations require a verified scoped tab capability."));
     };
+    ensure_live_scoped_tab_locked(c, sessions, "change session pin or status")?;
     if crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
         return Err(forbidden("Agent sidebar control is turned off in Settings."));
     }
@@ -444,10 +476,11 @@ pub(crate) fn manage(
     if let SectionEdit::Revert { edit_id } = edit {
         let (state, reverted_entry) = local_sections::revert_authorized::<TransactErr, _>(
             &edit_id,
-            |entry, live_sections, _live_sessions| {
+            |entry, live_sections, live_sessions| {
                 let Some(c) = cap else {
                     return Ok(RevertScope::Global);
                 };
+                ensure_live_scoped_tab_locked(c, live_sessions, "revert a sidebar edit")?;
                 // Evaluated INSIDE the index transaction lock (serialized with set_portfolio_manager).
                 let is_pm = portfolio_manager_session_id().as_deref() == Some(c.session_id.as_str());
                 if is_pm {
@@ -511,6 +544,7 @@ pub(crate) fn manage(
         actor_label.clone(),
         |live_sections, live_sessions, edit_ref| {
             if let Some(c) = cap {
+                ensure_live_scoped_tab_locked(c, live_sessions, "modify sidebar sections")?;
                 // Evaluated INSIDE the index transaction lock (serialized with set_portfolio_manager).
                 let is_pm = portfolio_manager_session_id().as_deref() == Some(c.session_id.as_str());
                 if !is_pm {
@@ -898,6 +932,46 @@ mod tests {
         // Unrelated session is completely forbidden from mutating sections.
         let err = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Nope" }), Some("unrelated-1"), Some(&unrelated_cap)).unwrap_err();
         assert_eq!(err.code, "forbidden");
+
+        // Missing live tab or downgraded live tab mode fails closed on sidebar edits, undo, and pin.
+        let mut stale_tab_cap = tab_cap("wm-1");
+        stale_tab_cap.tab_id = "deleted-tab".into();
+        assert_eq!(
+            manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Ghost" }), Some("wm-1"), Some(&stale_tab_cap))
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        assert_eq!(
+            set_session_pinned(&sink, Some("wm-1"), Some(&stale_tab_cap), "child-1", true)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        // Downgrade wm-1's live tab permission mode to manual -> stale auto capability must be refused.
+        index::update_session("wm-1", |s| {
+            s.tabs[0].permission_mode = "manual".into();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Downgraded" }), Some("wm-1"), Some(&wm1_cap))
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        assert_eq!(
+            set_session_pinned(&sink, Some("wm-1"), Some(&wm1_cap), "child-1", true)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        // Restore auto mode so subsequent setting check runs cleanly.
+        index::update_session("wm-1", |s| {
+            s.tabs[0].permission_mode = "auto".into();
+            Ok(())
+        })
+        .unwrap();
 
         // When Settings → portfolio.agentSidebarControl is "off", even managers are blocked on scoped tokens.
         let mut settings = crate::store::settings::load();

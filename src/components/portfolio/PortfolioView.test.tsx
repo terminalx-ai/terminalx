@@ -598,7 +598,9 @@ describe("PortfolioView 4-view control room", () => {
     const { unmount } = render(<PortfolioView />);
     await waitFor(() => expect(screen.getByTestId("portfolio-ask-manager")).toBeTruthy());
 
-    fireEvent.click(screen.getByTestId("portfolio-ask-manager"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("portfolio-ask-manager"));
+    });
     expect(mocks.selectSession).toHaveBeenCalledWith("pm-1");
     expect(mocks.agentSend).not.toHaveBeenCalled();
 
@@ -711,7 +713,7 @@ describe("PortfolioView 4-view control room", () => {
     expect(afterStale?.overBudgetCount).toBe(0);
   });
 
-  it("excludes canceled local sessions (open or archived) from done status and shipped counts", () => {
+  it("excludes canceled sessions (local, machine, cloud; open or archived) from done status and shipped counts", () => {
     const canceledOpen = makeLocalSession("w-canceled-open", "Canceled open", "completed", {
       manualStatus: "canceled",
     });
@@ -719,20 +721,34 @@ describe("PortfolioView 4-view control room", () => {
       manualStatus: "canceled",
       archived: true,
     });
+    const canceledMachine: MachineDashboardSession = {
+      ...makeMachineSession("machine:gpu-1:proj-1:m-cancel", "Canceled machine", "completed"),
+      manualStatus: "canceled",
+      archived: true,
+    };
+    const canceledCloud: CloudDashboardSession = {
+      ...makeCloudSession("cloud:org-1:ws-1:c-cancel", "Canceled cloud", "completed"),
+      manualStatus: "canceled",
+      archived: true,
+    };
     const unified = buildUnifiedPortfolioSessions({
       localSessions: [canceledOpen, canceledArchived],
-      machineSessions: [],
-      cloudSessions: [],
+      machineSessions: [canceledMachine],
+      cloudSessions: [canceledCloud],
       pipelines: [],
     });
-    expect(unified[0].status).toBe("idle");
-    expect(unified[1].status).toBe("idle");
+    expect(unified.every((s) => s.status === "idle")).toBe(true);
     const rows = selectWorkstreamRows({
       sections: [
         {
           id: "ws-cancel",
           name: "Cancel check",
-          sessions: ["w-canceled-open", "w-canceled-arch"],
+          sessions: [
+            "w-canceled-open",
+            "w-canceled-arch",
+            "machine:gpu-1:proj-1:m-cancel",
+            "cloud:org-1:ws-1:c-cancel",
+          ],
           workstream: { priority: 1, managerSessionIds: [], state: "active", compactSidebar: false },
         },
       ],

@@ -71,9 +71,6 @@ fn read_only_actions_for(tool: &str) -> Option<&'static [&'static str]> {
 /// Every tool offered in full TerminalX MCP parity mode under `policy`.
 pub fn full_tool_definitions_for_policy(policy: ExternalMcpPolicy) -> Vec<Value> {
     let mut tools = full_tool_definitions_raw();
-    if !crate::store::settings::load().experimental.portfolio {
-        tools.retain(|t| !matches!(t["name"].as_str(), Some("sessions_pin" | "sessions_status")));
-    }
     if !policy.allow_paired_machines {
         tools.retain(|t| t["name"].as_str() != Some("machines_manage"));
     }
@@ -863,13 +860,6 @@ pub fn validate_full_tool_call_with_policy(
 ) -> Result<(), String> {
     if !is_known_full_tool(name) {
         return Err(format!("Unknown tool: {name}"));
-    }
-    if matches!(name, "sessions_pin" | "sessions_status")
-        && !crate::store::settings::load().experimental.portfolio
-    {
-        return Err(format!(
-            "Tool {name} is disabled because Settings › Experimental › Portfolio & workstreams is off."
-        ));
     }
     check_tool_boundary_policy(name, arguments, policy)?;
     validate_full_tool_call(name, arguments, policy.read_only)?;
