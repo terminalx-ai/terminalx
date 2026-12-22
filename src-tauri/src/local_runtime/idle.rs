@@ -209,23 +209,30 @@ pub(crate) struct Process {
     /// The program's name: its command's first word, without a directory or
     /// a login shell's leading `-`.
     pub name: String,
+    /// It has ended, but what started it has not taken note. It runs nothing
+    /// and holds nothing.
+    pub dead: bool,
 }
 
 /// The process table, for telling an agent's work from its helpers (#730).
 pub(crate) fn processes() -> Result<Vec<Process>> {
-    let output = std::process::Command::new("/bin/ps").args(["-eo", "pid=,ppid=,pgid=,comm="]).env("LC_ALL", "C").output()?;
+    let output = std::process::Command::new("/bin/ps").args(["-eo", "pid=,ppid=,pgid=,stat=,comm="]).env("LC_ALL", "C").output()?;
     if !output.status.success() { anyhow::bail!("cannot read the process table"); }
     parse(std::str::from_utf8(&output.stdout)?)
 }
 
-/// `pid ppid pgid comm` lines, as [`processes`] reads them.
+/// `pid ppid pgid stat comm` lines, as [`processes`] reads them.
 pub(crate) fn parse(table: &str) -> Result<Vec<Process>> {
     table.lines().filter(|line| !line.trim().is_empty()).map(|line| {
         let mut fields = line.split_whitespace();
         let mut number = || -> Result<u32> { Ok(fields.next().context("missing process field")?.parse()?) };
         let (pid, parent, group) = (number()?, number()?, number()?);
+        // One whose first thread ended while others go on is shown as ended too,
+        // with an `l` for its threads: that one still runs.
+        let state = fields.next().context("missing process state")?;
+        let dead = state.starts_with('Z') && !state.contains('l');
         let name = fields.next().map(|command| command.rsplit('/').next().unwrap_or(command).trim_start_matches('-').to_string()).unwrap_or_default();
-        Ok(Process { pid, parent, group, name })
+        Ok(Process { pid, parent, group, name, dead })
     }).collect()
 }
 
@@ -241,7 +248,8 @@ pub(crate) fn is_shell(process: &Process) -> bool { SHELLS.contains(&process.nam
 /// children are its MCP and language servers, with theirs: they start again
 /// with the agent when its conversation resumes, so stopping them cuts
 /// nothing short. Some start only when first used, mid-conversation, so the
-/// time a process started does not tell them apart.
+/// time a process started does not tell them apart. One that has ended is no
+/// work, however long the agent leaves it in the table.
 pub(crate) fn working(table: &[Process], root: u32) -> bool {
     let mut below = HashSet::new();
     let mut next = vec![root];
@@ -250,8 +258,9 @@ pub(crate) fn working(table: &[Process], root: u32) -> bool {
             if below.insert(child.pid) { next.push(child.pid); }
         }
     }
-    table.iter().any(|process| process.parent == root && is_shell(process))
-        || table.iter().any(|process| process.group == root && process.pid != root && !below.contains(&process.pid))
+    let mut running = table.iter().filter(|process| !process.dead);
+    running.clone().any(|process| process.parent == root && is_shell(process))
+        || running.any(|process| process.group == root && process.pid != root && !below.contains(&process.pid))
 }
 
 #[cfg(test)]
@@ -271,20 +280,28 @@ mod tests {
     #[test]
     fn an_agents_helpers_are_told_from_the_work_its_tools_started() {
         // As this Mac showed: Claude Code (200) with npm-launched and native MCP servers.
-        let helpers = "1 1 1 launchd\n100 1 100 terminalx-serve\n200 100 200 /Users/me/.local/bin/claude\n\
-            201 200 200 npm exec rea-agents@6.4.0 mcp\n202 201 200 node\n203 202 200 sh\n204 200 200 cua\n205 200 200 rust-analyzer\n";
+        let helpers = "1 1 1 S launchd\n100 1 100 S terminalx-serve\n200 100 200 S /Users/me/.local/bin/claude\n\
+            201 200 200 S npm exec rea-agents@6.4.0 mcp\n202 201 200 S node\n203 202 200 S sh\n204 200 200 S cua\n205 200 200 S rust-analyzer\n";
         let table = parse(helpers).unwrap();
-        assert_eq!(table[2], Process { pid: 200, parent: 100, group: 200, name: "claude".into() });
+        assert_eq!(table[2], Process { pid: 200, parent: 100, group: 200, name: "claude".into(), dead: false });
         assert_eq!(table[3].name, "npm", "a process title's first word");
         assert!(!working(&table, 200), "helpers, a shell below one included, are not work");
         // A tool's command, in a shell the agent started, running past its turn.
-        let tool = parse(&format!("{helpers}300 200 200 /bin/zsh\n301 300 200 node\n")).unwrap();
+        let tool = parse(&format!("{helpers}300 200 200 S /bin/zsh\n301 300 200 S node\n")).unwrap();
         assert!(working(&tool, 200));
-        assert!(working(&parse(&format!("{helpers}300 200 200 -bash\n")).unwrap(), 200), "a login shell");
+        assert!(working(&parse(&format!("{helpers}300 200 200 S -bash\n")).unwrap(), 200), "a login shell");
         // A server whose shell exited: under launchd, still in the agent's group.
-        assert!(working(&parse(&format!("{helpers}400 1 200 node\n")).unwrap(), 200));
-        assert!(!working(&parse(&format!("{helpers}400 1 400 node\n")).unwrap(), 200), "one in a group of its own is not the agent's");
-        assert!(parse("200 x 200 claude\n").is_err());
+        assert!(working(&parse(&format!("{helpers}400 1 200 S node\n")).unwrap(), 200));
+        assert!(!working(&parse(&format!("{helpers}400 1 400 S node\n")).unwrap(), 200), "one in a group of its own is not the agent's");
+        assert!(parse("200 x 200 S claude\n").is_err());
+        assert!(parse("200 100 200\n").is_err());
+        // Commands that ended and were not reaped, as Linux and macOS show them.
+        for ended in ["300 200 200 Z sh <defunct>\n", "300 200 200 Z+ <defunct>\n", "400 1 200 Z node <defunct>\n"] {
+            assert!(!working(&parse(&format!("{helpers}{ended}")).unwrap(), 200), "{ended}");
+            let outlived = format!("{helpers}{ended}401 1 200 S node\n");
+            assert!(working(&parse(&outlived).unwrap(), 200), "what it started still runs: {ended}");
+        }
+        assert!(working(&parse(&format!("{helpers}300 200 200 Zl sh <defunct>\n")).unwrap(), 200), "its other threads go on");
     }
 
     #[test]
