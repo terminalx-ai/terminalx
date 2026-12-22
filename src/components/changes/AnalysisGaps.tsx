@@ -21,7 +21,7 @@ export function AnalysisGapsNotice({ gaps, className }: { gaps: readonly Analysi
         <p className="font-medium">{gaps.length === 1 ? "1 file is" : `${gaps.length} files are`} not in this analysis</p>
         <ul className="mt-0.5 text-muted-foreground" title={gaps.map((gap) => gap.path).join("\n")}>
           {gaps.slice(0, NAMED).map((gap) => (
-            <li key={gap.path} className="break-all"><span className="font-mono">{gap.path}</span> ({REASON[gap.reason]})</li>
+            <li key={gap.path}><span className="break-all font-mono">{gap.path}</span> <span className="whitespace-nowrap">({REASON[gap.reason]})</span></li>
           ))}
           {more > 0 && <li>and {more} more</li>}
         </ul>
