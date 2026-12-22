@@ -295,7 +295,7 @@ more than one, changes none of them. The result lists the `sessions` as they are
 The app also archives a conversation nobody has written in for a while (a week unless the
 person chose otherwise in Settings → Agents), never while it is pinned or open, while a tab
 is working, waiting on a decision or holding a queued message, while its last reply is
-unread, while its worktree has uncommitted or unpushed work, or while its issue pipeline's
+unread, while its worktree has uncommitted or unpushed work, or while its Autopilot run's
 pull request is open. A new message to an archived session brings it back; so does
 `unarchive`. Archive only what the person asked to tidy; do not archive a session you are
 working in, or another agent's.
@@ -319,7 +319,7 @@ Show archived brings archived sessions back into view.
 
 Keep work in the current conversation by default. Create another session only when the
 person requests a new conversation, delegates work to another agent, or authorizes a workflow
-that needs a separate session (such as a handoff or issue pipeline). Existing authorization
+that needs a separate session (such as a handoff or an Autopilot run). Existing authorization
 is sufficient; do not ask again for each session in that workflow.
 
 Filing an issue, reading context, checking repository metadata, and other lightweight subtasks
@@ -407,7 +407,7 @@ paired phone (a phone's `/compact` compacts too) or a shared session's guests an
 host. A phone's or guest's message is held to its permit when it is written, as
 for a PTY tab: one revoked or no longer allowed is not sent, and its turn ends as
 stopped. Manual compaction adds system status, not a user message. Unsupported
-modes or protocol requests fail explicitly. Issue pipelines are not supported.
+modes or protocol requests fail explicitly. Autopilot is not supported.
 Continue in New Session can hand off to an experimental tab: delivery is confirmed
 once Codex starts the turn for the handoff. If Codex fails or is stopped before
 then, the handoff, like any prompt Codex never took, is reported as not delivered
@@ -575,7 +575,7 @@ terminalx sessions report <session-or-tab> --json
 
 `--report` adds the report instructions to the worker's prompt and holds it to them: a worker
 whose turn ends without a readable report is asked for it once more, and after that its report
-stays `missing`. A worker never gets an issue pipeline of its own, so `--report` cannot be
+stays `missing`. A worker never gets an Autopilot run of its own, so `--report` cannot be
 combined with `--issue`, `--auto-merge` or `--resolve-conflicts`, and it is not available for
 cloud sessions. It needs an agent that runs in its own terminal, `claude` or `codex`: such a
 Codex worker stays on the terminal connection whatever Native Codex is set to, and
@@ -930,7 +930,7 @@ in this order and stop at the first that fails; the first four use no model:
    unrun (`facts.commandsNotRun`) and a verifier reads the result instead.
 5. **Review**, only when one of these holds: the piece has no `command` check, or its
    commands were not run, or a failure the base has too was passed over; the diff
-   touches a security area (the ones an issue pipeline runs its security pass for); the diff
+   touches a security area (the ones Autopilot runs its security pass for); the diff
    is over 400 changed lines (a setting, `reviewDiffLines`); the piece's kind is `refactor`;
    or the plan asks for one with a `review` or `vote` check.
 
@@ -1346,7 +1346,7 @@ outside the worker's judgment: deny rules handed to its agent at launch, Termina
 check of every tool call, a git configuration in which every push goes nowhere, and a branch
 with no upstream. A refused command tells the worker to stop and report what is ready.
 Do not ask a worker to push or to merge: `terminalx runs merge` brings the accepted branches
-into yours (above). A worker gets no issue pipeline
+into yours (above). A worker gets no Autopilot run
 (a pipeline would push and merge on its behalf, so every `pipelines` command but `list` and
 `show` is refused for it) and starts no sessions or runs of its own; a session started for
 it all the same has the worker's limits.
@@ -1580,10 +1580,10 @@ terminalx sessions create --project <project> --agent <agent> --issue <issue> \
 `<issue>` is a GitHub number (`433`; quote `'#433'`, since an unquoted `#` starts a shell
 comment), a Linear key (`ENG-42`), a Jira key with `--provider jira`, or the issue's URL. A
 GitHub URL must point into the project's own repository. A session started from a Jira issue
-never gets an issue pipeline, and the pipeline switches are refused with it. The issue is read first; if it cannot be, nothing is created. The issue is the prompt, and `--prompt` adds text after it. The session
+never gets an Autopilot run, and the pipeline switches are refused with it. The issue is read first; if it cannot be, nothing is created. The issue is the prompt, and `--prompt` adds text after it. The session
 title and worktree name come from the issue unless `--title` or `--name` are given.
 
-A session started this way in a worktree gets an issue pipeline: when the agent reports the
+A session started this way in a worktree gets an Autopilot run, which the commands call a pipeline: when the agent reports the
 work done and its checks passing, TerminalX pushes the branch, opens a pull request that closes
 the issue, has a separate reviewer session review it, takes the findings back to the author
 session, and reviews the new commit, up to the project's limit (three by default). It stops at
@@ -1592,6 +1592,15 @@ session, and reviews the new commit, up to the project's limit (three by default
 set Resolve conflicts automatically independently. Without flags, both start on for an
 issue unless the project turned them off; Merge when green stays off where a person does
 the merge. A cloud workspace never merges.
+
+Turning Merge when green on is a person's choice. `--auto-merge` is accepted where the
+project's own default already has it on, and is refused with `forbidden` anywhere else, before
+anything is created. Do not look for another way to it: tell the person, who turns it on in the
+project's Autopilot settings or on the issue page.
+
+A project can be in Trial, and a project that was just added is. Its runs do everything up to
+the merge, stop at `readyToMerge`, and record in the pipeline's `trial.decisions` what automatic
+merge would have done. Nothing merges by itself there, and only a person ends a Trial, in the app.
 
 Leave both switches at their defaults unless the person explicitly asks to turn one off.
 Wanting screenshots or evidence to check a pull request is not a request to stop it merging.
@@ -1661,9 +1670,10 @@ has a pipeline for the same issue number the command fails with `ambiguous_selec
 sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the reviewer's last
 `verdict` with its open `findings`, and `events`, the record of every stage, verdict and merge.
 
-- `merge` requests a merge pinned to the independent review's exact commit. It can merge
-  with auto-merge off, but cannot override person-only, protected-category, security, local-check
-  or required CI holds. A hold needs the action in the returned reason; never use `gh pr merge`
+- `merge` requests a merge pinned to the independent review's exact commit. With auto-merge off,
+  or in Trial, it is refused with `forbidden`: that merge is a person's, on the issue page. With
+  it on, it cannot override person-only, protected-category, security, local-check or required CI
+  holds. A hold needs the action in the returned reason; never use `gh pr merge`
   to evade it. Cloud merges still require the desktop issue page and the user's GitHub authority.
 - New reviewers are named Reviewer tabs in the author session, with independent conversations.
   Later rounds reuse that tab; legacy separate reviewer sessions remain supported.
@@ -1676,8 +1686,9 @@ sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the 
   current checkout. Do not keep the author active polling for that review.
 - `refresh` looks at the pull request now instead of at the next pass.
 - `stop` halts the pipeline; `resume` picks it up at the stage it was in.
-- `auto-merge on` merges at once if the pull request was only waiting for the switch. A merge
-  is only ever made at the exact commit the reviewer approved, with its checks passed, and
+- `auto-merge off` works for anyone. `auto-merge on` is refused with `forbidden` where it is off:
+  a person turns it on. What was refused is recorded in the pipeline's history with who asked. A
+  merge is only ever made at the exact commit the reviewer approved, with its checks passed, and
   never where the project keeps the merge for a person. The person-only override is available only
   on the issue page in TerminalX; `merge` never grants that authority.
 - `resolve-conflicts on|off` changes automatic conflict resolution without changing Merge when

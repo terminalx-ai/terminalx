@@ -218,8 +218,16 @@ pub async fn self_ui_start(window: tauri::WebviewWindow, id: String, auto_merge:
             crate::issue_pipeline::SwitchActor::SelfUi { session_id, tab_id } => json!({"session":session_id,"tab":tab_id}),
             _ => return Err(denied("Self-UI activation must carry agent attribution.")),
         };
-        sessions.pipeline("startAgent", json!({"sessionId":request.session_id,"tabId":request.tab_id,"autoMerge":auto_merge,"resolveConflicts":resolve_conflicts,"adoptPr":request.action == "adopt-pr", "caller":caller})).map_err(ControlError::internal)
+        sessions.pipeline("startAgent", json!({"sessionId":request.session_id,"tabId":request.tab_id,"autoMerge":auto_merge,"resolveConflicts":resolve_conflicts,"adoptPr":request.action == "adopt-pr", "caller":caller})).map_err(|error| refused(&id, error))
     }).await.map_err(ControlError::internal)?
+}
+/// What only a person may do is said to the agent as it reads, with where the
+/// person does it: the window's own answer would only say that it failed.
+fn refused(id: &str, error: anyhow::Error) -> ControlError {
+    if !error.is::<crate::issue_pipeline::engine::Refused>() { return ControlError::internal(error); }
+    let refusal = ControlError::new("forbidden", format!("{error}"), None::<String>);
+    if let Some(pending) = access().lock().unwrap().pending.remove(id) { let _ = pending.reply.send(Err(refusal.clone())); }
+    refusal
 }
 #[tauri::command]
 pub fn self_ui_grants(window: tauri::WebviewWindow) -> Value {
@@ -307,6 +315,26 @@ mod tests {
         assert!(call(&sink, None, "snapshot", json!({"grant":id,"window":"main"})).is_err());
         assert!(claim("main", observed.lock().unwrap().as_ref().unwrap()).is_err());
         assert!(serde_json::from_value::<Snapshot>(json!({"sessionId":"author","tabId":"t1","controls":[],"pipelineId":null,"treeText":"pairing code"})).is_err());
+    }
+    /// The person's approval covers the controls for a few minutes, not a
+    /// merge: the agent hears that, and where a person turns it on.
+    #[test]
+    fn an_agent_hears_why_automatic_merge_was_refused() {
+        let _home = crate::store::temp_home();
+        let g = grant();
+        let id = uuid::Uuid::new_v4().to_string();
+        let (sender, receiver) = mpsc::channel();
+        let request = Request { id: id.clone(), session_id: g.session_id.clone(), tab_id: g.tab_id.clone(), action: "start-autopilot".into(), actions: g.actions.clone(), expires_at: g.expires_at, actor: g.actor.clone() };
+        access().lock().unwrap().pending.insert(id.clone(), Pending { grant: g.id.clone(), request, deadline: g.deadline, claimed: true, started: true, reply: sender });
+        // Any other failure keeps the window's own answer.
+        assert_eq!(refused(&id, anyhow::anyhow!("GitHub is unreachable")).code, "internal");
+        assert!(receiver.try_recv().is_err());
+        let settings = crate::store::projects::IssuePipelineSettings::default();
+        let error = crate::issue_pipeline::engine::may_start_merging(&settings, false, Some(true), &g.actor).unwrap_err();
+        assert_eq!(refused(&id, error).code, "forbidden");
+        let heard = receiver.try_recv().unwrap().unwrap_err();
+        assert!(heard.code == "forbidden" && heard.message.contains("Autopilot settings") && heard.message.contains("issue page"), "{heard:?}");
+        assert!(!access().lock().unwrap().pending.contains_key(&id));
     }
     #[test]
     fn revocation_cancels_in_flight_requests_and_expired_events_cannot_be_claimed() {

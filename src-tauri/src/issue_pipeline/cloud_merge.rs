@@ -179,6 +179,7 @@ mod tests {
             author: SessionRef { session_id: "author".into(), tab_id: "t1".into() },
             reviewer: Some(SessionRef { session_id: "reviewer".into(), tab_id: "t1".into() }),
             auto_merge: false,
+            trial: None,
             resolver: None,
             resolution: None,
             interrupted_resolution: None,

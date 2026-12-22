@@ -4095,8 +4095,7 @@ impl WorkspaceRpc {
             }
         }
         if let Some(settings) = p.pipeline_settings.take() {
-            let patch = crate::store::projects::ProjectPatch { issue_pipeline: Some(settings), ..Default::default() };
-            if let Err(error) = crate::store::projects::update(&root, patch) {
+            if let Err(error) = crate::store::projects::mirror_issue_pipeline(&root, settings) {
                 log::warn!("store the issue pipeline settings: {error:#}");
             }
         }
@@ -4190,7 +4189,9 @@ impl WorkspaceRpc {
         let (mut pipeline, mut pipeline_note) = (Value::Null, Value::Null);
         if (p.issue.is_some() || p.pipeline == Some(true)) && p.pipeline != Some(false) {
             let started = self.pipeline_host().map_err(|error| anyhow::anyhow!(error.message)).and_then(|host| {
-                let pipeline = crate::issue_pipeline::engine::start(&host, &entry.id, &tab.id, Some(false), p.issue_body.as_deref())?;
+                let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
+                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial) },
+                    p.issue_body.as_deref(), &crate::issue_pipeline::SwitchActor::Person)?;
                 match p.pipeline_options.as_ref() {
                     Some(options) => crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts),
                     None => Ok(pipeline),
@@ -4297,7 +4298,7 @@ impl WorkspaceRpc {
     /// One of this workspace's pipelines, by its id.
     fn own_pipeline(&self, params: &Value) -> Result<crate::issue_pipeline::Pipeline, RpcError> {
         let id = required_str(params, "pipeline")?;
-        crate::issue_pipeline::store::get(id).ok().filter(|pipeline| self.owns(&pipeline.project_path, None)).ok_or_else(|| RpcError::not_found(format!("issue pipeline {id} not found")))
+        crate::issue_pipeline::store::get(id).ok().filter(|pipeline| self.owns(&pipeline.project_path, None)).ok_or_else(|| RpcError::not_found(format!("Autopilot run {id} not found")))
     }
 
     /// `pipeline/1`: this workspace's pipelines, newest first, as many as fit

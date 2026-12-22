@@ -39,7 +39,7 @@ fn launch_switches_are_independent_and_issue_defaults_respect_project_choices() 
             let host = FakeHost::new(&issue);
             let id = uuid::Uuid::new_v4().to_string();
             host.world().sessions.insert(id.clone(), session(&id, Some(&issue)));
-            let p = engine::start_with_switches(&host, &id, "t1", merge, conflicts, None).unwrap();
+            let p = engine::start_with_switches(&host, &id, "t1", super::Switches { auto_merge: merge, resolve_conflicts: conflicts, trial: None }, None, &super::SwitchActor::Person).unwrap();
             assert_eq!((p.auto_merge, p.resolve_conflicts), expected);
         }
         for (merge, conflicts, person, expected) in [
@@ -54,12 +54,12 @@ fn launch_switches_are_independent_and_issue_defaults_respect_project_choices() 
             host.world().settings.require_person = person;
             let id = uuid::Uuid::new_v4().to_string();
             host.world().sessions.insert(id.clone(), session(&id, Some(&issue)));
-            let p = engine::start_with_switches(&host, &id, "t1", None, None, None).unwrap();
+            let p = engine::start_with_switches(&host, &id, "t1", super::Switches::default(), None, &super::SwitchActor::Person).unwrap();
             assert_eq!((p.auto_merge, p.resolve_conflicts), expected);
         }
     }
     let host = cloud_host(&linear_issue());
-    let p = engine::start_with_switches(&host, "author", "t1", Some(true), Some(true), None).unwrap();
+    let p = engine::start_with_switches(&host, "author", "t1", super::Switches { auto_merge: Some(true), resolve_conflicts: Some(true), trial: None }, None, &super::SwitchActor::Person).unwrap();
     assert!(!p.auto_merge && p.resolve_conflicts);
 }
 
@@ -2511,7 +2511,12 @@ fn agent_merge_uses_the_gate_without_person_authority() {
             "cloud" => { let mut p = run.pipeline(); p.cloud = true; store::commit(&mut p).unwrap(); }
             _ => {}
         }
-        let result = engine::act_from_agent(&run.host, &run.id, Action::Merge);
+        // Off, it is a person's merge, whatever else holds.
+        assert!(engine::act_from_agent(&run.host, &run.id, Action::Merge, &cli_actor()).unwrap_err().is::<engine::Refused>(), "{hold}");
+        assert!(run.merges().is_empty(), "{hold}");
+        // On, an agent may ask for what the pipeline would do by itself, and no more.
+        store::set_switches(&run.id, |pipeline| pipeline.auto_merge = true).unwrap();
+        let result = engine::act_from_agent(&run.host, &run.id, Action::Merge, &cli_actor());
         if hold == "none" {
             assert_eq!(result.unwrap().merged.unwrap().by, MergedBy::Pipeline);
             assert_eq!(run.merges(), [("merge".into(), C1.into())]);
@@ -2524,7 +2529,7 @@ fn agent_merge_uses_the_gate_without_person_authority() {
 fn failed_local_checks_cannot_be_advanced_to_merge_by_an_agent() {
     let run = Run::start(&github_issue(), false);
     run.author("```terminalx-status\n{\"status\":\"done\",\"checks\":\"failed\"}\n```");
-    assert!(engine::act_from_agent(&run.host, &run.id, Action::Merge).is_err());
+    assert!(engine::act_from_agent(&run.host, &run.id, Action::Merge, &cli_actor()).is_err());
     assert!(run.merges().is_empty());
 }
 
@@ -2762,7 +2767,7 @@ fn a_changed_heads_failed_local_checks_survive_polling_and_require_a_pass_for_th
         assert_eq!(run.poll().reason, Some(StopReason::LocalChecksFailed));
         assert_eq!(act(&run.host, &run.id, Action::Review).unwrap().reason, Some(StopReason::LocalChecksFailed));
         assert_eq!(run.pipeline().round, 1);
-        assert!(engine::act_from_agent(&run.host, &run.id, Action::Merge).is_err());
+        assert!(engine::act_from_agent(&run.host, &run.id, Action::Merge, &cli_actor()).is_err());
         // A different head's passing report cannot clear the failed commit.
         run.host.commit(C3);
         run.author(&done("Checks pass on a different commit."));
@@ -2778,7 +2783,7 @@ fn a_changed_heads_failed_local_checks_survive_polling_and_require_a_pass_for_th
         assert_eq!((reviewing.stage, reviewing.round), (Stage::Review, 2));
         assert!(reviewing.failed_local_checks.is_empty());
         run.reviewer(&reviewed(C2, "merge", "[]"));
-        assert_eq!(engine::act_from_agent(&run.host, &run.id, Action::Merge).unwrap().state, State::Merged);
+        assert_eq!(act(&run.host, &run.id, Action::Merge).unwrap().state, State::Merged);
     }
 }
 
@@ -2796,7 +2801,8 @@ fn a_clean_verdict_cannot_override_a_local_failure_reported_during_review() {
         let mut stale = run.pipeline();
         stale.state = State::ReadyToMerge;
         store::commit(&mut stale).unwrap();
-        let blocked = if person { act(&run.host, &run.id, Action::Merge) } else { engine::act_from_agent(&run.host, &run.id, Action::Merge) }.unwrap();
+        assert!(stale.auto_merge, "a person turned it on above");
+        let blocked = if person { act(&run.host, &run.id, Action::Merge) } else { engine::act_from_agent(&run.host, &run.id, Action::Merge, &cli_actor()) }.unwrap();
         assert_eq!(blocked.reason, Some(StopReason::LocalChecksFailed));
     }
     assert!(run.merges().is_empty());
@@ -3989,7 +3995,7 @@ fn a_ci_fix_that_edits_a_protected_path_is_never_pushed() {
     // An agent may press Check again, but what follows meets the same guard,
     // whether or not the author is then sent a message.
     for answered in [false, true] {
-        engine::act_from_agent(&run.host, &run.id, Action::Advance).unwrap();
+        engine::act_from_agent(&run.host, &run.id, Action::Advance, &cli_actor()).unwrap();
         if answered { assert_eq!(run.answer().answered, Some(test_failed())); }
         let after = run.answered_turn(&done("Done, as the agent asked."));
         assert_eq!(after.reason, Some(if answered { refused.clone() } else { test_failed() }));
@@ -4546,7 +4552,7 @@ fn existing_session_start_is_idempotent_and_sends_the_brief_once() {
     assert_eq!(host.world().sessions.len(), 1);
     assert_eq!(host.prompts_to("author").len(), 1);
     assert_eq!(p.events.last().unwrap().actor, Some(cli_actor()));
-    let repeated = engine::start_existing(&host, "author", "t1", Some(true), Some(true), false, cli_actor()).unwrap();
+    let repeated = engine::start_existing(&host, "author", "t1", None, Some(true), false, cli_actor()).unwrap();
     assert_eq!(repeated.id, p.id);
     assert!(!repeated.auto_merge && !repeated.resolve_conflicts);
     assert_eq!(host.prompts_to("author").len(), 1);
@@ -4664,7 +4670,7 @@ fn adoption_does_not_overwrite_a_stopped_pipeline() {
     let _home = crate::store::temp_home();
     let host = existing_pr_host();
     let p = start(&host, "author", "t1", Some(false), None).unwrap();
-    engine::act_from_agent(&host, &p.id, Action::Stop).unwrap();
+    engine::act_from_agent(&host, &p.id, Action::Stop, &cli_actor()).unwrap();
     assert!(engine::start_existing(&host, "author", "t1", None, None, true, cli_actor()).is_err());
     assert!(store::get(&p.id).unwrap().stopped);
 }
@@ -5210,7 +5216,7 @@ fn agent_resolver_actions_cannot_grant_more_automation() {
             pr.merge_state = "CLEAN".into();
         }
         let action = if limit == "remote advance" { Action::Advance } else { Action::RestartResolve };
-        let after = engine::act_from_agent(&run.host, &run.id, action).unwrap();
+        let after = engine::act_from_agent(&run.host, &run.id, action, &cli_actor()).unwrap();
         assert_eq!(after.max_rounds, p.max_rounds);
         assert_eq!(after.resolutions, p.resolutions);
         assert_eq!(after.round, p.round);
@@ -5224,11 +5230,11 @@ fn agent_resolver_restart_within_limits_consumes_a_resolution() {
     let run = Run::start(&github_issue(), false);
     let p = resolving(&run);
     run.host.world().settings.max_resolutions = p.resolutions + 1;
-    let after = engine::act_from_agent(&run.host, &run.id, Action::RestartResolve).unwrap();
+    let after = engine::act_from_agent(&run.host, &run.id, Action::RestartResolve, &cli_actor()).unwrap();
     assert_eq!((after.stage, after.state), (Stage::Resolve, State::Working));
     assert_eq!(after.resolutions, p.resolutions + 1);
     assert_eq!(after.max_rounds, p.max_rounds);
-    let refused = engine::act_from_agent(&run.host, &run.id, Action::RestartResolve).unwrap();
+    let refused = engine::act_from_agent(&run.host, &run.id, Action::RestartResolve, &cli_actor()).unwrap();
     assert_eq!(refused.state, State::NeedsYou);
     assert_eq!(refused.resolver, after.resolver);
 }
@@ -5753,8 +5759,8 @@ fn a_jira_issues_session_never_gets_a_pipeline() {
     let host = FakeHost::new(&jira);
     let said = |result: Result<Pipeline>| result.unwrap_err().to_string();
     assert_eq!(said(start(&host, "author", "t1", Some(true), None)), engine::JIRA_NO_PIPELINE);
-    assert_eq!(said(engine::start_with_switches(&host, "author", "t1", None, Some(true), None)), engine::JIRA_NO_PIPELINE);
-    let on = super::LaunchOptions { auto_merge: true, resolve_conflicts: true };
+    assert_eq!(said(engine::start_with_switches(&host, "author", "t1", super::Switches { resolve_conflicts: Some(true), ..Default::default() }, None, &super::SwitchActor::Person)), engine::JIRA_NO_PIPELINE);
+    let on = super::LaunchOptions { auto_merge: true, resolve_conflicts: true, trial: None };
     assert_eq!(engine::continue_launch(&host, "author", "t1", &on).unwrap_err().to_string(), engine::JIRA_NO_PIPELINE);
     for adopt in [false, true] {
         assert_eq!(said(engine::start_existing(&host, "author", "t1", None, None, adopt, super::SwitchActor::Person)), engine::JIRA_NO_PIPELINE, "adopt {adopt}");
@@ -5766,3 +5772,6 @@ fn a_jira_issues_session_never_gets_a_pipeline() {
     let github = FakeHost::new(&github_issue());
     assert!(start(&github, "author", "t1", Some(false), None).is_ok());
 }
+
+#[path = "trial_tests.rs"]
+mod trial;

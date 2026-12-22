@@ -6397,9 +6397,9 @@ pub async fn issue_pipelines_list() -> CmdResult<Vec<crate::issue_pipeline::Pipe
 /// review and a merge. Refused, with the reason, for a session the pipeline
 /// cannot serve: one on the default branch, or in a project that turned it off.
 #[tauri::command]
-pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>) -> CmdResult<StartedIssuePipeline> {
+pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>) -> CmdResult<StartedIssuePipeline> {
     let sessions = app.state::<AppState>().sessions().map_err(err)?;
-    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge})).map_err(err)).await.map_err(err)?
+    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial})).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -7883,6 +7883,20 @@ pub async fn update_project(app: AppHandle, window: tauri::WebviewWindow, path: 
             app.state::<crate::AppState>().sessions().map_err(err)?.require_archive_support().map_err(err)?;
         }
         let project = projects::update(&path, patch).map_err(err)?;
+        let _ = app.emit(PROJECTS_CHANGED_EVENT, &());
+        Ok(project)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// A person takes a project out of Trial. Its own command, for the window
+/// alone: no save of the settings ends a Trial, and the CLI has no such call.
+#[tauri::command]
+pub async fn project_leave_trial(app: AppHandle, window: tauri::WebviewWindow, path: String) -> CmdResult<Project> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = projects::leave_trial(&path).map_err(err)?;
         let _ = app.emit(PROJECTS_CHANGED_EVENT, &());
         Ok(project)
     })
