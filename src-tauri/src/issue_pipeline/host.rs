@@ -176,6 +176,10 @@ const PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 pub(crate) fn privacy_transfer_entry(cwd: &Path, action: &str) -> Result<()> {
     match action {
         "push" => push(cwd),
+        "pushCommit" => {
+            let branch = crate::git::current_branch(cwd).context("no branch")?;
+            push_commit(cwd, &branch, &branch, &workspace(cwd)?.head)
+        }
         "read" => remote_head(cwd, "origin", "main").map(|_| ()),
         "fetch" => resolution_needed(cwd, "main", "main", false, None).map(|_| ()),
         _ => unreachable!(),
