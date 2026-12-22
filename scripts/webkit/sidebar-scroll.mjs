@@ -20,16 +20,18 @@ const server = await serve();
 // the flat list, newest first, so "Chat 29" is last in both.
 const fixtures = [
   { name: "project view", fixture: { cloud: true, localProjects: 30, localSessions: 30 }, last: "topic/29, Chat 29" },
-  { name: "flat list", fixture: { cloud: false, localProjects: 30, localSessions: 30 }, last: "Chat 29", extra: `localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarLayout: "list" }));` },
+  { name: "flat list", fixture: { cloud: false, localProjects: 30, localSessions: 30 }, last: "Chat 29", folds: true, extra: `localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarLayout: "list" }));` },
 ];
 
 const browser = await launch();
 let failed = 0;
-for (const { name, fixture, last, extra = "" } of fixtures) {
+for (const { name, fixture, last, folds = false, extra = "" } of fixtures) {
   const page = await open(browser, server.url, fixture, { width: 1360, height: 520 }, { extra });
   const rail = await sidebar(page);
   const list = rail.locator('[data-testid="conversation-list"]');
   const lastRow = list.getByRole("button", { name: last, exact: true });
+  // The flat list's groups show their first rows and fold the rest behind "Show N more" (da39b8994, #2045).
+  if (folds) await list.getByRole("button", { name: /^Show \d+ more$/ }).click();
   await lastRow.waitFor({ state: "attached" });
   // Where the list and what frames it are, before any scrolling.
   const frame = () =>

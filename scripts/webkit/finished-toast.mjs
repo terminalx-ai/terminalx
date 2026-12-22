@@ -62,17 +62,20 @@ try {
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       const otherRow = page.locator('[data-row-sessions~="ft-other"]');
       await otherRow.waitFor();
-      // Unread is the title in bold, read out with the row's description (010585a45), not a dot.
+      // Unread is a dot beside the title, read out with the row's description; the title keeps its weight, so that it is
+      // not cut anew (da39b8994, #2045).
       const unread = otherRow.locator("[data-row-unread]");
       const weight = () => otherRow.getByText("Tidy the release notes", { exact: true }).first().evaluate((element) => Number(getComputedStyle(element).fontWeight));
       assert.equal(await unread.count(), 0, `${label}: idle session is not unread yet`);
+      assert.equal(await otherRow.getByTestId("row-unread-dot").count(), 0, `${label}: idle session has no unread dot yet`);
       const readWeight = await weight();
       await turn("in_progress");
       // The turn is seen running before it ends: "completed" is said of a turn that was in progress.
       await painted(page);
       await turn("completed");
       await unread.waitFor({ state: "attached" });
-      assert.ok(await weight() > readWeight, `${label}: the unread session's title is bolder than when it was read`);
+      assert.equal(await otherRow.getByTestId("row-unread-dot").filter({ visible: true }).count(), 1, `${label}: the unread session has its dot`);
+      assert.equal(await weight(), readWeight, `${label}: the unread session's title keeps its weight`);
       await painted(page);
       assert.equal(
         await page.locator('[data-notice-column] [role="status"]').count(),

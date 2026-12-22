@@ -56,7 +56,7 @@ function App() {
   const [overrides, setOverrides] = useState({});
   window.configureToolbar = setOverrides;
   if (screen) return <TooltipProvider><div style={{width: '100%', height: 700}}><Screens key={screen} screen={screen}/></div></TooltipProvider>;
-  return <><div id="pane" style={{width: 700}}><EditorToolbar
+  return <TooltipProvider><div id="pane" style={{width: 700}}><EditorToolbar
     path="/repos/project/docs/deeply/nested/README.md" relativePath="docs/deeply/nested/README.md"
     markdown viewMode={mode} onViewModeChange={setMode} readOnly dirty truncated
     saveDisabled={false} saveKeys={['⌘', 'S']} onSave={() => { window.saved = true; }}
@@ -77,7 +77,7 @@ function App() {
     ['CloudWorkspaceLifecycle', 'Stop', 'Archive', 'Delete'],
   ].map(([name, ...labels]) => <div key={name} style={{display: 'flex', width: 120}}>
     <Segmented aria-label={name} value={labels[0]} onChange={() => {}} options={labels.map(label => ({value: label, label}))}/><button>Next</button>
-  </div>)}</div></>;
+  </div>)}</div></TooltipProvider>;
 }
 window.actions = [];
 await refreshDataPrivacy();

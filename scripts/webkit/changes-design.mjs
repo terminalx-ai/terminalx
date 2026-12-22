@@ -16,6 +16,7 @@ window.__TAURI_INTERNALS__ = { transformCallback: () => 0, invoke: async (comman
 } };
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { ChangesPanel } from '/src/components/changes/ChangesPanel.tsx';
 import { FileDiff } from '/src/components/changes/FileDiff.tsx';
 import { saveChangesChoice } from '/src/lib/changesScope.ts';
@@ -73,11 +74,11 @@ const centre = tab ? <DiffEditorPane entry={tab} visible />
   ? <FileDiff source={source} path="src-tauri/gen/schemas/macOS-schema.json" base="base" head="head" size={2.4 * 1024 * 1024} onOpenFile={() => {}} />
   : scene === 'merge' ? null
   : <FileDiff source={source} path="src/components/dashboard/OverviewTable.tsx" base="base" head="head" stats={{ additions: 62, deletions: 9 }} onDiscard={() => {}} />;
-createRoot(document.getElementById('root')).render(<div className="bg-background text-foreground" style={{ display: 'flex', width: '100vw', height: '100vh' }}>
+createRoot(document.getElementById('root')).render(<TooltipProvider><div className="bg-background text-foreground" style={{ display: 'flex', width: '100vw', height: '100vh' }}>
   <div style={{ width: 268 }} className="border-r border-hairline" />
   <div data-testid="centre" style={{ width: 752, height: '100%' }} className="border-r border-hairline">{centre}</div>
   <div data-testid="panel" style={{ flex: 1, minWidth: 0, height: '100%' }}><ChangesPanel source={source} events={events} version={6} active live={false} /></div>
-</div>);
+</div></TooltipProvider>);
 `;
 
 async function serve() {

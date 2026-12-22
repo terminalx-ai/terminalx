@@ -68,10 +68,13 @@ try {
       const text = await list.innerText();
       assert.equal(/Conflict resolver|Reviewer/.test(text), false, `${layout}/${colorScheme}: a helper tab's name reached a row\n${text}`);
       if (layout === "list") {
-        const tooltips = await list.locator("[data-row-sessions][title]").evaluateAll((rows) => rows.map((row) => row.getAttribute("title")));
+        // A row says this in its hover card, not in a title, since da39b8994 (#2045); `data-row-place` holds the same lines.
+        const tooltips = await list.locator("[data-row-sessions][data-row-place]").evaluateAll((rows) => rows.map((row) => row.dataset.rowPlace));
         for (const line of ["Review 2 of 3 running", "Resolving conflicts with main", "Waiting for checks"]) {
-          assert.equal(tooltips.filter((title) => title.includes(line)).length, 1, `${layout}/${colorScheme}: one tooltip says ${line}\n${tooltips.join("\n")}`);
+          assert.equal(tooltips.filter((title) => title.includes(line)).length, 1, `${layout}/${colorScheme}: one row says ${line}\n${tooltips.join("\n")}`);
         }
+        await list.locator('[data-row-place*="Review 2 of 3 running"]').hover();
+        await page.getByTestId("session-hover").getByText("Review 2 of 3 running").first().waitFor();
         assert.equal(await list.getByRole("button").filter({ hasText: /PRO-/ }).count(), 3, "legacy reviewer session added a row");
       }
       if (shots) await page.screenshot({ path: join(shots, `helper-titles-${layout === "list" ? "one-list" : "by-project"}-${colorScheme}.png`) });
