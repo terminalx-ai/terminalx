@@ -1847,6 +1847,17 @@ impl SharedCodexServer {
         Ok(())
     }
 
+    pub fn send_guarded(
+        &self,
+        frame: &Value,
+        portfolio_manager_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.child
+            .stdin
+            .write_json_guarded(frame, portfolio_manager_session_id)?;
+        Ok(())
+    }
+
     /// Send `frame` immediately if the server has finished `initialize`, or
     /// enqueue it to be flushed as soon as `initialize` completes.
     pub fn send_after_init(&self, frame: Value) -> anyhow::Result<()> {
@@ -2007,41 +2018,29 @@ impl PooledCodexDriver {
                     }
                     return;
                 }
-                let (parsed_outbound, parsed_guard, mut events) = {
-                    let parsed = p.receive(frame, now_ms);
-                    (parsed.outbound_frames, parsed.portfolio_guard_session, parsed.events)
-                };
-                drop(p);
-                for out_frame in parsed_outbound {
+                let mut parsed = p.receive(frame, now_ms);
+                for out_frame in parsed.outbound_frames {
                     let is_prompt_frame = matches!(
                         out_frame.get("method").and_then(Value::as_str),
                         Some("turn/start" | "turn/steer")
                     );
                     if is_prompt_frame {
-                        if let Some(ref pm_session) = parsed_guard {
-                            match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                                crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
-                                Ok(guard)
-                            }) {
-                                Ok(_guard) => {
-                                    let _ = server_for_cb.send(&out_frame);
-                                }
-                                Err(err) => {
-                                    proto_for_cb.lock().unwrap_or_else(|e| e.into_inner()).awaiting_completion = false;
-                                    events.push(StructuredEvent::TurnCompleted {
-                                        turn_id: None,
-                                        status: StructuredTurnStatus::Interrupted,
-                                        final_text: Some(err.to_string()),
-                                        usage: None,
-                                    });
-                                }
+                        if let Some(ref pm_session) = parsed.portfolio_guard_session {
+                            if let Err(err) = server_for_cb.send_guarded(&out_frame, Some(pm_session)) {
+                                p.awaiting_completion = false;
+                                parsed.events.push(StructuredEvent::TurnCompleted {
+                                    turn_id: None,
+                                    status: StructuredTurnStatus::Interrupted,
+                                    final_text: Some(err.to_string()),
+                                    usage: None,
+                                });
                             }
                             continue;
                         }
                     }
                     let _ = server_for_cb.send(&out_frame);
                 }
-                events
+                parsed.events
             };
             for ev in events {
                 on_event(ev);
@@ -2121,41 +2120,29 @@ impl PooledCodexDriver {
                     }
                     return;
                 }
-                let (parsed_outbound, parsed_guard, mut events) = {
-                    let parsed = p.receive(frame, now_ms);
-                    (parsed.outbound_frames, parsed.portfolio_guard_session, parsed.events)
-                };
-                drop(p);
-                for out_frame in parsed_outbound {
+                let mut parsed = p.receive(frame, now_ms);
+                for out_frame in parsed.outbound_frames {
                     let is_prompt_frame = matches!(
                         out_frame.get("method").and_then(Value::as_str),
                         Some("turn/start" | "turn/steer")
                     );
                     if is_prompt_frame {
-                        if let Some(ref pm_session) = parsed_guard {
-                            match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                                crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
-                                Ok(guard)
-                            }) {
-                                Ok(_guard) => {
-                                    let _ = server_for_cb.send(&out_frame);
-                                }
-                                Err(err) => {
-                                    proto_for_cb.lock().unwrap_or_else(|e| e.into_inner()).awaiting_completion = false;
-                                    events.push(StructuredEvent::TurnCompleted {
-                                        turn_id: None,
-                                        status: StructuredTurnStatus::Interrupted,
-                                        final_text: Some(err.to_string()),
-                                        usage: None,
-                                    });
-                                }
+                        if let Some(ref pm_session) = parsed.portfolio_guard_session {
+                            if let Err(err) = server_for_cb.send_guarded(&out_frame, Some(pm_session)) {
+                                p.awaiting_completion = false;
+                                parsed.events.push(StructuredEvent::TurnCompleted {
+                                    turn_id: None,
+                                    status: StructuredTurnStatus::Interrupted,
+                                    final_text: Some(err.to_string()),
+                                    usage: None,
+                                });
                             }
                             continue;
                         }
                     }
                     let _ = server_for_cb.send(&out_frame);
                 }
-                events
+                parsed.events
             };
             for ev in events {
                 on_event(ev);
@@ -2321,12 +2308,11 @@ impl PooledCodexDriver {
         };
         if is_direct_prompt {
             if let Some(session_id) = portfolio_manager_session_id {
-                let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
-                if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager_locked(session_id) {
+                if let Err(err) = self.lease.server.send_guarded(&frame, Some(session_id)) {
                     p.awaiting_completion = false;
                     return Err(err);
                 }
-                return self.lease.server.send_after_init(frame);
+                return Ok(());
             }
         }
         self.lease.server.send_after_init(frame)

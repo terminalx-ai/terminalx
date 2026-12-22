@@ -218,24 +218,16 @@ impl AcpStdioDriver {
                             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
                             if is_prompt {
                                 if let Some(ref pm_session) = parsed.portfolio_guard_session {
-                                    match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                                        crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
-                                        Ok(guard)
-                                    }) {
-                                        Ok(_guard) => {
-                                            let _ = stdin.write_json(&frame);
+                                    if let Err(err) = stdin.write_json_guarded(&frame, Some(pm_session)) {
+                                        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                                            proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                                         }
-                                        Err(err) => {
-                                            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                                                proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
-                                            }
-                                            events.push(StructuredEvent::TurnCompleted {
-                                                turn_id: None,
-                                                status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
-                                                final_text: Some(err.to_string()),
-                                                usage: None,
-                                            });
-                                        }
+                                        events.push(StructuredEvent::TurnCompleted {
+                                            turn_id: None,
+                                            status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                                            final_text: Some(err.to_string()),
+                                            usage: None,
+                                        });
                                     }
                                     continue;
                                 }
@@ -338,24 +330,16 @@ impl AcpStdioDriver {
                             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
                             if is_prompt {
                                 if let Some(ref pm_session) = parsed.portfolio_guard_session {
-                                    match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                                        crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
-                                        Ok(guard)
-                                    }) {
-                                        Ok(_guard) => {
-                                            let _ = stdin.write_json(&frame);
+                                    if let Err(err) = stdin.write_json_guarded(&frame, Some(pm_session)) {
+                                        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                                            proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                                         }
-                                        Err(err) => {
-                                            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                                                proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
-                                            }
-                                            events.push(StructuredEvent::TurnCompleted {
-                                                turn_id: None,
-                                                status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
-                                                final_text: Some(err.to_string()),
-                                                usage: None,
-                                            });
-                                        }
+                                        events.push(StructuredEvent::TurnCompleted {
+                                            turn_id: None,
+                                            status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                                            final_text: Some(err.to_string()),
+                                            usage: None,
+                                        });
                                     }
                                     continue;
                                 }
@@ -474,21 +458,12 @@ impl StructuredProvider for AcpStdioDriver {
         for frame in out.outbound_frames {
             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
             if is_prompt {
-                let guard = match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                    crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
-                    Ok(guard)
-                }) {
-                    Ok(guard) => guard,
-                    Err(err) => {
-                        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                            self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
-                        }
-                        return Err(err);
+                if let Err(err) = self.child.stdin.write_json_guarded(&frame, Some(session_id)) {
+                    if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                        self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                     }
-                };
-                let write_res = self.child.stdin.write_json(&frame);
-                drop(guard);
-                write_res?;
+                    return Err(err.into());
+                }
             } else {
                 self.child.stdin.write_json(&frame)?;
             }
@@ -511,24 +486,16 @@ impl StructuredProvider for AcpStdioDriver {
             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
             if is_prompt {
                 if let Some(ref pm_session) = out.portfolio_guard_session {
-                    match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                        crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
-                        Ok(guard)
-                    }) {
-                        Ok(_guard) => {
-                            self.child.stdin.write_json(&frame)?;
+                    if let Err(err) = self.child.stdin.write_json_guarded(&frame, Some(pm_session)) {
+                        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                            self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                         }
-                        Err(err) => {
-                            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                                self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
-                            }
-                            out.events.push(StructuredEvent::TurnCompleted {
-                                turn_id: None,
-                                status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
-                                final_text: Some(err.to_string()),
-                                usage: None,
-                            });
-                        }
+                        out.events.push(StructuredEvent::TurnCompleted {
+                            turn_id: None,
+                            status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                            final_text: Some(err.to_string()),
+                            usage: None,
+                        });
                     }
                     continue;
                 }

@@ -460,9 +460,6 @@ pub fn save_history_to(path: &Path, history: &UsagePaceHistory) -> Result<()> {
 /// account identity switches so samples from the previous account are never
 /// attributed as quota burn on the new account.
 pub fn reset_account_series(agent: &str, account_id: &str) {
-    if !crate::store::settings::load_arc().experimental.portfolio {
-        return;
-    }
     let Some(path) = history_path() else {
         return;
     };

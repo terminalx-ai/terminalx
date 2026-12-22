@@ -859,13 +859,16 @@ mod tests {
         // 7. Lock-order concurrency sanity: holding `admission::lock()` while calling
         // `session_archive::set_archived` (matching `stop_all_confirmed` -> `stop` -> bot
         // duty cleanup) racing against a competing `runtime.session.sendPortfolioManager`
-        // call completes cleanly without deadlocking.
+        // call completes cleanly without deadlocking and never resurrects the archived session.
         let (fifth_sess, _d5) = make_session("Fifth Manager");
         workstreams::set_portfolio_manager(Some(fifth_sess.id.clone())).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let barrier_c = barrier.clone();
         let manager_c = manager.clone();
         let sink_c = event_sink.clone();
         let params_c = send_params(&fifth_sess);
         let h_send = std::thread::spawn(move || {
+            barrier_c.wait();
             crate::local_runtime::calls::execute(
                 &manager_c,
                 &sink_c,
@@ -875,6 +878,8 @@ mod tests {
         });
         {
             let _admission = crate::issue_pipeline::admission::lock();
+            barrier.wait();
+            std::thread::sleep(std::time::Duration::from_millis(20));
             crate::session_archive::set_archived(
                 sink.as_ref(),
                 &[fifth_sess.id.clone()],
@@ -883,7 +888,8 @@ mod tests {
             )
             .unwrap();
         }
-        let _ = h_send.join().unwrap();
+        let send_err = h_send.join().unwrap().unwrap_err();
+        assert!(send_err.to_string().contains("archived"));
         assert!(index::get(&fifth_sess.id).unwrap().archived);
     }
 }

@@ -9315,7 +9315,7 @@ impl SessionManager {
                         manager.stall_disproved(&mut rt);
                         // Session opening can schedule a fallback or the
                         // original prompt. Neither may shed its sender.
-                        manager.apply_actions_with_mobile(&mut rt, actions, mobile.as_ref());
+                        manager.apply_actions_with_delivery(&mut rt, actions, mobile.as_ref(), pm_session.is_some());
                         if let Some((request, allow)) = answer {
                             manager.permission_delivered(&mut rt, &request, allow);
                             let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
@@ -15893,8 +15893,13 @@ impl SessionManager {
     /// collaborator's, a continuation's) is not sent again under the host's:
     /// it is withdrawn, its sender told, and the chat offers to send it again.
     fn hold_prompt_off_route(&self, rt: &mut TabRuntime, text: String) -> bool {
+        let stripped = crate::attachments::split_block(&text).0;
         let echo = match &mut rt.engine {
-            Engine::Cli(p) => p.echoed.iter().position(|echo| echo.matches(&text)).and_then(|at| p.echoed.remove(at)),
+            Engine::Cli(p) => p
+                .echoed
+                .iter()
+                .position(|echo| echo.matches(&text) || echo.matches(&stripped))
+                .and_then(|at| p.echoed.remove(at)),
             _ => None,
         };
         let item = match echo {
@@ -15917,6 +15922,11 @@ impl SessionManager {
                 }
             }
             None if text.trim().is_empty() => return false,
+            None if !rt.portfolio_manager_prompts.is_empty()
+                || matches!(&rt.engine, Engine::Cli(p) if p.echoed.iter().any(|e| e.portfolio_manager_required)) =>
+            {
+                return false;
+            }
             None => held::Item { id: uuid::Uuid::now_v7().to_string(), text, images: Vec::new(), files: Vec::new(), replaces: None, by_person: false },
         };
         match self.hold_item(rt, item) {

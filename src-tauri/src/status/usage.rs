@@ -1188,7 +1188,7 @@ impl UsageStore {
     /// publish immediately, even when another tab just supplied the old window.
     pub fn ingest_claude(&self, launch_account: Option<&str>, payload: &Value) -> bool {
         let account = claude_account_identity();
-        let (changed, windows) = {
+        let (changed, windows, captured_gen) = {
             let mut inner = self.inner.lock().unwrap();
             let changed = ingest_attributed_claude(&mut inner, account, launch_account, payload, now_ms());
             let windows = if changed {
@@ -1196,9 +1196,9 @@ impl UsageStore {
             } else {
                 Vec::new()
             };
-            (changed, windows)
+            (changed, windows, inner.claude_generation)
         };
-        if changed {
+        if changed && self.inner.lock().unwrap().claude_generation == captured_gen {
             self.record_local_pace("claude", &windows);
         }
         changed
@@ -1389,7 +1389,7 @@ impl UsageStore {
             .and_then(|_| claude_oauth::read_token().map_err(anyhow::Error::from))
             .and_then(|token| claude_oauth::fetch(&token, now));
         let current_account = claude_account_identity();
-        let (result, windows) = {
+        let (result, windows, captured_gen) = {
             let mut inner = self.inner.lock().unwrap();
             select_claude_account(&mut inner, current_account);
             let result = finish_claude_refresh(&mut inner, generation, answer, now, now_ms());
@@ -1398,9 +1398,9 @@ impl UsageStore {
             } else {
                 Vec::new()
             };
-            (result, windows)
+            (result, windows, inner.claude_generation)
         };
-        if result.is_ok() {
+        if result.is_ok() && self.inner.lock().unwrap().claude_generation == captured_gen {
             self.record_local_pace("claude", &windows);
         }
         result

@@ -1105,7 +1105,15 @@ pub fn write_ndjson_frame(out: &mut impl Write, frame: &Value) -> std::io::Resul
     out.flush()
 }
 
-type WriteRequest = (Vec<u8>, mpsc::Sender<std::io::Result<()>>);
+pub struct WriteRequest {
+    bytes: Vec<u8>,
+    reply: mpsc::Sender<std::io::Result<()>>,
+    /// When set, the stdin writer thread itself acquires `lock_portfolio_delivery()`
+    /// and verifies `verify_live_portfolio_manager_locked` right before writing.
+    portfolio_manager_session_id: Option<String>,
+    /// Set by the caller on timeout so queued requests are dropped without writing.
+    cancelled: Arc<AtomicBool>,
+}
 
 /// Stdin handle backed by a dedicated writer thread with a bounded write
 /// deadline so a wedged child pipe never deadlocks callers.
@@ -1124,13 +1132,32 @@ impl TimeoutStdin {
     }
 
     pub fn write_json(&self, frame: &Value) -> std::io::Result<()> {
+        self.write_json_guarded(frame, None)
+    }
+
+    /// Serialize `frame` and write it on the stdin writer thread, optionally
+    /// enforcing live Portfolio Manager verification under `lock_portfolio_delivery()`
+    /// inside the writer thread itself (and cancelling if the caller times out).
+    pub fn write_json_guarded(
+        &self,
+        frame: &Value,
+        portfolio_manager_session_id: Option<&str>,
+    ) -> std::io::Result<()> {
         let mut bytes = serde_json::to_vec(frame)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         bytes.push(b'\n');
-        self.write_bytes(bytes)
+        self.write_bytes_guarded(bytes, portfolio_manager_session_id)
     }
 
     pub fn write_bytes(&self, bytes: Vec<u8>) -> std::io::Result<()> {
+        self.write_bytes_guarded(bytes, None)
+    }
+
+    pub fn write_bytes_guarded(
+        &self,
+        bytes: Vec<u8>,
+        portfolio_manager_session_id: Option<&str>,
+    ) -> std::io::Result<()> {
         let tx = self
             .sender
             .lock()
@@ -1140,19 +1167,30 @@ impl TimeoutStdin {
                 std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider stdin closed")
             })?;
         let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send((bytes, reply_tx)).map_err(|_| {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        tx.send(WriteRequest {
+            bytes,
+            reply: reply_tx,
+            portfolio_manager_session_id: portfolio_manager_session_id.map(str::to_string),
+            cancelled: Arc::clone(&cancelled),
+        })
+        .map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider stdin closed")
         })?;
-        reply_rx.recv_timeout(self.timeout).map_err(|err| {
-            std::io::Error::new(
-                if err == mpsc::RecvTimeoutError::Timeout {
-                    std::io::ErrorKind::TimedOut
-                } else {
-                    std::io::ErrorKind::BrokenPipe
-                },
-                "Provider stdin write timed out or closed",
-            )
-        })?
+        match reply_rx.recv_timeout(self.timeout) {
+            Ok(res) => res,
+            Err(err) => {
+                cancelled.store(true, Ordering::Release);
+                Err(std::io::Error::new(
+                    if err == mpsc::RecvTimeoutError::Timeout {
+                        std::io::ErrorKind::TimedOut
+                    } else {
+                        std::io::ErrorKind::BrokenPipe
+                    },
+                    "Provider stdin write timed out or closed",
+                ))
+            }
+        }
     }
 
     pub fn close(&self) {
@@ -1997,17 +2035,51 @@ impl StdioChild {
             thread::Builder::new()
                 .name(format!("tx-structured-stdin-{pid}"))
                 .spawn(move || {
-                    while let Ok((bytes, reply)) = write_rx.recv() {
+                    while let Ok(req) = write_rx.recv() {
                         let op = loop {
                             if let Some(op) = hold_stdin.try_enter() {
                                 break op;
                             }
                             hold_stdin.wait_thawed();
                         };
-                        let res = {
+                        let mut non_fatal_refusal = false;
+                        let res = if req.cancelled.load(Ordering::Acquire) {
+                            non_fatal_refusal = true;
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "Provider stdin write cancelled after caller timeout",
+                            ))
+                        } else {
                             let mut guard = stdin_slot.lock().unwrap_or_else(|e| e.into_inner());
                             match guard.as_mut() {
-                                Some(file) => file.write_all(&bytes).and_then(|_| file.flush()),
+                                Some(file) => {
+                                    let pm_guard = match req.portfolio_manager_session_id.as_deref() {
+                                        Some(session_id) => crate::store::workstreams::lock_portfolio_delivery()
+                                            .and_then(|g| {
+                                                crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                                                Ok(Some(g))
+                                            })
+                                            .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())),
+                                        None => Ok(None),
+                                    };
+                                    match pm_guard {
+                                        Ok(_pm) => {
+                                            if req.cancelled.load(Ordering::Acquire) {
+                                                non_fatal_refusal = true;
+                                                Err(std::io::Error::new(
+                                                    std::io::ErrorKind::TimedOut,
+                                                    "Provider stdin write cancelled after caller timeout",
+                                                ))
+                                            } else {
+                                                file.write_all(&req.bytes).and_then(|_| file.flush())
+                                            }
+                                        }
+                                        Err(err) => {
+                                            non_fatal_refusal = true;
+                                            Err(err)
+                                        }
+                                    }
+                                }
                                 None => Err(std::io::Error::new(
                                     std::io::ErrorKind::BrokenPipe,
                                     "Provider stdin closed",
@@ -2015,8 +2087,8 @@ impl StdioChild {
                             }
                         };
                         drop(op);
-                        let failed = res.is_err();
-                        let _ = reply.send(res);
+                        let failed = res.is_err() && !non_fatal_refusal;
+                        let _ = req.reply.send(res);
                         if failed {
                             break;
                         }
@@ -2270,7 +2342,7 @@ impl StdioChild {
             thread::Builder::new()
                 .name(format!("tx-structured-stdin-test-{pid}"))
                 .spawn(move || {
-                    while let Ok((bytes, reply)) = write_rx.recv() {
+                    while let Ok(req) = write_rx.recv() {
                         let op = loop {
                             if let Some(op) = hold_stdin.try_enter() {
                                 break op;
@@ -2280,7 +2352,7 @@ impl StdioChild {
                         let res = {
                             let mut guard = stdin_slot.lock().unwrap_or_else(|e| e.into_inner());
                             match guard.as_mut() {
-                                Some(file) => file.write_all(&bytes).and_then(|_| file.flush()),
+                                Some(file) => file.write_all(&req.bytes).and_then(|_| file.flush()),
                                 None => Err(std::io::Error::new(
                                     std::io::ErrorKind::BrokenPipe,
                                     "Provider stdin closed",
@@ -2288,7 +2360,7 @@ impl StdioChild {
                             }
                         };
                         drop(op);
-                        let _ = reply.send(res);
+                        let _ = req.reply.send(res);
                     }
                     let _ = stdin_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
                 })?;
@@ -2324,10 +2396,44 @@ impl StdioChild {
         thread::Builder::new()
             .name(format!("tx-structured-stdin-{pid}"))
             .spawn(move || {
-                while let Ok((bytes, reply)) = write_rx.recv() {
-                    let res = raw_stdin.write_all(&bytes).and_then(|_| raw_stdin.flush());
-                    let failed = res.is_err();
-                    let _ = reply.send(res);
+                while let Ok(req) = write_rx.recv() {
+                    let mut non_fatal_refusal = false;
+                    let res = if req.cancelled.load(Ordering::Acquire) {
+                        non_fatal_refusal = true;
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Provider stdin write cancelled after caller timeout",
+                        ))
+                    } else {
+                        let pm_guard = match req.portfolio_manager_session_id.as_deref() {
+                            Some(session_id) => crate::store::workstreams::lock_portfolio_delivery()
+                                .and_then(|g| {
+                                    crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                                    Ok(Some(g))
+                                })
+                                .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())),
+                            None => Ok(None),
+                        };
+                        match pm_guard {
+                            Ok(_pm) => {
+                                if req.cancelled.load(Ordering::Acquire) {
+                                    non_fatal_refusal = true;
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::TimedOut,
+                                        "Provider stdin write cancelled after caller timeout",
+                                    ))
+                                } else {
+                                    raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
+                                }
+                            }
+                            Err(err) => {
+                                non_fatal_refusal = true;
+                                Err(err)
+                            }
+                        }
+                    };
+                    let failed = res.is_err() && !non_fatal_refusal;
+                    let _ = req.reply.send(res);
                     if failed {
                         break;
                     }

@@ -2258,7 +2258,7 @@ impl StructuredChatEngine {
             anyhow::bail!("structured session '{key}' was replaced before delivery");
         }
 
-        let effective_prompt = if images.is_empty() {
+        let effective_prompt = if images.is_empty() && !require_live_portfolio_manager {
             self.maybe_run_sidekick_prepass(session_id, tab_id, prompt, &entry)?
         } else {
             Cow::Borrowed(prompt)
