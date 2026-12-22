@@ -80,7 +80,7 @@ fn alive(pid: libc::pid_t) -> bool {
 }
 
 pub fn allow(data: &Path, on: bool) {
-    std::fs::write(data.join("settings.json"), json!({ "machines": { "allowOperating": on } }).to_string()).unwrap();
+    super::agent::add_settings(data, json!({ "machines": { "allowOperating": on } }));
 }
 
 /// Put a computer in the machine's registry, as PRO-342's pairing will.

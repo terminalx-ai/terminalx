@@ -306,7 +306,7 @@ async fn a_person_pairs_a_computer_from_the_servers_terminal_and_revokes_it() {
     let world = AgentWorld::new();
     let port = free_port();
     let serve = runtime(&world, port);
-    std::fs::write(world.data.join("settings.json"), json!({ "keepMe": { "unknown": 1 } }).to_string()).unwrap();
+    common::agent::add_settings(&world.data, json!({ "keepMe": { "unknown": 1 } }));
     let initial = wait_until("the installed machine host", || {
         let reply = serve.try_control("runtime.machineHost.status", json!({}));
         (reply["ok"] == true).then(|| reply["result"].clone())
@@ -436,7 +436,7 @@ async fn a_person_pairs_a_computer_from_the_servers_terminal_and_revokes_it() {
 async fn no_answer_or_anything_but_y_declines() {
     let world = AgentWorld::new();
     let port = free_port();
-    std::fs::write(world.data.join("settings.json"), json!({ "machines": { "allowOperating": true } }).to_string()).unwrap();
+    common::agent::add_settings(&world.data, json!({ "machines": { "allowOperating": true } }));
     let serve = runtime(&world, port);
     listening(&serve);
 

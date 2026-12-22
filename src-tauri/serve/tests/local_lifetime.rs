@@ -127,7 +127,7 @@ fn detached_turn_and_permission_keep_the_same_owner_and_history() {
 fn disconnect_releases_unacknowledged_output_and_reattach_reads_the_retained_tail() {
     let world = AgentWorld::new();
     // Pin scrollback to the 1 MiB minimum (PRO-192 default is 10 MiB) so the 4 MiB flood below overflows it.
-    std::fs::write(world.data.join("settings.json"), json!({ "terminal": { "scrollbackMb": 1 } }).to_string()).unwrap();
+    common::agent::add_settings(&world.data, json!({ "terminal": { "scrollbackMb": 1 } }));
     let mut serve = Serve::start(world.command(), &world.data);
     let created = serve.control("sessions.create", json!({
         "project":world.project, "agent":"claude", "prompt":"echo:ready",
