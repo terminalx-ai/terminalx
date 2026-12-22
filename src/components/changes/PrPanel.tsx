@@ -882,6 +882,7 @@ export function PrPanel({
                     variant={verifyOpen ? "secondary" : "outline"}
                     aria-expanded={verifyOpen}
                     data-testid="pr-verify-toggle"
+                    className="text-xs"
                     onClick={toggleVerify}
                   >
                     <VideoCamera className="size-3" />
@@ -1171,6 +1172,7 @@ function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, o
               variant={verifyOpen ? "secondary" : "outline"}
               aria-expanded={verifyOpen}
               data-testid="pr-verify-toggle"
+              className="text-xs"
               onClick={onToggleVerify}
             >
               <VideoCamera className="size-3" />
