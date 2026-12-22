@@ -3511,6 +3511,11 @@ impl StructuredChatEngine {
             .is_some_and(|d| d.is_alive() && d.has_confirmed_turn())
     }
 
+    /// See [`StructuredProvider::end_idle_turn`].
+    pub(crate) fn end_idle_turn(&self, session_id: &str, tab_id: &str) -> bool {
+        self.driver(session_id, tab_id).is_some_and(|d| d.end_idle_turn())
+    }
+
     /// Last instant a live structured event (including unpersisted
     /// `CommandOutputDelta` chunks) was observed for this tab.
     pub fn last_activity(&self, session_id: &str, tab_id: &str) -> Option<Instant> {

@@ -599,14 +599,21 @@ impl Asker {
     /// to have sent are a person's: a person not believed sends again, where
     /// an agent believed has its work pushed.
     fn submitted(&mut self, prompt: &str, typed: bool) -> bool {
-        let prompt = bare(prompt);
+        // Claude Code wraps multi-line bracketed pastes in `<pasted_content id="...">...</pasted_content id="...">`.
+        static PASTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?s)<pasted_content(?:\s+[^>]*)?>(.*?)</pasted_content(?:\s+[^>]*)?>").unwrap()
+        });
+        let raw = prompt;
+        let prompt = bare(raw);
+        let unwrapped = bare(&PASTED.replace_all(raw, "$1"));
         let holds = |by_person: bool| self.sent.iter().any(|sent| sent.by_person == by_person && prompt.contains(&sent.text) && (!by_person || !sent.text.is_empty()));
         let only_a_persons = self.sent.iter().all(|sent| sent.by_person);
         self.turn = typed && !holds(false) && (only_a_persons || holds(true));
         // A run's request is its own only when it is the sole message and the
-        // submitted prompt matches its exact words (no pre-typed terminal text joined in).
+        // submitted prompt matches its exact words (unwrapping CLI paste tags,
+        // while still rejecting any pre-typed terminal text joined outside them).
         self.pipeline = match self.sent.as_slice() {
-            [only] if typed && !only.text.is_empty() && prompt == only.text => only.pipeline.clone(),
+            [only] if typed && !only.text.is_empty() && (prompt == only.text || unwrapped == only.text) => only.pipeline.clone(),
             _ => None,
         };
         self.turn
@@ -1671,6 +1678,10 @@ pub struct TabRuntime {
     /// Tool call IDs currently executing inside the open turn (`ToolCallStarted`
     /// seen, matching `ToolCallCompleted` not yet received).
     pub(crate) open_tool_calls: HashSet<String>,
+    /// The structured agent has streamed text, thinking or a tool call in the
+    /// open turn. It has the work, so its silence is not a stall, also in a
+    /// turn it reopened by itself with no prompt of ours in flight.
+    pub(crate) agent_worked_in_turn: bool,
     pub recovery: Option<RecoveryKind>,
     /// The warnings this tab raised and what became of them (#815).
     pub incidents: crate::recovery_log::Tracker,
@@ -1860,6 +1871,7 @@ impl TabRuntime {
             self.compact_completed = false;
             self.compact_boundary_at = None;
             self.open_tool_calls.clear();
+            self.agent_worked_in_turn = false;
         }
         self.turn_open = true;
         self.last_activity = Instant::now();
@@ -3947,7 +3959,13 @@ impl SessionManager {
                 if !rt.turn_open {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
+                    // Not kept above, where the turn was still closed: without
+                    // it the reply would be saved with its beginning missing.
+                    if let StructuredEvent::TokenDelta { text, .. } = event {
+                        streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clone_from(text);
+                    }
                 }
+                rt.agent_worked_in_turn = true;
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
                 }
@@ -4772,6 +4790,15 @@ impl SessionManager {
         rt.suppress_unarchive = false;
         if !steering_mid_turn {
             rt.open_turn();
+            // `open_turn` keeps these for a turn still open, as one is when its
+            // process exited without a word. They were that process's, not this one's.
+            rt.agent_worked_in_turn = false;
+            rt.open_tool_calls.clear();
+            // A live agent's workers do go on from one turn to the next.
+            if needs_start && !rt.structured_active_subagents.is_empty() {
+                rt.structured_active_subagents.clear();
+                self.row_prs.clear_background(&rt.key());
+            }
             rt.turn_started_at = Some(ActiveInstant::now());
         }
         drop(rt);
@@ -5254,6 +5281,17 @@ impl SessionManager {
                 }
                 continue;
             }
+            // A turn the agent reopened by itself, and has been quiet in since:
+            // its provider may never say that it ended, and a message queued
+            // behind it would wait for good. Later work opens it again.
+            if rt.agent_worked_in_turn
+                && !active_work_in_flight
+                && !rt.awaiting_answer()
+                && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, Some(patience.stall))
+                && self.structured_chat.end_idle_turn(&rt.session_id, &rt.tab_id)
+            {
+                continue;
+            }
             if !active_work_in_flight
                 && !rt.awaiting_answer()
                 && recovery::is_stale(
@@ -5275,24 +5313,20 @@ impl SessionManager {
         }
     }
 
-    /// Mid-turn silence threshold before the watcher raises a non-destructive
-    /// `RecoveryKind::Timeout` warning, or `None` when a live structured provider
-    /// owns its own turn lifecycle and should not be timed out for silence.
+    /// How long the open turn may be silent before the watcher raises a
+    /// `RecoveryKind::Timeout` warning, or `None` when silence says nothing.
     fn stall_timeout(&self, rt: &TabRuntime, patience: recovery::Patience) -> Option<Duration> {
         match &rt.engine {
-            Engine::StructuredStdio(state) => {
-                if !self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id) {
-                    // Bounded wait while a structured provider is still starting up,
-                    // finishing its handshake (`initialize` / `session/new` / `system/init`),
-                    // awaiting `turn/start` confirmation on a warm pooled server, or if
-                    // its child exited without delivering an exit callback.
-                    return Some(patience.stall);
-                }
-                // Healthy confirmed structured turns (Claude, Codex, Pi, OpenCode, etc.)
-                // return `None` — their turns end via protocol frames, process exit, or
-                // explicit Stop. Only dialects with an opt-in quirk (e.g. Antigravity at
-                // 15m) warn on mid-turn silence.
-                state.provider.turn_inactivity_timeout()
+            // A live structured agent that has the turn may think, or wait on
+            // its own workers, for as long as it likes, whichever provider it
+            // is: the turn ends by protocol frame, process exit or Stop, or
+            // by `end_idle_turn` where the protocol marks no end.
+            // Only an agent that never took the turn up (hung while starting,
+            // or gone without an exit callback) is still waited for.
+            Engine::StructuredStdio(_) => {
+                let has_turn = self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id)
+                    || (rt.agent_worked_in_turn && self.structured_chat.is_alive(&rt.session_id, &rt.tab_id));
+                (!has_turn).then_some(patience.stall)
             }
             // A CLI the reader started by hand answers its own questions in
             // its own screen, and nothing says when it is doing so: silence
@@ -6022,6 +6056,7 @@ impl SessionManager {
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
+            agent_worked_in_turn: false,
             last_settings_report: None,
             collaboration_stance: None, collaboration_raw: None,
             collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), portfolio_manager_prompts: HashSet::new(), suppress_unarchive: false, collaboration_settings: HashMap::new(),
