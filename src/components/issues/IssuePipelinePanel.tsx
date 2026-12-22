@@ -12,7 +12,11 @@ import { cn } from "@/lib/cn";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { lookAtCloudPipeline } from "@/lib/cloudPipelines";
-import { confirmInApp } from "@/lib/confirm";
+import type { ChangedFile } from "@/types/session";
+import type { ChangeRange } from "@/lib/changes";
+import { chooseInApp } from "@/lib/confirm";
+import { openReviewStack } from "@/lib/editors";
+import { localGitSource } from "@/lib/gitSource";
 import { hasActionsLog, sendFailedChecks } from "@/lib/fixCheckErrors";
 import { actOnAnyPipeline, actOnPipeline, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, fixChecksOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineFixChecks, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
@@ -132,6 +136,28 @@ function namesOf(checks: { name: string }[]): string {
   return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/**
+ * What a commit that was not pushed changes, read in the author's checkout:
+ * it is nowhere else. `files` is null until it is read, and `error` says why
+ * it cannot be, which is also why nobody can approve it.
+ */
+function useUnpushedChange(cwd: string | null, base: string | undefined, head: string | undefined): { files: ChangedFile[] | null; error: string | null } {
+  const key = head ? `${cwd}\0${base}\0${head}` : null;
+  const [read, setRead] = useState<{ key: string; files: ChangedFile[] | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!key || !cwd || !base || !head) return;
+    let current = true;
+    localGitSource(cwd).changesBetween(base, head, false).then(
+      (files) => { if (current) setRead(files.length ? { key, files, error: null } : { key, files: null, error: "it holds no changes." }); },
+      (cause) => { if (current) setRead({ key, files: null, error: errorMessage(cause) }); },
+    );
+    return () => { current = false; };
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!key) return { files: null, error: null };
+  if (!cwd) return { files: null, error: "the author session is not on this computer." };
+  return read?.key === key ? read : { files: null, error: null };
+}
+
 /** The fixes a run has made for failed checks, and those it may still make. A summary is the author's own words. */
 function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
   const made = [...(ciFix.history ?? [])].sort((a, b) => a.round - b.round);
@@ -209,6 +235,16 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   const runUrl = failedChecks.map((check) => webUrl(check.url)).find(Boolean) ?? null;
   const authorCwd = store.sessions.find((session) => session.id === pipeline.author.sessionId)?.cwd ?? null;
   // The words stay where there is no list, and where the list cannot say what is awaited (workflow evidence).
+  const unpushed: ChangeRange | null = stop?.commit && pipeline.ciFix ? { base: pipeline.ciFix.commit, head: stop.commit } : null;
+  const change = useUnpushedChange(authorCwd, unpushed?.base, unpushed?.head ?? undefined);
+  const guarded = stopButtons.some(({ action }) => action === "approveCiFix");
+  /** From the commit whose checks failed to the one not pushed, as the guard read it, opened on a file its reason names. */
+  const reviewChange = () => {
+    if (!change.files || !unpushed || !authorCwd) return;
+    const file = change.files.find(({ path }) => stop!.text.includes(path)) ?? change.files[0];
+    openSession(pipeline.author.sessionId, pipeline.author.tabId);
+    openReviewStack(pipeline.author.sessionId, authorCwd, file.path, { scope: "turn", range: unpushed, turnLabel: `Not pushed ${unpushed.head!.slice(0, 7)}` });
+  };
   const showNote = pipeline.note && (!checks || (checks.outcome === "waiting" ? checks.counts.waiting === 0 : checks.outcome === "stalled"));
 
   const run = useCallback(
@@ -237,11 +273,20 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
     if (watchesPullRequest) void (place ? lookAtCloudPipeline(pipeline) : actOnPipeline(id, "refresh")).catch(() => {});
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const reviewButton = unpushed && stopButtons.some(({ commit }) => commit) && (
+    <Button key="review" size="sm" variant={guarded ? "accent" : "outline"} disabled={!change.files} title={`Opens what commit ${unpushed.head!.slice(0, 7)} changes, in the author session's side panel.`} onClick={reviewChange}>Review the change</Button>
+  );
   const ciFixButtonRow = stopButtons.map(({ action, label, title, commit }, index) => (
-    <Button key={action} size="sm" variant={index === 0 && !fixLater ? "accent" : "outline"} disabled={busy != null} title={title}
+    <Button key={action} size="sm" variant={index === 0 && !fixLater && !guarded ? "accent" : "outline"} title={title}
+      // Nobody pushes past the guard what cannot be looked at.
+      disabled={busy != null || (action === "approveCiFix" && !change.files)}
       onClick={() => void run(action, async () => {
         // Past the guard: the one push that is asked about, because a changed workflow runs as soon as it is there.
-        if (action === "approveCiFix" && !(await confirmInApp({ title: `Push commit ${commit!.slice(0, 7)}?`, body: `${stop!.text} Workflow changes run on GitHub as soon as they are pushed.`, action: "Push it" }))) return;
+        if (action === "approveCiFix") {
+          const answer = await chooseInApp({ title: `Push commit ${commit!.slice(0, 7)}?`, body: `${stop!.text} Workflow changes run on GitHub as soon as they are pushed.`, action: "Push it", alternative: "Review the change" });
+          if (answer === "alternative") reviewChange();
+          if (answer !== "action") return;
+        }
         await actOnPipeline(pipeline.id, action, commit);
         return commit ? `Commit ${commit.slice(0, 7)} was pushed and is being reviewed.` : "One more CI fix is allowed. It starts as soon as the author session is free.";
       })}>
@@ -253,7 +298,9 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   // Under a stop they stand in its box, beside the sentence they answer; else with the run's other buttons.
   const failureButtons = (
     <>
+      {guarded && reviewButton}
       {!fixLater && ciFixButtonRow}
+      {!guarded && reviewButton}
       {failedChecks.length > 0 && (
         <>
           {/* With automatic fixing on, or stopped, a fix is one of its rounds: no way around the count. */}
@@ -378,6 +425,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
               {stop ? stop.text : `${namesOf(failedChecks)} failed on ${checks!.commit.slice(0, 7)}.`}
             </span>{" "}
             Nothing is merged.{stop ? pipeline.ciFix?.allowed && " One more fix starts as soon as the author session is free." : place ? " Open the run to see why." : ` ${checksFailedDetail(pipeline) ?? "The failure goes back to the author session, or you can run the check again."}`}</p>
+            {unpushed && change.error && <p className="mt-1" data-testid="pipeline-change-unread">What commit {unpushed.head!.slice(0, 7)} changes cannot be shown: {change.error}{guarded && " It cannot be approved unseen."}</p>}
             {stop && <div className="mt-2 flex flex-wrap items-center gap-1.5">{failureButtons}</div>}
           </div>
         </div>

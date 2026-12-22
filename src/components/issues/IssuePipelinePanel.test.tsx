@@ -13,6 +13,7 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 import type { CheckAuthority, PrCheck } from "@/lib/api";
 import { answerConfirm, pendingConfirm } from "@/lib/confirm";
+import { getEditors } from "@/lib/editors";
 import { PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
 import type { IssuePipeline, IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
@@ -493,12 +494,14 @@ describe("a run in Trial", () => {
 });
 
 describe("fixing failed checks", () => {
+  beforeEach(() => { sessionStore.sessions = [{ id: "author", cwd: "/repo/.worktrees/433" }]; });
   const C9 = "9c04be1".padEnd(40, "0");
+  const CHANGED = [".github/actions/a.yml", ".github/workflows/ci.yml"].map((path) => ({ path, status: "M", additions: 3, deletions: 1 }));
   const failing = [check("build", "success"), check("e2e", "failure", { url: RUN(5), actions: { runId: 90, jobId: 5 } })];
   const base = { round: 2, maxRounds: 3, commit: C1, checks: ["e2e"], history: [{ round: 1, commit: C1, checks: ["e2e"], pushed: C9, outcome: "failed", summary: "Keep focus when the month changes" }] };
   const run = (ciFix: object, patch: Partial<IssuePipeline> = {}) => waiting(failing, ["build", "e2e"], { fixChecks: true, ciFix: { ...base, ...ciFix }, ...patch });
   const stopped = (stop: object, ciFix: object = {}) => run({ stop: { kind: "limit", text: "Still failing after 3 CI fixes: e2e.", at: "2026-12-22T10:00:00Z", ...stop }, ...ciFix }, { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] }, note: "Still failing after 3 CI fixes: e2e." });
-  const buttons = () => screen.getAllByRole("button").map((button) => button.textContent).filter((text) => /fix|push|Re-run|Send/i.test(text ?? ""));
+  const buttons = () => screen.getAllByRole("button").map((button) => button.textContent).filter((text) => /fix|push|Re-run|Send|Review the/i.test(text ?? ""));
 
   it("shows a fix at work, the rounds before it, and how to stop it", async () => {
     invoke.mockImplementation(async (_command: string, args: object) => ({ ...run({}), ...args }));
@@ -516,7 +519,7 @@ describe("fixing failed checks", () => {
 
   it.each([
     ["one more fix first", { actions: ["allowCiFix"] }, {}, ["Allow one more fix", "Re-run check"]],
-    ["a push of one commit, then a fix", { kind: "stopped", commit: C9, actions: ["pushCiFix", "allowCiFix"] }, {}, ["Push and review 9c04be1", "Allow one more fix", "Re-run check"]],
+    ["a push of one commit, then a fix", { kind: "stopped", commit: C9, actions: ["pushCiFix", "allowCiFix"] }, {}, ["Push and review 9c04be1", "Allow one more fix", "Review the change", "Re-run check"]],
     ["running it again before a fix where the code may not be at fault", { kind: "unreadable", actions: ["allowCiFix"] }, {}, ["Re-run check", "Allow one more fix"]],
     ["no action it does not know, and no push without a commit", { kind: "somethingNewer", actions: ["somethingNewer", "pushCiFix", "approveCiFix"] }, {}, ["Re-run check"]],
     ["nothing to press twice once one more is allowed", { actions: ["allowCiFix"] }, { allowed: true }, ["Re-run check"]],
@@ -530,20 +533,39 @@ describe("fixing failed checks", () => {
 
   it("asks before it pushes past the guard, and pushes exactly the commit it names", async () => {
     const guarded = stopped({ kind: "protected", text: "CI fix 2 changes deploy configuration (.github/workflows/ci.yml), which this project leaves to a person. Commit 9c04be1 was not pushed.", commit: C9, actions: ["approveCiFix"] });
-    invoke.mockImplementation(async () => guarded);
+    invoke.mockImplementation(async (command: string) => command === "changes_between" ? CHANGED : guarded);
     render(<IssuePipelinePanel pipeline={guarded} />);
     const approve = screen.getByRole("button", { name: "Approve and push 9c04be1" });
     const acts = () => invoke.mock.calls.filter(([command, args]) => command === "issue_pipeline_act" && (args as { action: string }).action !== "refresh").map(([, args]) => args);
+    // Looking comes first; nobody has to push to see it.
+    await waitFor(() => expect(approve).toHaveProperty("disabled", false));
+    expect(buttons()).toEqual(["Review the change", "Approve and push 9c04be1", "Re-run check"]);
     fireEvent.click(approve);
     await waitFor(() => expect(pendingConfirm()?.request.title).toBe("Push commit 9c04be1?"));
     expect(pendingConfirm()!.request.body).toContain("Workflow changes run on GitHub as soon as they are pushed.");
     await act(async () => answerConfirm(pendingConfirm()!.id, "cancel"));
+    fireEvent.click(approve);
+    await waitFor(() => expect(pendingConfirm()).toBeTruthy());
+    await act(async () => answerConfirm(pendingConfirm()!.id, "alternative"));
     expect(acts()).toEqual([]);
+    // Everything since the commit that failed, as the guard read it, on the file the guard named.
+    expect(getEditors().editors.at(-1)).toMatchObject({ sessionId: "author", root: "/repo/.worktrees/433", rel: ".github/workflows/ci.yml", kind: "diff", diff: { stack: true, scope: "turn", range: { base: C1, head: C9 }, turnLabel: "Not pushed 9c04be1" } });
     fireEvent.click(approve);
     await waitFor(() => expect(pendingConfirm()).toBeTruthy());
     await act(async () => answerConfirm(pendingConfirm()!.id, "action"));
     await waitFor(() => expect(acts()).toEqual([{ id: "p1", action: "approveCiFix", commit: C9 }]));
     expect(await screen.findByText("Commit 9c04be1 was pushed and is being reviewed.")).toBeTruthy();
+  });
+
+  it.each([
+    ["cannot be read", async () => { throw new Error("bad object 9c04be1"); }, "bad object 9c04be1"],
+    ["holds nothing", async () => [], "it holds no changes."],
+  ])("lets nobody approve a commit whose change %s", async (_, read, why) => {
+    const guarded = stopped({ kind: "protected", text: "CI fix 2 changes deploy configuration.", commit: C9, actions: ["approveCiFix"] });
+    invoke.mockImplementation(async (command: string) => command === "changes_between" ? read() : guarded);
+    render(<IssuePipelinePanel pipeline={guarded} />);
+    expect((await screen.findByTestId("pipeline-change-unread")).textContent).toBe(`What commit 9c04be1 changes cannot be shown: ${why} It cannot be approved unseen.`);
+    for (const name of ["Review the change", "Approve and push 9c04be1"]) expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
   });
 
   it("says what a person has to do where the author's terminal holds the message", () => {
