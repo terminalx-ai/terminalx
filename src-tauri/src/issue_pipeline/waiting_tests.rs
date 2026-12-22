@@ -153,3 +153,33 @@ fn passed_checks_github_cannot_call_complete_say_at_once_what_a_person_can_do() 
     assert_eq!(stalled.reason, Some(StopReason::ChecksStalled { names: vec![MORE_CHECKS.into()], minutes: 60 }));
     assert!(run.merges().is_empty(), "the gate is as strict as before");
 }
+
+/// The screens take these sentences apart to say first what a person has to
+/// do. Both sides are held to the same file.
+#[test]
+fn the_notes_of_these_stops_are_the_ones_the_screens_read() {
+    let cases: serde_json::Value = serde_json::from_str(include_str!("../../../packages/portable/src/pipelineStopNoteCases.json")).unwrap();
+    let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+    for case in cases["checksFailed"].as_array().unwrap() {
+        let names = case["names"].as_array().unwrap().iter().map(text).collect();
+        assert_eq!(StopReason::ChecksFailed { names }.describe(), text(&case["lead"]));
+    }
+    for case in cases["held"].as_array().unwrap() {
+        let why = text(&case["why"]);
+        let run = Run::start(&github_issue(), false);
+        run.host.world().holding.insert(key(&author_tab()));
+        message_held(&run.host, "author", "t1", &why);
+        assert_eq!(run.pipeline().note, Some(text(&case["note"])));
+        drop(run);
+        let run = fixing_ci(FakeHost::new(&github_issue()));
+        run.host.world().holding.insert(key(&author_tab()));
+        message_held(&run.host, "author", "t1", &why);
+        assert_eq!(run.pipeline().note, Some(text(&case["checkNote"]).replace("commit: e2e.", "commit: test.")));
+        drop(run);
+    }
+    let moved = &cases["moved"];
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(moved["fix"].as_str().unwrap());
+    run.host.world().pr.as_mut().unwrap().head_sha = text(&moved["head"]);
+    assert_eq!(run.answered_turn(&done("Fixed.")).note, Some(text(&moved["note"])));
+}

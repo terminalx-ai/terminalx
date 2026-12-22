@@ -345,17 +345,36 @@ export function checksHeadline(view: PipelineChecksView | null): PipelineHeadlin
   return { label: view.counts.failed.length === 1 ? "A required check failed" : "Required checks failed", tone: "failed" };
 }
 
-/** How the engine begins the note of a failed check; the panel's list and the chip say the same. */
-const CHECKS_FAILED = /^(?:A check|Checks) failed on the reviewed commit: .*?\.(?: |$)/;
+/** How the engine says that a message waits at a terminal, and that a fix was left behind by a branch someone else moved. */
+const HELD = /(?:^|\. )(Its terminal.+), so the message for it was held, not sent\. Answer or clear that in the terminal, then press Send now on the held message\.$/;
+const LEFT_BEHIND = /^(The branch moved to \S+ after the review of \S+)\. .*The author's fix (\S+) is only in this session's checkout and was not pushed\.$/;
+
+/** Those two as a person needs them, what to do first: a card cuts a sentence after two lines. */
+function actionFirst(pipeline: IssuePipeline): string | null {
+  if (pipeline.state !== "needsYou" || !pipeline.note) return null;
+  const held = HELD.exec(pipeline.note);
+  if (held) return `Answer or clear the ${pipeline.reason?.role === "reviewer" ? "reviewer" : "author"}'s terminal, then press Send now on the held message. ${held[1]}.`;
+  const left = pipeline.reason?.kind === "headMoved" ? LEFT_BEHIND.exec(pipeline.note) : null;
+  return left && `Bring the author's fix ${left[2]} onto the branch: it is only in this session's checkout. ${left[1]}.`;
+}
+
+/** The sentence the engine begins the note of failed checks with (`StopReason::describe`), built from the same names: one may hold a full stop. */
+function checksFailedLead(names: readonly string[]): string {
+  const shown = names.slice(0, 4).join(", ") + (names.length > 4 ? ` and ${names.length - 4} more` : "");
+  return `${names.length === 1 ? "A check" : "Checks"} failed on the reviewed commit: ${shown}.`;
+}
 
 /**
- * What a stop on a failed check says beyond the check itself, as when the
- * author's terminal holds the message for it and a person has to answer
- * there; null when the note says no more than which check failed.
+ * What a stop on failed checks says beyond which checks they are, as when the
+ * author's terminal holds the message about them and a person has to answer
+ * there. Null when it says no more than that.
  */
 export function checksFailedDetail(pipeline: IssuePipeline): string | null {
-  if (pipeline.state !== "needsYou" || pipeline.reason?.kind !== "checksFailed" || !pipeline.note) return null;
-  return pipeline.note.replace(CHECKS_FAILED, "").trim() || null;
+  const { reason, note } = pipeline;
+  if (pipeline.state !== "needsYou" || reason?.kind !== "checksFailed" || !note) return null;
+  const names = Array.isArray(reason.names) ? reason.names.filter((name): name is string => typeof name === "string") : [];
+  const lead = checksFailedLead(names);
+  return actionFirst(pipeline) ?? ((note.startsWith(lead) ? note.slice(lead.length) : note).trim() || null);
 }
 
 // ---- fixing failed checks
@@ -467,8 +486,8 @@ function cardNote(pipeline: IssuePipeline): string | null {
   if (trial) return trial;
   const said = reason?.kind === "authorNotDone" && typeof reason.detail === "string" ? reason.detail.trim() : "";
   if (said) return said;
-  const detail = checksFailedDetail(pipeline);
-  if (detail) return detail;
+  const first = actionFirst(pipeline) ?? checksFailedDetail(pipeline);
+  if (first) return first;
   return (note?.startsWith(PASSED_LEAD) ? note.slice(PASSED_LEAD.length) : note) || null;
 }
 

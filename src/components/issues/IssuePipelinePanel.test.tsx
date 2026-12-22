@@ -17,6 +17,7 @@ import { getEditors } from "@/lib/editors";
 import { PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
 import type { IssuePipeline, IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
+import noteCases from "../../../packages/portable/src/pipelineStopNoteCases.json";
 
 const { invoke, openUrl, selectSession, sessionStore } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -308,6 +309,12 @@ describe("the checks a merge waits on (#881)", () => {
     expect(rows("Optional")).toEqual(["lintFailed1 min", "docsPassed"]);
   });
 
+  it("says what to do beside a failed check whose message waits at the author's terminal", () => {
+    const { checkNote, card } = noteCases.held[0]!;
+    render(<IssuePipelinePanel pipeline={waiting([check("e2e", "failure")], ["e2e"], { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] }, note: checkNote, waitingSince: null })} />);
+    expect(screen.getByTestId("pipeline-check-failed").textContent).toBe(`e2e failed on 1111111. Nothing is merged. ${card}`);
+  });
+
   it("names and links a failed required check, and offers to send it to the author, run it again, or open it", async () => {
     const failed = waiting([
       check("check", "failure", { startedAt: "2026-11-11T10:00:00Z", completedAt: "2026-11-11T10:41:00Z", summary: "cargo test · exit 101", actions: { runId: 90, jobId: 5 } }),
@@ -566,12 +573,6 @@ describe("fixing failed checks", () => {
     render(<IssuePipelinePanel pipeline={guarded} />);
     expect((await screen.findByTestId("pipeline-change-unread")).textContent).toBe(`What commit 9c04be1 changes cannot be shown: ${why} It cannot be approved unseen.`);
     for (const name of ["Review the change", "Approve and push 9c04be1"]) expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
-  });
-
-  it("says what a person has to do where the author's terminal holds the message", () => {
-    const held = `Its terminal asks "Trust this repository?", so the message for it was held, not sent. Answer or clear that in the terminal, then press Send now on the held message.`;
-    render(<IssuePipelinePanel pipeline={run({}, { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] }, note: `A check failed on the reviewed commit: e2e. ${held}` })} />);
-    expect(screen.getByTestId("pipeline-check-failed").textContent).toBe(`e2e failed on 1111111. Nothing is merged. ${held}`);
   });
 
   it("keeps the manual way while fixing is off, and turns fixing on for this run", async () => {

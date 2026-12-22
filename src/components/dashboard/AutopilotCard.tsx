@@ -36,6 +36,8 @@ export function pipelineStatusText({ headline, pr }: Pick<PipelineSummary, "head
   return pr ? `${headline.label} · PR #${pr.number}` : headline.label;
 }
 
+/** A tab that waits without saying for what, as one at a question in its terminal does. */
+const UNNAMED = "Needs you";
 const ASKING = new Set(["needs_permission", "needs_answer", "review_plan", "setup_failed"]);
 
 /** What a waiting agent asks for, in the words its status has for it; null while no tab waits. */
@@ -43,7 +45,7 @@ export function askingFor(session: SessionStatusInput & { rowStatus?: SessionSta
   if (!session.tabs.some((tab) => tab.status === "waiting")) return null;
   // The tabs alone: what the branch's pull request is at is the pipeline's to say.
   const status = sessionStatus({ tabs: session.rowStatus?.tabs ?? session.tabs });
-  return ASKING.has(status.id) ? status.detail : "Needs you";
+  return ASKING.has(status.id) ? status.detail : UNNAMED;
 }
 
 const PR_ICON = { open: GitPullRequest, merged: GitMerge, closed: GitPullRequestClosed };
@@ -74,13 +76,16 @@ function StageBar({ stages }: { stages: readonly PipelineStagePart[] }) {
 
 /**
  * The middle of an Autopilot card. `asking` is what one of the session's
- * agents waits on the reader for: that comes before what the run says.
+ * agents waits on the reader for: that comes before what the run says, unless
+ * the agent names nothing and the run has stopped for the reader too. Then
+ * the run's sentence is the one that says what to do (a message held at a
+ * question in the terminal).
  */
 export function PipelineLines({ pipeline, asking }: { pipeline: PipelineSummary; asking?: { label: string; text?: string | null } | null }) {
   const { pr } = pipeline;
   const headline: PipelineHeadline = asking ? { label: asking.label, tone: "warning" } : pipeline.headline;
   const stages = asking ? pipeline.stages.map((stage) => (stage.mark === "done" || stage.mark === "pending" ? stage : { ...stage, mark: "attention" as const })) : pipeline.stages;
-  const text = asking ? asking.text : pipeline.note;
+  const text = asking ? (asking.label === UNNAMED && pipeline.group === "needs" && pipeline.note) || asking.text : pipeline.note;
   const PrIcon = pr && PR_ICON[pr.state];
   return (
     <>
