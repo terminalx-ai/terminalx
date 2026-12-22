@@ -387,7 +387,29 @@ describe("the checks a merge waits on (#881)", () => {
     ]);
   });
 
-  it("offers only the run where the author session is not here, or the failure is not an Actions run", () => {
+  it.each([
+    ["other CI", [check("ci/legacy", "failure", { url: "https://ci.example.com/3", summary: "3 of 210 tests failed" })], "Send the author session what the failed checks report: name, text and link", false],
+    ["both", [check("check", "failure", { url: RUN(5), actions: { runId: 90, jobId: 5 } }), check("ci/legacy", "failure", { summary: "3 of 210 tests failed" })], "Send the author session the failed check logs, and the name, text and link of the checks without one", true],
+  ])("sends a failure of %s to the author, and says what is sent", async (_, checks, title, logs) => {
+    const names = checks.map(({ name }) => name);
+    // An optional check's failure is not what the merge stopped on, and is not sent.
+    const failed = waiting([...checks, check("optional", "failure", { summary: "not needed" })], names, { state: "needsYou", reason: { kind: "checksFailed", names } });
+    invoke.mockImplementation(async (command: string) => command === "pr_check_authority" ? { owner: "native", epoch: 0 } : command === "pr_check_fix_attachment" ? { path: "/tmp/logs/check.log", truncated: false } : command === "send_message" ? { events: [], queued: false } : failed);
+    render(<IssuePipelinePanel pipeline={failed} />);
+    const send = screen.getByRole("button", { name: "Send the failure to the author" }) as HTMLButtonElement;
+    expect([send.disabled, send.title]).toEqual([false, title]);
+    expect((screen.getByRole("button", { name: "Re-run check" }) as HTMLButtonElement).disabled).toBe(!logs);
+    fireEvent.click(send);
+    expect(await screen.findByText("Sent the failure to the author session.")).toBeTruthy();
+    const messages = invoke.mock.calls.filter(([command]) => command === "send_message");
+    expect(messages).toHaveLength(1);
+    const { text } = messages[0][1] as { text: string };
+    expect(text).toContain("check: ci/legacy\n  text: 3 of 210 tests failed\n");
+    expect(text.includes("/tmp/logs/check.log")).toBe(logs);
+    expect(text).not.toContain("optional");
+  });
+
+  it("offers only the run where the author session is not here", () => {
     sessionStore.sessions = [];
     const failed = waiting([check("ci/legacy", "failure", { url: "https://ci.example.com/3" })], ["ci/legacy"], { state: "needsYou", reason: { kind: "checksFailed", names: ["ci/legacy"] } });
     render(<IssuePipelinePanel pipeline={failed} />);

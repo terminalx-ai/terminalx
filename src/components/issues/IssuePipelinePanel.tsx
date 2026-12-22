@@ -12,7 +12,7 @@ import { cn } from "@/lib/cn";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { lookAtCloudPipeline } from "@/lib/cloudPipelines";
-import { sendFailedChecks } from "@/lib/fixCheckErrors";
+import { hasActionsLog, sendFailedChecks } from "@/lib/fixCheckErrors";
 import { actOnAnyPipeline, actOnPipeline, checksHeadline, countOf, inTrial, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
@@ -170,7 +170,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   const checks = pipelineChecksView(pipeline, now);
   const failedChecks = checks?.outcome === "failed" ? checks.failing : [];
   // Each failed Actions run once, as the pull request panel re-runs them.
-  const failedRuns = [...new Map(failedChecks.filter((check) => check.actions && check.url).map((check) => [check.actions!.runId, check])).values()];
+  const failedRuns = [...new Map(failedChecks.filter(hasActionsLog).map((check) => [check.actions!.runId, check])).values()];
   const runUrl = failedChecks.map((check) => webUrl(check.url)).find(Boolean) ?? null;
   const authorCwd = store.sessions.find((session) => session.id === pipeline.author.sessionId)?.cwd ?? null;
   // The words stay where there is no list, and where the list cannot say what is awaited (workflow evidence).
@@ -326,8 +326,9 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           {failedChecks.length > 0 && (
             <>
               {!place && (() => {
-                const sendTitle = !authorHere ? "The author session is not on this computer." : failedRuns.length === 0 ? "Only a GitHub Actions run's logs can be sent." : "Send the failed check logs to the author session";
-                const sendDisabled = busy != null || !authorHere || failedRuns.length === 0;
+                const sendTitle = !authorHere ? "The author session is not on this computer." : failedRuns.length === 0 ? "Send the author session what the failed checks report: name, text and link"
+                  : failedChecks.every(hasActionsLog) ? "Send the failed check logs to the author session" : "Send the author session the failed check logs, and the name, text and link of the checks without one";
+                const sendDisabled = busy != null || !authorHere;
                 return (
                   <span className="inline-flex" title={sendTitle}>
                     <Button
@@ -335,7 +336,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
                       variant="accent"
                       disabled={sendDisabled}
                       title={sendTitle}
-                      onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId))).then((said) => said && "Sent the failure to the author session."))}
+                      onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId), undefined, undefined, failedChecks)).then((said) => said && "Sent the failure to the author session."))}
                     >
                       {busy === "sendFailure" ? <ProcessingMark size="icon" tone="current" decorative /> : <CornerUpLeft />}
                       Send the failure to the author
