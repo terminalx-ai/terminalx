@@ -1,5 +1,13 @@
 # TerminalX changelog
 
+## 0.2.77
+
+- Autopilot & CI pipelines: added Autopilot trial mode (#2056), surfaced runs waiting on user action in Overview (#2039), clarified what Autopilot is waiting for while counting only human answers (#2068), limited each pull request to a single unfinished Autopilot run (#2064), and pushed author fixes automatically when a user forwards a failed check (#2038).
+- Swarms & cross-device fleet: shipped heterogeneous multi-agent swarms, cross-device fleet relay, model selection dialogs, and HTTP 400 recovery (#2033); allowed non-git swarm roots, routed agents to MCP swarm tools, and kept swarm sessions running (#2040); and restricted swarm auto-start strictly to explicit `/swarm` commands (#2047).
+- Remote SSH, onboarding & runtime reliability: added zero-terminal SSH auth, auto-resume, RPC parity, and 60-second quick setup (#2035); shipped atomic prewarm adoption, fresh dead-driver recovery, and ephemeral lent sessions for structured chat and Codex (#2063); released idle runtimes when agent commands finish (#2061); stopped counting dead processes as active work (#2053); and fixed Rust, Linux, and Windows test faults (#2048, #2053, #2058).
+- Desktop UX, panels & layout polish: preserved chat history when switching agents while polishing the header, terminal, and status sidebar (#2045); opened reviews, logs, and shells in the right panel and restored tab shortcuts (#2043); opened Session Overview on new session send (#2036); added Bot Settings orgs/connectors, calm-header `ChatTabMenu`, and local file-watch auto-start (#2060); kept agent messages outside the Working fold, gated composer scrollbars, and wired progress guidance (#2034); used native `copyText` in `ExternalMcpSettings` and `VerifyPrCard` (#2037); and kept session titles readable in narrow headers (#2067).
+- Mobile & CI hygiene: resolved tablet split-pane tab-bar overlap and sidebar header crowding (#2062), bumped mobile to `0.1.12` (build `16`), resolved Clippy lints from remote sign-in and auto-resume (#2066), and updated frontend and WebKit layout checks (#2041, #2044, #2052, #2065).
+
 ## 0.2.76
 
 - Mobile adaptive layouts & rich E2EE push notifications: added adaptive list-detail split layouts across Sessions, Machines, Bots, Settings, Cloud, Issues, and Automations for tablets, iPads, and foldable phones (#2031); added end-to-end encrypted rich push notifications with the iOS Notification Service Extension and granular event kinds (#2024), plus per-Mac mobile push controls and per-device push preference filtering (#2030); opened chat media in the right sidebar by default and removed mobile media size limits (#2029).
