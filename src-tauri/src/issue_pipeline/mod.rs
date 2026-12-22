@@ -32,10 +32,7 @@
 pub mod admission;
 pub mod carry;
 pub mod categories;
-// Nothing calls these two yet: the engine's own change does, and takes both `allow`s out.
-#[allow(dead_code)]
 pub mod ci_fix;
-#[allow(dead_code)]
 pub mod ci_fix_prompt;
 pub mod cloud_merge;
 #[cfg(feature = "desktop")]
@@ -191,6 +188,12 @@ pub struct Pipeline {
     pub trial: Option<trial::Trial>,
     #[serde(default)]
     pub resolve_conflicts: bool,
+    /// "Fix failed checks", for this run. Never on in a cloud workspace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fix_checks: bool,
+    /// The fixes this pull request's failed checks have had.
+    #[serde(default, deserialize_with = "ci_fix::record", skip_serializing_if = "Option::is_none")]
+    pub ci_fix: Option<ci_fix::CiFix>,
     #[serde(default)]
     pub resolutions: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -369,10 +372,14 @@ pub struct LaunchOptions {
     /// that is there already stays as it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trial: Option<bool>,
+    /// Fix failed checks. Left out, as `trial` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix_checks: Option<bool>,
 }
 
 impl LaunchOptions {
-    /// Whether anything is switched on: a launch with everything off starts no run.
+    /// Whether anything is switched on: a launch with everything off starts no
+    /// run. Fixing checks starts none by itself: it needs a run's pull request.
     pub fn automates(&self) -> bool {
         self.auto_merge || self.resolve_conflicts || self.trial == Some(true)
     }
@@ -384,6 +391,7 @@ pub struct Switches {
     pub auto_merge: Option<bool>,
     pub resolve_conflicts: Option<bool>,
     pub trial: Option<bool>,
+    pub fix_checks: Option<bool>,
 }
 
 /// One verified push destination. Store a digest rather than a URL that may

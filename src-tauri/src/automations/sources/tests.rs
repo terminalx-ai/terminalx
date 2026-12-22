@@ -1293,6 +1293,40 @@ fn smart_polling_builds_incremental_filters_and_minimal_fields() {
     assert_eq!(backoff_for(5, 1, &err), chrono::TimeDelta::seconds(180));
 }
 
+/// Two fixes would meet on one branch, so Autopilot's goes first. Its failure
+/// is only put off: nothing is recorded as seen.
+#[test]
+fn failed_checks_an_autopilot_run_is_fixing_wake_nobody_until_it_stops() {
+    let _home = crate::store::temp_home();
+    let automation = stored(pr_source(&[PullRequestEvent::Pushed, PullRequestEvent::CheckFailed]));
+    let run = |id: &str, number: i64, state: serde_json::Value| {
+        let mut value = json!({
+            "id": id, "projectPath": "/project", "branch": id, "author": { "sessionId": id, "tabId": "t" }, "stage": "merge", "state": "working",
+            "maxRounds": 3, "created": "2026-11-20T09:00:00.000Z", "modified": "2026-11-20T09:00:00.000Z",
+            "pr": { "number": number, "url": format!("https://github.com/Acme/Widgets/pull/{number}"), "base": "main" },
+        });
+        value.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
+        crate::issue_pipeline::store::insert(&serde_json::from_value(value).unwrap()).unwrap();
+    };
+    run("fixes", 4, json!({ "fixChecks": true }));
+    run("does-not", 5, json!({}));
+    tick(&automation, 0, pulls(vec![pr(4, "aaa"), pr(5, "aaa")]));
+    let failing = |number| { let mut failing = pr(number, "aaa"); failing.check_failed = true; failing };
+
+    assert_eq!(tick(&automation, 5, pulls(vec![failing(4), failing(5)])), woke_pr(failing(5), PullRequestEvent::CheckFailed), "a run that does not fix leaves it as it was");
+    let notice = seen(&automation).notice.unwrap();
+    assert!(notice.contains("#4 to Autopilot") && !notice.contains("#5"), "{notice}");
+    finish_runs(&automation);
+    assert!(tick(&automation, 10, pulls(vec![failing(4), failing(5)])).is_empty());
+
+    let id = crate::issue_pipeline::store::list().unwrap().into_iter().find(|run| run.fix_checks).unwrap().id;
+    let mut given_up = crate::issue_pipeline::store::get(&id).unwrap();
+    given_up.ci_fix = serde_json::from_value(json!({ "round": 3, "maxRounds": 3, "stop": { "kind": "limit", "text": "Stopped." } })).unwrap();
+    crate::issue_pipeline::store::commit(&mut given_up).unwrap();
+    assert_eq!(tick(&automation, 15, pulls(vec![failing(4), failing(5)])), woke_pr(failing(4), PullRequestEvent::CheckFailed));
+    assert_eq!(seen(&automation).notice, None);
+}
+
 #[test]
 fn issue_and_pr_lifecycle_events_plan_created_updated_deleted_and_closed() {
     let ctx = PlanContext { cap: 10, now: at(10), ..Default::default() };

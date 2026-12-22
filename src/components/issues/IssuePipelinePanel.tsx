@@ -18,7 +18,7 @@ import { chooseInApp } from "@/lib/confirm";
 import { openReviewStack } from "@/lib/editors";
 import { localGitSource } from "@/lib/gitSource";
 import { hasActionsLog, sendFailedChecks } from "@/lib/fixCheckErrors";
-import { actOnAnyPipeline, actOnPipeline, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
+import { actOnAnyPipeline, actOnPipeline, canFixChecks, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, fixChecksOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineFixChecks, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { CiFix, CiFixAction, FindingSeverity, IssuePipeline, PipelineAction, PipelineFinding } from "@/types/issuePipeline";
@@ -159,13 +159,13 @@ function useUnpushedChange(cwd: string | null, base: string | undefined, head: s
 }
 
 /** The fixes a run has made for failed checks, and those it may still make. A summary is the author's own words. */
-function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
+function CiFixes({ ciFix, limit, working }: { ciFix: CiFix; limit: number; working: boolean }) {
   const made = [...(ciFix.history ?? [])].sort((a, b) => a.round - b.round);
   const current = working && !made.some(({ round }) => round === ciFix.round);
   const used = Math.max(ciFix.round, ...made.map(({ round }) => round), 0);
   return (
     <section aria-label="CI fixes" data-testid="pipeline-ci-fixes" className="min-w-0 rounded-lg bg-well text-xs">
-      <div className="flex items-baseline justify-between gap-2 px-3 py-2"><span className="font-medium">CI fixes</span><span className="text-2xs text-muted-foreground">{used} of {ciFix.maxRounds} used</span></div>
+      <div className="flex items-baseline justify-between gap-2 px-3 py-2"><span className="font-medium">CI fixes</span><span className="text-2xs text-muted-foreground">{used} of {ciFix.maxRounds || limit} used</span></div>
       {(made.length > 0 || current) && <ol className="divide-y divide-hairline border-t border-hairline">
         {made.map((fix) => (
           <li key={fix.round} className="flex min-w-0 items-baseline gap-2 px-3 py-2">
@@ -194,7 +194,7 @@ function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
 export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   const store = useSessionStore();
   const catalog = useCloudCatalog();
-  const [busy, setBusy] = useState<PipelineAction | CiFixAction | "autoMerge" | "resolveConflicts" | "sendFailure" | "rerun" | null>(null);
+  const [busy, setBusy] = useState<PipelineAction | CiFixAction | "autoMerge" | "fixChecks" | "resolveConflicts" | "sendFailure" | "rerun" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recordOpen, setRecordOpen] = useState(false);
@@ -229,6 +229,10 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   // Running the check again comes before a fix where the code may not be at fault.
   const fixLater = stop?.kind === "unreadable" || stop?.kind === "notCode";
   const fixing = place ? null : ciFixing(pipeline);
+  // Once a fix is pushed there is only the next one to stop, and with the switch off there is none.
+  const pushedFix = fixing?.phase === "waiting";
+  const canStopFixing = fixing != null && (!pushedFix || !!pipeline.fixChecks);
+  const fixLimit = pipeline.ciFix?.maxRounds || fixChecksOf(settings).maxRounds;
   // Each failed Actions run once, as the pull request panel re-runs them.
   const failedRuns = [...new Map(failedChecks.filter(hasActionsLog).map((check) => [check.actions!.runId, check])).values()];
   const runUrl = failedChecks.map((check) => webUrl(check.url)).find(Boolean) ?? null;
@@ -244,10 +248,10 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
     openSession(pipeline.author.sessionId, pipeline.author.tabId);
     openReviewStack(pipeline.author.sessionId, authorCwd, file.path, { scope: "turn", range: unpushed, turnLabel: `Not pushed ${unpushed.head!.slice(0, 7)}` });
   };
-  const showNote = pipeline.note && (!checks || (checks.outcome === "waiting" ? checks.counts.waiting === 0 : checks.outcome === "stalled"));
+  const showNote = pipeline.note && (!checks || fixing || (checks.outcome === "waiting" ? checks.counts.waiting === 0 : checks.outcome === "stalled"));
 
   const run = useCallback(
-    async (what: PipelineAction | CiFixAction | "autoMerge" | "resolveConflicts" | "sendFailure" | "rerun", work: () => Promise<unknown>) => {
+    async (what: PipelineAction | CiFixAction | "autoMerge" | "fixChecks" | "resolveConflicts" | "sendFailure" | "rerun", work: () => Promise<unknown>) => {
       setBusy(what);
       setError(null);
       setNotice(null);
@@ -286,8 +290,9 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           if (answer === "alternative") reviewChange();
           if (answer !== "action") return;
         }
-        await actOnPipeline(pipeline.id, action, commit);
-        return commit ? `Commit ${commit.slice(0, 7)} was pushed and is being reviewed.` : "One more CI fix is allowed. It starts as soon as the author session is free.";
+        const updated = await actOnPipeline(pipeline.id, action, commit);
+        if (commit) return !ciFixStop(updated) && updated.stage === "review" ? `Commit ${commit.slice(0, 7)} was pushed and is being reviewed.` : undefined;
+        return "One more CI fix is allowed. It starts as soon as the author session is free.";
       })}>
       {busy === action && <ProcessingMark size="icon" tone="current" decorative />}
       {label}
@@ -426,13 +431,15 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
             Nothing is merged.{stop ? pipeline.ciFix?.allowed && " One more fix starts as soon as the author session is free." : ` ${checksFailedDetail(pipeline) ?? (place ? "Open the run to see why." : "The failure goes back to the author session, or you can run the check again.")}`}</p>
             {unpushed && change.error && <p className="mt-1" data-testid="pipeline-change-unread">What commit {unpushed.head!.slice(0, 7)} changes cannot be shown: {change.error}{guarded && " It cannot be approved unseen."}</p>}
             {stop && <div className="mt-2 flex flex-wrap items-center gap-1.5">{failureButtons}</div>}
+            {/* Beside the button that was refused: the panel's end may be out of sight. */}
+            {stop && error && <p role="alert" className="mt-2 text-destructive">{error}</p>}
           </div>
         </div>
       )}
 
       {stop && logOpen && authorCwd && failedRuns[0] && <CheckLogView pr={pipeline.pr!} check={failedRuns[0]} source={{ checkLog: (prUrl, checkUrl, failed) => gh.checkLog(authorCwd, prUrl, checkUrl, failed), errorMessage }} onClose={() => setLogOpen(false)} />}
       {checks && <PipelineCheckList view={checks} now={now} />}
-      {!place && pipeline.ciFix && (pipeline.ciFix.round > 0 || !!pipeline.ciFix.history?.length) && <CiFixes ciFix={pipeline.ciFix} working={fixing != null} />}
+      {!place && pipeline.ciFix && (pipeline.ciFix.round > 0 || !!pipeline.ciFix.history?.length) && <CiFixes ciFix={pipeline.ciFix} limit={fixLimit} working={fixing != null || (pipeline.state === "working" && pipeline.answered != null)} />}
 
       {!done && place && (
         <p className="rounded-lg bg-well px-3 py-2 text-xs text-muted-foreground" data-testid="pipeline-cloud-merge">
@@ -445,6 +452,14 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         <span>Resolve conflicts automatically</span>
         <Switch aria-label="Resolve conflicts automatically" size="sm" checked={pipeline.resolveConflicts ?? false} disabled={busy != null}
           onCheckedChange={(value) => void run("resolveConflicts", () => place ? setCloudPipelineResolveConflicts(pipeline, value) : setPipelineResolveConflicts(pipeline.id, value))} />
+      </label>}
+
+      {!done && !place && canFixChecks(project?.issuePipeline) && <label className="flex items-center justify-between gap-3 rounded-lg bg-well px-3 py-2 text-xs">
+        <span className="min-w-0">
+          <span className="block font-medium">Fix failed checks</span>
+          <span className="text-faint">Up to {fixLimit} {fixLimit === 1 ? "fix" : "fixes"} for this pull request. Each uses the author's and the reviewer's agent.</span>
+        </span>
+        <Switch aria-label="Fix failed checks" size="sm" checked={pipeline.fixChecks ?? false} disabled={busy != null} onCheckedChange={(value) => void run("fixChecks", () => setPipelineFixChecks(pipeline.id, value))} />
       </label>}
 
       {!done && !place && trial && (
@@ -480,11 +495,11 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         </label>
       )}
 
-      {(primary || secondary.length > 0 || failedChecks.length > 0 || fixing) && (
+      {(primary || secondary.length > 0 || failedChecks.length > 0 || canStopFixing) && (
         <div className="flex flex-wrap items-center gap-1.5">
           {!stop && failureButtons}
-          {fixing && <Button size="sm" variant="secondary" disabled={busy != null} title="Starts no further fix. The author session finishes its turn, and nothing it does then is pushed by itself."
-            onClick={() => void run("stopCiFix", () => actOnPipeline(pipeline.id, "stopCiFix").then(() => "Fixing CI is stopped."))}>Stop fixing CI</Button>}
+          {canStopFixing && <Button size="sm" variant="secondary" disabled={busy != null} title={pushedFix ? "Starts no further fix. The one already pushed is reviewed and checked as any other commit." : "Starts no further fix. The author session finishes its turn, and nothing it does then is pushed by itself."}
+            onClick={() => void run("stopCiFix", () => actOnPipeline(pipeline.id, "stopCiFix").then(() => pushedFix ? "No further CI fix is started. The one already pushed goes on." : "Fixing CI is stopped."))}>Stop fixing CI</Button>}
           {primary && (
             <Button
               size="sm"
@@ -506,7 +521,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         </div>
       )}
 
-      {error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
+      {error && !stop && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
       {notice && <p role="status" className="text-2xs text-muted-foreground">{notice}</p>}
 
       {checksLine && (

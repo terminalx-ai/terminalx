@@ -129,6 +129,12 @@ export async function setPipelineAutoMerge(id: string, value: boolean): Promise<
   return pipeline;
 }
 
+export async function setPipelineFixChecks(id: string, value: boolean): Promise<IssuePipeline> {
+  const pipeline = await pipelinesApi.setFixChecks(id, value);
+  upsertPipeline(pipeline);
+  return pipeline;
+}
+
 export async function actOnPipeline(id: string, action: PipelineAction | CiFixAction, commit?: string): Promise<IssuePipeline> {
   const pipeline = await pipelinesApi.act(id, action, ...(commit === undefined ? [] : [commit]));
   upsertPipeline(pipeline);
@@ -264,6 +270,8 @@ function stepDetail(pipeline: IssuePipeline, stage: PipelineStage, status: StepS
       return pipeline.pr ? `#${pipeline.pr.number}` : null;
     case "review":
       if (pipeline.round === 0) return null;
+      // The reviewer reads a pushed CI fix outside the review rounds.
+      if (status === "current" && ciFixing(pipeline)?.phase === "waiting") return `CI fix ${pipeline.ciFix!.round}`;
       if (status === "current") return `Round ${pipeline.round} of ${pipeline.maxRounds}`;
       return pipeline.verdict ? `${pipeline.verdict.findings.length === 0 ? "No findings" : countOf(pipeline.verdict.findings.length, "finding")} at ${short(pipeline.verdict.commit)}` : `Round ${pipeline.round} of ${pipeline.maxRounds}`;
     case "address":
@@ -272,7 +280,11 @@ function stepDetail(pipeline: IssuePipeline, stage: PipelineStage, status: StepS
       if (pipeline.merged) return `${short(pipeline.merged.commit)} into ${pipeline.pr?.base ?? "the base branch"}`;
       if (pipeline.state === "readyToMerge") return "Ready";
       const fixing = ciFixing(pipeline);
-      if (fixing?.phase === "reading" || fixing?.phase === "fixing") return `fixing CI, round ${fixing.round} of ${fixing.maxRounds}`;
+      if (fixing?.phase === "fixing") return `fixing CI, round ${fixing.round} of ${fixing.maxRounds}`;
+      // A round is counted when it is sent: until then the number is the last one's.
+      if (fixing?.phase === "reading") return "fixing CI";
+      if (fixing?.phase === "rerun") return "running checks again";
+      if (fixing?.phase === "authorBusy") return "waiting for the author";
       const checks = pipelineChecksView(pipeline);
       if (checks?.outcome === "waiting") return "waiting for checks";
       if (checks?.outcome === "failed") return checks.counts.failed.length === 1 ? "a required check failed" : "required checks failed";
@@ -388,9 +400,9 @@ export function fixChecksOf(settings: Pick<IssuePipelineSettings, "fixChecks">):
   return { enabled: false, maxRounds: 3, rerunFirst: true, ...settings.fixChecks };
 }
 
-/** The CI fix a run is at work on now; null when it is not, whatever its record holds. */
+/** The CI fix a run is at work on now; null when it is not, whatever its record holds. The old stop stays beside `allowed` until the fix a person allowed is sent. */
 export function ciFixing(pipeline: IssuePipeline) {
-  return pipeline.ciFix?.phase && !pipeline.ciFix.stop && (pipeline.state === "waiting" || pipeline.state === "working") ? pipeline.ciFix : null;
+  return pipeline.ciFix?.phase && (!pipeline.ciFix.stop || pipeline.ciFix.allowed) && (pipeline.state === "waiting" || pipeline.state === "working") ? pipeline.ciFix : null;
 }
 
 /** Why CI fixing stopped, while the run waits for a person on that. */
