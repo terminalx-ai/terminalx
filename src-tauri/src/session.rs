@@ -1547,6 +1547,10 @@ pub struct TabRuntime {
     /// fencing in-flight foreground startups, prewarms, and queued dispatches even
     /// after `stop_with` finishes and resets `rt.stopping = false`.
     stop_rev: u64,
+    /// Monotonic token matching the active `StructuredStdio` callback closure.
+    /// Cleared on Stop / grant retirement and rotated on replacement launches so
+    /// late asynchronous callbacks from retired drivers are dropped under `rt` lock.
+    structured_callback_token: Option<u64>,
     /// Ephemeral lent grant ID (`auth-relay/1`) bound to this tab's running agent so
     /// revocation, replacement, or expiry retires live processes and blocks further prompts.
     lent_grant_id: Option<String>,
@@ -3109,18 +3113,29 @@ impl SessionManager {
         session_id: &str,
         tab_id: &str,
     ) -> Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync> {
+        self.structured_event_callback_for_token(rt_arc, session_id, tab_id, None)
+    }
+
+    fn structured_event_callback_for_token(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        session_id: &str,
+        tab_id: &str,
+        cb_token: Option<u64>,
+    ) -> Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync> {
         let mgr = self.clone();
         let rt_cb = Arc::clone(rt_arc);
         let sid_cb = session_id.to_string();
         let tid_cb = tab_id.to_string();
         let streamed_text = self.structured_text_buffer(session_id, tab_id);
         Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
-            mgr.handle_structured_stdio_event(
+            mgr.handle_structured_stdio_event_with_token(
                 &rt_cb,
                 &sid_cb,
                 &tid_cb,
                 &spooled.event,
                 &streamed_text,
+                cb_token,
             );
         })
     }
@@ -3191,14 +3206,16 @@ impl SessionManager {
         rt_arc: &Arc<Mutex<TabRuntime>>,
         entry: &index::SessionEntry,
         tab: &TabEntry,
-    ) -> Result<(StructuredLaunchSpec, Option<String>, Option<String>)> {
+    ) -> Result<(StructuredLaunchSpec, Option<String>, Option<String>, u64)> {
         use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
 
         let provider = ProviderKind::from_harness(&tab.harness);
         let session_id = entry.id.clone();
         let tab_id = tab.id.clone();
         let session_key = crate::structured_chat::tab_key(&session_id, &tab_id);
-        let on_event = self.structured_event_callback(rt_arc, &session_id, &tab_id);
+        let cb_token = self.starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let on_event =
+            self.structured_event_callback_for_token(rt_arc, &session_id, &tab_id, Some(cb_token));
 
         let resolved_binary = match &provider {
             ProviderKind::Claude => Self::resolve_claude_binary(),
@@ -3533,7 +3550,7 @@ impl SessionManager {
             system_prompt_append,
             mcp_servers,
         };
-        Ok(((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id))
+        Ok(((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token))
     }
 
     /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
@@ -3554,8 +3571,45 @@ impl SessionManager {
         event: &crate::structured_chat::provider::StructuredEvent,
         streamed_text: &Mutex<String>,
     ) {
+        self.handle_structured_stdio_event_with_token(
+            rt_arc,
+            session_id,
+            tab_id,
+            event,
+            streamed_text,
+            None,
+        );
+    }
+
+    fn handle_structured_stdio_event_with_token(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        session_id: &str,
+        tab_id: &str,
+        event: &crate::structured_chat::provider::StructuredEvent,
+        streamed_text: &Mutex<String>,
+        cb_token: Option<u64>,
+    ) {
         use crate::structured_chat::provider::StructuredEvent;
         use crate::structured_chat::structured_event_to_payloads;
+
+        // Early-exit for cancelled/retired RuntimeRequests BEFORE generating or
+        // publishing any `QuestionsAsked` / `PermissionRequested` transcript card.
+        if let StructuredEvent::RuntimeRequest { request } = event {
+            if !self.structured_chat.is_request_open(&request.request_id) {
+                return;
+            }
+        }
+        // Early-exit if this callback belongs to a retired/replaced structured driver.
+        if let Some(tok) = cb_token {
+            let rt = rt_arc.lock().unwrap();
+            if rt.stopping
+                || !matches!(rt.engine, Engine::StructuredStdio(_))
+                || rt.structured_callback_token != Some(tok)
+            {
+                return;
+            }
+        }
 
         if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running, label, output_file } = event {
             let mut rt = rt_arc.lock().unwrap();
@@ -3691,6 +3745,25 @@ impl SessionManager {
         let mut claim_queued = false;
         let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
+            // Re-validate active structured callback token and open request status
+            // under `rt` lock before mutating turn state or publishing any transcript
+            // payload (so retired drivers can never reopen a stopped turn, close a
+            // replacement turn, or publish a cancelled question card).
+            if let Some(tok) = cb_token {
+                if rt.stopping
+                    || !matches!(rt.engine, Engine::StructuredStdio(_))
+                    || rt.structured_callback_token != Some(tok)
+                {
+                    return;
+                }
+            }
+            if let StructuredEvent::RuntimeRequest { request } = event {
+                if !matches!(rt.engine, Engine::StructuredStdio(_))
+                    || !self.structured_chat.is_request_open(&request.request_id)
+                {
+                    return;
+                }
+            }
             if let StructuredEvent::TurnStarted { turn_id, .. } = event {
                 if !Self::should_publish_structured_turn_started(&rt, turn_id.as_deref()) {
                     return;
@@ -4129,7 +4202,7 @@ impl SessionManager {
                     .ok()
                     .and_then(|s| s.tab(&tab.id).cloned())
                     .unwrap_or_else(|| tab.clone());
-                let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
+                let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token) =
                     match mgr.prepare_structured_stdio_launch_with_minted(&rt_arc, &entry, &fresh_tab) {
                         Ok(prepared) => prepared,
                         Err(err) => {
@@ -4176,6 +4249,7 @@ impl SessionManager {
                             && matches!(rt.engine, Engine::None)
                         {
                             rt.lent_grant_id = lent_grant_id;
+                            rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
                                     state.provider_session_id.clone()
@@ -4189,13 +4263,15 @@ impl SessionManager {
                                 provider_session_id,
                             });
                         } else if info.created_fresh
+                            && matches!(rt.engine, Engine::None)
                             && (rt.stopping
                                 || rt.stop_rev != prewarm_stop_rev
                                 || mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire))
                         {
-                            // Only tear down the prewarmed driver on Stop/shutdown;
-                            // if foreground delivery already adopted it (`Engine::StructuredStdio`),
-                            // leave the active foreground session running untouched.
+                            // Only tear down the prewarmed driver on Stop/shutdown while
+                            // `rt.engine` is still `Engine::None`; if foreground delivery
+                            // already adopted this driver (`Engine::StructuredStdio`),
+                            // never terminate the active foreground session.
                             drop(rt);
                             mgr.structured_chat.stop_session_if_instance(
                                 &entry.id,
@@ -4252,7 +4328,7 @@ impl SessionManager {
             // files, or spawning/joining the provider process so status readers
             // and stdout callbacks never contend on this tab's lock.
             drop(rt);
-            let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
+            let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token) =
                 match self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab) {
                     Ok(prepared) => prepared,
                     Err(err) => {
@@ -4359,7 +4435,21 @@ impl SessionManager {
                     None
                 }
             });
+            // Synchronize the freshest persisted permission mode onto the live driver
+            // BEFORE delivering the prompt so a restrictive mode switch made while
+            // launch preparation/spawning was in flight is never overwritten by a stale
+            // `bypassPermissions` launch config.
+            if let Ok(latest_session) = index::get(&session_id) {
+                if let Some(latest_tab) = latest_session.tab(&tab_id) {
+                    let latest_mode =
+                        index::permission_mode_or_default(Some(&latest_tab.permission_mode));
+                    let _ = self
+                        .structured_chat
+                        .set_permission_mode(&session_id, &tab_id, &latest_mode);
+                }
+            }
             rt.lent_grant_id = lent_grant_id;
+            rt.structured_callback_token = Some(cb_token);
             rt.engine = Engine::StructuredStdio(TabStructuredState {
                 session_key,
                 provider,
@@ -4682,6 +4772,7 @@ impl SessionManager {
                                         && rt.lent_grant_id.as_deref() == Some(grant_id)
                                     {
                                         rt.lent_grant_id = None;
+                                        rt.structured_callback_token = None;
                                         rt.turn_local_owner_generation = None;
                                         let pane = match &rt.engine {
                                             Engine::Cli(p) => Some(p.pane_id.clone()),
@@ -5687,6 +5778,7 @@ impl SessionManager {
             turn_local_owner_generation: None,
             non_local_input_rev: 0,
             stop_rev: 0,
+            structured_callback_token: None,
             lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
@@ -7952,6 +8044,7 @@ impl SessionManager {
                 };
                 let had_child = rt.child.take().is_some();
                 rt.lent_grant_id = None;
+                rt.structured_callback_token = None;
                 rt.turn_local_owner_generation = None;
                 self.clear_pending_asks(&mut rt, "Cancelled");
                 self.abort_open_turn_directly(&mut rt);
@@ -9050,7 +9143,7 @@ impl SessionManager {
         if target_instance_id.is_none() || !self.structured_chat.is_alive(session_id, tab_id) {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
-                    let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
+                    let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token) =
                         match self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab) {
                             Ok(prepared) => prepared,
                             Err(err) => {
@@ -9128,6 +9221,7 @@ impl SessionManager {
                             }
                             target_instance_id = Some(info.instance_id);
                             rt.lent_grant_id = lent_grant_id;
+                            rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
                                     state.provider_session_id.clone()
@@ -9856,6 +9950,7 @@ impl SessionManager {
                 self.withdraw_all_queued(&mut rt);
                 self.abort_open_turn_directly(&mut rt);
                 rt.engine = Engine::None;
+                rt.structured_callback_token = None;
                 rt.structured_bg_tasks.clear();
                 rt.structured_task_calls.clear();
                 if !rt.last_background_tasks.is_empty() {
@@ -9918,6 +10013,7 @@ impl SessionManager {
             rt.child_pid = None;
             self.note_child(&rt);
             rt.engine = Engine::None;
+            rt.structured_callback_token = None;
             self.retire_provider(&rt);
             // A headless engine's process is gone too (`let_go_of_cli` has
             // done this for a CLI's).
@@ -9985,7 +10081,6 @@ impl SessionManager {
     }
 
     pub fn close_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
-        self.secret_handles.revoke_for_tab(session_id, tab_id);
         crate::cloud_browser::end_tab(session_id, tab_id);
         // Send/queue admission and view-triggered starts cannot reopen the
         // process between its confirmed exit and removal of the open entry.
@@ -9997,6 +10092,8 @@ impl SessionManager {
         let pane = tab.pane_id();
         // An agent that would not exit leaves its tab open, and the reader is
         // told whose it was and how long it was given (PRO-291).
+        // `self.stop` revokes tab secret handles strictly AFTER stopping the agent
+        // and detaching transcript followers so in-flight readers stay scrubbed.
         if let Err(error) = self.stop(session_id, tab_id) {
             if recovery::exit_unconfirmed(&format!("{error:#}")) {
                 bail!(recovery::close_timed_out(agent_name(&tab.harness)));
@@ -10011,6 +10108,7 @@ impl SessionManager {
         }
         crate::session_ops::close_tab_entry(session_id, tab_id).map_err(anyhow::Error::msg)?;
         self.cleanup_tab_maps(session_id, tab_id, &pane);
+        self.secret_handles.revoke_for_tab(session_id, tab_id);
         self.observer.automation_failed(session_id, tab_id, "Its tab was closed.");
         self.sink.emit("session_updated", &index::get(session_id)?);
         self.sink.emit("tab_state_changed", &index::tab_state()?);
@@ -11463,6 +11561,7 @@ impl SessionManager {
             rt.child_pid = None;
             self.note_child(&rt);
             rt.engine = Engine::None;
+            rt.structured_callback_token = None;
             self.retire_provider(&rt);
         }
         drop(rt);
@@ -11571,12 +11670,14 @@ impl SessionManager {
     pub(crate) fn begin_shutdown(&self) {
         self.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
         self.closing();
-        self.structured_chat.shutdown_all();
-        self.secret_handles.revoke_all();
+        // Mark every runtime stopping and detach CLI transcript tails BEFORE
+        // revoking shared secret handles so concurrent transcript readers never
+        // persist unredacted borrowed OAuth tokens during shutdown.
         let runtimes: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
         for runtime in runtimes {
             let mut runtime = runtime.lock().unwrap();
             runtime.stopping = true;
+            runtime.structured_callback_token = None;
             runtime.restart_claim = None;
             if matches!(runtime.engine, Engine::CodexStdio(_)) { self.withdraw_codex_followups(&mut runtime); }
             runtime.queued.clear();
@@ -11588,8 +11689,11 @@ impl SessionManager {
                     }
                 }
             }
+            let _ = self.let_go_of_cli(&mut runtime);
             self.cancel_asks(&mut runtime);
         }
+        self.structured_chat.shutdown_all();
+        self.secret_handles.revoke_all();
     }
 
     // ---- Claude, PTY-first
@@ -15776,6 +15880,7 @@ impl SessionManager {
         {
             let mut rt = rt_arc.lock().unwrap();
             rt.engine = Engine::None;
+            rt.structured_callback_token = None;
             self.retire_provider(&rt);
             rt.turn_open = false;
             rt.queued.clear();

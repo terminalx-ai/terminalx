@@ -435,6 +435,7 @@ impl Rig {
             turn_local_owner_generation: None,
             non_local_input_rev: 0,
             stop_rev: 0,
+            structured_callback_token: None,
             lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),

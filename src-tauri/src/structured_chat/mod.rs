@@ -307,6 +307,7 @@ impl StructuredChatEngine {
             let driver = {
                 let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
                 entry.stopped.store(true, Ordering::SeqCst);
+                *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 guard.take()
             };
             if let Some(driver) = driver {
@@ -390,6 +391,7 @@ impl StructuredChatEngine {
             let driver = {
                 let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
                 entry.stopped.store(true, Ordering::SeqCst);
+                *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 guard.take()
             };
             if let Some(driver) = driver {
@@ -1802,6 +1804,12 @@ impl StructuredChatEngine {
         let stream_scrub_event = Arc::clone(&stream_scrub);
 
         let dispatch_event = move |mut ev: StructuredEvent| {
+            // Drop any buffered stdout/stderr event emitted after this entry was
+            // stopped, retired, or replaced so stale drivers can never register
+            // requests or corrupt a replacement turn.
+            if entry_ref.stopped.load(Ordering::SeqCst) {
+                return;
+            }
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
             let active_store_secrets = if scrub_store.has_scrub_targets() {
                 scrub_store.snapshot_active_secrets(now_ms)
@@ -1936,6 +1944,9 @@ impl StructuredChatEngine {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Instant::now();
             }
+            if entry_ref.stopped.load(Ordering::SeqCst) {
+                return;
+            }
             match &ev {
                 StructuredEvent::CommandOutputDelta { call_id, chunk } => {
                     let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);
@@ -1971,6 +1982,9 @@ impl StructuredChatEngine {
             // CommandOutputDelta stays unpersisted in CommandOutputHub; all
             // other structured events are sequenced into ProviderRelaySpool.
             if !matches!(ev, StructuredEvent::CommandOutputDelta { .. }) {
+                if entry_ref.stopped.load(Ordering::SeqCst) {
+                    return;
+                }
                 let spooled = spool.push(ev, now_ms);
                 // Cloned out first: the callback must not run holding this lock (a callback
                 // that ends the session takes `sessions`, which `start_session` holds
@@ -1992,6 +2006,9 @@ impl StructuredChatEngine {
         let exit_stream_scrub = Arc::clone(&stream_scrub);
 
         let on_exit = move |code: Option<i32>, stderr: String| {
+            if entry_exit.stopped.load(Ordering::SeqCst) {
+                return;
+            }
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
             // Flush any buffered streaming tails on EOF before emitting ProviderExited.
             {
@@ -2424,6 +2441,7 @@ impl StructuredChatEngine {
             let driver = {
                 let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
                 entry.stopped.store(true, Ordering::SeqCst);
+                *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 guard.take()
             };
             if let Some(driver) = driver {
@@ -3319,7 +3337,13 @@ impl StructuredChatEngine {
             .map(|(_, v)| v)
             .collect();
         for entry in entries {
-            if let Some(driver) = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let driver = {
+                let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+                entry.stopped.store(true, Ordering::SeqCst);
+                *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                guard.take()
+            };
+            if let Some(driver) = driver {
                 let _ = driver.close_sync(grace);
             }
         }
