@@ -137,11 +137,11 @@ describe("the calm local header", () => {
     expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
   });
 
-  it("places the Session Overview button right before the terminal toggle and opens the Overview popover", async () => {
+  it("places the Session Overview button immediately to the left of the right-panel toggle and opens the Overview popover", async () => {
     await show();
     const overviewBtn = screen.getByTestId("session-overview-menu-button");
     expect(overviewBtn.getAttribute("aria-label")).toBe("Session overview");
-    expect(overviewBtn.nextElementSibling).toBe(screen.getByTestId("header-terminal-drawer-toggle"));
+    expect(overviewBtn.nextElementSibling).toBe(screen.getByTestId("header-panel-toggle-slot"));
 
     fireEvent.click(overviewBtn);
     const popover = await screen.findByTestId("session-overview-menu");
@@ -152,7 +152,7 @@ describe("the calm local header", () => {
     expect(within(popover).getByTestId("overview-action-plugins")).toBeTruthy();
   });
 
-  it("reads ⋮ first, then a divider, then overview, terminal and Zen, with Show panel last", async () => {
+  it("reads ⋮ first, then a divider, then terminal, Zen, and overview immediately left of Show panel", async () => {
     await show();
     const actions = screen.getByTestId("session-header-actions");
     const trigger = screen.getByTestId("session-menu-trigger");
@@ -163,9 +163,10 @@ describe("the calm local header", () => {
     expect(trigger.className).toContain("focus-visible:ring-2");
     const order = [...actions.children].map((child) => child.getAttribute("data-testid") ?? child.getAttribute("aria-label"));
     const at = (id: string) => order.indexOf(id);
-    expect(at("session-overview-menu-button")).toBeGreaterThan(at("session-header-actions-divider"));
-    expect(at("header-terminal-drawer-toggle")).toBe(at("session-overview-menu-button") + 1);
+    expect(at("header-terminal-drawer-toggle")).toBeGreaterThan(at("session-header-actions-divider"));
     expect(at("Zen mode")).toBe(at("header-terminal-drawer-toggle") + 1);
+    expect(at("session-overview-menu-button")).toBe(at("Zen mode") + 1);
+    expect(at("header-panel-toggle-slot")).toBe(at("session-overview-menu-button") + 1);
     expect(actions.lastElementChild).toBe(screen.getByTestId("header-panel-toggle-slot"));
     expect(screen.getAllByRole("button", { name: "Show panel" })).toHaveLength(1);
   });
@@ -272,12 +273,13 @@ describe("the calm local header", () => {
     expect(header.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("offers Zen mode right before the Show panel toggle, sized like it, and turns zen mode on", async () => {
+  it("offers Zen mode before the Session Overview and Show panel toggles, sized like them, and turns zen mode on", async () => {
     const { getPrefs } = await import("@/lib/prefs");
     await show();
     const toggle = screen.getByRole("button", { name: "Show panel" });
     const zen = screen.getByRole("button", { name: "Zen mode" });
-    expect(zen.nextElementSibling).toBe(screen.getByTestId("header-panel-toggle-slot"));
+    expect(zen.nextElementSibling).toBe(screen.getByTestId("session-overview-menu-button"));
+    expect(zen.nextElementSibling?.nextElementSibling).toBe(screen.getByTestId("header-panel-toggle-slot"));
     expect(zen.getAttribute("aria-pressed")).toBe("false");
     // One header icon size, the same as the toggle's.
     expect(toggle.className).toContain("size-7");

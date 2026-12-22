@@ -93,7 +93,7 @@ export function mentionsTooFast(error: unknown): boolean {
 export function MentionRefusal({ refused, onShare, onDismiss }: { refused: MentionRefused; onShare: () => void; onDismiss: () => void }) {
   const message = refused.kind === "no-access" ? refused.message : REFUSED[refused.kind];
   return (
-    <div role="alert" className="mb-2 flex items-center gap-2.5 rounded-lg border border-mention/40 bg-mention/5 px-3 py-2 text-xs text-foreground" data-testid="mention-refused">
+    <div role="alert" className="mb-2 flex items-center gap-2.5 rounded-lg border border-mention/40 bg-[color-mix(in_oklab,var(--color-composer)_95%,var(--color-mention)_5%)] px-3 py-2 text-xs text-foreground shadow-surface" data-testid="mention-refused">
       <AtSign aria-hidden className="size-3.5 shrink-0 text-mention" />
       <span className="min-w-0 flex-1">{message}</span>
       {refused.kind === "no-access" && (

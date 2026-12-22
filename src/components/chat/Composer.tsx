@@ -1908,7 +1908,7 @@ export function Composer({
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
     <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
-      {disabledReason && <div className="mb-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">{disabledReason}</div>}
+      {disabledReason && <div className="mb-2 rounded-md border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-2 text-xs text-warning shadow-surface">{disabledReason}</div>}
       {mentionRefused && people && <MentionRefusal refused={mentionRefused} onShare={people.share} onDismiss={() => setMentionRefused(null)} />}
       <DictationStatus dictation={dictation} />
       <VoiceModeTray session={voiceMode} />

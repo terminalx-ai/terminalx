@@ -205,7 +205,7 @@ export function LongContextWarningBar({
       role="status"
       data-testid="long-context-warning-bar"
       data-warning-tier={evaluation.tier}
-      className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning"
+      className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-2 text-xs text-warning shadow-surface"
     >
       <TriangleAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
       <span className="min-w-0 flex-1 text-foreground/90">{evaluation.message}</span>

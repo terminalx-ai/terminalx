@@ -260,6 +260,8 @@ describe("proactive long-context warning bar", () => {
 
     const bar = screen.getByTestId("long-context-warning-bar");
     expect(bar.getAttribute("data-warning-tier")).toBe("warn");
+    expect(bar.className).toContain("color-mix(in_oklab,var(--color-composer)");
+    expect(bar.className).not.toContain("bg-warning/10");
     expect(bar.textContent).toContain("Long session (~220k tokens)");
     expect(bar.textContent).toContain("avoid provider 400 errors");
 
