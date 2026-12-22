@@ -1,19 +1,17 @@
 #!/usr/bin/env node
-// WebKit layout check for a bot's settings (PRO-478, design 23.07), with
-// Settings → Experimental → Bots on: Runs on, Access, Works in, Channels (with
-// what reached the bot from GitHub and Linear and what it posted there,
-// PRO-480) and Who can ask, reached from the team table. Measured with no organisation and
-// with one, at the designed 1440×900, the scaled 1280×800 and narrower
-// windows, dark and light: nothing spills past the main slot or sideways off
-// the page, the choice cards and list rows stay inside their sections, no two
-// controls overlap, and a long bot name truncates. The header's menu, its
-// three dialogs, the Runs on move dialogs (PRO-482), a person's GitHub login dialog and the Add a person or a bot list are opened at the largest
-// and the smallest window and measured the same way. Picking an access level
-// saves it through the stubbed `bot_update`.
+// WebKit layout check for a bot's settings drawer (bad3aeae5; PRO-478 before it), with Settings → Experimental → Bots
+// on, reached from the team table: its sections and the page behind each row. Measured with no organisation and with
+// one, at the designed 1440×900, the scaled 1280×800 and narrower windows, dark and light: nothing spills past the
+// drawer or sideways off the page, no two controls overlap, and a long bot name truncates. The pages behind the rows
+// are opened at the largest and the smallest window and measured the same way; the bot's menu and its three dialogs at
+// the largest. Picking an access level saves it through the stubbed `bot_update`.
+//
+// "Works in" and the channels' state and activity have no place in the drawer: they wait in parked.mjs.
 //
 //   pnpm build && node scripts/webkit/bot-settings.mjs
 //   BOT_SETTINGS_SHOTS=<dir> also saves a screenshot of each case.
 import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, openBotsPage } from "./harness.mjs";
+import { runParked } from "./parked.mjs";
 
 const LONG_NAME = "Kestrel the very thorough reviewer of every pull request and dependency upgrade x".slice(0, 80);
 
@@ -73,26 +71,17 @@ async function measure(page) {
     const overlap = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
     const label = (element) => (element.getAttribute("aria-label") || element.textContent || element.tagName).trim().slice(0, 40);
     if (document.documentElement.scrollWidth > innerWidth + 1) problems.push(`page scrolls sideways (${document.documentElement.scrollWidth} > ${innerWidth})`);
-    const settingsRoot = drawer.querySelector("[data-testid=bot-settings]");
+    const settingsRoot = drawer.querySelector("[data-testid=bot-detail-settings], [data-testid^=bot-subpage-]");
     if (!settingsRoot) return ["no settings content"];
     for (const element of settingsRoot.querySelectorAll("button, h1, h2, li, [role=radio]")) {
       if (visible(element) && !within(rect(element), main)) problems.push(`${label(element)} spills out of the drawer`);
     }
-    for (const section of settingsRoot.querySelectorAll("[data-testid=bot-settings-section]")) {
-      const box = rect(section);
-      const title = section.querySelector("h2").textContent;
-      for (const element of section.querySelectorAll("[role=radio], li, button, [role=switch]")) {
-        if (visible(element) && !within(rect(element), box)) problems.push(`${title}: ${label(element)} spills out of its section`);
-      }
-      // The cards of a choice, and each row's parts, never overlap.
-      const cards = [...section.querySelectorAll("[role=radio]")];
-      for (let i = 0; i < cards.length; i++) for (let j = i + 1; j < cards.length; j++) if (overlap(rect(cards[i]), rect(cards[j]))) problems.push(`${title}: cards ${i} and ${j} overlap`);
-      for (const row of section.querySelectorAll("li")) {
-        const parts = [...row.children].filter(visible);
-        const rowBox = rect(row);
-        for (const part of parts) if (!within(rect(part), rowBox)) problems.push(`${title}: "${label(part)}" spills out of its row`);
-        for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if (overlap(rect(parts[i]), rect(parts[j]))) problems.push(`${title}: "${label(parts[i])}" overlaps "${label(parts[j])}"`);
-      }
+    // No two of the page's controls overlap; one inside another (a row and its switch) is not an overlap.
+    const controls = [...settingsRoot.querySelectorAll("button, input, select, textarea, [role=switch], [role=slider]")].filter(visible);
+    for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) {
+      if (controls[i].contains(controls[j]) || controls[j].contains(controls[i])) continue;
+      if (controls[i].parentElement === controls[j].parentElement && [controls[i], controls[j]].some((control) => control.tagName === "INPUT")) continue;
+      if (overlap(rect(controls[i]), rect(controls[j]))) problems.push(`"${label(controls[i])}" overlaps "${label(controls[j])}"`);
     }
     const title = drawer.querySelector("h2");
     if (title && title.scrollWidth > title.clientWidth + 1 && getComputedStyle(title).textOverflow !== "ellipsis") problems.push("the bot's name does not truncate");
@@ -128,70 +117,6 @@ async function measurePopup(page, selector) {
   }, selector);
 }
 
-/** Open each popup the settings drawer has, measure it, and close it. */
-async function popups(page, drawer) {
-  const results = {};
-  const close = async (selector) => {
-    if (selector === "[role=dialog]") {
-      const child = page.locator("[role=dialog]:not([data-testid=bot-drawer-settings])").first();
-      const closeBtn = child.locator("button[aria-label='Close'], button:has-text('Cancel')").first();
-      if (await closeBtn.count()) await closeBtn.click();
-      else await page.keyboard.press("Escape");
-    } else {
-      await page.keyboard.press("Escape");
-    }
-    await page.waitForFunction((selector) => {
-      const open = [...document.querySelectorAll(selector)].filter((element) => element.getBoundingClientRect().width > 0 && element.getAttribute("data-testid") !== "bot-drawer-settings");
-      return open.length === 0;
-    }, selector);
-  };
-  const measureChildDialog = async (selector) => page.evaluate((selector) => {
-    const popups = [...document.querySelectorAll(selector)].filter((element) => element.getBoundingClientRect().width > 0 && element.getAttribute("data-testid") !== "bot-drawer-settings");
-    if (popups.length !== 1) return [`${popups.length} open ${selector}`];
-    const popup = popups[0];
-    const box = popup.getBoundingClientRect();
-    const problems = [];
-    if (box.left < -1 || box.top < -1 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1) problems.push(`${selector} leaves the window`);
-    const overlap = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
-    const label = (element) => (element.getAttribute("aria-label") || element.textContent || element.tagName).trim().slice(0, 40);
-    const controls = [...popup.querySelectorAll("button, input, select, [role=menuitem], [role=menuitemradio], h2")].filter((element) => {
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0 && rect.bottom > box.top && rect.top < box.bottom;
-    });
-    for (const control of controls) {
-      const rect = control.getBoundingClientRect();
-      if (rect.left < box.left - 1 || rect.right > box.right + 1) problems.push(`"${label(control)}" spills out of ${selector}`);
-    }
-    for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) {
-      if (controls[i].contains(controls[j]) || controls[j].contains(controls[i])) continue;
-      if (overlap(controls[i].getBoundingClientRect(), controls[j].getBoundingClientRect())) problems.push(`"${label(controls[i])}" overlaps "${label(controls[j])}"`);
-    }
-    return problems;
-  }, selector);
-  // PRO-482: the place pickers Runs on opens (the cloud workspaces listed, or how to get one; the paired machines).
-  for (const [card, name] of [["bot-runs-on-cloud", "cloud workspace"], ["bot-runs-on-machine", "machine"]]) {
-    await drawer.getByTestId(card).scrollIntoViewIfNeeded();
-    await drawer.getByTestId(card).click();
-    await page.locator("[role=dialog][data-testid=bot-move-dialog]").waitFor();
-    results[`the move to a ${name} dialog`] = await measureChildDialog("[role=dialog]");
-    await close("[role=dialog]");
-  }
-  // PRO-480: a person's GitHub login, from their row's menu.
-  const person = drawer.getByTestId("bot-asker").nth(1);
-  await person.scrollIntoViewIfNeeded();
-  await person.getByTestId("bot-asker-may").click();
-  await page.getByTestId("bot-asker-github").click();
-  await page.locator("[role=dialog]:not([data-testid=bot-drawer-settings])").first().waitFor();
-  results["the GitHub login dialog"] = await measureChildDialog("[role=dialog]");
-  await close("[role=dialog]");
-  await drawer.getByTestId("bot-asker-add").scrollIntoViewIfNeeded();
-  await drawer.getByTestId("bot-asker-add").click();
-  await page.locator("[role=menu]").waitFor();
-  results["the Add a person or a bot list"] = await measurePopup(page, "[role=menu]");
-  await close("[role=menu]");
-  return results;
-}
-
 const shots = process.env.BOT_SETTINGS_SHOTS;
 const server = await serve();
 const browser = await launch();
@@ -206,33 +131,46 @@ try {
     await main.locator("[data-testid=bot-card][data-bot=b1] [data-testid=bot-setup-open]").click();
     await page.getByTestId("inspector-open-settings").click();
     const drawer = page.getByTestId("bot-drawer-settings");
-    await drawer.getByTestId("bot-settings").waitFor();
-    await drawer.getByTestId("bot-channel-linear-state").getByText("Connected").waitFor();
-    await drawer.getByTestId("bot-channel-activity").waitFor();
+    const settings = drawer.getByTestId("bot-detail-settings");
+    await settings.waitFor();
     await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
+    const sections = await settings.getByRole("heading", { level: 3 }).allTextContents();
     failed += report(name, {
-      "five sections": (await drawer.getByTestId("bot-settings-section").count()) === 5,
-      "organisation rows": (await drawer.getByTestId("bot-works-in-org").count()) === orgs,
-      "places it does not know are shown": (await drawer.getByTestId("bot-works-in-unknown").count()) === (orgs ? 1 : 2),
-      "the owner and three askers": (await drawer.getByTestId("bot-asker").count()) === 3 && (await drawer.getByTestId("bot-asker-owner").count()) === 1,
-      "what reached it and what it posted": (await drawer.getByTestId("bot-channel-activity").getByRole("listitem").count()) === 3,
-    });
+      "its sections, in order": sections.join("|") === "Agent|Project|Schedule|Items|Soul and memory|Access|Notifications",
+    }, sections);
+    const row = (label) => settings.getByRole("button", { name: new RegExp(`^${label}`) });
     for (const viewport of viewports) {
       await page.setViewportSize(viewport);
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const problems = await measure(page);
       failed += report(`${name} ${viewport.width}x${viewport.height}`, { "fits, nothing overlaps": problems.length === 0 }, problems);
       if (shots) await page.screenshot({ path: `${shots}/bot-settings-${orgs}-${scheme}-${viewport.width}.png`, fullPage: true });
-      if (viewport === viewports[0] || viewport === viewports.at(-1)) {
-        const found = await popups(page, drawer);
-        const all = Object.entries(found).flatMap(([what, problems]) => problems.map((problem) => `${what}: ${problem}`));
-        failed += report(`${name} ${viewport.width}x${viewport.height}: dialogs and Add list`, Object.fromEntries(Object.entries(found).map(([what, problems]) => [`${what} fits`, problems.length === 0])), all);
+      if (viewport !== viewports[0] && viewport !== viewports.at(-1)) continue;
+      // Each page behind a row.
+      const found = {};
+      for (const [label, id] of [["Permissions", "permissions"], ["Computer", "computer"], ["Soul", "soul"], ["Memory(?! upkeep)", "memory"], ["Connectors", "connectors"], ["Who can ask", "whoCanAsk"], ["Tools", "tools"], ["Skills", "skills"]]) {
+        await row(label).first().click();
+        await drawer.getByTestId(`bot-subpage-${id}`).waitFor();
+        found[id] = await measure(page);
+        if (shots) await page.screenshot({ path: `${shots}/bot-settings-${id}-${orgs}-${scheme}-${viewport.width}.png` });
+        await drawer.getByTestId("bot-subpage-back").click();
+        await settings.waitFor();
       }
+      failed += report(`${name} ${viewport.width}x${viewport.height}: the pages behind its rows`, Object.fromEntries(Object.entries(found).map(([id, problems]) => [`${id} fits, nothing overlaps`, problems.length === 0])), found);
     }
     await page.setViewportSize(viewports[0]);
-    await drawer.getByTestId("bot-access-readReport").click();
-    await page.waitForFunction(() => document.querySelector("[data-testid=bot-access-readReport]")?.getAttribute("aria-checked") === "true");
-    failed += report(`${name}: access`, { "Read and report is saved and shown": true });
+    await row("Who can ask").click();
+    const askers = await drawer.getByTestId("bot-subpage-whoCanAsk").getByRole("button", { name: /^Remove / }).count();
+    await drawer.getByTestId("bot-subpage-back").click();
+    await row("Permissions").click();
+    await drawer.getByTestId("bot-subpage-permissions").getByRole("button", { name: /^Read (&|and) report/ }).click();
+    await page.waitForFunction(() => window.__PW_STUB__.answers.bot_list().bots.find((bot) => bot.id === "b1").access === "readReport");
+    await drawer.getByTestId("bot-subpage-back").click();
+    const access = await row("Permissions").textContent();
+    failed += report(`${name}: who can ask, and access`, {
+      "the three askers are listed": askers === 3,
+      "Read and report is saved and shown": /Read (&|and) report/.test(access),
+    }, { askers, access });
     // Close settings drawer and verify header menu + its three dialogs (agent, rename, delete).
     await drawer.getByTestId("bot-drawer-close").click();
     await drawer.waitFor({ state: "detached" });
@@ -252,6 +190,17 @@ try {
     }
     const menuProblems = Object.entries(menuResults).flatMap(([what, problems]) => problems.map((problem) => `${what}: ${problem}`));
     failed += report(`${name}: header menu and dialogs`, Object.fromEntries(Object.entries(menuResults).map(([what, problems]) => [`${what} fits`, problems.length === 0])), menuProblems);
+    // PRO-478: where the bot works, and its channels' state and what reached it.
+    failed += await runParked("bot-works-in-and-channels", page, async () => {
+      await page.getByTestId("inspector-open-settings").click();
+      await drawer.getByTestId("bot-settings").waitFor();
+      await drawer.getByTestId("bot-channel-linear-state").getByText("Connected").waitFor();
+      failed += report(`${name}: works in, and channels`, {
+        "organisation rows": (await drawer.getByTestId("bot-works-in-org").count()) === orgs,
+        "places it does not know are shown": (await drawer.getByTestId("bot-works-in-unknown").count()) === (orgs ? 1 : 2),
+        "what reached it and what it posted": (await drawer.getByTestId("bot-channel-activity").getByRole("listitem").count()) === 3,
+      });
+    });
     await page.close();
   }
 } finally {

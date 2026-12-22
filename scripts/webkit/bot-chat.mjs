@@ -4,7 +4,7 @@
 // a chat that is not the home chat; the inspector's four tabs, its Chats list, and the bot's menu beside its name; a
 // paused bot's banner with Resume, and Pause or Resume in the menu of its sidebar row. Nothing overlaps, nothing leaves
 // the window, and the bot's chats are not in the sidebar's lists. PRO-478: Files → the settings drawer with the bot's
-// five settings sections inside the view.
+// settings inside the view.
 // Run after pnpm build: node scripts/webkit/bot-chat.mjs
 // BOT_CHAT_SHOTS=<dir> saves a screenshot of each case.
 import { launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
@@ -120,12 +120,12 @@ try {
           "it does not reach New chat": otherNew.left > chipBox.right - 0.5,
         }, { chipBox, otherPill, otherNew });
 
-        // PRO-478: Files tab -> Open full Settings opens the settings drawer with the bot's five settings sections.
+        // PRO-478: Files tab -> Open full Settings opens the settings drawer with the bot's settings.
         await inspector.getByTestId("inspector-tab-files").click();
         await inspector.getByTestId("inspector-open-settings").click();
         const drawer = page.getByTestId("bot-drawer-settings");
         const panel = drawer.getByTestId("bot-view-settings");
-        await panel.getByTestId("bot-settings").waitFor();
+        await panel.getByTestId("bot-detail-settings").waitFor();
         await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
         if (shots) await page.screenshot({ path: `${shots}/bot-chat-settings-${viewport.width}-${colorScheme}${paused ? "-paused" : ""}.png` });
         const drawerBox = await box(drawer);
@@ -133,15 +133,15 @@ try {
           const outer = element.getBoundingClientRect();
           const problems = [];
           const label = (node) => (node.getAttribute("aria-label") || node.textContent || node.tagName).trim().slice(0, 40);
-          for (const node of element.querySelectorAll("[data-testid=bot-settings-section], [role=radio], li, button, [role=switch]")) {
+          for (const node of element.querySelectorAll("section, [role=radio], li, button, [role=switch]")) {
             const rect = node.getBoundingClientRect();
             if (rect.width > 0 && (rect.left < outer.left - 0.5 || rect.right > outer.right + 0.5)) problems.push(`${label(node)} leaves the panel sideways`);
           }
-          const sections = element.querySelectorAll("[data-testid=bot-settings-section]").length;
+          const sections = element.querySelectorAll("section > h3").length;
           return { problems, sections, sideways: document.documentElement.scrollWidth > innerWidth + 1, outer: { left: outer.left, top: outer.top, right: outer.right, bottom: outer.bottom } };
         });
         failed += report(`bot settings drawer ${name}`, {
-          "the five sections": settings.sections === 5,
+          "its seven sections": settings.sections === 7,
           "nothing leaves the panel sideways, nor the page": settings.problems.length === 0 && !settings.sideways,
           "the drawer sits inside the window": inside(drawerBox, window_),
           "no page errors": errors.length === 0,

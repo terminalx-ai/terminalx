@@ -329,8 +329,8 @@ export async function openComposerPlus(page, scope = page) {
 /**
  * Bring the open session's conversation named `label` to the front. The centre column has had no row of tabs since
  * 3a43c2eda, and the sidebar lists a local session once, whatever its tabs (695cf9be7): a conversation other than the
- * one in front is reached from the command palette, which lists it as "<session> › <label>". Resolves with the front
- * conversation's panel once the palette has closed.
+ * one in front is reached from the command palette, which lists it as "<session> › <label>". Resolves once
+ * the palette has closed and a conversation is on screen.
  */
 export async function openAgentTab(page, label) {
   await page.keyboard.press("Meta+K");
@@ -338,9 +338,8 @@ export async function openAgentTab(page, label) {
   await palette.locator("input").fill(label);
   await palette.getByRole("option", { name: new RegExp(`› ${escapeRegExp(label)}`) }).first().click();
   await palette.waitFor({ state: "hidden" });
-  const panel = page.locator('main [role="tabpanel"]:not([aria-hidden="true"])');
-  await panel.waitFor();
-  return panel;
+  // One chat fills the centre; in a split view each has a pane of its own.
+  await page.locator('main [role="tabpanel"]:not([aria-hidden="true"]), main [data-testid^="split-pane-header-"]').first().waitFor();
 }
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

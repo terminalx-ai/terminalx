@@ -283,7 +283,7 @@ for (const ready of [false, true]) {
 
 for (const role of ["manager", "viewer"]) {
   const name = `cloud session (${role})`;
-  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role, lines: 25 } }, VIEWPORT);
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role, lines: 25, teammate: true } }, VIEWPORT);
   const title = await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle);
 
   // ---- repro: a long transcript
@@ -454,7 +454,7 @@ function toolbarChecks(measured) {
 for (const session of [
   // A driver who may approve, as in the live test: long picker labels, and the pickers enabled.
   { role: "driver", canApprove: true, lines: 12, model: "Opus 5 Medium", permissionMode: "acceptEdits" },
-  { role: "manager", lines: 12, model: "claude-opus-5-thinking", permissionMode: "bypassPermissions" },
+  { role: "manager", lines: 12, model: "claude-opus-5-thinking", permissionMode: "bypassPermissions", teammate: true },
 ]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session }, { width: 1000, height: 520 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
