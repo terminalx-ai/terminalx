@@ -2137,6 +2137,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "set_notifications_enabled"
             | "set_mobile_push_settings"
             | "set_keep_awake_agents"
+            | "workstreams_portfolio_manager_set"
             | "open_full_disk_access_settings"
             | "pairing_set_remote_control"
             | "pairing_set_guests_may_approve"

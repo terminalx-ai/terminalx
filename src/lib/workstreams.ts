@@ -648,7 +648,11 @@ export async function createPortfolioManagerThread(
     if (liveSession?.archived) {
       throw new Error("Portfolio Manager session was archived before the briefing could be delivered.");
     }
-    await agent.send(session.id, firstTab.id, prompt);
+    if (typeof agent.sendToPortfolioManager === "function") {
+      await agent.sendToPortfolioManager(session.id, firstTab.id, prompt);
+    } else {
+      await agent.send(session.id, firstTab.id, prompt);
+    }
   }
 
   return session;
