@@ -302,6 +302,9 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
     {/* A custom ACP agent (Settings → Experimental): its own program, arguments and variables, with Edit and Remove. */}
     {custom ? <CustomAgentDetails harness={harness} /> : <>
       {value?.state !== "ready" && <div><AgentSetup harness={harness} value={value} checking={checking} onRefresh={recheck} headless /></div>}
+      {isRemoteAuthRelayCli(harness.id) && (
+        <PairedMachineAuthBanner harness={harness.id} agentName={harness.name} onAuthenticated={recheck} />
+      )}
       <AgentFiles harness={harness} onChanged={recheck} />
     </>}
   </div>;

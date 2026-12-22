@@ -588,6 +588,7 @@ pub fn mint_ephemeral_grant_with_material_for_tests(
 /// provider-specific readers in `crate::agent_local_login` (which respect
 /// custom `CLAUDE_CONFIG_DIR` / `CODEX_HOME`, Keychain entries, strict OAuth
 /// provenance, remaining lifetime checks, and zero refresh-token export).
+#[cfg(feature = "desktop")]
 fn read_local_access_only_material(provider: RelayCli, account_id: &str) -> Result<Value> {
     ensure!(
         provider.supports_ephemeral_grant(),
@@ -639,24 +640,58 @@ fn read_local_access_only_material(provider: RelayCli, account_id: &str) -> Resu
 
     let parsed: Value = serde_json::from_str(&local_login.secret)
         .context("parse canonical local OAuth credential")?;
-    let token = match provider {
-        RelayCli::Claude => parsed
-            .get("claudeAiOauth")
-            .and_then(|o| o.get("accessToken"))
-            .and_then(Value::as_str),
-        RelayCli::Codex => parsed
-            .get("tokens")
-            .and_then(|t| t.get("access_token"))
-            .and_then(Value::as_str),
-        _ => None,
+    match provider {
+        RelayCli::Claude => {
+            let token = parsed
+                .get("claudeAiOauth")
+                .and_then(|o| o.get("accessToken"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !looks_like_static_key(s))
+                .context("Canonical Claude local login did not yield a short-lived OAuth access token.")?;
+            Ok(json!({ "accessToken": token }))
+        }
+        RelayCli::Codex => {
+            let tokens = parsed
+                .get("tokens")
+                .and_then(Value::as_object)
+                .context("Canonical Codex local login is missing tokens object.")?;
+            let access_token = tokens
+                .get("access_token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !looks_like_static_key(s))
+                .context("Canonical Codex local login is missing a short-lived OAuth access token.")?;
+            let id_token = tokens
+                .get("id_token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("Canonical Codex local login is missing required id_token.")?;
+            let mut out = json!({
+                "accessToken": access_token,
+                "idToken": id_token,
+            });
+            if let Some(acct) = tokens
+                .get("account_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out["accountId"] = json!(acct);
+            }
+            Ok(out)
+        }
+        _ => bail!("Ephemeral grant lending is only supported for Claude Code and Codex."),
     }
-    .map(str::trim)
-    .filter(|s| !s.is_empty() && !looks_like_static_key(s))
-    .context("Canonical local login did not yield a short-lived OAuth access token.")?;
-
-    Ok(json!({ "accessToken": token }))
 }
 
+#[cfg(not(feature = "desktop"))]
+fn read_local_access_only_material(_provider: RelayCli, _account_id: &str) -> Result<Value> {
+    bail!("Ephemeral grant minting is only available in the desktop app.")
+}
+
+#[cfg(feature = "desktop")]
 fn looks_like_static_key(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed.starts_with("sk-ant-api")

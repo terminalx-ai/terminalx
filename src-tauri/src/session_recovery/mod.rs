@@ -682,6 +682,7 @@ impl AutoResumeWorker {
             if !existing.status.is_pending() {
                 return Ok(Some(existing.clone()));
             }
+            let previous = existing.clone();
             let max_target = now_ms.saturating_add(MAX_WAIT_MS);
             let next_target = existing.resume_at_ms.max(now_ms).saturating_add(delta);
             existing.capped = next_target > max_target;
@@ -691,17 +692,27 @@ impl AutoResumeWorker {
             existing.updated_at_ms = now_ms;
             let cloned = existing.clone();
             let (rev, snap) = state.next_snapshot_persisted();
-            (cloned, rev, snap)
+            (previous, cloned, rev, snap)
         };
-        self.persist_snapshot(updated.1, &updated.2);
+        if let Err(err) = self.persist_snapshot_durable(updated.2, &updated.3) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state
+                .entries
+                .get(&key)
+                .is_some_and(|e| e.dispatch_id == updated.1.dispatch_id && e.updated_at_ms == updated.1.updated_at_ms)
+            {
+                state.entries.insert(key, updated.0);
+            }
+            return Err(format!("Failed to persist auto-resume snooze: {err}"));
+        }
         self.wake.notify_all();
-        self.emit("snoozed", &updated.0);
+        self.emit("snoozed", &updated.1);
         log::info!(
             "session_recovery: snoozed auto-resume (snooze_count={}, wait_ms={})",
-            updated.0.snooze_count,
-            (updated.0.resume_at_ms - now_ms).max(0),
+            updated.1.snooze_count,
+            (updated.1.resume_at_ms - now_ms).max(0),
         );
-        Ok(Some(updated.0))
+        Ok(Some(updated.1))
     }
 
     /// Cancel an active auto-resume timer for `(session_id, tab_id)`.
@@ -733,18 +744,29 @@ impl AutoResumeWorker {
             if !existing.status.is_pending() && existing.status != AutoResumeStatus::Dispatching {
                 return Ok(Some(existing.clone()));
             }
+            let previous = existing.clone();
             existing.status = AutoResumeStatus::Cancelled;
             existing.cancel_reason = Some(safe_reason.to_string());
             existing.updated_at_ms = now_ms;
             let cloned = existing.clone();
             let (rev, snap) = state.next_snapshot_persisted();
-            (cloned, rev, snap)
+            (previous, cloned, rev, snap)
         };
-        self.persist_snapshot(cancelled.1, &cancelled.2);
+        if let Err(err) = self.persist_snapshot_durable(cancelled.2, &cancelled.3) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state
+                .entries
+                .get(&key)
+                .is_some_and(|e| e.dispatch_id == cancelled.1.dispatch_id && e.updated_at_ms == cancelled.1.updated_at_ms)
+            {
+                state.entries.insert(key, cancelled.0);
+            }
+            return Err(format!("Failed to persist auto-resume cancellation: {err}"));
+        }
         self.wake.notify_all();
-        self.emit("cancelled", &cancelled.0);
+        self.emit("cancelled", &cancelled.1);
         log::info!("session_recovery: cancelled auto-resume (reason={safe_reason})");
-        Ok(Some(cancelled.0))
+        Ok(Some(cancelled.1))
     }
 
     /// Called when the user manually sends a message to `(session_id, tab_id)`.
@@ -1045,9 +1067,8 @@ fn write_persisted_atomic(path: &Path, state: &PersistedState) -> Result<()> {
     std::fs::rename(&tmp, path)?;
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        if let Ok(dir) = std::fs::File::open(parent) {
-            let _ = dir.sync_all();
-        }
+        let dir = std::fs::File::open(parent)?;
+        dir.sync_all()?;
     }
     Ok(())
 }

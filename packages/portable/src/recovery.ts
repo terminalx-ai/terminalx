@@ -130,6 +130,13 @@ export interface RemoteAuthRelayRequest {
   reason: MidTurnAuthReason;
   errorText: string;
   signal?: AbortSignal;
+  /** Optional live progress callback for device codes and browser verification links. */
+  onProgress?: (update: {
+    attemptId?: string;
+    verificationUrl?: string;
+    userCode?: string;
+    message?: string;
+  }) => void;
 }
 
 /** Outcome returned by a pluggable remote auth-relay handler. */

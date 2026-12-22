@@ -167,11 +167,33 @@ fn validate_pr_target_against_checkout(
     requested_host: Option<&str>,
 ) -> Result<(String, String), RpcError> {
     let (derived_host, derived_slug) = resolve_served_checkout_github_target(repo_dir)?;
-    if let Some(req_repo) = requested_repo {
-        if !req_repo.eq_ignore_ascii_case(&derived_slug) {
-            return Err(RpcError::forbidden(
-                "Requested PR repository does not match the served workspace checkout",
-            ));
+    if let Some(req_repo) = requested_repo.map(str::trim).filter(|s| !s.is_empty()) {
+        // Support both `owner/repo` and Enterprise-qualified `host/owner/repo` formats.
+        let parts: Vec<&str> = req_repo.split('/').filter(|s| !s.is_empty()).collect();
+        match parts.as_slice() {
+            [owner, repo] => {
+                let slug = format!("{owner}/{repo}");
+                if !slug.eq_ignore_ascii_case(&derived_slug) {
+                    return Err(RpcError::forbidden(
+                        "Requested PR repository does not match the served workspace checkout",
+                    ));
+                }
+            }
+            [host, owner, repo] => {
+                let slug = format!("{owner}/{repo}");
+                if !host.eq_ignore_ascii_case(&derived_host)
+                    || !slug.eq_ignore_ascii_case(&derived_slug)
+                {
+                    return Err(RpcError::forbidden(
+                        "Requested PR repository or host does not match the served workspace checkout",
+                    ));
+                }
+            }
+            _ => {
+                return Err(RpcError::invalid(
+                    "Requested PR repository must be owner/repo or host/owner/repo",
+                ));
+            }
         }
     }
     if let Some(req_host) = requested_host {

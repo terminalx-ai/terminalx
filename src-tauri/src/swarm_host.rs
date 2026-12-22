@@ -1685,20 +1685,26 @@ impl SwarmHost {
         self.pump_skipping_detailed(swarm_id, HashSet::new())
     }
 
-    /// Post a message to `swarm_id` and run the wake pump, returning the committed message
-    /// alongside the exact delivered and failed/deferred wake recipient handles.
-    pub fn post_message_and_pump_detailed(
+    /// Post a message to `swarm_id` and return the committed message plus the pending
+    /// wake recipient handles BEFORE pumping, so callers can register in-flight wakes
+    /// atomically against the committed sequence prior to delivery.
+    pub fn post_message_for_tracked_pump(
         &self,
         swarm_id: &str,
         author: &str,
         text: String,
         opts: crate::swarm_board::PostMessageOptions,
-    ) -> Result<(crate::swarm_board::SwarmBoardMessage, Vec<String>, Vec<String>)> {
+    ) -> Result<(crate::swarm_board::SwarmBoardMessage, Vec<String>)> {
         let message = self
             .manager
             .post_message_with_options(swarm_id, author, text, opts)?;
-        let (delivered, failed) = self.pump_detailed(swarm_id);
-        Ok((message, delivered, failed))
+        let pending_members: Vec<String> = self
+            .manager
+            .pending_wake_targets(swarm_id)
+            .into_iter()
+            .map(|(name, _, _, _)| name)
+            .collect();
+        Ok((message, pending_members))
     }
 
     /// [`Self::pump`] that leaves the named members' wakes queued for a later pass.
@@ -1736,7 +1742,10 @@ impl SwarmHost {
                     false
                 };
                 target_by_member.insert(name.clone(), target);
-                if !failed_this_pass.contains(&name) && !busy {
+                if busy {
+                    // Track busy/deferred recipients so transport wake recovery never drops them.
+                    failed_this_pass.insert(name);
+                } else if !failed_this_pass.contains(&name) {
                     idle.insert(name);
                 }
             }

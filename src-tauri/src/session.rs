@@ -4417,23 +4417,11 @@ impl SessionManager {
                     entry: &crate::session_recovery::AutoResumeEntry,
                     prompt: &str,
                 ) -> Result<()> {
-                    // Revalidate the exact dispatch_id claim right before send admission so
-                    // a manual resume or cancellation racing pre-send never delivers a stale prompt.
-                    if !self.0.auto_resume.confirm_dispatch_active(
+                    let _ = self.0.send_auto_resume(
                         &entry.session_id,
                         &entry.tab_id,
                         &entry.dispatch_id,
-                    ) {
-                        anyhow::bail!("auto-resume dispatch was cancelled or superseded before send");
-                    }
-                    let _ = self.0.send_pressed_with_request(
-                        &entry.session_id,
-                        &entry.tab_id,
                         prompt.to_string(),
-                        Vec::new(),
-                        None,
-                        Vec::new(),
-                        None,
                     )?;
                     Ok(())
                 }
@@ -6997,12 +6985,35 @@ impl SessionManager {
         files: Vec<FileRef>,
         request_id: Option<uuid::Uuid>,
     ) -> Result<SendOutcome> {
-        // Cancel any pending auto-resume timer at manual send admission (ignored if this
-        // send is our own in-flight auto-resume dispatch via `self_dispatching`).
-        self.auto_resume.on_manual_resume(session_id, tab_id);
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None)
+            self.send_pressed_inner(session_id, tab_id, text, images, pressed_at, files, request_id, None, None)
+        })
+    }
+
+    /// Dedicated auto-resume dispatch entry point: validates `dispatch_id` inside the
+    /// per-tab send admission lock so a racing manual send can never both cancel and let
+    /// the automatic continuation through.
+    pub(crate) fn send_auto_resume(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        dispatch_id: &str,
+        text: String,
+    ) -> Result<SendOutcome> {
+        let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
+        crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
+            self.send_pressed_inner(
+                session_id,
+                tab_id,
+                text,
+                Vec::new(),
+                None,
+                Vec::new(),
+                None,
+                None,
+                Some(dispatch_id),
+            )
         })
     }
 
@@ -7014,12 +7025,12 @@ impl SessionManager {
         let author = crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
-            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author))
+            self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author), None)
         })
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>) -> Result<SendOutcome> {
+    fn send_pressed_inner(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<FileRef>, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>, auto_resume_dispatch_id: Option<&str>) -> Result<SendOutcome> {
         let files = crate::attachments::admit_refs(session_id, &files, images.len())?;
         if !files.is_empty() && tui::is_slash_command(&text) {
             bail!("A command cannot carry attached files.");
@@ -7027,6 +7038,17 @@ impl SessionManager {
         let received = Received::now(pressed_at);
         self.prepare_baseline(session_id, tab_id);
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+        // Serialize manual-resume cancellation and automatic dispatch validation under the
+        // exact same per-tab admission lock so manual sends and auto-resume can never race.
+        if let Some(dispatch_id) = auto_resume_dispatch_id {
+            if !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
+                drop(admission);
+                self.forget_baseline(session_id, tab_id);
+                bail!("auto-resume dispatch was cancelled or superseded before send admission");
+            }
+        } else {
+            let _ = self.auto_resume.cancel(session_id, tab_id, "manual_resume");
+        }
         let admitted = received.at.elapsed();
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {

@@ -665,7 +665,7 @@ pub fn start_sign_in_for_relay(
             }
         }
         if std::time::Instant::now() >= deadline {
-            let _ = cancel_sign_in();
+            let _ = cancel_sign_in_flow(&flow_id);
             anyhow::bail!("Antigravity sign-in timed out before emitting an authorize URL.");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));

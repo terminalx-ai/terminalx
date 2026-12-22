@@ -1898,11 +1898,13 @@ impl WorkspaceRpc {
                     agents.client_attached();
                 }
             }
-            // Re-pump any orphaned Swarm wakes on peer reconnect (bounded, idempotent).
+            // Re-pump any orphaned Swarm wakes on peer reconnect (bounded, idempotent),
+            // acknowledging each delivered worker against its own orphaned sequence.
             if let Some(host) = self.swarm_host.get() {
                 let now_ms = crate::cloud_agents::now_ms();
                 let orphaned = self.wake_reconnect.collect_orphaned_wakes(now_ms);
-                let mut repumped_swarms = std::collections::HashSet::new();
+                let mut by_swarm: std::collections::HashMap<String, Vec<(String, u64)>> =
+                    std::collections::HashMap::new();
                 for wake in orphaned {
                     if self.wake_reconnect.begin_swarm_wake(
                         &wake.swarm_id,
@@ -1911,15 +1913,21 @@ impl WorkspaceRpc {
                         peer.id(),
                         now_ms,
                     ) == super::wake_reconnect::WakeDispatchDecision::Dispatch
-                        && repumped_swarms.insert(wake.swarm_id.clone())
                     {
-                        let (delivered, _failed) = host.pump_detailed(&wake.swarm_id);
-                        for worker in delivered {
-                            self.wake_reconnect.ack_swarm_wake(
-                                &wake.swarm_id,
-                                &worker,
-                                wake.through_seq,
-                            );
+                        by_swarm
+                            .entry(wake.swarm_id)
+                            .or_default()
+                            .push((wake.worker_name, wake.through_seq));
+                    }
+                }
+                for (swarm_id, worker_seqs) in by_swarm {
+                    let (delivered, _failed) = host.pump_detailed(&swarm_id);
+                    let delivered_set: std::collections::HashSet<&str> =
+                        delivered.iter().map(String::as_str).collect();
+                    for (worker_name, seq) in worker_seqs {
+                        if delivered_set.contains(worker_name.as_str()) {
+                            self.wake_reconnect
+                                .ack_swarm_wake(&swarm_id, &worker_name, seq);
                         }
                     }
                 }
@@ -4944,14 +4952,13 @@ impl WorkspaceRpc {
             is_control: false,
         };
         let now_ms = crate::cloud_agents::now_ms();
-        let (message, delivered_workers, failed_workers) = host
-            .post_message_and_pump_detailed(swarm_id, author, text.to_string(), opts)
+        let (message, pending_members) = host
+            .post_message_for_tracked_pump(swarm_id, author, text.to_string(), opts)
             .map_err(Self::swarm_error)?;
 
-        // Track actual committed `message.seq` delivery outcomes:
-        // acknowledge ONLY recipients whose wake actually succeeded; leave failed or
-        // deferred recipients tracked as in-flight/orphaned for idempotent reconnect re-poke.
-        for worker_name in &delivered_workers {
+        // Register all pending wake recipients against the committed `message.seq`
+        // BEFORE pumping so a concurrent disconnect marks every undelivered wake Orphaned.
+        for worker_name in &pending_members {
             let _ = self.wake_reconnect.begin_swarm_wake(
                 swarm_id,
                 worker_name,
@@ -4959,17 +4966,12 @@ impl WorkspaceRpc {
                 peer.id(),
                 now_ms,
             );
+        }
+
+        let (delivered_workers, _deferred_or_failed) = host.pump_detailed(swarm_id);
+        for worker_name in &delivered_workers {
             self.wake_reconnect
                 .ack_swarm_wake(swarm_id, worker_name, message.seq);
-        }
-        for worker_name in &failed_workers {
-            let _ = self.wake_reconnect.begin_swarm_wake(
-                swarm_id,
-                worker_name,
-                message.seq,
-                peer.id(),
-                now_ms,
-            );
         }
         Ok(json!({ "message": message }))
     }

@@ -1143,11 +1143,27 @@ pub fn launch_grant_on(harness: &str, cwd: &Path, choice: Choice<'_>) -> Result<
     if crate::cloud_grants::installed().is_some() {
         return Ok(crate::cloud_grants::launch_grant(harness, cwd));
     }
-    if let Some(lent) = crate::remote::auth_relay::active_lent_launch_grant(harness, choice.account) {
-        return Ok(lent);
-    }
     let Some(agent) = Agent::of(harness) else { return Ok(Default::default()) };
     let store = store()?;
+    // Only consume an ephemeral lent grant when the resolved account choice (tab,
+    // project default, and agent default) falls back to the default local login,
+    // so explicit saved keys or subscription accounts are never overridden.
+    let uses_default_local_login = store
+        .entry(agent)
+        .ok()
+        .map(|entry| {
+            let chosen = crate::agent_accounts::choose(&entry, choice.account, choice.project);
+            matches!(
+                crate::agent_accounts::login_of(&entry, &chosen),
+                crate::agent_accounts::Login::Local
+            )
+        })
+        .unwrap_or(choice.account.is_none());
+    if choice.account.is_none() && uses_default_local_login {
+        if let Some(lent) = crate::remote::auth_relay::active_lent_launch_grant(harness, None) {
+            return Ok(lent);
+        }
+    }
     let root = store.root.clone();
     launch_on(&store, keys(), agent, choice, LAUNCH_WAIT, |dir, id| match agent {
         Agent::Claude => {

@@ -69,7 +69,12 @@ import {
   isAutoResumePending,
   type AutoResumeControls,
 } from "@/lib/sessionAutoResume";
-import { isRemoteAuthRelayCli, reportPairedMachineUnauthenticated } from "@/lib/remoteAuthRelay";
+import {
+  completePairedMachineCodeExchange,
+  isRemoteAuthRelayCli,
+  reportPairedMachineUnauthenticated,
+} from "@/lib/remoteAuthRelay";
+import { liveMachineClient } from "@/lib/machineCatalog";
 import { InlineSignInAction, type InlineSignInState } from "@/components/session/InlineSignInAction";
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
@@ -1032,6 +1037,8 @@ function FailureCard({
   const [retrying, setRetrying] = useState(false);
   const [remoteAuthPending, setRemoteAuthPending] = useState(false);
   const [remoteAuthResult, setRemoteAuthResult] = useState<RemoteAuthRelayResult | null>(null);
+  const [remoteExchangeCode, setRemoteExchangeCode] = useState("");
+  const [submittingRemoteCode, setSubmittingRemoteCode] = useState(false);
   const remoteAuthOpRef = useRef(0);
   const remoteAuthAbortRef = useRef<AbortController | null>(null);
   const seq = turn.prompt?.seq;
@@ -1053,6 +1060,8 @@ function FailureCard({
     setRetrying(false);
     setRemoteAuthPending(false);
     setRemoteAuthResult(null);
+    setRemoteExchangeCode("");
+    setSubmittingRemoteCode(false);
     return () => {
       remoteAuthOpRef.current += 1;
       remoteAuthAbortRef.current?.abort();
@@ -1106,6 +1115,22 @@ function FailureCard({
         reason: authReason,
         errorText: failure.text,
         signal: abortController.signal,
+        onProgress: (update) => {
+          if (
+            abortController.signal.aborted ||
+            remoteAuthOpRef.current !== opId ||
+            activeIncidentRef.current !== boundIncident
+          ) {
+            return;
+          }
+          setRemoteAuthResult({
+            status: "pending",
+            attemptId: update.attemptId,
+            verificationUrl: update.verificationUrl,
+            userCode: update.userCode,
+            message: update.message,
+          });
+        },
       })
         .then((result) => {
           if (
@@ -1145,6 +1170,42 @@ function FailureCard({
       return;
     }
     void signedOut.onSignIn?.();
+  };
+  const handleSubmitRemoteExchangeCode = async () => {
+    const attemptId = remoteAuthResult?.attemptId;
+    const code = remoteExchangeCode.trim();
+    const machineId = signedOut?.machineId;
+    const cli = signedOut?.harness ?? agent?.id ?? "";
+    if (!attemptId || !code || !machineId || !isRemoteAuthRelayCli(cli)) return;
+    const client = liveMachineClient(machineId);
+    if (!client) {
+      setRemoteAuthResult({ status: "failed", message: "Paired machine is not connected right now." });
+      return;
+    }
+    const opId = remoteAuthOpRef.current;
+    const boundIncident = incidentKey;
+    setSubmittingRemoteCode(true);
+    try {
+      const done = await completePairedMachineCodeExchange(client, {
+        machineId,
+        cli,
+        attemptId,
+        exchangeResponse: code,
+      });
+      if (remoteAuthOpRef.current !== opId || activeIncidentRef.current !== boundIncident) return;
+      if (done.phase === "completed") {
+        setRemoteExchangeCode("");
+        setRemoteAuthResult({ status: "authenticated" });
+        retry?.();
+      } else {
+        setRemoteAuthResult({ status: "failed", message: `Remote sign-in did not complete (${done.phase}).` });
+      }
+    } catch (err) {
+      if (remoteAuthOpRef.current !== opId || activeIncidentRef.current !== boundIncident) return;
+      setRemoteAuthResult({ status: "failed", message: errorMessage(err) });
+    } finally {
+      if (remoteAuthOpRef.current === opId) setSubmittingRemoteCode(false);
+    }
   };
   const showAutoResumeChip =
     !!autoResume &&
@@ -1208,13 +1269,13 @@ function FailureCard({
               data-testid="turn-failure-remote-auth-status"
               className="mt-2 rounded-control border border-border-control bg-popover px-3 py-2 text-xs text-foreground"
             >
-              {remoteAuthPending
+              {remoteAuthPending && !remoteAuthResult
                 ? "Starting remote sign-in relay…"
                 : remoteAuthResult?.status === "authenticated"
                   ? "Remote sign-in verified. Retrying turn…"
                   : remoteAuthResult?.status === "pending"
                     ? (
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <p>{remoteAuthResult.message ?? "Finish signing in in your browser to resume this remote turn."}</p>
                         {remoteAuthResult.userCode && (
                           <code className="inline-block rounded-control border border-border-control bg-well px-2 py-0.5 font-mono text-xs">
@@ -1225,6 +1286,26 @@ function FailureCard({
                           <p className="truncate font-mono text-2xs text-muted-foreground">
                             {remoteAuthResult.verificationUrl}
                           </p>
+                        )}
+                        {remoteAuthResult.attemptId && !remoteAuthPending && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="turn-failure-remote-code-exchange">
+                            <input
+                              type="text"
+                              value={remoteExchangeCode}
+                              onChange={(e) => setRemoteExchangeCode(e.target.value)}
+                              placeholder="Paste authorization code"
+                              aria-label="Remote authorization code"
+                              className="min-w-0 flex-1 rounded-control border border-border-control bg-background px-2 py-1 text-xs text-foreground"
+                            />
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={!remoteExchangeCode.trim() || submittingRemoteCode}
+                              onClick={() => void handleSubmitRemoteExchangeCode()}
+                            >
+                              {submittingRemoteCode ? "Verifying…" : "Complete & retry"}
+                            </Button>
+                          </div>
                         )}
                       </div>
                     )

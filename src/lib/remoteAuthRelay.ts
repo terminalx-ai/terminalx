@@ -523,6 +523,23 @@ export function installRemoteAuthRelayBridge(
         machineId,
         cli: request.harness,
         signal: request.signal,
+        onProgress: (progress) => {
+          if (progress.phase === "browser") {
+            request.onProgress?.({
+              attemptId: progress.attemptId,
+              verificationUrl: progress.authorizeUrl,
+              userCode: progress.userCode ?? undefined,
+              message: progress.userCode
+                ? "Enter this verification code in your browser to finish remote sign-in."
+                : "Finish signing in in your browser to resume this remote turn.",
+            });
+          } else if (progress.phase === "relaying") {
+            request.onProgress?.({
+              attemptId: progress.attemptId,
+              message: "Relaying verified sign-in callback to remote machine…",
+            });
+          }
+        },
       });
       if (outcome.status === "completed") {
         return { status: "authenticated" };

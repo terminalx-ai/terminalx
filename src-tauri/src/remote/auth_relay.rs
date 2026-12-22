@@ -362,9 +362,9 @@ pub fn parse_loopback_authorize_url(cli: RelayCli, raw: &str) -> Option<ParsedLo
         return None;
     }
     let host = redirect.host_str()?;
-    // Enforce IPv4 loopback only so desktop bind, browser redirect, and remote loopback forward
-    // always use a matching address family.
-    if !matches!(host, "127.0.0.1" | "localhost") {
+    // Enforce literal IPv4 `127.0.0.1` loopback only so `localhost` IPv6 resolution
+    // can never mismatch our IPv4 listener/forwarder.
+    if host != "127.0.0.1" {
         return None;
     }
     let local_port = redirect.port()?;
@@ -461,10 +461,8 @@ pub fn extract_loopback_redirect_port(authorize_url: &str) -> Result<Option<u16>
             .context("authorize URL contains a malformed redirect_uri")?;
         ensure!(
             redirect.scheme() == "http"
-                && redirect
-                    .host_str()
-                    .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost")),
-            "authorize URL redirect_uri must be an IPv4 HTTP loopback URI"
+                && redirect.host_str() == Some("127.0.0.1"),
+            "authorize URL redirect_uri must use literal http://127.0.0.1:<port>"
         );
         let port = redirect
             .port()
@@ -703,13 +701,10 @@ fn rewrite_authorize_url(
                     .context("authorize URL contains a malformed redirect_uri")?;
                 ensure!(
                     redirect.scheme() == "http"
-                        && redirect
-                            .host_str()
-                            .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost")),
-                    "authorize URL redirect_uri must be an IPv4 HTTP loopback URI"
+                        && redirect.host_str() == Some("127.0.0.1"),
+                    "authorize URL redirect_uri must use literal http://127.0.0.1:<port>"
                 );
-                let host = redirect.host_str().unwrap_or("127.0.0.1");
-                let local_redirect = format!("http://{host}:{local_port}{callback_path}");
+                let local_redirect = format!("http://127.0.0.1:{local_port}{callback_path}");
                 serializer.append_pair("redirect_uri", &local_redirect);
                 saw_redirect = true;
             } else {
@@ -1317,13 +1312,34 @@ impl EphemeralGrantStore {
 
         // Write narrow provider-compatible tmpfs-only 0600 file (zero refresh fields).
         let disk_payload = match provider {
-            RelayCli::Codex => json!({
-                "tokens": {
-                    "access_token": access_token.as_str(),
-                },
-                "ephemeral": true,
-                "expiresAt": header.expires_at,
-            }),
+            RelayCli::Codex => {
+                let mut tokens = serde_json::Map::new();
+                tokens.insert("access_token".into(), json!(access_token.as_str()));
+                if let Some(id_tok) = stripped
+                    .get("idToken")
+                    .or_else(|| stripped.get("id_token"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    tokens.insert("id_token".into(), json!(id_tok));
+                }
+                if let Some(acct_id) = stripped
+                    .get("accountId")
+                    .or_else(|| stripped.get("account_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    tokens.insert("account_id".into(), json!(acct_id));
+                }
+                json!({
+                    "auth_mode": "chatgpt",
+                    "tokens": tokens,
+                    "ephemeral": true,
+                    "expiresAt": header.expires_at,
+                })
+            }
             _ => json!({
                 "v": 1,
                 "provider": provider.id(),
@@ -1358,46 +1374,60 @@ impl EphemeralGrantStore {
             drop(old);
         }
         guard.active.insert(provider, active);
-        let wait_ms = header.expires_at.saturating_sub(now_ms);
+        let expires_at_abs = header.expires_at;
         let grant_id_for_reaper = header.grant_id.clone();
         drop(guard);
 
-        // Schedule proactive expiration removal so idle runtimes never leave expired
-        // credential files readable on tmpfs past TTL.
-        if wait_ms > 0 {
-            let weak_state = Arc::downgrade(&self.state);
-            let _ = std::thread::Builder::new()
-                .name("tx-grant-expiry-reaper".into())
-                .spawn(move || {
-                    let mut remaining = Duration::from_millis(wait_ms);
-                    let step = Duration::from_secs(5);
-                    while !remaining.is_zero() {
-                        let sleep_for = remaining.min(step);
-                        std::thread::sleep(sleep_for);
-                        remaining = remaining.saturating_sub(sleep_for);
-                        let Some(state_arc) = weak_state.upgrade() else {
-                            return;
-                        };
-                        let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
-                        let still_same = guard
-                            .active
-                            .get(&provider)
-                            .is_some_and(|g| g.grant_id == grant_id_for_reaper);
-                        if !still_same {
-                            return;
-                        }
+        // Schedule proactive wall-clock expiration removal so idle or suspended runtimes
+        // never leave expired credential files readable on tmpfs past TTL; fail closed if
+        // the reaper thread cannot be spawned.
+        let weak_state = Arc::downgrade(&self.state);
+        if let Err(err) = std::thread::Builder::new()
+            .name("tx-grant-expiry-reaper".into())
+            .spawn(move || {
+                let step = Duration::from_secs(5);
+                loop {
+                    let now_wall = current_unix_ms();
+                    if now_wall >= expires_at_abs {
+                        break;
                     }
-                    if let Some(state_arc) = weak_state.upgrade() {
-                        let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard
-                            .active
-                            .get(&provider)
-                            .is_some_and(|g| g.grant_id == grant_id_for_reaper)
-                        {
-                            guard.active.remove(&provider);
-                        }
+                    let remaining_ms = expires_at_abs.saturating_sub(now_wall);
+                    std::thread::sleep(Duration::from_millis(remaining_ms).min(step));
+                    let Some(state_arc) = weak_state.upgrade() else {
+                        return;
+                    };
+                    let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    let still_same = guard
+                        .active
+                        .get(&provider)
+                        .is_some_and(|g| g.grant_id == grant_id_for_reaper);
+                    if !still_same {
+                        return;
                     }
-                });
+                }
+                if let Some(state_arc) = weak_state.upgrade() {
+                    let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard
+                        .active
+                        .get(&provider)
+                        .is_some_and(|g| g.grant_id == grant_id_for_reaper)
+                    {
+                        guard.active.remove(&provider);
+                    }
+                }
+            })
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard
+                .active
+                .get(&provider)
+                .is_some_and(|g| g.grant_id == header.grant_id)
+            {
+                guard.active.remove(&provider);
+            }
+            return Err(RpcError::internal(format!(
+                "failed to schedule ephemeral grant expiry reaper: {err}"
+            )));
         }
 
         Ok(AppliedGrantSummary {
@@ -1420,8 +1450,8 @@ impl EphemeralGrantStore {
     }
 
     /// Build a production `LaunchGrant` for an active, unexpired lent ephemeral grant
-    /// ONLY when `requested_account` is absent, `"local"`, or matches the grant's
-    /// credential ID so an explicitly assigned account is never silently overridden.
+    /// ONLY when no explicit account override was requested (`requested_account.is_none()`),
+    /// so explicit account assignments (`local` or named accounts) are never overridden.
     pub fn launch_grant_for(
         &self,
         harness: &str,
@@ -1432,14 +1462,12 @@ impl EphemeralGrantStore {
         if !provider.supports_ephemeral_grant() {
             return None;
         }
+        if requested_account.is_some_and(|s| !s.trim().is_empty()) {
+            return None;
+        }
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune_expired_locked(&mut guard, now_ms);
         let grant = guard.active.get(&provider)?;
-        if let Some(req) = requested_account.map(str::trim).filter(|s| !s.is_empty()) {
-            if req != crate::agent_accounts::LOCAL && req != grant.credential_id {
-                return None;
-            }
-        }
         match provider {
             RelayCli::Claude => {
                 let mut lg = crate::cloud_grants::LaunchGrant::local(
@@ -2070,11 +2098,14 @@ impl AuthRelayService {
             }
 
             // Enforce identical callback parameter cardinality on the remote server too
-            // (single `state`, at most one `code`/`error`/`iss`, never both `code` and `error`).
+            // (single `state` required when expected, at most one `code`/`error`/`iss`/`scope`/`error_description`,
+            // never both `code` and `error`).
             let mut query_states: Vec<&str> = Vec::new();
             let mut code_count = 0usize;
             let mut error_count = 0usize;
             let mut iss_count = 0usize;
+            let mut scope_count = 0usize;
+            let mut error_desc_count = 0usize;
             let mut filtered_query: Vec<(String, String)> = Vec::new();
             for (k, v) in &cb.query {
                 match k.as_str() {
@@ -2097,13 +2128,24 @@ impl AuthRelayService {
                         iss_count += 1;
                         filtered_query.push((k.clone(), v.clone()));
                     }
-                    "error_description" | "scope" => {
+                    "scope" => {
+                        scope_count += 1;
+                        filtered_query.push((k.clone(), v.clone()));
+                    }
+                    "error_description" => {
+                        error_desc_count += 1;
                         filtered_query.push((k.clone(), v.clone()));
                     }
                     _ => {}
                 }
             }
-            if query_states.len() > 1 || code_count > 1 || error_count > 1 || iss_count > 1 {
+            if query_states.len() > 1
+                || code_count > 1
+                || error_count > 1
+                || iss_count > 1
+                || scope_count > 1
+                || error_desc_count > 1
+            {
                 return Err(RpcError::invalid("duplicate parameters in relay callback"));
             }
             if code_count > 0 && error_count > 0 {
@@ -2121,13 +2163,12 @@ impl AuthRelayService {
             }
 
             if let Some(expected_state) = attempt.remote_state.as_ref() {
-                let supplied = cb
-                    .restored_state
-                    .as_deref()
-                    .or_else(|| query_states.first().copied())
-                    .unwrap_or("");
-                let eq = supplied.len() == expected_state.len()
-                    && bool::from(supplied.as_bytes().ct_eq(expected_state.as_bytes()));
+                if query_states.len() != 1 {
+                    return Err(RpcError::new("auth_failed", "OAuth callback query is missing required state"));
+                }
+                let q_state = query_states[0];
+                let eq = q_state.len() == expected_state.len()
+                    && bool::from(q_state.as_bytes().ct_eq(expected_state.as_bytes()));
                 if !eq {
                     return Err(RpcError::new("auth_failed", "OAuth state mismatch"));
                 }
