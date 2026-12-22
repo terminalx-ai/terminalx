@@ -1050,34 +1050,86 @@ fn pid_is_dead(_pid: u32) -> bool {
 }
 
 #[cfg(unix)]
+fn resolve_system_binary(candidates: &[&'static str]) -> Option<&'static Path> {
+    candidates.iter().find_map(|&p| {
+        let path = Path::new(p);
+        let meta = std::fs::metadata(path).ok()?;
+        use std::os::unix::fs::PermissionsExt;
+        (meta.is_file() && (meta.permissions().mode() & 0o111) != 0).then_some(path)
+    })
+}
+
+#[cfg(unix)]
 fn spawn_independent_expiry_cleanup(ttl_secs: u64, grant_dir: &Path) -> Result<()> {
     // Detached, zero-secret OS deadline guard that survives abrupt SIGKILL of the
     // runtime so borrowed tmpfs Codex directories (including temp files & homes)
-    // never remain readable beyond the lending TTL. Fails closed if spawn fails.
+    // never remain readable beyond the lending TTL. Resolves absolute binaries
+    // without relying on inherited PATH, propagates `setsid()` errors, and requires
+    // an explicit startup `READY` acknowledgement BEFORE credential bytes are written.
+    let sleep_bin = resolve_system_binary(&["/bin/sleep", "/usr/bin/sleep"])
+        .ok_or_else(|| anyhow!("missing system sleep binary for independent expiry enforcement"))?;
+    let rm_bin = resolve_system_binary(&["/bin/rm", "/usr/bin/rm"])
+        .ok_or_else(|| anyhow!("missing system rm binary for independent expiry enforcement"))?;
     let bounded_secs = ttl_secs.clamp(1, MAX_LENT_GRANT_TTL_SECS);
     let mut cmd = std::process::Command::new("/bin/sh");
-    cmd.args(["-c", r#"sleep "$1" && rm -rf -- "$2""#, "tx-grant-ttl"])
-        .arg(bounded_secs.to_string())
-        .arg(grant_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // Detach into its own session so killing the runtime process group does not cancel expiry.
+    cmd.args([
+        "-c",
+        r#"[ -x "$2" ] && [ -x "$3" ] || exit 127; printf 'READY\n'; exec >/dev/null 2>&1; "$2" "$1" && "$3" -rf -- "$4""#,
+        "tx-grant-ttl",
+    ])
+    .arg(bounded_secs.to_string())
+    .arg(sleep_bin)
+    .arg(rm_bin)
+    .arg(grant_dir)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    // Detach into its own session; fail closed if detachment itself fails.
     unsafe {
         use std::os::unix::process::CommandExt;
         cmd.pre_exec(|| {
-            let _ = libc::setsid();
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }
-    cmd.spawn()
+    let mut child = cmd
+        .spawn()
         .context("failed spawning independent tmpfs expiry guard")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("expiry guard missing readiness pipe"))?;
+    let mut reader = BufReader::new(stdout);
+    let mut ack = String::new();
+    let n = reader
+        .read_line(&mut ack)
+        .context("failed reading expiry guard readiness handshake")?;
+    if n == 0 || ack.trim() != "READY" {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("independent tmpfs expiry guard failed startup verification");
+    }
     Ok(())
 }
 
 #[cfg(not(unix))]
 fn spawn_independent_expiry_cleanup(_ttl_secs: u64, _grant_dir: &Path) -> Result<()> {
     Ok(())
+}
+
+/// RAII guard ensuring every expired or replaced grant removed under lock ALWAYS
+/// dispatches retirement notifications on every return path (including early errors)
+/// AFTER releasing the store mutex.
+struct RetireOnDrop(Vec<(RelayCli, String)>);
+
+impl Drop for RetireOnDrop {
+    fn drop(&mut self) {
+        for (cli, gid) in self.0.drain(..) {
+            notify_lent_grant_retired(cli.id(), &gid);
+        }
+    }
 }
 
 /// Reclaim abandoned grant namespace directories left behind by crashed or
@@ -1445,21 +1497,18 @@ impl EphemeralGrantStore {
             _ => None,
         };
 
+        let mut retire_after_unlock = RetireOnDrop(Vec::new());
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let expired_retired = Self::prune_expired_locked(&mut guard, now_ms);
+        retire_after_unlock
+            .0
+            .extend(Self::prune_expired_locked(&mut guard, now_ms));
         if header.runtime_generation != guard.runtime_generation {
             drop(guard);
-            for (cli, gid) in expired_retired {
-                notify_lent_grant_retired(cli.id(), &gid);
-            }
             return Err(RpcError::new("conflict", "grant runtime generation advanced during apply"));
         }
         if let Some(&highest) = guard.highest_epoch.get(&provider) {
             if header.epoch <= highest {
                 drop(guard);
-                for (cli, gid) in expired_retired {
-                    notify_lent_grant_retired(cli.id(), &gid);
-                }
                 return Err(RpcError::new("conflict", "ephemeral grant anti-rollback epoch rejected"));
             }
         }
@@ -1539,16 +1588,13 @@ impl EphemeralGrantStore {
         };
         // Replacing an older grant drops its unique immutable files via ActiveLentGrant::drop
         // without touching the newly created grant's files, and retires running agents using it.
-        let replaced = guard.active.insert(provider, active);
+        if let Some(old) = guard.active.insert(provider, active) {
+            retire_after_unlock.0.push((provider, old.grant_id.clone()));
+        }
         let expires_at_abs = header.expires_at;
         let grant_id_for_reaper = header.grant_id.clone();
         drop(guard);
-        for (cli, gid) in expired_retired {
-            notify_lent_grant_retired(cli.id(), &gid);
-        }
-        if let Some(old) = replaced {
-            notify_lent_grant_retired(provider.id(), &old.grant_id);
-        }
+        drop(retire_after_unlock);
 
         // Schedule proactive wall-clock expiration removal so idle or suspended runtimes
         // never leave expired credential files readable on tmpfs past TTL; fail closed if
@@ -1776,10 +1822,36 @@ fn lent_grant_retire_hooks() -> &'static Mutex<Vec<LentGrantRetireHook>> {
     HOOKS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+fn lent_grant_retire_dispatcher() -> &'static std::sync::mpsc::Sender<(String, String)> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<(String, String)>> =
+        std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
+        std::thread::Builder::new()
+            .name("tx-lent-grant-retire".into())
+            .spawn(move || {
+                while let Ok((provider, grant_id)) = rx.recv() {
+                    let hooks: Vec<LentGrantRetireHook> = lent_grant_retire_hooks()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    for hook in hooks {
+                        hook(&provider, &grant_id);
+                    }
+                }
+            })
+            .expect("spawn lent-grant retirement dispatcher thread");
+        tx
+    })
+}
+
 /// Register a runtime callback invoked whenever an ephemeral lent grant is
 /// revoked, replaced, or expired so dependent live agent processes and cached
 /// launch configurations are retired immediately.
 pub fn register_lent_grant_retire_hook(hook: LentGrantRetireHook) {
+    // Establish the background retirement worker eagerly at hook registration so
+    // retirement delivery never depends on spawning a thread under resource pressure.
+    let _ = lent_grant_retire_dispatcher();
     lent_grant_retire_hooks()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1787,25 +1859,18 @@ pub fn register_lent_grant_retire_hook(hook: LentGrantRetireHook) {
 }
 
 fn notify_lent_grant_retired(provider: &str, grant_id: &str) {
-    let hooks: Vec<LentGrantRetireHook> = lent_grant_retire_hooks()
+    let has_hooks = !lent_grant_retire_hooks()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if hooks.is_empty() {
+        .is_empty();
+    if !has_hooks {
         return;
     }
-    // Always dispatch retirement asynchronously on a worker thread so callers
-    // holding a `TabRuntime` mutex during grant validity checks can never deadlock
-    // on re-entrant runtime lock acquisition.
-    let provider = provider.to_string();
-    let grant_id = grant_id.to_string();
-    let _ = std::thread::Builder::new()
-        .name("tx-lent-grant-retire".into())
-        .spawn(move || {
-            for hook in hooks {
-                hook(&provider, &grant_id);
-            }
-        });
+    // Always enqueue onto the established asynchronous retirement worker so callers
+    // holding a `TabRuntime` mutex can never deadlock and notifications are never dropped.
+    if let Err(err) = lent_grant_retire_dispatcher().send((provider.to_string(), grant_id.to_string())) {
+        log::error!("auth_relay: lent-grant retirement queue closed unexpectedly: {err}");
+    }
 }
 
 /// Verify whether `grant_id` is still active and unexpired on the active

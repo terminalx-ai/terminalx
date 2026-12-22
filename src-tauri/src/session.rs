@@ -3116,14 +3116,13 @@ impl SessionManager {
     }
 
     /// Like [`Self::prepare_structured_stdio_launch`], also returning any newly
-    /// minted Claude session id that must be persisted to `tab.provider_session_id`
-    /// once the structured child starts.
+    /// minted Claude session id and optional ephemeral lent grant id.
     fn prepare_structured_stdio_launch_with_minted(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
         entry: &index::SessionEntry,
         tab: &TabEntry,
-    ) -> Result<(StructuredLaunchSpec, Option<String>)> {
+    ) -> Result<(StructuredLaunchSpec, Option<String>, Option<String>)> {
         use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
 
         let provider = ProviderKind::from_harness(&tab.harness);
@@ -3219,13 +3218,12 @@ impl SessionManager {
                 codex_home.to_string_lossy().into_owned(),
             );
         }
-        // Bind or clear ephemeral lent grant tracking on both TabRuntime and StructuredChatEngine
-        // so revocation/replacement/expiry immediately retires live processes & cached launch configs.
+        // Record lent grant ID on TabRuntime; StructuredChatEngine binds it atomically
+        // inside `start_session_with_lent_grant` before spawning any driver.
+        let lent_grant_id = grant.lent_grant_id.clone();
         if let Ok(mut rt) = rt_arc.lock() {
-            rt.lent_grant_id = grant.lent_grant_id.clone();
+            rt.lent_grant_id = lent_grant_id.clone();
         }
-        self.structured_chat
-            .set_lent_grant(&session_id, &tab_id, &tab.harness, grant.lent_grant_id.clone());
         for (name, value) in &grant.env {
             match value {
                 Some(v) => {
@@ -3456,7 +3454,7 @@ impl SessionManager {
             system_prompt_append,
             mcp_servers,
         };
-        Ok(((provider, session_key, config, on_event), minted_provider_session_id))
+        Ok(((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id))
     }
 
     /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
@@ -4030,7 +4028,7 @@ impl SessionManager {
                     .ok()
                     .and_then(|s| s.tab(&tab.id).cloned())
                     .unwrap_or_else(|| tab.clone());
-                let ((provider, session_key, config, on_event), minted_provider_session_id) =
+                let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
                     match mgr.prepare_structured_stdio_launch_with_minted(&rt_arc, &entry, &fresh_tab) {
                         Ok(prepared) => prepared,
                         Err(err) => {
@@ -4038,7 +4036,10 @@ impl SessionManager {
                             return;
                         }
                     };
-                match mgr.structured_chat.start_session(config, Some(on_event)) {
+                match mgr
+                    .structured_chat
+                    .start_session_with_lent_grant(config, Some(on_event), lent_grant_id)
+                {
                     Ok(info) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
                             let _ = index::update_tab(&entry.id, &tab.id, |t| {
@@ -4105,11 +4106,13 @@ impl SessionManager {
         refs: Vec<ImageRef>,
         wire_images: Vec<(String, String)>,
         receipt: Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>,
+        auto_resume_dispatch_id: Option<&str>,
     ) -> Result<SendOutcome> {
         use crate::structured_chat::TabStructuredState;
 
         let session_id = entry.id.clone();
         let tab_id = tab.id.clone();
+        let expected_turn_gen = rt.turn_generation;
 
         let needs_start = !matches!(rt.engine, Engine::StructuredStdio(_))
             || !self.structured_chat.is_alive(&session_id, &tab_id);
@@ -4122,7 +4125,7 @@ impl SessionManager {
             // files, or spawning/joining the provider process so status readers
             // and stdout callbacks never contend on this tab's lock.
             drop(rt);
-            let ((provider, session_key, config, on_event), minted_provider_session_id) =
+            let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
                 match self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab) {
                     Ok(prepared) => prepared,
                     Err(err) => {
@@ -4134,7 +4137,10 @@ impl SessionManager {
                         return Err(err);
                     }
                 };
-            let info = match self.structured_chat.start_session(config, Some(on_event)) {
+            let info = match self
+                .structured_chat
+                .start_session_with_lent_grant(config, Some(on_event), lent_grant_id)
+            {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
                         let _ = index::update_tab(&session_id, &tab_id, |t| {
@@ -4165,15 +4171,30 @@ impl SessionManager {
                 self.set_status(&mut rt, TabStatus::Idle);
                 return Err(err);
             }
-            if rt.stopping {
-                let err = anyhow!(
-                    "Stop has not confirmed local process exit. Retry Stop before resuming."
-                );
+            // Revalidate Stop and automatic continuation dispatch AFTER reacquiring
+            // `TabRuntime` post-startup so a concurrent Stop or account switch retires
+            // the newly spawned provider instead of delivering a cancelled continuation.
+            let cancelled_auto_resume = auto_resume_dispatch_id.is_some_and(|dispatch_id| {
+                !self.auto_resume.confirm_dispatch_active(&session_id, &tab_id, dispatch_id)
+                    || rt.turn_local_owner_generation != Some(expected_turn_gen)
+            });
+            if rt.stopping || cancelled_auto_resume {
+                let err = if rt.stopping {
+                    anyhow!(
+                        "Stop has not confirmed local process exit. Retry Stop before resuming."
+                    )
+                } else {
+                    anyhow!(
+                        "auto-resume dispatch was cancelled or superseded during provider startup"
+                    )
+                };
                 if let Some(tx) = receipt {
                     let _ = tx.send(Err(err.to_string()));
                 }
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Idle);
+                drop(rt);
+                let _ = self.structured_chat.stop_session(&session_id, &tab_id);
                 return Err(err);
             }
             let provider_session_id = info.provider_session_id.or_else(|| {
@@ -7757,6 +7778,7 @@ impl SessionManager {
                 refs,
                 wire_images,
                 receipt,
+                auto_resume_dispatch_id,
             );
         }
 
@@ -8705,10 +8727,13 @@ impl SessionManager {
         if !self.structured_chat.is_alive(session_id, tab_id) {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
-                    let ((provider, session_key, config, on_event), minted_provider_session_id) =
+                    let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
                         self.prepare_structured_stdio_launch_with_minted(rt_arc, &entry, &tab)
                             .map_err(|err| format!("{err:#}"))?;
-                    match self.structured_chat.start_session(config, Some(on_event)) {
+                    match self
+                        .structured_chat
+                        .start_session_with_lent_grant(config, Some(on_event), lent_grant_id)
+                    {
                         Ok(info) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
                                 let _ = index::update_tab(session_id, tab_id, |t| {
@@ -9726,6 +9751,12 @@ impl SessionManager {
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
+        // A mobile or remote-collaborator approval directs the active turn; invalidate
+        // unattended local-only recovery ownership immediately under the runtime lock.
+        if mobile.is_some() || policy.is_some() {
+            rt.turn_local_owner_generation = None;
+            let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
+        }
         // A cloud browser card in a Codex app-server tab (PRO-209): its hook
         // waits for the answer, which never goes to Codex.
         // Known by its BROWSER_ASKS entry first: a card whose entry or card is
@@ -9958,6 +9989,12 @@ impl SessionManager {
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
+        // A mobile or remote-collaborator question answer provides substantive guidance
+        // to the active turn; invalidate unattended local-only recovery immediately.
+        if mobile.is_some() || policy.is_some() {
+            rt.turn_local_owner_generation = None;
+            let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
+        }
         let ask = rt.pending.get(request_id).ok_or_else(|| anyhow!("that question is no longer open"))?;
         let tool_use_id = ask.tool_use_id.clone();
         let mut input = ask.input.clone();

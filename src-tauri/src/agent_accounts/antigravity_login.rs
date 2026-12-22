@@ -2,9 +2,8 @@
 //! 4-method instance auth configuration (`oauth-personal`, `oauth-business`,
 //! `gemini-api-key`, `agent-platform`).
 //!
-//! Strictly honors Antigravity's TOS by following T3 Code's official website
-//! code-exchange flow (`antigravityAuthSupport.ts:602-671`, MIT) and Orca's
-//! `antigravity-chat-sign-in.ts` (MIT):
+//! Strictly honors Antigravity's TOS by following the official website
+//! OAuth code-exchange flow:
 //! - `agy acp --login` generates an official Google OAuth URL redirecting to
 //!   `https://antigravity.google/oauth-callback`.
 //! - The user completes sign-in on Google / Antigravity's official website and
@@ -21,6 +20,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -245,56 +245,76 @@ pub fn cli_available() -> bool {
     resolve_provider_binary(&ProviderKind::Antigravity, None).is_some()
 }
 
+/// Canonical Antigravity OAuth credential filenames shared across readiness
+/// detection, isolated usage staging, and sign-out cleanup.
+pub const OAUTH_CREDENTIAL_FILES: &[&str] = &[
+    "antigravity-acp/antigravity-oauth-token",
+    "antigravity-acp/oauth_creds.json",
+    "oauth_creds.json",
+    "credentials.json",
+];
+
+/// Shared authentication-method-aware profile resolver matching
+/// `structured_chat/acp/dialects/antigravity.rs`: non-local slots and
+/// explicit non-personal auth methods (`oauth-business`, API key, Vertex)
+/// use an isolated per-account profile; local `oauth-personal` uses host `~/.gemini`.
+pub fn uses_isolated_profile(account_key: &str, auth_method: &str) -> bool {
+    normalized_key(account_key) != "local"
+        || matches!(
+            auth_method,
+            "gemini-api-key" | "agent-platform" | "oauth-business"
+        )
+}
+
 /// Whether the Antigravity profile slot already holds saved `agy` OAuth credentials
-/// on disk. For `"local"`, inspects the host `~/.gemini` directory (matching
-/// `start_sign_in("local")` and `antigravity.rs`, which both scrub `GEMINI_HOME`)
-/// AND the isolated profile slot, recognizing all `agy` OAuth token filenames
-/// including `antigravity-acp/antigravity-oauth-token`.
+/// on disk at the exact credential location selected for its active `auth_method`.
 pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
     let key = normalized_key(account_key);
-    let profile_dir = default_antigravity_profile_dir(key);
-    if has_oauth_credentials_in_dir(&profile_dir) {
-        return true;
+    let cfg = load_auth_config(key);
+    if uses_isolated_profile(key, cfg.auth_method.as_str()) {
+        let profile_dir = default_antigravity_profile_dir(key);
+        has_oauth_credentials_in_dir(&profile_dir)
+    } else if let Some(home) = dirs::home_dir() {
+        has_oauth_credentials_in_dir(&home.join(".gemini"))
+    } else {
+        false
     }
-    if key == "local" {
-        if let Some(home) = dirs::home_dir() {
-            if has_oauth_credentials_in_dir(&home.join(".gemini")) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path) -> bool {
-    [
-        "antigravity-acp/antigravity-oauth-token",
-        "antigravity-acp/oauth_creds.json",
-        "oauth_creds.json",
-        "credentials.json",
-    ]
-    .iter()
-    .any(|rel| {
+    OAUTH_CREDENTIAL_FILES.iter().any(|rel| {
         let path = profile_dir.join(rel);
         std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 2)
     })
 }
 
 /// Sign out of Antigravity for `account_key`: cancels any active login flow,
-/// removes saved profile OAuth credentials if isolated, and clears cached models.
+/// removes saved profile OAuth credentials (including ACP tokens and staged usage copies),
+/// propagates deletion errors before acknowledging sign-out, and clears cached models.
 pub fn sign_out(account_key: &str) -> anyhow::Result<AntigravitySignInStatus> {
     let key = normalized_key(account_key);
     let _ = cancel_sign_in();
     let profile_dir = default_antigravity_profile_dir(key);
-    for rel in [
-        "antigravity-acp/oauth_creds.json",
-        "oauth_creds.json",
-        "credentials.json",
-    ] {
+    for rel in OAUTH_CREDENTIAL_FILES {
         let p = profile_dir.join(rel);
-        if p.is_file() {
-            let _ = std::fs::remove_file(p);
+        if p.exists() || p.symlink_metadata().is_ok() {
+            std::fs::remove_file(&p)
+                .with_context(|| format!("remove Antigravity OAuth credential {}", p.display()))?;
         }
+    }
+    // Also remove any staged usage-reader OAuth token copy under `usage-home`.
+    let staged_token = profile_dir
+        .join("usage-home")
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token");
+    if staged_token.exists() || staged_token.symlink_metadata().is_ok() {
+        std::fs::remove_file(&staged_token).with_context(|| {
+            format!(
+                "remove staged Antigravity usage OAuth token {}",
+                staged_token.display()
+            )
+        })?;
     }
     invalidate_cache(&ProviderKind::Antigravity);
     let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
@@ -555,14 +575,15 @@ pub fn start_sign_in(account_key: &str) -> anyhow::Result<AntigravitySignInStatu
         // rather than silently launching an uncontrolled host browser.
         .env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
 
-    if key != "local" {
+    let cfg = load_auth_config(&key);
+    if uses_isolated_profile(&key, cfg.auth_method.as_str()) {
         let profile_dir = default_antigravity_profile_dir(&key);
         std::fs::create_dir_all(&profile_dir)?;
         cmd.env("GEMINI_HOME", &profile_dir)
             .env("AGY_ACP_FORCE_FILE_STORAGE", "1");
     } else {
         // Match `structured_chat/acp/dialects/antigravity.rs`, which scrubs inherited
-        // `GEMINI_HOME` so local login, launch, and readiness all target host `~/.gemini`.
+        // `GEMINI_HOME` so local personal OAuth login, launch, and readiness all target host `~/.gemini`.
         cmd.env_remove("GEMINI_HOME");
     }
 

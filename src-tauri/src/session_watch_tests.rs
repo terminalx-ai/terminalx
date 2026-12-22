@@ -6071,6 +6071,7 @@ fn send_structured_stdio_broadcasts_in_progress_immediately_before_spawn_and_rol
         Vec::new(),
         Vec::new(),
         None,
+        None,
     );
     assert!(result.is_err(), "spawning nonexistent binary should fail");
 

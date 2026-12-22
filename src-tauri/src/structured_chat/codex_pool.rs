@@ -410,6 +410,29 @@ impl<S> CodexServerPool<S> {
         Ok((true, evicted_servers))
     }
 
+    /// Drain and return ONLY servers whose `CodexPoolKey` matches `pred`, preserving
+    /// unrelated active or idle pooled Codex servers for other accounts/tabs.
+    pub fn drain_matching<F>(&self, pred: F) -> Vec<Arc<S>>
+    where
+        F: Fn(&CodexPoolKey) -> bool,
+    {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let matching_keys: Vec<CodexPoolKey> = guard
+            .keys()
+            .filter(|k| pred(k))
+            .cloned()
+            .collect();
+        let mut drained = Vec::with_capacity(matching_keys.len());
+        for k in matching_keys {
+            if let Some(entry) = guard.remove(&k) {
+                drained.push(entry.server);
+            }
+        }
+        self.evicted_total
+            .fetch_add(drained.len() as u64, Ordering::Relaxed);
+        drained
+    }
+
     /// Drain and return every server in the pool (active and idle) for clean
     /// runtime shutdown.
     pub fn drain_all(&self) -> Vec<Arc<S>> {
