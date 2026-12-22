@@ -4956,22 +4956,32 @@ impl WorkspaceRpc {
             .post_message_for_tracked_pump(swarm_id, author, text.to_string(), opts)
             .map_err(Self::swarm_error)?;
 
-        // Register all pending wake recipients against the committed `message.seq`
-        // BEFORE pumping so a concurrent disconnect marks every undelivered wake Orphaned.
-        for worker_name in &pending_members {
-            let _ = self.wake_reconnect.begin_swarm_wake(
+        // Register every pending wake recipient against its actual pending sequence BEFORE
+        // pumping, checking peer liveness under the wake coordinator lock so a concurrent
+        // disconnect immediately marks the wake Orphaned instead of losing it.
+        let mut pending_seq_by_worker: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::with_capacity(pending_members.len());
+        let peer_gone = peer.hung_up();
+        for (worker_name, pending_seq) in &pending_members {
+            pending_seq_by_worker.insert(worker_name.clone(), *pending_seq);
+            let _ = self.wake_reconnect.begin_swarm_wake_checked(
                 swarm_id,
                 worker_name,
-                message.seq,
+                *pending_seq,
                 peer.id(),
+                peer_gone,
                 now_ms,
             );
         }
 
         let (delivered_workers, _deferred_or_failed) = host.pump_detailed(swarm_id);
         for worker_name in &delivered_workers {
+            let ack_seq = pending_seq_by_worker
+                .get(worker_name)
+                .copied()
+                .unwrap_or(message.seq);
             self.wake_reconnect
-                .ack_swarm_wake(swarm_id, worker_name, message.seq);
+                .ack_swarm_wake(swarm_id, worker_name, ack_seq);
         }
         Ok(json!({ "message": message }))
     }

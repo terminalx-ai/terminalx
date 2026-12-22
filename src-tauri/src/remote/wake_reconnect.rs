@@ -145,6 +145,9 @@ pub struct DisconnectRecoveryReport {
 struct CoordinatorInner {
     pending_rpcs: HashMap<String, PendingRpcEntry>,
     swarm_wakes: HashMap<(String, String, u64), SwarmWakeRecord>,
+    /// Bounded set of recently disconnected peer IDs so concurrent `begin_swarm_wake`
+    /// calls racing with `on_peer_disconnected` immediately create `Orphaned` records.
+    disconnected_peers: std::collections::VecDeque<u64>,
 }
 
 /// Coordinates pending RPC failure signaling and idempotent Swarm wake recovery across
@@ -159,6 +162,7 @@ impl Default for CoordinatorInner {
         Self {
             pending_rpcs: HashMap::new(),
             swarm_wakes: HashMap::new(),
+            disconnected_peers: std::collections::VecDeque::new(),
         }
     }
 }
@@ -240,14 +244,44 @@ impl WakeReconnectCoordinator {
         peer_id: u64,
         now_ms: u64,
     ) -> WakeDispatchDecision {
+        self.begin_swarm_wake_checked(swarm_id, worker_name, through_seq, peer_id, false, now_ms)
+    }
+
+    /// Begin or deduplicate a remote Swarm wake while synchronizing with peer disconnect state.
+    /// If `peer_gone` is true OR `peer_id` already completed `on_peer_disconnected`, the wake
+    /// record is inserted/marked `Orphaned` immediately so reconnect recovery never misses it.
+    pub fn begin_swarm_wake_checked(
+        &self,
+        swarm_id: &str,
+        worker_name: &str,
+        through_seq: u64,
+        peer_id: u64,
+        peer_gone: bool,
+        now_ms: u64,
+    ) -> WakeDispatchDecision {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let is_disconnected = peer_gone || inner.disconnected_peers.contains(&peer_id);
+        let initial_status = if is_disconnected {
+            SwarmWakeStatus::Orphaned
+        } else {
+            SwarmWakeStatus::InFlight
+        };
         let key = (swarm_id.to_string(), worker_name.to_string(), through_seq);
         if let Some(existing) = inner.swarm_wakes.get_mut(&key) {
             match existing.status {
-                SwarmWakeStatus::Acknowledged | SwarmWakeStatus::InFlight => {
+                SwarmWakeStatus::Acknowledged => {
+                    return WakeDispatchDecision::Deduplicated;
+                }
+                SwarmWakeStatus::InFlight => {
+                    if is_disconnected && existing.peer_id == peer_id {
+                        existing.status = SwarmWakeStatus::Orphaned;
+                    }
                     return WakeDispatchDecision::Deduplicated;
                 }
                 SwarmWakeStatus::Orphaned => {
+                    if is_disconnected {
+                        return WakeDispatchDecision::Deduplicated;
+                    }
                     if existing.attempts >= MAX_WAKE_REPOKE_ATTEMPTS {
                         return WakeDispatchDecision::BudgetExhausted;
                     }
@@ -266,7 +300,7 @@ impl WakeReconnectCoordinator {
                 worker_name: worker_name.to_string(),
                 through_seq,
                 peer_id,
-                status: SwarmWakeStatus::InFlight,
+                status: initial_status,
                 started_at_ms: now_ms,
                 attempts: 1,
             },
@@ -306,7 +340,14 @@ impl WakeReconnectCoordinator {
     /// Handle peer disconnect: cleanly fail all pending RPCs for `peer_id` and mark
     /// any in-flight Swarm wakes from that peer as `Orphaned` for idempotent re-poke.
     pub fn on_peer_disconnected(&self, peer_id: u64, reason: &str) -> DisconnectRecoveryReport {
+        const MAX_DISCONNECTED_PEERS: usize = 2048;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !inner.disconnected_peers.contains(&peer_id) {
+            inner.disconnected_peers.push_back(peer_id);
+            while inner.disconnected_peers.len() > MAX_DISCONNECTED_PEERS {
+                inner.disconnected_peers.pop_front();
+            }
+        }
         let rpc_ids: Vec<String> = inner
             .pending_rpcs
             .iter()

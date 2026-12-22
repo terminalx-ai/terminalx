@@ -543,6 +543,29 @@ pub fn prepare_account(cwd: &str, exe: &Path, root: &Path, id: &str) -> Result<P
     Ok(Prepared { home, hooks_live })
 }
 
+/// Build an isolated managed Codex home for an ephemeral borrowed grant so
+/// borrowed credentials never touch or contaminate the default managed `CODEX_HOME`.
+/// Enforces `cli_auth_credentials_store = "file"` and links `auth.json` strictly
+/// to `auth_file` while sharing `sessions` with the default managed root.
+pub fn prepare_isolated(home: &Path, auth_file: &Path, cwd: &str, exe: &Path, root: &Path) -> Result<Prepared> {
+    let _building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    crate::cloud_grants::prepare_private_dir(home)?;
+    let user = user_root().filter(|u| u.is_dir());
+    if let Some(user) = &user {
+        for name in LINKED.iter().filter(|name| **name != "auth.json") {
+            if let Err(e) = link(home, user, name) {
+                log::warn!("codex isolated home: {e:#}");
+            }
+        }
+    }
+    force_link(auth_file, &home.join("auth.json")).context("link borrowed auth.json into isolated Codex home")?;
+    let shared = crate::store::ensure_dir(root.join("codex"))?;
+    let sessions = crate::store::ensure_dir(shared.join("sessions"))?;
+    force_link(&sessions, &home.join("sessions")).context("share Codex sessions with isolated home")?;
+    let hooks_live = finish_home(home, user, cwd, exe, true)?;
+    Ok(Prepared { home: home.to_path_buf(), hooks_live })
+}
+
 fn prepare_account_in(home: &Path, account: &Path, user: Option<PathBuf>, shared: &Path, cwd: &str, exe: &Path) -> Result<bool> {
     crate::agent_accounts::create_private(home)?;
     let user = user.filter(|u| u.is_dir());

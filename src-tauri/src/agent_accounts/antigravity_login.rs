@@ -612,7 +612,19 @@ pub fn start_sign_in(account_key: &str) -> anyhow::Result<AntigravitySignInStatu
     let _ = thread::Builder::new()
         .name("tx-agy-login-wait".into())
         .spawn(move || {
-            let exit = child_arc.lock().ok().and_then(|mut c| c.wait().ok());
+            // Poll with `try_wait()` under short-lived lock acquisition so concurrent
+            // cancellation can acquire `child_arc` immediately to kill a hung CLI.
+            let exit = loop {
+                let poll = match child_arc.lock() {
+                    Ok(mut c) => c.try_wait().ok(),
+                    Err(_) => break None,
+                };
+                match poll {
+                    Some(Some(status)) => break Some(status),
+                    Some(None) => thread::sleep(std::time::Duration::from_millis(100)),
+                    None => break None,
+                }
+            };
             let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
             if mgr.status.flow_id.as_deref() == Some(fid_wait.as_str())
                 && !matches!(mgr.status.phase.as_str(), "cancelled" | "signed_in" | "failed")
@@ -714,44 +726,62 @@ pub fn sign_in_status_for_flow(flow_id: &str) -> Option<AntigravitySignInStatus>
     }
 }
 
+fn terminate_active_child(active: ActiveFlow) {
+    let _ = active.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Ok(mut child) = active.child.lock() {
+        let _ = child.kill();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        }
+    }
+}
+
 /// Cancel only the specific Antigravity sign-in flow `flow_id`, never terminating
 /// a newer replacement login flow started concurrently or afterward.
 pub fn cancel_sign_in_flow(flow_id: &str) -> bool {
-    let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
-    let matches_active = mgr
-        .active
-        .as_ref()
-        .is_some_and(|a| a.flow_id == flow_id);
-    if !matches_active {
-        return false;
-    }
-    if let Some(active) = mgr.active.take() {
-        let _ = active.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Ok(mut child) = active.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
+    let taken = {
+        let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+        let matches_active = mgr
+            .active
+            .as_ref()
+            .is_some_and(|a| a.flow_id == flow_id);
+        if !matches_active {
+            return false;
         }
-        mgr.status.phase = "cancelled".into();
-        mgr.status.authorization_url = None;
-        mgr.status.redirect_uri = None;
+        let active = mgr.active.take();
+        if active.is_some() {
+            mgr.status.phase = "cancelled".into();
+            mgr.status.authorization_url = None;
+            mgr.status.redirect_uri = None;
+        }
+        active
+    };
+    if let Some(active) = taken {
+        terminate_active_child(active);
     }
     true
 }
 
 /// Cancel any active `agy acp --login` flow and terminate its child process.
 pub fn cancel_sign_in() -> AntigravitySignInStatus {
-    let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(active) = mgr.active.take() {
-        let _ = active.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Ok(mut child) = active.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
+    let (taken, status) = {
+        let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+        let active = mgr.active.take();
+        if active.is_some() {
+            mgr.status.phase = "cancelled".into();
+            mgr.status.authorization_url = None;
+            mgr.status.redirect_uri = None;
         }
-        mgr.status.phase = "cancelled".into();
-        mgr.status.authorization_url = None;
-        mgr.status.redirect_uri = None;
+        (active, mgr.status.clone())
+    };
+    if let Some(active) = taken {
+        terminate_active_child(active);
     }
-    mgr.status.clone()
+    status
 }
 
 #[cfg(test)]

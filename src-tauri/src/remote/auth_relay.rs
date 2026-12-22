@@ -1004,14 +1004,75 @@ struct ActiveLentGrant {
     access_token: Zeroizing<String>,
     /// Zeroized in-memory JSON payload (never includes refresh tokens).
     material_json: Zeroizing<Vec<u8>>,
-    /// Tmpfs file written with 0600 permissions, removed on replace/revoke/drop.
-    tmpfs_file: PathBuf,
+    /// Immutable per-grant tmpfs file (Codex only; Claude stays strictly in-memory with zero disk footprint).
+    tmpfs_file: Option<PathBuf>,
+    /// Isolated per-grant managed Codex home directory on tmpfs (Codex only).
+    isolated_codex_home: Option<PathBuf>,
 }
 
 impl Drop for ActiveLentGrant {
     fn drop(&mut self) {
-        if !self.tmpfs_file.as_os_str().is_empty() {
-            cloud_grants::remove_if_present(&self.tmpfs_file);
+        if let Some(ref file) = self.tmpfs_file {
+            if !file.as_os_str().is_empty() {
+                cloud_grants::remove_if_present(file);
+            }
+        }
+        if let Some(ref home) = self.isolated_codex_home {
+            if !home.as_os_str().is_empty() {
+                let _ = std::fs::remove_dir_all(home);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn pid_is_dead(pid: u32) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc == 0 {
+        return false;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn pid_is_dead(_pid: u32) -> bool {
+    false
+}
+
+/// Reclaim abandoned grant namespace directories left behind by crashed or
+/// expired runtimes so borrowed tmpfs credentials never linger beyond expiry.
+fn reclaim_abandoned_namespaces(grants_root: &Path, current_ws_ns: &str, now_ms: u64) {
+    let Ok(entries) = std::fs::read_dir(grants_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str == current_ws_ns || !name_str.starts_with("ws-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let owner_dead = std::fs::read_to_string(path.join(".owner.pid"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .is_some_and(pid_is_dead);
+        let expired = std::fs::read_to_string(path.join(".expires_at"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .is_some_and(|exp| now_ms >= exp);
+        if owner_dead || expired {
+            let _ = std::fs::remove_dir_all(&path);
         }
     }
 }
@@ -1177,11 +1238,14 @@ impl EphemeralGrantStore {
             let grants_root = base.join("lent-grants");
             let ws_dir = grants_root.join(&ws_ns);
             let scoped = ws_dir.join(&gen_ns);
-            if cloud_grants::prepare_private_dir(&grants_root).is_ok()
-                && cloud_grants::prepare_private_dir(&ws_dir).is_ok()
-                && cloud_grants::prepare_private_dir(&scoped).is_ok()
-            {
-                return Some(scoped);
+            if cloud_grants::prepare_private_dir(&grants_root).is_ok() {
+                reclaim_abandoned_namespaces(&grants_root, &ws_ns, current_unix_ms());
+                if cloud_grants::prepare_private_dir(&ws_dir).is_ok()
+                    && cloud_grants::prepare_private_dir(&scoped).is_ok()
+                {
+                    let _ = std::fs::write(ws_dir.join(".owner.pid"), std::process::id().to_string());
+                    return Some(scoped);
+                }
             }
         }
         None
@@ -1292,11 +1356,21 @@ impl EphemeralGrantStore {
             return Err(RpcError::invalid("ephemeral grant lacks a valid OAuth access credential"));
         };
 
-        let Some(tmpfs_dir) = self.resolve_tmpfs_dir_for_gen(runtime_generation) else {
-            return Err(RpcError::new(
-                "unavailable",
-                "no verified private tmpfs directory (/dev/shm or XDG_RUNTIME_DIR) is available; refusing persistent disk storage",
-            ));
+        // Claude grants stay strictly in zeroized memory (injected via CLAUDE_CODE_OAUTH_TOKEN)
+        // with zero disk or tmpfs files. Codex requires a verified private tmpfs directory for
+        // its immutable auth.json + isolated managed CODEX_HOME.
+        let tmpfs_dir = match provider {
+            RelayCli::Codex => {
+                let Some(dir) = self.resolve_tmpfs_dir_for_gen(runtime_generation) else {
+                    return Err(RpcError::new(
+                        "unavailable",
+                        "no verified private tmpfs directory (/dev/shm or XDG_RUNTIME_DIR) is available; refusing persistent disk storage",
+                    ));
+                };
+                Some(dir)
+            }
+            RelayCli::Claude => None,
+            _ => None,
         };
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1310,53 +1384,49 @@ impl EphemeralGrantStore {
             }
         }
 
-        // Write narrow provider-compatible tmpfs-only 0600 file (zero refresh fields).
-        let disk_payload = match provider {
+        let (disk_bytes, tmpfs_file, isolated_codex_home, tmpfs_backed) = match provider {
             RelayCli::Codex => {
-                let mut tokens = serde_json::Map::new();
-                tokens.insert("access_token".into(), json!(access_token.as_str()));
-                if let Some(id_tok) = stripped
+                let id_tok = stripped
                     .get("idToken")
                     .or_else(|| stripped.get("id_token"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                {
-                    tokens.insert("id_token".into(), json!(id_tok));
-                }
-                if let Some(acct_id) = stripped
+                    .ok_or_else(|| {
+                        RpcError::invalid(
+                            "Codex ephemeral grant requires a valid id_token alongside access_token",
+                        )
+                    })?;
+                let acct_id = stripped
                     .get("accountId")
                     .or_else(|| stripped.get("account_id"))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    tokens.insert("account_id".into(), json!(acct_id));
+                    .filter(|s| !s.is_empty());
+                let bytes = cloud_grants::serialize_codex_chatgpt_auth_json(
+                    access_token.as_str(),
+                    id_tok,
+                    acct_id,
+                )
+                .ok_or_else(|| RpcError::internal("failed serializing Codex auth.json"))?;
+                let dir = tmpfs_dir.as_ref().expect("Codex requires tmpfs_dir");
+                let grant_seg = sanitize_namespace_segment(&header.grant_id);
+                let file_path = dir.join(format!("codex-{grant_seg}.json"));
+                let home_path = dir.join(format!("codex-home-{grant_seg}"));
+                cloud_grants::write_private(&file_path, &bytes)
+                    .map_err(|e| RpcError::internal(e.to_string()))?;
+                if let Some(ws_dir) = dir.parent() {
+                    let _ = std::fs::write(ws_dir.join(".expires_at"), header.expires_at.to_string());
                 }
-                json!({
-                    "auth_mode": "chatgpt",
-                    "tokens": tokens,
-                    "ephemeral": true,
-                    "expiresAt": header.expires_at,
-                })
+                (bytes, Some(file_path), Some(home_path), true)
             }
-            _ => json!({
-                "v": 1,
-                "provider": provider.id(),
-                "credentialId": header.credential_id,
-                "grantId": header.grant_id,
-                "epoch": header.epoch,
-                "expiresAt": header.expires_at,
-                "ephemeral": true,
-                "material": { "accessToken": access_token.as_str() },
-            }),
+            RelayCli::Claude => {
+                // Keep Claude OAuth access material strictly in zeroized RAM — zero files on disk/tmpfs.
+                let mem_bytes = Zeroizing::new(access_token.as_bytes().to_vec());
+                (mem_bytes, None, None, false)
+            }
+            _ => unreachable!("filtered by supports_ephemeral_grant"),
         };
-        let disk_bytes = Zeroizing::new(
-            serde_json::to_vec(&disk_payload).map_err(|e| RpcError::internal(e.to_string()))?,
-        );
-        let file_path = tmpfs_dir.join(format!("{}.json", provider.id()));
-        cloud_grants::write_private(&file_path, &disk_bytes)
-            .map_err(|e| RpcError::internal(e.to_string()))?;
 
         guard.highest_epoch.insert(provider, header.epoch);
         let active = ActiveLentGrant {
@@ -1367,13 +1437,12 @@ impl EphemeralGrantStore {
             expires_at: header.expires_at,
             access_token,
             material_json: disk_bytes,
-            tmpfs_file: file_path,
+            tmpfs_file,
+            isolated_codex_home,
         };
-        if let Some(mut old) = guard.active.remove(&provider) {
-            old.tmpfs_file = PathBuf::new();
-            drop(old);
-        }
-        guard.active.insert(provider, active);
+        // Replacing an older grant drops its unique immutable files via ActiveLentGrant::drop
+        // without touching the newly created grant's files.
+        let _replaced = guard.active.insert(provider, active);
         let expires_at_abs = header.expires_at;
         let grant_id_for_reaper = header.grant_id.clone();
         drop(guard);
@@ -1436,7 +1505,7 @@ impl EphemeralGrantStore {
             grant_id: header.grant_id.clone(),
             epoch: header.epoch,
             expires_at: header.expires_at,
-            tmpfs_backed: true,
+            tmpfs_backed,
         })
     }
 
@@ -1486,7 +1555,14 @@ impl EphemeralGrantStore {
                     vec![("OPENAI_API_KEY".to_string(), None), ("CODEX_API_KEY".to_string(), None)],
                     None,
                 );
-                lg.codex_auth = Some(Some(grant.tmpfs_file.clone()));
+                lg.codex_auth = Some(grant.tmpfs_file.clone());
+                lg.isolated_codex_home = grant.isolated_codex_home.clone();
+                if let Some(ref isolated_home) = grant.isolated_codex_home {
+                    lg.after_profile.push((
+                        "CODEX_HOME".to_string(),
+                        isolated_home.to_string_lossy().into_owned(),
+                    ));
+                }
                 lg.account = Some(grant.credential_id.clone());
                 Some(lg)
             }
@@ -1499,7 +1575,7 @@ impl EphemeralGrantStore {
         let now_ms = current_unix_ms();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune_expired_locked(&mut guard, now_ms);
-        guard.active.get(&provider).map(|g| g.tmpfs_file.clone())
+        guard.active.get(&provider).and_then(|g| g.tmpfs_file.clone())
     }
 
     /// Inspect active unexpired grant metadata without exposing secret bytes.
@@ -1513,7 +1589,7 @@ impl EphemeralGrantStore {
             grant_id: g.grant_id.clone(),
             epoch: g.epoch,
             expires_at: g.expires_at,
-            tmpfs_backed: true,
+            tmpfs_backed: g.tmpfs_file.is_some(),
         })
     }
 
@@ -1878,15 +1954,55 @@ impl RemoteCliLauncher for ProductionCliLauncher {
     }
 }
 
+/// Strip ANSI CSI (`\x1b[...`) and OSC (`\x1b]...`) escape sequences before parsing
+/// CLI login output so colored device-code URLs and user codes are extracted cleanly.
+pub(crate) fn strip_ansi_sequences(line: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(line.len()));
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{07}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn extract_allowed_url(cli: RelayCli, line: &str) -> Option<String> {
-    line.split(|c: char| c.is_whitespace() || c == '\u{1b}')
+    let cleaned = strip_ansi_sequences(line);
+    cleaned
+        .split_whitespace()
         .map(|word| word.trim_matches(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | ',' | '.')))
         .find(|word| word.starts_with("https://") && cli.allowed_authorize_url(word))
         .map(str::to_string)
 }
 
 fn extract_device_code(line: &str) -> Option<String> {
-    for raw in line.split(|c: char| c.is_whitespace() || c == '\u{1b}') {
+    let cleaned = strip_ansi_sequences(line);
+    for raw in cleaned.split_whitespace() {
         let word = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
         if let Some((left, right)) = word.split_once('-') {
             if left.len() >= 3
@@ -2002,22 +2118,27 @@ impl AuthRelayService {
             .ok_or_else(|| RpcError::invalid("unsupported cli for auth relay"))?;
         let account_id = params.get("accountId").and_then(Value::as_str);
 
-        // Retire and cancel any prior active attempt for this CLI BEFORE launching its
-        // replacement so a stale handle can never cancel the newly started flow.
-        {
+        // Retire prior active attempts for this CLI under lock, then cancel their
+        // handles AFTER releasing `self.attempts` so cancellation never blocks the registry.
+        let stale_handles: Vec<Box<dyn RemoteCliHandle>> = {
             let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
             let stale: Vec<String> = guard
                 .iter()
                 .filter(|(_, existing)| existing.cli == cli)
                 .map(|(id, _)| id.clone())
                 .collect();
+            let mut handles = Vec::new();
             for id in stale {
                 if let Some(prev) = guard.remove(&id) {
                     if let Some(handle) = prev.handle {
-                        handle.cancel();
+                        handles.push(handle);
                     }
                 }
             }
+            handles
+        };
+        for handle in stale_handles {
+            handle.cancel();
         }
 
         let launcher = self.launcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -2255,7 +2376,6 @@ impl AuthRelayService {
 
     fn rpc_relay_status(&self, params: &Value) -> std::result::Result<Value, RpcError> {
         let attempt_id = params.get("attemptId").and_then(Value::as_str);
-        let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         let Some(id) = attempt_id else {
             return serde_json::to_value(RelayStatusResponse {
                 attempt_id: None,
@@ -2265,31 +2385,38 @@ impl AuthRelayService {
             })
             .map_err(|e| RpcError::internal(e.to_string()));
         };
-        let attempt = guard
-            .get_mut(id)
-            .ok_or_else(|| RpcError::not_found("unknown auth relay attempt"))?;
+        let (response, expired_handle) = {
+            let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+            let attempt = guard
+                .get_mut(id)
+                .ok_or_else(|| RpcError::not_found("unknown auth relay attempt"))?;
 
-        if matches!(attempt.phase, RelayPhase::Waiting | RelayPhase::Relaying) {
-            if attempt.created_at.elapsed() > attempt.ttl {
-                attempt.phase = RelayPhase::Expired;
-                if let Some(ref handle) = attempt.handle {
-                    handle.cancel();
-                }
-            } else if let Some(ref handle) = attempt.handle {
-                let live = handle.phase();
-                if live != RelayPhase::Waiting {
-                    attempt.phase = live;
+            let mut expired_handle = None;
+            if matches!(attempt.phase, RelayPhase::Waiting | RelayPhase::Relaying) {
+                if attempt.created_at.elapsed() > attempt.ttl {
+                    attempt.phase = RelayPhase::Expired;
+                    expired_handle = attempt.handle.take();
+                } else if let Some(ref handle) = attempt.handle {
+                    let live = handle.phase();
+                    if live != RelayPhase::Waiting {
+                        attempt.phase = live;
+                    }
                 }
             }
+            (
+                RelayStatusResponse {
+                    attempt_id: Some(attempt.attempt_id.clone()),
+                    cli: Some(attempt.cli.id().to_string()),
+                    phase: attempt.phase,
+                    error: attempt.error.clone(),
+                },
+                expired_handle,
+            )
+        };
+        if let Some(handle) = expired_handle {
+            handle.cancel();
         }
-
-        serde_json::to_value(RelayStatusResponse {
-            attempt_id: Some(attempt.attempt_id.clone()),
-            cli: Some(attempt.cli.id().to_string()),
-            phase: attempt.phase,
-            error: attempt.error.clone(),
-        })
-        .map_err(|e| RpcError::internal(e.to_string()))
+        serde_json::to_value(response).map_err(|e| RpcError::internal(e.to_string()))
     }
 
     fn rpc_relay_cancel(&self, params: &Value) -> std::result::Result<Value, RpcError> {
@@ -2298,8 +2425,11 @@ impl AuthRelayService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| RpcError::invalid("attemptId is required"))?;
-        let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(mut attempt) = guard.remove(attempt_id) else {
+        let removed = {
+            let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(attempt_id)
+        };
+        let Some(mut attempt) = removed else {
             return serde_json::to_value(RelayStatusResponse {
                 attempt_id: Some(attempt_id.to_string()),
                 cli: None,

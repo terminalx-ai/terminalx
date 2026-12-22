@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -36,11 +36,12 @@ import {
   startAgentSetup,
   useAgentSetupFlows,
 } from "@/lib/agentSetupFlow";
-import { antigravity, errorMessage } from "@/lib/api";
+import { antigravity, errorMessage, type AntigravitySignInStatus } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { refreshPairedMachines } from "@/lib/machineConnections";
+import { refreshModels } from "@/lib/models";
 import {
   DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
   getSidekickSettings,
@@ -78,12 +79,6 @@ type SshPairState =
   | { phase: "idle" }
   | { phase: "pairing" }
   | { phase: "paired"; machineName: string }
-  | { phase: "error"; message: string };
-
-type AntigravitySignInState =
-  | { phase: "idle" }
-  | { phase: "starting" }
-  | { phase: "waiting"; message: string }
   | { phase: "error"; message: string };
 
 export interface QuickSetupFlowProps {
@@ -130,7 +125,11 @@ export function QuickSetupFlow({
   const [readiness, setReadiness] = useState<Record<string, AgentReadiness>>({});
   const [checkingAgents, setCheckingAgents] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [antigravitySignIn, setAntigravitySignIn] = useState<AntigravitySignInState>({ phase: "idle" });
+  const [agyFlow, setAgyFlow] = useState<AntigravitySignInStatus | null>(null);
+  const [agyCode, setAgyCode] = useState("");
+  const [agyBusy, setAgyBusy] = useState(false);
+  const [agyError, setAgyError] = useState<string | null>(null);
+  const openedAgyUrlRef = useRef<string | null>(null);
 
   const [sshHosts, setSshHosts] = useState<SafeSshHostEntry[]>([]);
   const [loadingSsh, setLoadingSsh] = useState(false);
@@ -327,25 +326,105 @@ export function QuickSetupFlow({
     }
   }, [harnesses, probeAgents]);
 
+  // Poll Antigravity sign-in status while starting / waiting / verifying, auto-opening
+  // the browser once the asynchronous authorization URL arrives.
+  useEffect(() => {
+    if (!open || !agyFlow || !["starting", "waiting", "verifying"].includes(agyFlow.phase)) {
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await antigravity.signInStatus();
+        if (cancelled) return;
+        setAgyFlow(next);
+        if (next.authorizationUrl && openedAgyUrlRef.current !== next.authorizationUrl) {
+          openedAgyUrlRef.current = next.authorizationUrl;
+          void openExternalWebUrl(next.authorizationUrl).catch(() => {});
+        }
+        if (next.phase === "signed_in") {
+          setAgyCode("");
+          setAgyError(null);
+          void refreshModels();
+          await probeAgents(harnesses);
+        } else if (next.phase === "failed" && next.error) {
+          setAgyError(next.error);
+        }
+      } catch {
+        /* ignore transient poll error */
+      }
+    };
+    const timer = setInterval(() => {
+      void poll();
+    }, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [open, agyFlow?.phase, harnesses, probeAgents]);
+
   const handleAntigravitySignIn = useCallback(async () => {
-    setAntigravitySignIn({ phase: "starting" });
+    setAgyBusy(true);
+    setAgyError(null);
+    setAgyCode("");
+    openedAgyUrlRef.current = null;
     try {
       const status = await antigravity.signInStart("local");
+      setAgyFlow(status);
+      if (status?.authorizationUrl) {
+        openedAgyUrlRef.current = status.authorizationUrl;
+        void openExternalWebUrl(status.authorizationUrl).catch(() => {});
+      }
       if (status?.phase === "signed_in") {
-        setAntigravitySignIn({ phase: "idle" });
+        void refreshModels();
         await probeAgents(harnesses);
       } else if (status?.phase === "failed" && status.error) {
-        setAntigravitySignIn({ phase: "error", message: status.error });
-      } else {
-        setAntigravitySignIn({
-          phase: "waiting",
-          message: "Finish sign-in in your browser, then click Re-check.",
-        });
+        setAgyError(status.error);
       }
     } catch (cause) {
-      setAntigravitySignIn({ phase: "error", message: errorMessage(cause) });
+      setAgyError(errorMessage(cause));
+    } finally {
+      setAgyBusy(false);
     }
   }, [harnesses, probeAgents]);
+
+  const handleAntigravitySubmitCode = useCallback(async () => {
+    const flowId = agyFlow?.flowId;
+    const trimmed = agyCode.trim();
+    if (!flowId || !trimmed) return;
+    setAgyBusy(true);
+    setAgyError(null);
+    try {
+      const next = await antigravity.signInComplete(flowId, trimmed);
+      setAgyFlow(next);
+      setAgyCode("");
+      if (next.phase === "signed_in") {
+        void refreshModels();
+        await probeAgents(harnesses);
+      } else if (next.phase === "failed" && next.error) {
+        setAgyError(next.error);
+      }
+    } catch (cause) {
+      setAgyError(errorMessage(cause));
+    } finally {
+      setAgyBusy(false);
+    }
+  }, [agyCode, agyFlow?.flowId, harnesses, probeAgents]);
+
+  const handleAntigravityCancel = useCallback(async () => {
+    setAgyBusy(true);
+    try {
+      const next = await antigravity.signInCancel();
+      setAgyFlow(next);
+      setAgyCode("");
+      setAgyError(null);
+      openedAgyUrlRef.current = null;
+    } catch (cause) {
+      setAgyError(errorMessage(cause));
+    } finally {
+      setAgyBusy(false);
+    }
+  }, []);
 
   const handleCopyInstallHint = useCallback((id: string, hint: string) => {
     void copyText(hint)
@@ -376,14 +455,34 @@ export function QuickSetupFlow({
       });
       if (result.machine) {
         void refreshPairedMachines().catch(() => {});
+        setPairStates((prev) => ({
+          ...prev,
+          [host.alias]: {
+            phase: "paired",
+            machineName: result.machine!.name,
+          },
+        }));
+      } else if (result.fallbackToManualPair) {
+        setPairStates((prev) => ({
+          ...prev,
+          [host.alias]: {
+            phase: "error",
+            message:
+              result.fallbackReason?.trim() ||
+              "Automatic pairing requires manual pairing on this host. Complete pairing in Settings → Machines.",
+          },
+        }));
+      } else {
+        setPairStates((prev) => ({
+          ...prev,
+          [host.alias]: {
+            phase: "error",
+            message:
+              result.deploy?.message?.trim() ||
+              "Remote runtime health check failed on this host. Verify SSH access and try again.",
+          },
+        }));
       }
-      setPairStates((prev) => ({
-        ...prev,
-        [host.alias]: {
-          phase: "paired",
-          machineName: result.machine?.name ?? host.alias,
-        },
-      }));
     } catch (cause) {
       setPairStates((prev) => ({
         ...prev,
@@ -648,16 +747,29 @@ export function QuickSetupFlow({
                               Cancel
                             </Button>
                           ) : isAntigravity && harness.available ? (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              className="rounded-full text-xs"
-                              disabled={antigravitySignIn.phase === "starting"}
-                              onClick={() => void handleAntigravitySignIn()}
-                            >
-                              {antigravitySignIn.phase === "starting" ? "Opening…" : "Sign in"}
-                            </Button>
+                            agyFlow && ["starting", "waiting", "verifying"].includes(agyFlow.phase) ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                className="rounded-full text-xs"
+                                disabled={agyBusy}
+                                onClick={() => void handleAntigravityCancel()}
+                              >
+                                Cancel
+                              </Button>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                className="rounded-full text-xs"
+                                disabled={agyBusy}
+                                onClick={() => void handleAntigravitySignIn()}
+                              >
+                                {agyBusy ? "Starting…" : "Sign in"}
+                              </Button>
+                            )
                           ) : harness.installable ? (
                             <Button
                               type="button"
@@ -689,14 +801,87 @@ export function QuickSetupFlow({
                         </div>
                       </div>
 
-                      {isAntigravity && antigravitySignIn.phase === "waiting" && (
-                        <p className="mt-1.5 text-2xs text-muted-foreground" role="status">
-                          {antigravitySignIn.message}
-                        </p>
-                      )}
-                      {isAntigravity && antigravitySignIn.phase === "error" && (
+                      {isAntigravity &&
+                        agyFlow &&
+                        ["starting", "waiting", "verifying"].includes(agyFlow.phase) && (
+                          <div
+                            className="mt-2 space-y-2 rounded-lg border border-hairline bg-well p-2.5"
+                            data-testid="quick-setup-agy-exchange"
+                          >
+                            <p className="text-2xs text-muted-foreground" role="status">
+                              {agyFlow.phase === "starting"
+                                ? "Starting Antigravity sign-in…"
+                                : agyFlow.phase === "verifying"
+                                  ? "Verifying code…"
+                                  : "Sign in on antigravity.google, then paste the temporary verification code below."}
+                            </p>
+                            {agyFlow.authorizationUrl && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  className="rounded-full text-2xs"
+                                  onClick={() => void openExternalWebUrl(agyFlow.authorizationUrl!)}
+                                >
+                                  Open sign-in page
+                                  <ExternalLink className="size-3" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  className="rounded-full text-2xs"
+                                  onClick={() =>
+                                    handleCopyInstallHint("antigravity-auth-url", agyFlow.authorizationUrl!)
+                                  }
+                                >
+                                  {copiedId === "antigravity-auth-url" ? (
+                                    <>
+                                      <Check className="size-3 text-add" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="size-3" />
+                                      Copy link
+                                    </>
+                                  )}
+                                </Button>
+                              </div>
+                            )}
+                            {agyFlow.phase === "waiting" && agyFlow.flowId && (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={agyCode}
+                                  onChange={(e) => setAgyCode(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && agyCode.trim() && !agyBusy) {
+                                      void handleAntigravitySubmitCode();
+                                    }
+                                  }}
+                                  placeholder="Paste verification code or callback URL…"
+                                  data-testid="quick-setup-agy-code"
+                                  className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                                />
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  className="rounded-full text-2xs"
+                                  disabled={agyBusy || !agyCode.trim()}
+                                  data-testid="quick-setup-agy-submit"
+                                  onClick={() => void handleAntigravitySubmitCode()}
+                                >
+                                  Complete sign-in
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      {isAntigravity && agyError && (
                         <p className="mt-1.5 text-2xs text-destructive" role="alert">
-                          {antigravitySignIn.message}
+                          {agyError}
                         </p>
                       )}
 

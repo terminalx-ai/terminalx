@@ -12,7 +12,7 @@ import {
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { BrowserImportDialog } from "@/components/browser/BrowserImportDialog";
 import { Button } from "@/components/ui/button";
-import { antigravity, api, errorMessage, type ComputerPermissionId, type ComputerPermissionStatus } from "@/lib/api";
+import { api, errorMessage, type ComputerPermissionId, type ComputerPermissionStatus } from "@/lib/api";
 import { checkAgentReadiness, type AgentReadiness } from "@/lib/agentReadiness";
 import { startAgentSetup } from "@/lib/agentSetupFlow";
 import { cn } from "@/lib/cn";
@@ -243,7 +243,14 @@ export function OnboardingChecklist({
 
   const handleInlineSignIn = (harnessId: string) => {
     if (harnessId === "antigravity") {
-      void antigravity.signInStart("local").catch(() => undefined);
+      // Antigravity requires an asynchronous browser OAuth + code-exchange flow;
+      // route directly into Settings → Agents (or the 60s guided flow) where the
+      // full code-exchange UI lives instead of starting an unreachable background login.
+      if (onOpenAgentsSettings) {
+        onOpenAgentsSettings();
+      } else {
+        handleOpenQuickSetup();
+      }
     } else {
       void startAgentSetup(harnessId, "login", { chain: false }).catch(() => undefined);
     }

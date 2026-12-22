@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => ({
   startAgentSetup: vi.fn(async () => {}),
   cancelAgentSetup: vi.fn(),
   antigravitySignInStart: vi.fn(),
+  antigravitySignInStatus: vi.fn(),
+  antigravitySignInComplete: vi.fn(),
+  antigravitySignInCancel: vi.fn(),
   discoverSshConfigHosts: vi.fn(),
   sshConnectAndPair: vi.fn(),
   refreshPairedMachines: vi.fn(async () => {}),
@@ -51,6 +54,9 @@ vi.mock("@/lib/api", async (importOriginal) => {
     antigravity: {
       ...actual.antigravity,
       signInStart: mocks.antigravitySignInStart,
+      signInStatus: mocks.antigravitySignInStatus,
+      signInComplete: mocks.antigravitySignInComplete,
+      signInCancel: mocks.antigravitySignInCancel,
     },
   };
 });
@@ -183,6 +189,23 @@ beforeEach(() => {
     flowId: "flow-1",
     accountKey: "local",
     phase: "waiting",
+    authorizationUrl: "https://antigravity.google/oauth-callback?state=s1",
+  });
+  mocks.antigravitySignInStatus.mockResolvedValue({
+    flowId: "flow-1",
+    accountKey: "local",
+    phase: "waiting",
+    authorizationUrl: "https://antigravity.google/oauth-callback?state=s1",
+  });
+  mocks.antigravitySignInComplete.mockResolvedValue({
+    flowId: "flow-1",
+    accountKey: "local",
+    phase: "signed_in",
+  });
+  mocks.antigravitySignInCancel.mockResolvedValue({
+    flowId: "flow-1",
+    accountKey: "local",
+    phase: "cancelled",
   });
   mocks.discoverSshConfigHosts.mockResolvedValue([
     { alias: "gpu-dev", hostName: "10.0.0.42", user: "ubuntu", port: 2222 },
@@ -233,12 +256,18 @@ describe("QuickSetupFlow", () => {
     fireEvent.click(codexSignIn!);
     expect(mocks.startAgentSetup).toHaveBeenCalledWith("codex", "login", { chain: false });
 
-    // 1-click inline browser sign-in for Antigravity calls antigravity.signInStart.
+    // 1-click inline browser sign-in for Antigravity starts flow and supports code exchange completion.
     const agyCard = screen.getByTestId("quick-setup-agent-antigravity");
     const agySignIn = agyCard.querySelector("button");
     expect(agySignIn).toBeTruthy();
     fireEvent.click(agySignIn!);
     await waitFor(() => expect(mocks.antigravitySignInStart).toHaveBeenCalledWith("local"));
+    const codeInput = await screen.findByTestId("quick-setup-agy-code");
+    fireEvent.change(codeInput, { target: { value: "AGY-CODE-42" } });
+    fireEvent.click(screen.getByTestId("quick-setup-agy-submit"));
+    await waitFor(() =>
+      expect(mocks.antigravitySignInComplete).toHaveBeenCalledWith("flow-1", "AGY-CODE-42"),
+    );
 
     // Copy install hint for missing non-installable agent.
     fireEvent.click(screen.getByRole("button", { name: "Copy install command for Gemini CLI" }));
@@ -266,6 +295,25 @@ describe("QuickSetupFlow", () => {
       expect(hostCard.textContent).toContain("Paired");
     });
     expect(mocks.refreshPairedMachines).toHaveBeenCalled();
+  });
+
+  it("reports an error instead of Paired when sshConnectAndPair returns machine: null (fallback or failed health check)", async () => {
+    mocks.sshConnectAndPair.mockResolvedValueOnce({
+      machine: null,
+      tunnel: null,
+      deploy: { healthOk: true, message: "ok" },
+      fallbackToManualPair: true,
+      fallbackReason: "Host requires manual 6-digit pairing code.",
+    });
+    render(<QuickSetupFlow open onOpenChange={vi.fn()} initialStep={1} />);
+
+    const hostCard = await screen.findByTestId("quick-setup-ssh-host-gpu-dev");
+    fireEvent.click(screen.getByTestId("quick-setup-pair-gpu-dev"));
+    await waitFor(() => {
+      expect(hostCard.textContent).toContain("Host requires manual 6-digit pairing code.");
+    });
+    expect(hostCard.textContent).not.toContain("Paired");
+    expect(mocks.refreshPairedMachines).not.toHaveBeenCalled();
   });
 
   it("shows a clean optional empty state in Step 2 when ~/.ssh/config has no hosts", async () => {

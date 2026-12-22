@@ -1096,20 +1096,40 @@ struct CodexTokens<'a> {
     account_id: Option<&'a str>,
 }
 
+/// Serialize Codex's `auth.json` for a ChatGPT OAuth session using Codex's exact
+/// `TokenData` schema (`refresh_token: ""` — never a real refresh token).
+pub(crate) fn serialize_codex_chatgpt_auth_json(
+    access_token: &str,
+    id_token: &str,
+    account_id: Option<&str>,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let file = CodexAuthFile {
+        auth_mode: "chatgpt",
+        openai_api_key: None,
+        tokens: Some(CodexTokens {
+            id_token,
+            access_token,
+            refresh_token: "",
+            account_id,
+        }),
+        last_refresh: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+    };
+    serde_json::to_vec_pretty(&file).ok().map(Zeroizing::new)
+}
+
 /// The Codex `auth.json` for a grant, or `None` for a grant Codex does not
 /// read from a file.
 fn codex_auth_json(material: &Material) -> Option<Zeroizing<Vec<u8>>> {
-    let file = match material {
-        Material::CodexApiKey(key) => CodexAuthFile { auth_mode: "apikey", openai_api_key: Some(key.as_str()), tokens: None, last_refresh: None },
-        Material::CodexChatgpt { access_token, id_token, account_id, .. } => CodexAuthFile {
-            auth_mode: "chatgpt",
-            openai_api_key: None,
-            tokens: Some(CodexTokens { id_token: id_token.as_str(), access_token: access_token.as_str(), refresh_token: "", account_id: account_id.as_deref() }),
-            last_refresh: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-        },
-        _ => return None,
-    };
-    serde_json::to_vec_pretty(&file).ok().map(Zeroizing::new)
+    match material {
+        Material::CodexApiKey(key) => {
+            let file = CodexAuthFile { auth_mode: "apikey", openai_api_key: Some(key.as_str()), tokens: None, last_refresh: None };
+            serde_json::to_vec_pretty(&file).ok().map(Zeroizing::new)
+        }
+        Material::CodexChatgpt { access_token, id_token, account_id, .. } => {
+            serialize_codex_chatgpt_auth_json(access_token.as_str(), id_token.as_str(), account_id.as_deref())
+        }
+        _ => None,
+    }
 }
 
 // ------------------------------------------------------------- the store
@@ -2227,6 +2247,9 @@ pub struct LaunchGrant {
     /// Codex in a cloud workspace: the auth file the managed home links, or
     /// `Some(None)` for none at all. `None` elsewhere: the reader's own.
     pub codex_auth: Option<Option<PathBuf>>,
+    /// An isolated managed `CODEX_HOME` directory for ephemeral borrowed grants,
+    /// keeping the default managed Codex home completely untouched.
+    pub isolated_codex_home: Option<PathBuf>,
     launched: Option<Launched>,
     /// The agent account this Mac's launch resolved to (#980,
     /// `agent_accounts`): `local`, the saved key, or an added account.

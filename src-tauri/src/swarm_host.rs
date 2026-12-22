@@ -1685,25 +1685,20 @@ impl SwarmHost {
         self.pump_skipping_detailed(swarm_id, HashSet::new())
     }
 
-    /// Post a message to `swarm_id` and return the committed message plus the pending
-    /// wake recipient handles BEFORE pumping, so callers can register in-flight wakes
-    /// atomically against the committed sequence prior to delivery.
+    /// Post a message to `swarm_id` and return the committed message plus each pending
+    /// wake recipient paired with its actual pending sequence number BEFORE pumping, so
+    /// callers can register in-flight wakes atomically against each worker's real sequence.
     pub fn post_message_for_tracked_pump(
         &self,
         swarm_id: &str,
         author: &str,
         text: String,
         opts: crate::swarm_board::PostMessageOptions,
-    ) -> Result<(crate::swarm_board::SwarmBoardMessage, Vec<String>)> {
+    ) -> Result<(crate::swarm_board::SwarmBoardMessage, Vec<(String, u64)>)> {
         let message = self
             .manager
             .post_message_with_options(swarm_id, author, text, opts)?;
-        let pending_members: Vec<String> = self
-            .manager
-            .pending_wake_targets(swarm_id)
-            .into_iter()
-            .map(|(name, _, _, _)| name)
-            .collect();
+        let pending_members = self.manager.pending_wake_sequences(swarm_id);
         Ok((message, pending_members))
     }
 

@@ -1525,6 +1525,10 @@ pub struct TabRuntime {
     /// Set once the 401/auth retry-loop breaker aborts a stuck retry loop
     /// during the current turn, so one turn is interrupted at most once (PRO-610).
     auth_retry_loop_aborted: bool,
+    /// True only when the most recent admitted turn on this tab was sent directly
+    /// by the local desktop owner without remote collaboration, mobile, or shared-session
+    /// participant authority. Auto-resume is strictly gated on this provenance.
+    last_turn_local_owner_only: bool,
     /// An unanswered provider error and the diagnostic fingerprints a late Stop may repeat.
     /// Resuming work clears the pending outcome. It cannot make a diagnostic an assistant reply.
     pending_api_error: Option<[u8; 32]>,
@@ -4432,7 +4436,7 @@ impl SessionManager {
                 Arc::clone(&manager.sink),
                 Arc::new(ManagerAutoResumeDispatcher(dispatch_mgr)),
             );
-            if !cfg!(test) {
+            if cfg!(feature = "desktop") && !cfg!(test) {
                 manager.auto_resume.start_background_loop();
             }
         }
@@ -5296,6 +5300,7 @@ impl SessionManager {
             turn_by_command: false,
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
+            last_turn_local_owner_only: false,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: Instant::now(),
@@ -7038,20 +7043,15 @@ impl SessionManager {
         let received = Received::now(pressed_at);
         self.prepare_baseline(session_id, tab_id);
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
-        // Serialize manual-resume cancellation and automatic dispatch validation under the
-        // exact same per-tab admission lock so manual sends and auto-resume can never race.
-        if let Some(dispatch_id) = auto_resume_dispatch_id {
-            if !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
-                drop(admission);
-                self.forget_baseline(session_id, tab_id);
-                bail!("auto-resume dispatch was cancelled or superseded before send admission");
-            }
-        } else {
-            let _ = self.auto_resume.cancel(session_id, tab_id, "manual_resume");
-        }
         let admitted = received.at.elapsed();
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
+            if auto_resume_dispatch_id.is_some() {
+                drop(sharing);
+                drop(admission);
+                self.forget_baseline(session_id, tab_id);
+                bail!("auto-resume is disabled on shared sessions without explicit owner confirmation");
+            }
             share.host_takeover(tab_id, chrono::Utc::now().timestamp_millis());
             self.sink.emit("session_share_changed", &serde_json::json!({ "sessionId": session_id, "state": share.snapshot(chrono::Utc::now().timestamp_millis(), true) }));
             let host = share.host.clone();
@@ -7061,7 +7061,7 @@ impl SessionManager {
         } else {
             drop(sharing);
             let origin = if pressed_at.is_some() { crate::recovery_log::Origin::Composer } else { crate::recovery_log::Origin::Programmatic };
-            self.send_display_admitted(&admission, session_id, tab_id, text.clone(), text, images, files, origin, request_id, author)
+            self.send_display_admitted(&admission, session_id, tab_id, text.clone(), text, images, files, origin, request_id, author, auto_resume_dispatch_id.map(str::to_string))
         };
         drop(admission);
         self.forget_baseline(session_id, tab_id);
@@ -7299,9 +7299,9 @@ impl SessionManager {
     /// representation to the transcript.
     #[allow(clippy::too_many_arguments)]
     fn send_display_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
-        session_id: &str, tab_id: &str, text: String, display_text: String, images: Vec<ImageInput>, files: Vec<FileRef>, origin: crate::recovery_log::Origin, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>,
+        session_id: &str, tab_id: &str, text: String, display_text: String, images: Vec<ImageInput>, files: Vec<FileRef>, origin: crate::recovery_log::Origin, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>, auto_resume_dispatch_id: Option<String>,
     ) -> Result<SendOutcome> {
-        let outcome = self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text, display: display_text, author, shared_connection: None }, images, None, origin);
+        let outcome = self.send_admitted_inner(admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text, display: display_text, author, shared_connection: None }, images, None, origin, auto_resume_dispatch_id.as_deref());
         // The app declining to type into the tab's terminal is no error of
         // the agent's: nothing is raised in the tab, and the reason is said.
         if outcome.as_ref().is_err_and(|error| error.is::<follow::Refusal>()) {
@@ -7393,12 +7393,31 @@ impl SessionManager {
     /// answer is waiting for (#725).
     #[allow(clippy::too_many_arguments)]
     fn send_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
+        session_id: &str, tab_id: &str, prompt: PromptText,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin,
+    ) -> Result<SendOutcome> {
+        self.send_admitted_inner(admission, session_id, tab_id, prompt, images, receipt, origin, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_admitted_inner(&self, admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, mut prompt: PromptText,
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin,
+        auto_resume_dispatch_id: Option<&str>,
     ) -> Result<SendOutcome> {
         // Authoritative cross-device handoff fence enforced under per-tab admission lock,
         // covering ordinary, confirmed, mobile, member, and programmatic sends atomically.
         self.handoff_fences.ensure_writable(session_id, tab_id)?;
+        // Enforce auto-resume cancellation & dispatch validation across EVERY ingress
+        // (composer, phone/mobile, shared-session, member, bot, programmatic) atomically
+        // under the common per-tab admission lock.
+        if let Some(dispatch_id) = auto_resume_dispatch_id {
+            if !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
+                bail!("auto-resume dispatch was cancelled or superseded before send admission");
+            }
+        } else {
+            let _ = self.auto_resume.cancel(session_id, tab_id, "manual_resume");
+        }
         // Serialize note delivery with other sends; failed admission leaves the note pending.
         let revert_send = crate::checkpoints::send_lock(session_id, tab_id);
         let _revert_send = revert_send.lock().unwrap();
@@ -7420,7 +7439,15 @@ impl SessionManager {
         prompt.append_agent_context(&crate::checkpoints::context(&notes));
         // What the send found, before it changed anything.
         let found = self.runtime(session_id, tab_id).ok().map(|rt| { let rt = rt.lock().unwrap(); (rt.turn_open, rt.pending.len()) });
-        let outcome = self.deliver_admitted(admission, session_id, tab_id, prompt, images, receipt);
+        let outcome = self.deliver_admitted(
+            admission,
+            session_id,
+            tab_id,
+            prompt,
+            images,
+            receipt,
+            auto_resume_dispatch_id.is_some(),
+        );
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
         // A held follow-up has no user_message yet: it is not an answer, and
@@ -7466,9 +7493,10 @@ impl SessionManager {
         rt_arc.lock().unwrap().incident(|incidents, ctx| incidents.send(ctx, origin, admission, refusal, prompt_seq, found));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn deliver_admitted(&self, _admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, is_auto_resume: bool,
     ) -> Result<SendOutcome> {
         self.accepting_work()?;
         crate::issue_pipeline::admission::check(session_id, tab_id)?;
@@ -7480,6 +7508,20 @@ impl SessionManager {
         if prompt.collaboration.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2())
             && !matches!(tab.harness.as_str(), "claude" | "codex") {
             bail!("This engine has no collaboration-v2 final writer");
+        }
+        // Revalidate local-owner provenance for automatic continuations, and record provenance
+        // on every admitted turn so non-local-owner (collaborator/mobile/shared/bot) turns can
+        // never silently escalate to host authority via background auto-resume.
+        if is_auto_resume {
+            if !rt.last_turn_local_owner_only {
+                bail!("auto-resume requires a local-owner turn without remote/mobile/shared authority");
+            }
+        } else {
+            rt.last_turn_local_owner_only = prompt.collaboration.is_none()
+                && prompt.mobile.is_none()
+                && prompt.shared_connection.is_none()
+                && prompt.author.is_none()
+                && prompt.bot.is_none();
         }
         // Shutdown may have fenced and cleared this runtime while the sender
         // was waiting for its lock. Do not refill a cleared follow-up queue.
@@ -8851,6 +8893,24 @@ impl SessionManager {
                 return;
             }
             _ => {}
+        }
+        // Only arm automatic usage-limit recovery on local desktop tabs owned by the
+        // local user (where countdown/snooze/cancel UI controls are directly accessible)
+        // and never on headless remote servers or shared/collaborator/mobile turns.
+        if !cfg!(feature = "desktop") {
+            return;
+        }
+        if !rt.last_turn_local_owner_only {
+            return;
+        }
+        if self
+            .sharing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sessions
+            .contains_key(&rt.session_id)
+        {
+            return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
         if let Some(reset) = crate::session_recovery::extract_rate_limit_reset(payload, now_ms) {
@@ -11542,7 +11602,21 @@ impl SessionManager {
         let codex::home::Prepared { home, hooks_live } = match (&on.id, &on.home) {
             (Some(id), Some(_)) => codex::home::prepare_account(tab_cwd, exe, &store::root()?, id).context("prepare the account's Codex home")?,
             _ => {
-                let prepared = codex::home::prepare(tab_cwd, exe, grant.codex_auth.clone()).context("prepare the Codex home")?;
+                let prepared = if let (Some(isolated_home), Some(Some(auth_file))) =
+                    (&grant.isolated_codex_home, &grant.codex_auth)
+                {
+                    codex::home::prepare_isolated(
+                        isolated_home,
+                        auth_file,
+                        tab_cwd,
+                        exe,
+                        &store::root()?,
+                    )
+                    .context("prepare the isolated lent Codex home")?
+                } else {
+                    codex::home::prepare(tab_cwd, exe, grant.codex_auth.clone())
+                        .context("prepare the Codex home")?
+                };
                 env.push(("CODEX_HOME".to_string(), prepared.home.to_string_lossy().into_owned()));
                 prepared
             }

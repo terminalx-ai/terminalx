@@ -432,6 +432,7 @@ impl Rig {
             turn_by_command: false,
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
+            last_turn_local_owner_only: false,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: now,

@@ -315,25 +315,12 @@ fn ephemeral_tmpfs_grant_strips_refresh_tokens_and_enforces_anti_rollback_epoch(
 
     let applied = store
         .apply_sealed_grant(&sealed_v1, now + 1000)
-        .expect("epoch 1 grant must apply to tmpfs");
+        .expect("epoch 1 Claude grant must apply in memory");
     assert_eq!(applied.provider, "claude");
     assert_eq!(applied.epoch, 1);
-    assert!(applied.tmpfs_backed);
-
-    // Verify tmpfs file exists, has 0600 permissions, contains access material, and has ZERO refresh tokens.
-    let path = store.active_tmpfs_path(RelayCli::Claude).expect("tmpfs path must exist");
-    assert!(path.starts_with(tmp.path()));
-    let contents = std::fs::read_to_string(&path).expect("tmpfs grant file must be readable");
-    assert!(contents.contains("acc_ephemeral_1"));
-    assert!(!contents.to_ascii_lowercase().contains("refresh"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        let dir_mode = std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777;
-        assert_eq!(file_mode, 0o600);
-        assert_eq!(dir_mode, 0o700);
-    }
+    // Claude ephemeral grants stay strictly in zeroized memory with zero files on disk/tmpfs.
+    assert!(!applied.tmpfs_backed);
+    assert!(store.active_tmpfs_path(RelayCli::Claude).is_none());
 
     // Anti-rollback: replaying epoch 1 must be rejected!
     let replay_err = store
@@ -388,21 +375,16 @@ fn ephemeral_tmpfs_grant_strips_refresh_tokens_and_enforces_anti_rollback_epoch(
         .apply_sealed_grant(&bad_sealed, now + 5000)
         .expect_err("grant containing refresh_token must be rejected");
     assert_eq!(bad_err.code, "invalid_params");
-    // Disk file must still only hold epoch 2 (unchanged, no refresh token written).
-    let after_bad = std::fs::read_to_string(&path).unwrap();
-    assert!(after_bad.contains("acc_ephemeral_2"));
-    assert!(!after_bad.to_ascii_lowercase().contains("refresh"));
 
-    // Revoke deletes tmpfs file and drops zeroized in-memory bytes.
+    // Revoke drops zeroized in-memory bytes.
     assert!(store.active_material_len(RelayCli::Claude).is_some());
     let revoked = store.revoke(RelayCli::Claude);
     assert!(revoked.revoked);
-    assert!(!path.exists());
     assert!(store.active_material_len(RelayCli::Claude).is_none());
 
-    // Without tmpfs available, apply refuses persistent disk fallback.
-    store.set_tmpfs_override(None, true);
-    let sealed_v4 = mint_sealed_ephemeral_grant(
+    // Codex grant requires id_token, writes Codex TokenData auth.json with empty refresh_token
+    // into an immutable per-grant tmpfs file, and allocates an isolated managed CODEX_HOME.
+    let missing_id_tok = mint_sealed_ephemeral_grant(
         &info.grant_public_key_b64,
         &info.workspace_id,
         info.runtime_generation,
@@ -414,10 +396,86 @@ fn ephemeral_tmpfs_grant_strips_refresh_tokens_and_enforces_anti_rollback_epoch(
         now + 5000,
     )
     .unwrap();
+    let missing_id_err = store
+        .apply_sealed_grant(&missing_id_tok, now + 5500)
+        .expect_err("Codex grant without idToken must be rejected");
+    assert_eq!(missing_id_err.code, "invalid_params");
+
+    let codex_v1 = mint_sealed_ephemeral_grant(
+        &info.grant_public_key_b64,
+        &info.workspace_id,
+        info.runtime_generation,
+        RelayCli::Codex,
+        "cred-codex-local",
+        1,
+        300,
+        &json!({
+            "accessToken": "acc_codex_v1",
+            "idToken": "id_codex_v1",
+            "accountId": "acct_codex_1",
+            "refreshToken": "ref_never_sent"
+        }),
+        now + 5000,
+    )
+    .unwrap();
+    let codex_applied = store.apply_sealed_grant(&codex_v1, now + 5500).unwrap();
+    assert!(codex_applied.tmpfs_backed);
+    let codex_path = store.active_tmpfs_path(RelayCli::Codex).expect("Codex tmpfs path must exist");
+    assert!(codex_path.starts_with(tmp.path()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file_mode = std::fs::metadata(&codex_path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(codex_path.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+    }
+    let codex_disk: Value = serde_json::from_str(&std::fs::read_to_string(&codex_path).unwrap()).unwrap();
+    assert_eq!(codex_disk["auth_mode"], "chatgpt");
+    assert_eq!(codex_disk["tokens"]["access_token"], "acc_codex_v1");
+    assert_eq!(codex_disk["tokens"]["id_token"], "id_codex_v1");
+    assert_eq!(codex_disk["tokens"]["refresh_token"], "");
+    assert_eq!(codex_disk["tokens"]["account_id"], "acct_codex_1");
+    let lg = store.launch_grant_for("codex", None, now + 5600).expect("Codex launch grant");
+    assert!(lg.isolated_codex_home.is_some());
+    assert!(store.revoke(RelayCli::Codex).revoked);
+    assert!(!codex_path.exists());
+
+    // Without tmpfs available, Codex apply refuses persistent disk fallback.
+    store.set_tmpfs_override(None, true);
+    let sealed_v4 = mint_sealed_ephemeral_grant(
+        &info.grant_public_key_b64,
+        &info.workspace_id,
+        info.runtime_generation,
+        RelayCli::Codex,
+        "cred-codex-local",
+        2,
+        300,
+        &json!({ "accessToken": "acc_codex_only", "idToken": "id_codex_v2" }),
+        now + 5000,
+    )
+    .unwrap();
     let no_tmpfs_err = store
         .apply_sealed_grant(&sealed_v4, now + 6000)
         .expect_err("must refuse when no tmpfs directory is available");
     assert_eq!(no_tmpfs_err.code, "unavailable");
+}
+
+#[test]
+fn parses_ansi_colored_production_codex_device_code_prompt() {
+    const COLORED_PROMPT: &str = "\nWelcome to Codex [v\u{1b}[90m0.153.4\u{1b}[0m]\n\u{1b}[90mOpenAI's command-line coding agent\u{1b}[0m\n\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n1. Open this link in your browser and sign in to your account\n   \u{1b}[94mhttps://auth.openai.com/codex/device\u{1b}[0m\n\n2. Enter this one-time code \u{1b}[90m(expires in 15 minutes)\u{1b}[0m\n   \u{1b}[94mWXYZ-12345\u{1b}[0m\n\n";
+    let mut url = None;
+    let mut code = None;
+    for line in COLORED_PROMPT.lines() {
+        if let Some(u) = extract_allowed_url(RelayCli::Codex, line) {
+            url.get_or_insert(u);
+        }
+        if let Some(c) = extract_device_code(line) {
+            code.get_or_insert(c);
+        }
+    }
+    assert_eq!(url.as_deref(), Some("https://auth.openai.com/codex/device"));
+    assert_eq!(code.as_deref(), Some("WXYZ-12345"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -567,6 +625,8 @@ async fn e2ee_round_trip_auth_relay_and_ephemeral_grant_on_mock_remote_server() 
         300,
         &json!({
             "accessToken": "codex_ephemeral_access",
+            "idToken": "codex_ephemeral_id_token",
+            "accountId": "acct_e2ee_codex",
             "refreshToken": "codex_refresh_stripped"
         }),
         now,
@@ -584,8 +644,13 @@ async fn e2ee_round_trip_auth_relay_and_ephemeral_grant_on_mock_remote_server() 
 
     let tmpfs_file = rpc.auth_relay.grant_store().active_tmpfs_path(RelayCli::Codex).unwrap();
     let disk = std::fs::read_to_string(&tmpfs_file).unwrap();
-    assert!(disk.contains("codex_ephemeral_access"));
-    assert!(!disk.to_ascii_lowercase().contains("refresh"));
+    let disk_json: Value = serde_json::from_str(&disk).unwrap();
+    assert_eq!(disk_json["auth_mode"], "chatgpt");
+    assert_eq!(disk_json["tokens"]["access_token"], "codex_ephemeral_access");
+    assert_eq!(disk_json["tokens"]["id_token"], "codex_ephemeral_id_token");
+    assert_eq!(disk_json["tokens"]["refresh_token"], "");
+    assert_eq!(disk_json["tokens"]["account_id"], "acct_e2ee_codex");
+    assert!(!disk.contains("codex_refresh_stripped"));
 
     // Revoke over E2EE deletes tmpfs file.
     let revoked_val = manager

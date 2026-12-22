@@ -337,6 +337,7 @@ pub fn normalize_cancel_reason(raw: &str) -> &'static str {
         "session_stopped" => "session_stopped",
         "tab_closed" => "tab_closed",
         "superseded" => "superseded",
+        "restart_requires_confirmation" => "restart_requires_confirmation",
         _ => "user_cancelled",
     }
 }
@@ -350,6 +351,9 @@ struct WorkerState {
     self_dispatching: HashMap<String, String>,
     /// Monotonically increasing state revision to prevent out-of-order disk overwrites.
     revision: u64,
+    /// Set when a cancellation or clear failed durable disk write so the worker retries
+    /// durable persistence and refuses all future dispatches until storage recovers.
+    dirty_persist: bool,
 }
 
 impl WorkerState {
@@ -360,6 +364,7 @@ impl WorkerState {
             dispatched_set: HashSet::new(),
             self_dispatching: HashMap::new(),
             revision: 0,
+            dirty_persist: false,
         }
     }
 
@@ -539,6 +544,9 @@ impl AutoResumeWorker {
     pub fn confirm_dispatch_active(&self, session_id: &str, tab_id: &str, dispatch_id: &str) -> bool {
         let key = entry_key(session_id, tab_id);
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.dirty_persist {
+            return false;
+        }
         state.entries.get(&key).is_some_and(|current| {
             current.dispatch_id == dispatch_id && current.status == AutoResumeStatus::Dispatching
         })
@@ -546,7 +554,38 @@ impl AutoResumeWorker {
 
     fn persist_snapshot(&self, rev: u64, snapshot: &PersistedState) {
         if let Err(err) = self.persist_snapshot_durable(rev, snapshot) {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .dirty_persist = true;
             log::warn!("session_recovery: failed persisting auto-resume state: {err:#}");
+        }
+    }
+
+    fn flush_dirty_persist(&self) -> bool {
+        let pending = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.dirty_persist {
+                return true;
+            }
+            Some(state.next_snapshot_persisted())
+        };
+        if let Some((rev, snap)) = pending {
+            match self.persist_snapshot_durable(rev, &snap) {
+                Ok(()) => {
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.revision == rev {
+                        state.dirty_persist = false;
+                    }
+                    true
+                }
+                Err(err) => {
+                    log::warn!("session_recovery: durable persistence still failing; blocking auto-resume dispatch: {err:#}");
+                    false
+                }
+            }
+        } else {
+            true
         }
     }
 
@@ -572,9 +611,10 @@ impl AutoResumeWorker {
         let resume_at_ms = raw_target.min(max_target).max(now_ms.saturating_add(1_000));
 
         let key = entry_key(&req.session_id, &req.tab_id);
-        let (entry, action, snapshot_rev, snapshot) = {
+        let (previous, entry, action, snapshot_rev, snapshot) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut prior_attempts = 0u32;
+            let previous = state.entries.get(&key).cloned();
 
             if let Some(existing) = state.entries.get(&key) {
                 prior_attempts = existing.attempts_used;
@@ -610,9 +650,9 @@ impl AutoResumeWorker {
                         "Automatic resume budget reached for this turn window.".to_string(),
                     ),
                 };
-                state.entries.insert(key, exhausted.clone());
+                state.entries.insert(key.clone(), exhausted.clone());
                 let (rev, snap) = state.next_snapshot_persisted();
-                (exhausted, "exhausted", rev, snap)
+                (previous, exhausted, "exhausted", rev, snap)
             } else {
                 let armed = AutoResumeEntry {
                     session_id: req.session_id,
@@ -634,13 +674,27 @@ impl AutoResumeWorker {
                     cancel_reason: None,
                     last_error: None,
                 };
-                state.entries.insert(key, armed.clone());
+                state.entries.insert(key.clone(), armed.clone());
                 let (rev, snap) = state.next_snapshot_persisted();
-                (armed, "armed", rev, snap)
+                (previous, armed, "armed", rev, snap)
             }
         };
 
-        self.persist_snapshot(snapshot_rev, &snapshot);
+        if let Err(err) = self.persist_snapshot_durable(snapshot_rev, &snapshot) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state
+                .entries
+                .get(&key)
+                .is_some_and(|e| e.dispatch_id == entry.dispatch_id)
+            {
+                if let Some(prev) = previous {
+                    state.entries.insert(key, prev);
+                } else {
+                    state.entries.remove(&key);
+                }
+            }
+            return Err(format!("Failed to persist auto-resume timer: {err}"));
+        }
         self.wake.notify_all();
         self.emit(action, &entry);
         log::info!(
@@ -752,15 +806,20 @@ impl AutoResumeWorker {
             let (rev, snap) = state.next_snapshot_persisted();
             (previous, cloned, rev, snap)
         };
+        // NEVER roll back an in-memory cancellation back to Armed/Dispatching when disk
+        // persistence fails: keep the timer suppressed immediately, record `dirty_persist`
+        // so the worker retries durable persistence and blocks all future dispatches until
+        // storage recovers, and still report the durability error to direct callers.
         if let Err(err) = self.persist_snapshot_durable(cancelled.2, &cancelled.3) {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state
-                .entries
-                .get(&key)
-                .is_some_and(|e| e.dispatch_id == cancelled.1.dispatch_id && e.updated_at_ms == cancelled.1.updated_at_ms)
-            {
-                state.entries.insert(key, cancelled.0);
-            }
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .dirty_persist = true;
+            self.wake.notify_all();
+            self.emit("cancelled", &cancelled.1);
+            log::warn!(
+                "session_recovery: cancelled auto-resume in memory (reason={safe_reason}) but durable persist failed; blocking dispatches until flush succeeds: {err:#}"
+            );
             return Err(format!("Failed to persist auto-resume cancellation: {err}"));
         }
         self.wake.notify_all();
@@ -859,6 +918,11 @@ impl AutoResumeWorker {
         let Some(dispatcher) = dispatcher else {
             return 0;
         };
+
+        // Fail closed if an earlier cancellation/clear could not be persisted durably.
+        if !self.flush_dirty_persist() {
+            return 0;
+        }
 
         let mut dispatched_count = 0usize;
         let mut visited_keys: HashSet<String> = HashSet::new();
@@ -1045,6 +1109,14 @@ fn load_persisted(path: &Path) -> Option<WorkerState> {
             || (entry.status.is_pending() && state.dispatched_set.contains(&entry.dispatch_id))
         {
             entry.status = AutoResumeStatus::Dispatched;
+        } else if entry.status.is_pending() {
+            // Original sender permits/authority cannot be reconstructed safely across a
+            // process restart; require explicit owner confirmation instead of firing blindly.
+            entry.status = AutoResumeStatus::Cancelled;
+            entry.cancel_reason = Some("restart_requires_confirmation".to_string());
+            entry.last_error = Some(
+                "App restarted before timer elapsed; confirm manually to resume.".to_string(),
+            );
         }
         let key = entry_key(&entry.session_id, &entry.tab_id);
         state.entries.insert(key, entry);

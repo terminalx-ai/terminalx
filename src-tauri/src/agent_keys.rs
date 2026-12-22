@@ -1145,21 +1145,27 @@ pub fn launch_grant_on(harness: &str, cwd: &Path, choice: Choice<'_>) -> Result<
     }
     let Some(agent) = Agent::of(harness) else { return Ok(Default::default()) };
     let store = store()?;
-    // Only consume an ephemeral lent grant when the resolved account choice (tab,
-    // project default, and agent default) falls back to the default local login,
-    // so explicit saved keys or subscription accounts are never overridden.
-    let uses_default_local_login = store
-        .entry(agent)
-        .ok()
-        .map(|entry| {
-            let chosen = crate::agent_accounts::choose(&entry, choice.account, choice.project);
-            matches!(
-                crate::agent_accounts::login_of(&entry, &chosen),
-                crate::agent_accounts::Login::Local
-            )
-        })
-        .unwrap_or(choice.account.is_none());
-    if choice.account.is_none() && uses_default_local_login {
+    // Only consume an ephemeral lent grant after successfully resolving an implicit
+    // local fallback with NO explicit tab, project, or agent-level account assignment
+    // (including explicit `"local"` defaults) and no saved API key mode. Fail closed
+    // on account store errors.
+    let implicit_local_fallback = choice.account.is_none()
+        && match store.entry(agent) {
+            Ok(entry) => {
+                let explicit_project_choice = choice
+                    .project
+                    .and_then(|project| entry.project_defaults.get(project))
+                    .is_some_and(|id| crate::agent_accounts::exists(&entry, id));
+                let explicit_agent_default = entry
+                    .default_account
+                    .as_deref()
+                    .is_some_and(|id| crate::agent_accounts::exists(&entry, id));
+                let legacy_api_key_mode = entry.mode == Mode::ApiKey && entry.key.is_some();
+                !explicit_project_choice && !explicit_agent_default && !legacy_api_key_mode
+            }
+            Err(_) => false,
+        };
+    if implicit_local_fallback {
         if let Some(lent) = crate::remote::auth_relay::active_lent_launch_grant(harness, None) {
             return Ok(lent);
         }
