@@ -71,6 +71,8 @@ MACOS = EVERYTHING + APPLE_ONLY + (
     # Path dependencies Cargo builds for an Apple target alone (a build.rs and C++ that Linux never compiles).
     # test_macos_rust.py fails when Cargo.toml has one that is not here.
     "src-tauri/src/transcription/native-detector",
+    # The patched ureq: what it repairs happens on macOS alone.
+    "src-tauri/vendor/",
     # Approval wrappers depend on shell and loader behaviour on both operating systems.
     "src-tauri/src/harness/read_only",
 )

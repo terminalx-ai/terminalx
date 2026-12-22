@@ -2,6 +2,11 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
+/// How long a thread may take to reach the point a test waits for. It bounds a
+/// hang, not a speed: a thread that panics on purpose first prints a backtrace,
+/// and on CI's Mac one was not there after two seconds.
+const REACHED: std::time::Duration = std::time::Duration::from_secs(60);
+
 // Per-waiter, one-shot observation at the actual join helper boundary. No
 // production hook, shared global schedule, sleep or process fixture is added.
 thread_local! {
@@ -91,7 +96,7 @@ fn leader_exit_cannot_publish_terminal_receipt_before_reader_join() {
         blocked.recv().unwrap();
         ReaderEnd::Eof
     }).unwrap().begin();
-    ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    ready.recv_timeout(REACHED).unwrap();
     let stderr = start_reader("drain-err".into(), || ReaderEnd::Eof).unwrap().begin();
     let live = Arc::new(LiveChild { pid: 41, epoch: 7, stdin: Mutex::new(None), frame: Mutex::new(()), terminal: Arc::new(Mutex::new(None)) });
     let terminal = live.terminal.clone();
@@ -107,7 +112,7 @@ fn leader_exit_cannot_publish_terminal_receipt_before_reader_join() {
         let receipt = finish_readers(41, 7, true, Some(0), vec![stdout, stderr], &sink);
         *terminal.lock().unwrap() = Some(receipt);
     });
-    reached_join.recv_timeout(Duration::from_secs(2)).unwrap();
+    reached_join.recv_timeout(REACHED).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1); // Actual exit callback preceded join.
     assert_eq!(live.terminal_receipt(), None); // Waiter reached the join boundary.
     release.send(()).unwrap();
@@ -145,7 +150,7 @@ fn assert_panic_receipt(stdout: JoinHandle<ReaderEnd>, exit_payload: Option<Arc<
         done.fetch_add(1, Ordering::SeqCst);
         ReaderEnd::Eof
     }).unwrap().begin();
-    ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    ready.recv_timeout(REACHED).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let sink = ExitSink { calls: calls.clone(), panic_drop: exit_payload };
     let live = Arc::new(LiveChild { pid: 42, epoch: 8, stdin: Mutex::new(None), frame: Mutex::new(()), terminal: Arc::new(Mutex::new(None)) });
@@ -160,7 +165,7 @@ fn assert_panic_receipt(stdout: JoinHandle<ReaderEnd>, exit_payload: Option<Arc<
         let receipt = finish_readers(42, 8, false, None, vec![stdout, stderr], &sink);
         *terminal.lock().unwrap() = Some(receipt);
     });
-    reached_join.recv_timeout(Duration::from_secs(2)).unwrap();
+    reached_join.recv_timeout(REACHED).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(live.terminal_receipt(), None);
     release.send(()).unwrap();

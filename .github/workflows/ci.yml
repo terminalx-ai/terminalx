@@ -628,7 +628,9 @@ jobs:
       group: ci-macos-native-${{ github.event_name == 'push' && 'main' || github.run_id }}
       cancel-in-progress: false
     runs-on: macos-latest
-    timeout-minutes: 90
+    # A push builds one clippy pass and tests a part. The full run's own steps
+    # took 60 to 95 minutes on the same cache, before the binaries' and doc tests.
+    timeout-minutes: ${{ github.event_name == 'push' && 90 || 150 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

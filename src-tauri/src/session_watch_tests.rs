@@ -5931,8 +5931,8 @@ fn codex_automation_fails_if_the_server_exits_before_opening_the_thread() {
     use std::os::unix::fs::PermissionsExt;
     let rig = Rig::of(CliKind::Codex, "");
     let entry = codex_automation_entry(&rig, rig._dir.path());
-    let (provider, session_key, mut config, callback) =
-        rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+    let ((provider, session_key, mut config, callback), _, _, token) =
+        rig.manager.prepare_structured_stdio_launch_with_minted(&rig.rt, &entry, entry.tab(TAB).unwrap()).unwrap();
     let binary = rig._dir.path().join("codex-fixture");
     // Accept initialize and thread/start, then exit only after the first prompt
     // is queued. No stall watcher or configured run timeout is involved.
@@ -5953,6 +5953,8 @@ exit 1
         rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
             session_key, provider, provider_session_id: None,
         });
+        // As a start does: events of any other launch are not this tab's.
+        rt.structured_callback_token = Some(token);
         rt.open_turn();
         rt.status = TabStatus::InProgress;
     }
@@ -6997,8 +6999,9 @@ fn structured_stdio_attention_resolves_to_running_then_idle_without_sticky_reloa
     }
 
     let streamed = Mutex::new(String::new());
-    let mk_request = |id: &str| StructuredEvent::RuntimeRequest {
-        request: RuntimeRequest {
+    // The engine has recorded a request as open by the time its event is passed on.
+    let mk_request = |id: &str| {
+        let request = RuntimeRequest {
             request_id: id.into(),
             session_key: format!("{SESSION}:{TAB}"),
             kind: RuntimeRequestKind::Approval,
@@ -7013,7 +7016,9 @@ fn structured_stdio_attention_resolves_to_running_then_idle_without_sticky_reloa
             created_at_ms: 1,
             resolved_at_ms: None,
             cancel_reason: None,
-        },
+        };
+        rig.manager.structured_chat().register_request_for_tests(request.clone());
+        StructuredEvent::RuntimeRequest { request }
     };
 
     // 1. Attention required -> Waiting + needs_permission activity.
@@ -7259,6 +7264,129 @@ fn a_long_running_tool_call_past_max_turn_silence_is_not_prematurely_closed() {
     assert_eq!(rig.recovery(), None, "active tool call must NOT raise a timeout warning");
 
     rig.manager.terminals.kill(&rig.pane);
+}
+
+/// A prompt sent to a provider that dies or refuses as it starts fails, and its
+/// turn ends. So does the next one: it is not left waiting for the answer the
+/// first already had.
+#[cfg(unix)]
+#[test]
+fn a_provider_that_fails_as_it_starts_ends_the_turn_it_was_started_for() {
+    use std::os::unix::fs::PermissionsExt;
+    // Every request for a thread is refused, as Codex does while it cannot load
+    // its configuration.
+    let refuse = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"error":{"code":-32600,"message":"failed to load configuration: Model provider `nowhere` not found"}}\n' "$id" ;;
+  esac
+done"#;
+    let bin = tempfile::tempdir().unwrap();
+    assert!(crate::binpath::set_priority_dir(bin.path()));
+    let mut lost = Vec::new();
+    for (harness, name, body) in [
+        ("claude", "dies at once", "exit 3"),
+        ("claude", "dies after a moment", "sleep 0.05; exit 3"),
+        ("claude", "dies at the first message", "read -r line; exit 3"),
+        ("codex", "dies at once", "exit 3"),
+        ("codex", "dies after a moment", "sleep 0.05; exit 3"),
+        ("codex", "dies at the first message", "read -r line; exit 3"),
+        ("codex", "refuses the thread", refuse),
+    ] {
+        let rig = Rig::of(if harness == "claude" { CliKind::Claude } else { CliKind::Codex }, "");
+        rig.rt.lock().unwrap().engine = Engine::None;
+        let program = bin.path().join(harness);
+        std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in --version) echo 'codex-cli 0.166.0'; exit 0;; esac\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _claude = (harness == "claude").then(|| claude::pty::claude_program_for_tests(program.clone()));
+        index::save(&[serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(), "title": "Starts",
+            "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": harness, "transport": "structuredStdio", "created": index::now() }]
+        })).unwrap()]).unwrap();
+        for prompt in ["Build", "Build again"] {
+            let before = rig.events().len();
+            let sent = rig.manager.send(SESSION, TAB, prompt.into(), Vec::new());
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while rig.turn_open() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(10)); }
+            let said = rig.events().iter().skip(before).any(|event| matches!(&event.payload,
+                Payload::TurnCompleted { status: TurnStatus::Error, .. } | Payload::Error { .. }));
+            if rig.turn_open() || !(sent.is_err() || said) { lost.push(format!("{harness} {name}: {prompt}")); }
+        }
+        rig.manager.structured_chat().shutdown_all();
+    }
+    assert!(lost.is_empty(), "the failure was lost: {lost:?}");
+}
+
+/// Codex opened before the first message, as a tab does when it is shown, and
+/// refused a thread. Each message until then fails with Codex's own words, the
+/// first too, and once Codex accepts, the same chat goes on.
+#[cfg(unix)]
+#[test]
+fn a_message_after_codex_refused_a_thread_asks_for_one_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    assert!(crate::binpath::set_priority_dir(bin.path()));
+    let program = bin.path().join("codex");
+    std::fs::write(&program, r#"#!/bin/sh
+here=${0%/*}
+case "$1" in --version) echo 'codex-cli 0.166.0'; exit 0 ;; esac
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*)
+      if [ -e "$here/accepts" ]; then printf '{"id":%s,"result":{"thread":{"id":"thread-1"}}}\n' "$id"
+      else printf '{"id":%s,"error":{"code":-32600,"message":"%s"}}\n' "$id" "$(cat "$here/words")"; fi
+      echo asked >> "$here/asked" ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"turn-1"}}}\n' "$id"
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}'
+      printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}' ;;
+  esac
+done
+"#).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut wrong = Vec::new();
+    // What Codex 0.177 says to a config.toml it cannot load, and words that read
+    // as a refused sign-in, which take another way through the app.
+    for words in ["failed to load configuration: Model provider `nowhere` not found", "Not logged in"] {
+        for file in ["accepts", "asked"] { let _ = std::fs::remove_file(bin.path().join(file)); }
+        std::fs::write(bin.path().join("words"), words).unwrap();
+        let rig = Rig::of(CliKind::Codex, "");
+        rig.rt.lock().unwrap().engine = Engine::None;
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(), "title": "Refused",
+            "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": "codex", "transport": "structuredStdio", "created": index::now() }]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+        rig.manager.prewarm_structured_stdio_tab(&entry, entry.tab(TAB).unwrap());
+        let until = Instant::now() + Duration::from_secs(30);
+        while !(bin.path().join("asked").exists() && matches!(rig.rt.lock().unwrap().engine, Engine::StructuredStdio(_))) {
+            assert!(Instant::now() < until, "{words}: Codex was never asked for a thread");
+            std::thread::sleep(MOMENT);
+        }
+        // Nothing shows that the app has read the refusal, so it is given time to.
+        std::thread::sleep(Duration::from_millis(300));
+        for (prompt, accepts) in [("one", false), ("two", false), ("three", true)] {
+            if accepts { std::fs::write(bin.path().join("accepts"), "").unwrap(); }
+            let before = rig.events().len();
+            rig.manager.send(SESSION, TAB, prompt.into(), Vec::new()).unwrap();
+            let until = Instant::now() + Duration::from_secs(15);
+            while rig.turn_open() && Instant::now() < until { std::thread::sleep(MOMENT); }
+            let said: Vec<_> = rig.events().into_iter().skip(before).map(|event| event.payload).collect();
+            let right = if accepts {
+                said.iter().any(|payload| matches!(payload, Payload::TurnCompleted { status: TurnStatus::Ok, .. }))
+            } else {
+                serde_json::to_string(&said).unwrap().contains(words)
+            };
+            if rig.turn_open() || !right { wrong.push(format!("{words}, {prompt}: open {}, {said:?}", rig.turn_open())); }
+        }
+        rig.manager.structured_chat().shutdown_all();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

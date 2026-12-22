@@ -1273,6 +1273,15 @@ fn identity_path(path: &Path) -> PathBuf {
     result
 }
 
+/// Whether `path` is a folder with no `.git` in it or in any folder above it.
+/// Read from disk because a failing `git rev-parse` has other causes too: a
+/// repository Git refuses to read is still a repository.
+fn in_no_repository(path: &Path) -> bool {
+    path.is_dir() && path.ancestors().all(|folder| {
+        std::fs::symlink_metadata(folder.join(".git")).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 /// Refuse to act on an overlapping legacy cwd when its checkout can no
 /// longer be verified. A missing path can hide a pruned nested checkout, so
 /// neither a surviving ancestor nor a directory name proves its identity.
@@ -1286,6 +1295,12 @@ pub(crate) fn ensure_workspace_identity(sessions: &[SessionEntry], path: &Path) 
         }
         let normalized = identity_path(cwd);
         if !normalized.starts_with(&target) && !target.starts_with(&normalized) {
+            continue;
+        }
+        // A session in a plain folder above the target (`~/code`, holding
+        // the project) is in no checkout, and removing the target leaves its
+        // folder where it is.
+        if normalized != target && target.starts_with(&normalized) && session.checkout_root().is_none() && in_no_repository(&normalized) {
             continue;
         }
         if cwd.exists() {
@@ -3611,6 +3626,35 @@ mod tests {
         assert!(transcript.exists());
     }
 
+    fn a_session_in_a_plain_folder_above_the_project_does_not_block_removal() {
+        let _home = crate::store::temp_home();
+        let folder = tempfile::tempdir().unwrap();
+        let source = repo();
+        let project = folder.path().join("project");
+        git::run(source.path(), &["clone", "-q", source.path().to_str().unwrap(), project.to_str().unwrap()]).unwrap();
+        let fork = worktree_session(&project);
+        let root = PathBuf::from(&fork.cwd);
+        let above = session_in(folder.path(), folder.path().to_str().unwrap(), "Above the project");
+        index::update_session(&above.id, |entry| { entry.set_checkout_root(None); Ok(()) }).unwrap();
+        let transcript = said(&above.id, "above", "keep this conversation");
+
+        // A checkout it once had, or a repository Git cannot read, still
+        // leaves its identity open.
+        index::update_session(&above.id, |entry| { entry.set_checkout_root(folder.path().to_str()); Ok(()) }).unwrap();
+        assert!(workspace_disposition(&project, &root, false).unwrap_err().contains("Cannot establish the checkout"));
+        index::update_session(&above.id, |entry| { entry.set_checkout_root(None); Ok(()) }).unwrap();
+        std::fs::write(folder.path().join(".git"), "gitdir: /missing").unwrap();
+        assert!(workspace_disposition(&project, &root, false).unwrap_err().contains("Cannot establish the checkout"));
+        std::fs::remove_file(folder.path().join(".git")).unwrap();
+
+        assert_eq!(workspace_disposition(&project, &root, false).unwrap().session_ids, vec![fork.id.clone()]);
+        let removed = remove(&fork, SessionsFate::Delete, git::DirectDelete::Allowed, &|_| {}).unwrap();
+        assert_eq!(removed.sessions.len(), 1);
+        assert!(!root.exists());
+        assert!(index::get(&above.id).is_ok());
+        assert!(transcript.exists());
+    }
+
     fn removing_a_session_with_a_missing_cwd_removes_its_checkout() {
         let _home = crate::store::temp_home();
         let dir = repo();
@@ -4097,6 +4141,7 @@ mod tests {
         subdirectory_workspace_identity_handles_missing_paths_and_nested_worktrees();
         pruned_legacy_shared_checkout_is_not_removed_without_identity();
         recreated_pruned_nested_checkout_does_not_belong_to_parent();
+        a_session_in_a_plain_folder_above_the_project_does_not_block_removal();
     }
 
     #[test]

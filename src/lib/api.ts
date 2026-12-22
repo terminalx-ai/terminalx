@@ -4919,8 +4919,6 @@ export const issuePipelines = {
   continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
   setResolveConflicts: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_resolve_conflicts", { id, value }),
   setAutoMerge: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_auto_merge", { id, value }),
-  /** For a person, as automatic merge is: turning it on may push commits. */
-  setFixChecks: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_fix_checks", { id, value }),
   /** `commit` names the exact commit a person lets through, for the two actions that push one. */
   act: (id: string, action: PipelineAction | CiFixAction, commit?: string) => invoke<IssuePipeline>("issue_pipeline_act", { id, action, ...(commit === undefined ? {} : { commit }) }),
   /** Merge a cloud workspace's pull request with the reader's own `gh`, pinned to the reviewed commit; `repository` is the cloud project's own. */

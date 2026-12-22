@@ -145,7 +145,8 @@ export function ChatTabMenu({
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // A nested menu or dialog that took this Escape marks it as handled, and may be gone from the page by now.
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       // Let nested DropdownMenu or ConfirmDialog handle Escape first.
       if (hasOpenNestedOverlay()) return;
       if (editingKey) {

@@ -265,7 +265,7 @@ export function OnboardingChecklist({
             type="button"
             size="xs"
             variant="outline"
-            className="h-5 rounded-full px-2 text-2xs"
+            className="h-5 rounded-full px-2 text-xs"
             data-testid="onboarding-open-quick-setup"
             onClick={handleOpenQuickSetup}
           >

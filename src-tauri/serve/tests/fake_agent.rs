@@ -19,6 +19,8 @@ fn the_fake_cli_runs_under_the_real_harness() {
         return;
     }
     let world = AgentWorld::new();
+    // Where people install agents, which the runtime searches before PATH.
+    let started = world.decoy("claude");
     let serve = Serve::start(world.command(), &world.data);
 
     // A prompt: typed into the PTY, echoed by the transcript, answered, and
@@ -72,4 +74,5 @@ fn the_fake_cli_runs_under_the_real_harness() {
     // The transcript is the CLI's own file, under the isolated home.
     let transcripts = world.home.join(".claude").join("projects");
     assert!(std::fs::read_dir(&transcripts).unwrap().next().is_some(), "the fake wrote under {}", transcripts.display());
+    assert!(!started.exists(), "a claude that is not the world's was started: {:?}", std::fs::read_to_string(&started));
 }

@@ -654,7 +654,7 @@ async fn a_relay_only_machine_opens_no_port_and_is_paired_by_code_through_the_re
     });
     std::fs::write(&link, contents.to_string()).unwrap();
     // A fresh install after `terminalx-serve login` and the first `pair`: Relay only.
-    std::fs::write(world.data.join("settings.json"), json!({ "machines": { "allowOperating": true, "listen": "relay", "allowPublic": false } }).to_string()).unwrap();
+    common::agent::add_settings(&world.data, json!({ "machines": { "allowOperating": true, "listen": "relay", "allowPublic": false } }));
     let project = world.project.to_string_lossy().into_owned();
     std::fs::write(world.data.join("projects.json"), json!({ "projects": [{ "path": project, "name": "project", "kind": "git" }] }).to_string()).unwrap();
 

@@ -174,7 +174,7 @@ impl MacMini {
         let web = git_project(&root_of(&world).join("web"), "the web project\n");
         let projects = vec![world.project.clone(), web];
         register_projects(&world.data, &[&projects[0], &projects[1]]);
-        std::fs::write(world.data.join("settings.json"), json!({ "machineName": "Mac mini", "machines": { "allowOperating": true } }).to_string()).unwrap();
+        super::agent::add_settings(&world.data, json!({ "machineName": "Mac mini", "machines": { "allowOperating": true } }));
         let port = free_port();
         let mut command = world.machine_command();
         command.env("TERMINALX_MACHINE_HOST_PORT", port.to_string());
