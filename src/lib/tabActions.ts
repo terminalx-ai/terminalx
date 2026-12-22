@@ -1,5 +1,6 @@
 import { closeEditor, getEditors, openReview } from "@/lib/editors";
-import { agent, api, type TabLayout } from "@/lib/api";
+import { agent, api, pty, type TabLayout } from "@/lib/api";
+import { confirmInApp } from "@/lib/confirm";
 import type { SessionEntry } from "@/types/session";
 import { getBrowserState, navigateBrowserPage, openBrowserTab, refreshBrowserPages } from "@/lib/browser";
 import { getDraft } from "@/lib/drafts";
@@ -11,7 +12,7 @@ import { forgetCloseUndoFor } from "@/lib/closeUndo";
 import { isByHand } from "@/lib/tabFront";
 import { closedTabsOf, dropClosedTab, forgetClosed, getTabState, moveToPane, newPaneId, nextPaneId, panesOf, moveKey, refreshTabState, rememberClosed, saveTabLayout, settleLayout, tabKey, type ClosedHere, type TabStore } from "@/lib/tabLayouts";
 import { startTabAgent } from "@/lib/tabViews";
-import { openTerminal, type SelectedSessionTab } from "@/lib/terminal";
+import { openTerminal, type SelectedSessionTab, type TerminalPane } from "@/lib/terminal";
 
 export { workspaceRow, type TabRow };
 
@@ -318,6 +319,77 @@ export function busyTabs(tabs: readonly PeerTab[], running: ReadonlySet<string> 
     if (tab.kind === "agent" && getDraft(tab.id).trim()) reasons.push("unsent draft");
     return reasons.length ? [{ tab, reasons }] : [];
   });
+}
+
+/** How long the backend may take to say which shells are running a command before it counts as not saying. */
+const RUNNING_WAIT_MS = 2000;
+
+/** The panes among `ids` whose shell is running a command, or null when the backend does not say. */
+async function runningIn(ids: string[]): Promise<ReadonlySet<string> | null> {
+  if (!ids.length) return new Set();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const silent = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), RUNNING_WAIT_MS); });
+    const running = await Promise.race([pty.busy(ids), silent]);
+    return Array.isArray(running) ? new Set(running) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Asks before closing shells that are running a command, or that may be when the backend cannot say: closing one ends
+ * it. True when they may be closed.
+ */
+export async function confirmEndShells(panes: readonly Pick<TerminalPane, "id" | "title" | "exited">[]): Promise<boolean> {
+  const live = panes.filter((pane) => !pane.exited);
+  const running = await runningIn(live.map((pane) => pane.id));
+  const busy = running ? live.filter((pane) => running.has(pane.id)) : live;
+  if (!busy.length) return true;
+  const one = busy.length === 1;
+  return confirmInApp({
+    ...(running
+      ? {
+          title: one ? `Close “${busy[0].title}” while its command runs?` : `Close ${busy.length} terminals while their commands run?`,
+          body: one ? "The command is stopped. This can't be undone." : "The commands are stopped. This can't be undone.",
+          action: "Stop and close",
+        }
+      : {
+          title: one ? `Close “${busy[0].title}”?` : `Close ${busy.length} terminals?`,
+          body: one ? "It may still be running a command. Closing it stops that command." : "They may still be running commands. Closing them stops those commands.",
+          action: "Close",
+        }),
+    cancel: "Keep open",
+    destructive: true,
+  });
+}
+
+/**
+ * Asks before one tab is closed by its key, when closing it would stop something: an agent working or waiting for an
+ * answer, or a shell running a command. True when it may be closed; an idle chat closes at once, and Undo is offered.
+ */
+export async function confirmCloseTab(tab: PeerTab, label: string): Promise<boolean> {
+  if (isShellPeer(tab)) return confirmEndShells([{ id: peerPaneId(tab) ?? tab.id, title: label, exited: !!peerShell(tab)?.exited }]);
+  if (!peerIsLive(tab)) return true;
+  return confirmInApp({
+    title: peerStatus(tab) === "waiting" ? `Close “${label}” while it waits for your answer?` : `Close “${label}” while its agent is working?`,
+    body: "The agent stops. The conversation is kept, and you can reopen it.",
+    action: "Stop and close",
+    cancel: "Keep open",
+    destructive: true,
+  });
+}
+
+/** Close a review of the right panel, so that "Reopen closed tab" can bring it back. False when its unsaved text was kept. */
+export async function closeReview(sessionId: string, id: string): Promise<boolean> {
+  const session = getSessionStore().sessions.find((candidate) => candidate.id === sessionId);
+  const row = session ? workspaceRow(session) : null;
+  const tab = row?.tabs.find((candidate) => candidate.kind === "review" && candidate.id === id);
+  if (!(await closeEditor(id))) return false;
+  if (row && tab) noteClosed(sessionId, [tab], row);
+  return true;
 }
 
 /**

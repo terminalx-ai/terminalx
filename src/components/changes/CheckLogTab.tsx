@@ -135,7 +135,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-3">
       {failed ? <CircleX className="size-3.5 shrink-0 text-destructive" aria-hidden /> : <CircleCheck className="size-3.5 shrink-0 text-add" aria-hidden />}
       <span className="min-w-0 truncate text-xs font-medium">{check.name}</span>
-      <span className="min-w-0 truncate text-xs text-faint" data-testid="check-log-details">{said}</span>
+      <span className="min-w-0 truncate text-xs text-faint @max-[360px]:hidden" data-testid="check-log-details">{said}</span>
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         <Button size="sm" variant="outline" disabled={!log?.text} onClick={() => void copy()}><Copy />Copy log</Button>
         {source.rerunCheck && <Button size="sm" variant="outline" disabled={rerunning || running} onClick={() => void rerun()} title={failed ? "Re-run this run's failed jobs" : "Re-run this run"}>
@@ -145,12 +145,12 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
       </span>
     </div>
     <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs text-muted-foreground">
-      <div role="radiogroup" aria-label="Log shown" className="flex items-center rounded-md border border-border p-0.5">
+      <div role="radiogroup" aria-label="Log shown" className="flex shrink-0 items-center rounded-md border border-border p-0.5">
         {failed && <Segment selected={mode === "failed"} onSelect={() => setMode("failed")}>Failed steps</Segment>}
         <Segment selected={mode === "full"} onSelect={() => setMode("full")}>Full log</Segment>
       </div>
       {stepLabel && <span className="min-w-0 truncate text-faint" title={stepLabel} data-testid="check-log-step">{stepLabel}</span>}
-      <label className="ml-auto flex h-7 w-[200px] shrink-0 items-center gap-1.5 rounded-md border border-border px-2 text-faint focus-within:border-ring">
+      <label className="ml-auto flex h-7 w-[200px] min-w-24 items-center gap-1.5 rounded-md border border-border px-2 text-faint focus-within:border-ring">
         <Search className="size-3 shrink-0" aria-hidden />
         <input ref={find} value={query} onChange={(event) => setQuery(event.target.value)} spellCheck={false} placeholder="Find in log" aria-label="Find in log"
           onKeyDown={(event) => {

@@ -816,7 +816,7 @@ it("opens a PR from its header and refreshes the same identity after the checkou
     throw new Error(`Unexpected command: ${command}`);
   });
   const panel = render(<PrPanel cwd={cwd} branch="new-branch" active busy={false} inline />);
-  fireEvent.click(await screen.findByRole("button", { name: "Open PR #62 in centre tab" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open PR #62 in its own tab" }));
   const entry = getEditors().editors.find((e) => e.kind === "pr" && e.root === cwd)!;
   expect(entry.name).toBe("PR #62");
   if (entry.kind !== "pr") throw new Error("Expected PR entry");
@@ -1124,7 +1124,7 @@ describe("a GitLab project", () => {
     await screen.findByText(mr.title);
     await act(async () => {});
     expect(screen.queryByRole("button", { name: "Add to merge queue" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /centre tab/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /in its own tab/ })).toBeNull();
     for (const command of ["pr_conversation", "pr_review_threads", "pr_stack"]) expect(called(command), command).toBe(false);
     if (inline) expect(screen.getByRole("button", { name: `Open #${mr.number} on GitLab` })).toBeTruthy();
     else {

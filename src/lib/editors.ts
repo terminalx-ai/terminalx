@@ -11,9 +11,10 @@ import { clearSelectedReview, selectSessionTab } from "@/lib/terminal";
 import { isLocalKey } from "@/types/target";
 
 /**
- * A local session's files, diffs and pull requests are tabs of the session,
- * beside its chat (PRO-402). A cloud workspace's files and a checkout's (no
- * session) stay in the editor pane. Nothing here persists unsaved text. Tabs
+ * A session's files, diffs, pull requests, conflicts, check logs, artifacts
+ * and attachments are tabs of its right panel, beside its chat. A cloud
+ * workspace's files and a checkout's reviews (no session) stay in the editor
+ * pane, and so does all of it where a session has no panel. Nothing here persists unsaved text. Tabs
  * restore their locations after restart; files come back from disk and
  * unsaved buffers are guarded on close.
  */
@@ -111,8 +112,8 @@ export interface ConflictEditorEntry extends EditorBase {
   };
 }
 /**
- * A file attached to a sent message (PRO-290, screen 03.22), open in a centre
- * tab of its session beside the agent tabs, like a diff or a pull request.
+ * A file attached to a sent message (PRO-290, screen 03.22), open in a tab of
+ * its session's right panel, like a diff or a pull request.
  * `media` is how its content is drawn (text in the editor, or a media surface).
  */
 export interface AttachmentEditorEntry extends EditorBase {
@@ -121,8 +122,8 @@ export interface AttachmentEditorEntry extends EditorBase {
   attachment: AttachmentInfo;
 }
 /**
- * A pull request check's log, open in a centre tab of its session (PRO-394,
- * design 05.09). It holds the check as it was when opened; the tab reads the
+ * A pull request check's log, open in a tab of its session's right panel
+ * (PRO-394, design 05.09). It holds the check as it was when opened; the tab reads the
  * log itself. Not kept across a restart: a log is read fresh from GitHub.
  */
 export interface CheckLogEditorEntry extends EditorBase {
@@ -144,7 +145,7 @@ export interface CheckLogEditorEntry extends EditorBase {
 }
 /**
  * A local artifact published in a session (PRO-245), opened full-size in a
- * centre tab beside the agent tabs.
+ * tab of the right panel.
  */
 export interface ArtifactEditorEntry extends EditorBase {
   kind: "artifact";
@@ -172,6 +173,16 @@ export function hasFileTabs(_sessionId: string): boolean {
 /** Whether an editor entry belongs to the right side panel's top tab strip. */
 export function isPanelEditor(entry: EditorEntry): entry is FileEditorEntry & { placement: "panel" } {
   return !isReviewEditor(entry) && entry.placement === "panel";
+}
+
+/** An editor the right side panel draws as one of its tabs. */
+export type PanelTabEntry = FileEditorEntry | ReviewEditorEntry;
+/**
+ * Whether an entry is a tab of its session's right panel: a panel file, or a
+ * review. A checkout with no session draws its reviews in the editor pane.
+ */
+export function isPanelTabEntry(entry: EditorEntry): entry is PanelTabEntry {
+  return isPanelEditor(entry) || (isReviewEditor(entry) && !entry.sessionId.startsWith("checkout:"));
 }
 
 /**
@@ -256,7 +267,7 @@ export function restoreReviewTabs(raw: string | null): Pick<State, "editors" | "
 
 const isCommit = (value: unknown) => typeof value === "string" && /^[0-9a-f]{7,64}$/i.test(value);
 
-/** Which region took the last click or focus, so ⌘W closes the right thing. */
+/** Which region took the last click or focus, so ⌘W closes the right thing: the chats, or the files and reviews beside them. */
 export type Region = "chat" | "editor";
 
 interface State {
@@ -344,8 +355,18 @@ let nonce = 0;
  */
 export function openFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string, options?: { readOnly?: boolean }) {
   const id = openPanelFile(sessionId, root, rel, at, workspaceRoot, source, options);
-  showPanelFile(id);
+  revealEditor(sessionId, id);
   return id;
+}
+
+/** Put a session's file or review on screen: in its right panel, or its editor pane where it has none. It is what ⌘W closes next. */
+function revealEditor(sessionId: string, id: string) {
+  // A checkout's pane shows its reviews; its files are only in the panel.
+  if (!sessionId.startsWith("checkout:")) {
+    set({ active: { ...state.active, [sessionId]: id }, collapsed: { ...state.collapsed, [sessionId]: false } });
+  }
+  setLastFocused("editor");
+  showPanelFile(id);
 }
 
 /**
@@ -450,7 +471,7 @@ export function openPanelImage(
   const id = JSON.stringify(["panel-image", sessionId, srcHash]);
   const existing = state.editors.find((e) => e.id === id);
   if (existing) {
-    showPanelFile(existing.id);
+    revealEditor(sessionId, existing.id);
     return existing.id;
   }
   const takenRels = new Set(
@@ -484,13 +505,13 @@ export function openPanelImage(
     previewSrc: image.src,
   };
   set({ editors: [...state.editors, entry] });
-  showPanelFile(id);
+  revealEditor(sessionId, id);
   return id;
 }
 
 /**
- * Open (or focus) a file attached to a sent message (PRO-290) in a centre
- * tab of its session. Stored at `…/attachments/<session>/<folder>/<name>`:
+ * Open (or focus) a file attached to a sent message (PRO-290) in a tab of
+ * its session's right panel. Stored at `…/attachments/<session>/<folder>/<name>`:
  * the tab hangs off the session's attachments folder with `<folder>/<name>`
  * as its path, so two files of one name sent in different messages are two
  * tabs. Images, audio and video open in the media surfaces; markdown in
@@ -580,7 +601,7 @@ export function openPr(sessionId: string, root: string, pr: PrAssociation) {
 }
 
 /**
- * Open (or focus) a check's log in a centre tab (PRO-394). One tab per check:
+ * Open (or focus) a check's log in a tab of the right panel (PRO-394). One tab per check:
  * opening it again for a newer state of the check points the tab at that.
  */
 export function openCheckLog(sessionId: string, root: string, pr: { url: string; number: number }, check: Omit<CheckLogEditorEntry["check"], "prUrl" | "prNumber">, failures: number) {
@@ -592,7 +613,7 @@ export function openCheckLog(sessionId: string, root: string, pr: { url: string;
 }
 
 /**
- * Open (or focus) a local session artifact full-size in a centre tab (PRO-245).
+ * Open (or focus) a local session artifact full-size in a tab of the right panel (PRO-245).
  */
 export function openArtifactTab(
   sessionId: string,
@@ -624,7 +645,7 @@ export function conflictTabName(rel: string, conflicts: number): string {
 }
 
 /**
- * Open (or focus) a conflicted file of the merge in progress in a centre tab.
+ * Open (or focus) a conflicted file of the merge in progress in a tab of the right panel.
  * One tab per file: reopening it for a newer merge points it at that merge.
  */
 export function openConflict(sessionId: string, root: string, rel: string, merge: { head: string; mergeHead: string }, conflicts: number) {
@@ -740,8 +761,7 @@ export function setActiveEditor(sessionId: string, id: string | null) {
   if (entry && isPanelEditor(entry)) return;
   if (entry && isTabEditor(entry)) {
     selectSessionTab(sessionId, { kind: "review", id: entry.id });
-    // A file tab is also the session's active file, which the file tree marks.
-    if (isReviewEditor(entry) && !sessionId.startsWith("checkout:")) return;
+    if (isPanelTabEntry(entry)) return revealEditor(sessionId, entry.id);
   }
   set({ active: { ...state.active, [sessionId]: id }, collapsed: { ...state.collapsed, [sessionId]: false } });
 }
