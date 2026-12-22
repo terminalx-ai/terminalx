@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 // The automation itself is another module's: here only whether the move starts at once or waits.
-vi.mock("./pipelineLaunch", () => ({ preparePipelineLaunch: async (_s: string, _t: string, prompt: string) => prompt, preparePipelineContinuation: async (_s: string, _t: string, prompt: string) => prompt }));
+vi.mock("./pipelineLaunch", async (original) => ({ ...await original<typeof import("./pipelineLaunch")>(), preparePipelineLaunch: async (_s: string, _t: string, prompt: string) => prompt, preparePipelineContinuation: async (_s: string, _t: string, prompt: string) => prompt }));
 
 const { moveChatToProject, continuationPrompt } = await import("./continuation");
 const sessions = await import("./sessions");
