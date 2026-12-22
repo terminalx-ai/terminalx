@@ -23,7 +23,8 @@ export function Screen({ children, contentContainerStyle, title, titleActions, a
   const top = useTopBar();
   const style = { backgroundColor: palette.page };
   const constrained = maxWidth ? { maxWidth, width: "100%" as const, alignSelf: "center" as const } : null;
-  const content = [styles.screen, constrained, { paddingBottom: (inTabs ? bar : insets.bottom) + 24 }, contentContainerStyle];
+  const bottomInset = Math.max(insets.bottom, bar);
+  const content = [styles.screen, constrained, { paddingBottom: bottomInset + 24 }, contentContainerStyle];
   if (!inTabs) return <ScrollView automaticallyAdjustContentInsets contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" style={style} contentContainerStyle={content} refreshControl={refreshControl} {...props}>{aboveTitle}{title ? <LargeTitle title={title}>{titleActions}</LargeTitle> : null}{children}</ScrollView>;
   const { contentInset, contentOffset, scrollIndicatorInsets, paddingTop } = top.insets;
   // Where the content is padded rather than inset, the pull-to-refresh spinner is moved below the bar.

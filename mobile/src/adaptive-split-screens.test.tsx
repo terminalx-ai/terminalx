@@ -10,10 +10,24 @@ const mocks = vi.hoisted(() => ({
   windowDims: { width: 390, height: 844, scale: 3, fontScale: 1 },
 }));
 
-vi.mock("react-native", async () => ({
-  ...(await import("@mobile/ui/testing/native")),
-  useWindowDimensions: () => mocks.windowDims,
-}));
+vi.mock("react-native", async () => {
+  const native = await import("@mobile/ui/testing/native");
+  const flatten = (value: unknown): Record<string, unknown> => {
+    if (!value) return {};
+    if (Array.isArray(value)) return Object.assign({}, ...value.map(flatten));
+    return typeof value === "object" ? (value as Record<string, unknown>) : {};
+  };
+  const ScrollViewWithContentStyle = ({ contentContainerStyle, children, testID }: { contentContainerStyle?: unknown; children?: ReactNode; testID?: string }) => {
+    const flat = flatten(contentContainerStyle);
+    const pb = typeof flat.paddingBottom === "number" ? `${flat.paddingBottom}px` : undefined;
+    return <div data-testid={testID} style={pb ? { paddingBottom: pb } : undefined}>{children}</div>;
+  };
+  return {
+    ...native,
+    ScrollView: ScrollViewWithContentStyle,
+    useWindowDimensions: () => mocks.windowDims,
+  };
+});
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 24, bottom: 20, left: 0, right: 0 }),
 }));
@@ -34,9 +48,11 @@ vi.mock("@mobile/ui/notifications/SessionNotifications", () => ({
 }));
 
 import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
+import { Screen } from "@mobile/ui/primitives";
 import { ScreenHeader } from "@mobile/ui/SessionChrome";
 import { SessionListRow } from "@mobile/ui/SessionListRow";
 import { SplitDetailPlaceholder, useSplitPane } from "@mobile/ui/split-pane-context";
+import { InTabs, TabBarInset } from "@mobile/ui/tab-bar-inset";
 import { requestSplitSession, takeSplitSession } from "@mobile/state/split-session-handoff";
 import type { ChatRow } from "@mobile/data/session-list";
 
@@ -242,5 +258,28 @@ describe("Adaptive List + Detail Split Layout (Tablets, iPad, Foldables & iPhone
       title: "Live work",
     });
     expect(takeSplitSession()).toBeNull();
+  });
+
+  it("preserves TabBarInset bottom clearance for Screen inside embedded split detail panes", async () => {
+    mocks.windowDims = { width: 768, height: 1024, scale: 2, fontScale: 1 };
+    await render(
+      <InTabs.Provider value={true}>
+        <TabBarInset.Provider value={82}>
+          <AdaptiveSplitLayout
+            options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
+            master={<div data-testid="master-col">List</div>}
+            detail={
+              <Screen testID="embedded-detail-screen">
+                <div>Settings content</div>
+              </Screen>
+            }
+          />
+        </TabBarInset.Provider>
+      </InTabs.Provider>,
+    );
+    const scrollEl = container!.querySelector('[data-testid="embedded-detail-screen"]') as HTMLElement | null;
+    expect(scrollEl).not.toBeNull();
+    // 82px floating tab bar inset + 24px breathing room = 106px (never drops back to insets.bottom + 24 = 44px)
+    expect(scrollEl!.style.paddingBottom).toBe("106px");
   });
 });

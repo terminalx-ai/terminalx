@@ -11,6 +11,7 @@ import { Button, Card, SectionTitle } from "@mobile/ui/primitives";
 import { Spinner } from "@mobile/ui/Spinner";
 import { OrganizationDeleteBulk } from "@mobile/ui/OrganizationDeleteBulk";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 
 /**
@@ -25,6 +26,7 @@ export default function AccountScreen() {
   const split = useSplitPane();
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
   const connectedCatalog = useCloudCatalog();
   const user = app.session?.user;
   const accountId = user?.userId ?? user?.email ?? null;
@@ -64,7 +66,7 @@ export default function AccountScreen() {
       { text: "Sign out", style: "destructive", onPress: () => void signOut() },
     ],
   );
-  return <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: palette.page }} contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 24 }]}>
+  return <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: palette.page }} contentContainerStyle={[styles.page, { paddingBottom: Math.max(insets.bottom, tabBarInset) + 24 }]}>
     {user ? <>
       <Card style={styles.block}>
         <Text style={[styles.label, { color: palette.muted }]}>Signed in as</Text>
