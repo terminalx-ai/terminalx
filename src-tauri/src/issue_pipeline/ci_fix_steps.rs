@@ -160,10 +160,6 @@ pub(super) fn decide(host: &dyn Host, id: &str, action: Action, commit: Option<&
     })
 }
 
-/// Runs whose author was seen idle while a fix is asked of it: in which turn,
-/// and since when. Only between looks; a restart settles such a run itself.
-static IDLE: Mutex<BTreeMap<String, (String, DateTime<Utc>)>> = Mutex::new(BTreeMap::new());
-
 impl Step<'_> {
     fn fix(&mut self) -> &mut CiFix {
         self.p.ci_fix.get_or_insert_default()
@@ -288,7 +284,7 @@ impl Step<'_> {
                 }
                 return Ok(true);
             }
-            if self.p.state == State::Working && !self.idle_for_long() { return Ok(true); }
+            if self.p.state == State::Working && self.answer_awaited() { return Ok(true); }
             let why = match &self.p.reason {
                 Some(StopReason::SessionStopped { detail, .. }) => sentence(detail),
                 _ => "The author session's report on this fix never came.".into(),
@@ -336,25 +332,6 @@ impl Step<'_> {
         if !self.author_free(pr, &names)? { return Ok(true); }
         self.send_fix(pr, &failures, &names)?;
         Ok(true)
-    }
-
-    /// The author was seen at work: idle counts from after it.
-    pub(super) fn author_works(&self) {
-        IDLE.lock().unwrap_or_else(|error| error.into_inner()).remove(&self.p.id);
-    }
-
-    /// Whether the author was idle at an earlier look too, in the turn this fix
-    /// began. The end of a turn is told beside the looks and waits for the one
-    /// under way: an author just seen idle may have its report on the way.
-    fn idle_for_long(&mut self) -> bool {
-        let now = self.host.now();
-        let turn = format!("{} {}", self.fix().phase_since.clone().unwrap_or_default(), self.p.reminded);
-        let mut idle = IDLE.lock().unwrap_or_else(|error| error.into_inner());
-        let seen = idle.entry(self.p.id.clone()).or_insert_with(|| (turn.clone(), now));
-        if seen.0 != turn { *seen = (turn, now); }
-        let over = (now - seen.1).num_minutes() >= ci_fix::IDLE_MINUTES;
-        if over { idle.remove(&self.p.id); }
-        over
     }
 
     /// The failure in hand. One at another commit is a new one.

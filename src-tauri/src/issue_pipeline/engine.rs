@@ -32,6 +32,12 @@ pub use ci_fix_steps::{fix_checks_now, pull_requests_being_fixed, set_fix_checks
 
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
+/// How long an author at work on an answer may be idle before its report is
+/// taken as never coming.
+const IDLE_MINUTES: i64 = 2;
+/// Runs whose author was seen idle while its report is awaited: in which
+/// turn, and since when. Only between looks; a restart settles such a run itself.
+static IDLE: Mutex<BTreeMap<String, (String, DateTime<Utc>)>> = Mutex::new(BTreeMap::new());
 
 /// How long a reviewer that says its own checks are still running is waited
 /// for before it is asked for its verdict on what it has.
@@ -908,6 +914,7 @@ impl Step<'_> {
             return;
         }
         let Some(reason) = self.p.reason.clone() else { return };
+        self.author_works();
         self.settle(State::Working, None, ANSWERED);
         self.p.answered = Some(reason);
         let author = self.p.author.session_id.clone();
@@ -936,6 +943,43 @@ impl Step<'_> {
         let workspace = self.host.workspace(&self.cwd).ok()?;
         let own = workspace.branch.as_deref() == Some(self.p.branch.as_str()) && !same_commit(&workspace.head, reviewed) && !same_commit(&workspace.head, head);
         (own && self.host.unpushed(&self.cwd, &workspace.head)).then(|| format!("{} The author's fix {} is only in this session's checkout and was not pushed.", reason.describe(), short(&workspace.head)))
+    }
+
+    /// Whether the author may still report on what it was sent, a person's
+    /// answer or a CI fix: it is at work, or was not yet seen idle for as long
+    /// as a report takes to come. The end of a turn is told beside the looks,
+    /// on a thread of its own: a look in between would put the stop back, and
+    /// the report would find nothing left to settle.
+    fn answer_awaited(&self) -> bool {
+        if self.host.agent_busy(&self.p.author) {
+            self.author_works();
+            return true;
+        }
+        let now = self.host.now();
+        // Each CI fix, and the turn it is reminded in, counts from its own start.
+        let turn = format!("{} {}", self.p.ci_fix.as_ref().and_then(|fix| fix.phase_since.as_deref()).unwrap_or_default(), self.p.reminded);
+        let mut idle = IDLE.lock().unwrap_or_else(|error| error.into_inner());
+        let seen = idle.entry(self.p.id.clone()).or_insert_with(|| (turn.clone(), now));
+        if seen.0 != turn { *seen = (turn, now); }
+        let over = (now - seen.1).num_minutes() >= IDLE_MINUTES;
+        if over { idle.remove(&self.p.id); }
+        !over
+    }
+
+    /// The author was seen at work, or sent to it: idle counts from after it.
+    fn author_works(&self) {
+        IDLE.lock().unwrap_or_else(|error| error.into_inner()).remove(&self.p.id);
+    }
+
+    /// Whether a look leaves the run to the author for now, and only notices
+    /// an end. On a CI fix it does so only while the author is at work: once
+    /// that is idle, a push of somebody else's is to be seen at once, and
+    /// `fix_failed_checks` waits for the report itself.
+    fn look_waits(&self) -> bool {
+        if !self.p.ci_fix.as_ref().is_some_and(|fix| fix.is(super::ci_fix::FIXING)) { return self.answer_awaited(); }
+        let busy = self.host.agent_busy(&self.p.author);
+        if busy { self.author_works(); }
+        busy
     }
 
     /// The turn a person's answer started ended without settling anything
@@ -3617,8 +3661,7 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<
             if step.p.pr.is_none() { return Ok(()); }
             // Before the merge stage, or while the author works on a person's
             // answer, only an end is looked for: merged or closed by someone.
-            let answering = step.p.answered.is_some() && step.host.agent_busy(&step.p.author);
-            if answering { step.author_works(); }
+            let answering = step.p.answered.is_some() && step.look_waits();
             if step.p.stage == Stage::Merge && !answering { step.evaluate(Merger::Pipeline) } else { step.notice_outcome() }
         }),
     }
@@ -3766,9 +3809,8 @@ pub fn poll(host: &dyn Host) {
             // decides again. Until then only a merge or a close made
             // meanwhile is noticed, or the stop it was answered out of would
             // be put back halfway through that turn. One whose turn's end was
-            // never heard is looked at as before once it sits idle.
-            if step.p.answered.is_some() && step.host.agent_busy(&step.p.author) {
-                step.author_works();
+            // never heard is looked at as before once it has sat idle a while.
+            if step.p.answered.is_some() && step.look_waits() {
                 return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) };
             }
             if step.watch_conflicts()? {
