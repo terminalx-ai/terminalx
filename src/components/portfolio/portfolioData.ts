@@ -177,6 +177,7 @@ let reportsStore: ReportsStoreState = {
 let reportsRequestSeq = 0;
 let activeReportsOutcome: Promise<ReportsRefreshOutcome> | null = null;
 let latestReportsOutcome: ReportsRefreshOutcome | null = null;
+let managerActionTail: Promise<void> = Promise.resolve();
 const reportsListeners = new Set<() => void>();
 let reportsListening = false;
 
@@ -189,10 +190,21 @@ function setReportsStore(patch: Partial<ReportsStoreState>) {
   emitReports();
 }
 
+/** Serialize Portfolio Manager lookup, creation, and prompt delivery so overlapping requests never race. */
+export function runPortfolioManagerAction<T>(fn: () => Promise<T>): Promise<T> {
+  const next = managerActionTail.then(fn, fn);
+  managerActionTail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
 export function resetPortfolioStoresForTests() {
   reportsRequestSeq += 1;
   activeReportsOutcome = null;
   latestReportsOutcome = null;
+  managerActionTail = Promise.resolve();
   reportsStore = { data: EMPTY_REPORTS, loaded: false, loading: false, error: null, updatedAt: null };
   emitReports();
   if (quotaResetTimer !== null) {
@@ -559,16 +571,19 @@ export function usePortfolioChangelog(filter?: ChangelogFilter) {
   const kind = filter?.kind ?? null;
   const limit = filter?.limit ?? 100;
   const before = filter?.before ?? null;
+  const activeFilterRef = useRef({ sectionId, kind, limit, before });
+  activeFilterRef.current = { sectionId, kind, limit, before };
 
   const refresh = useCallback(async () => {
     const seq = ++seqRef.current;
+    const current = activeFilterRef.current;
     setLoading(true);
     setError(null);
     try {
-      const payload: Record<string, unknown> = { limit };
-      if (sectionId) payload.sectionId = sectionId;
-      if (kind) payload.kind = kind;
-      if (before) payload.before = before;
+      const payload: Record<string, unknown> = { limit: current.limit };
+      if (current.sectionId) payload.sectionId = current.sectionId;
+      if (current.kind) payload.kind = current.kind;
+      if (current.before) payload.before = current.before;
       const res = await invoke<ChangelogEntry[] | { entries?: ChangelogEntry[] } | null>(
         "workstreams_changelog_list",
         { query: payload },
@@ -584,11 +599,11 @@ export function usePortfolioChangelog(filter?: ChangelogFilter) {
         setLoading(false);
       }
     }
-  }, [sectionId, kind, limit, before]);
+  }, []);
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, sectionId, kind, limit, before]);
 
   useEffect(() => {
     let active = true;
@@ -702,6 +717,12 @@ export async function sendPromptToPortfolioManager(
     await agent.ensureStarted(sessionId, tabId);
   } catch {
     // Headless or already-started harnesses still accept agent.send directly.
+  }
+  // Revalidate both the experimental.portfolio gate and active Portfolio Manager
+  // identity after tab startup so a concurrent replacement never delivers to a stale thread.
+  const latest = await refreshPortfolioReports({ throwOnError: true });
+  if (latest.portfolioManagerSessionId !== sessionId) {
+    throw new Error("Portfolio Manager changed before the request could be delivered. Please retry.");
   }
   await agent.send(sessionId, tabId, trimmed);
   openPortfolioThread(sessionId);

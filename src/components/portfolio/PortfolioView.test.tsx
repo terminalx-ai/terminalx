@@ -12,7 +12,9 @@ import {
   refreshPortfolioQuotaPace,
   refreshPortfolioReports,
   resetPortfolioStoresForTests,
+  runPortfolioManagerAction,
   selectWorkstreamRows,
+  sendPromptToPortfolioManager,
   type ChangelogEntry,
   type QuotaPaceSnapshot,
   type WorkstreamReportsState,
@@ -70,9 +72,19 @@ vi.mock("@/lib/sessions", () => ({
     selectedPortfolioWorkstreamId: mockSelectedPortfolioWorkstreamId,
     navigationVersion: 1,
   }),
+  getSessionStore: () => ({
+    sessions: mockLocalSessions,
+    selectedPortfolioWorkstreamId: mockSelectedPortfolioWorkstreamId,
+    navigationVersion: 1,
+  }),
   conversationTitle: (s: SessionEntry) => s.title,
   selectSession: (id: string) => mocks.selectSession(id),
-  upsertSession: (s: SessionEntry) => mocks.upsertSession(s),
+  upsertSession: (s: SessionEntry) => {
+    mocks.upsertSession(s);
+    if (!mockLocalSessions.some((x) => x.id === s.id)) {
+      mockLocalSessions = [...mockLocalSessions, s];
+    }
+  },
   archiveSessions: (ids: string[], archived: boolean) => mocks.archiveSessions(ids, archived),
   setSelectedPortfolioWorkstreamId: (id: string | null) => mocks.setSelectedPortfolioWorkstreamId(id),
 }));
@@ -623,12 +635,14 @@ describe("PortfolioView 4-view control room", () => {
     resetPortfolioStoresForTests();
     mocks.agentSend.mockReset().mockResolvedValue(undefined);
     mocks.selectSession.mockReset();
-    mocks.invoke.mockImplementation(async (command: string) => {
-      if (command === "workstreams_reports_get") return { portfolioManagerSessionId: null, reports: {} };
+    let currentPm: string | null = null;
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "workstreams_reports_get") return { portfolioManagerSessionId: currentPm, reports: {} };
       if (command === "quota_pace_get") return null;
       if (command === "workstreams_changelog_list") return [];
       if (command === "workstreams_portfolio_manager_set") {
-        return { portfolioManagerSessionId: "new-pm-session", reports: {} };
+        currentPm = (args?.sessionId as string | null) ?? null;
+        return { portfolioManagerSessionId: currentPm, reports: {} };
       }
       return null;
     });
@@ -820,6 +834,39 @@ describe("PortfolioView 4-view control room", () => {
       }
       await expect(authReq).rejects.toThrow("backend down");
     }
+  });
+
+  it("aborts prompt delivery if the Portfolio Manager changes during tab startup and serializes overlapping manager actions", async () => {
+    let activePm = "pm-1";
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "workstreams_reports_get") {
+        return { portfolioManagerSessionId: activePm, reports: {} };
+      }
+      return null;
+    });
+    mocks.agentEnsureStarted.mockImplementationOnce(async () => {
+      // Another actor replaces the Portfolio Manager while pm-1 is starting up
+      activePm = "pm-2";
+    });
+    mocks.agentSend.mockReset();
+    await expect(
+      sendPromptToPortfolioManager("pm-1", "Rebalance now", mockLocalSessions),
+    ).rejects.toThrow("Portfolio Manager changed");
+    expect(mocks.agentSend).not.toHaveBeenCalled();
+
+    // Serialized queue runs overlapping actions strictly sequentially
+    const order: string[] = [];
+    const p1 = runPortfolioManagerAction(async () => {
+      order.push("start-1");
+      await new Promise((r) => setTimeout(r, 10));
+      order.push("end-1");
+    });
+    const p2 = runPortfolioManagerAction(async () => {
+      order.push("start-2");
+      order.push("end-2");
+    });
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["start-1", "end-1", "start-2", "end-2"]);
   });
 
   it("shows a clean empty state when no workstreams exist yet", async () => {

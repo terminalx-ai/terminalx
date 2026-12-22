@@ -4914,7 +4914,10 @@ const OUTWARD_SAFE_ACTIONS: &[&str] = &["stop", "refresh"];
 fn is_portfolio_mutation(command: &str) -> bool {
     matches!(
         command,
-        "sections.manage"
+        "sessions.pin"
+            | "sessions.unpin"
+            | "sessions.status"
+            | "sections.manage"
             | "workstreams.report.publish"
             | "workstreams.changelog.append"
             | "workstreams.portfolioManager.set"

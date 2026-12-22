@@ -564,6 +564,10 @@ export async function createPortfolioManagerThread(
     } catch {
       // Headless or already-started harnesses still accept agent.send directly.
     }
+    const latest = await refreshWorkstreamReports();
+    if (latest.portfolioManagerSessionId !== session.id) {
+      throw new Error("Portfolio Manager changed before the briefing could be delivered.");
+    }
     await agent.send(session.id, firstTab.id, prompt);
   }
 

@@ -14,13 +14,14 @@ import {
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { refreshLocalSections, useLocalSections } from "@/lib/localSections";
-import { setSelectedPortfolioWorkstreamId, useSessionStore } from "@/lib/sessions";
+import { getSessionStore, setSelectedPortfolioWorkstreamId, useSessionStore } from "@/lib/sessions";
 import {
   collectHostFilterOptions,
   createPortfolioManagerSession,
   formatRelativeTime,
   openPortfolioThread,
   refreshPortfolioReports,
+  runPortfolioManagerAction,
   selectWorkstreamRows,
   sendPromptToPortfolioManager,
   usePortfolioChangelog,
@@ -136,23 +137,29 @@ export function PortfolioView() {
       setManagerError(null);
       setAskingManager(true);
       try {
-        // Resolve the authoritative Portfolio Manager from the backend so a
-        // pending or failed report refresh never routes pacing instructions to a stale thread.
-        const latest = await refreshPortfolioReports({ throwOnError: true });
-        const liveManagerId = latest.portfolioManagerSessionId ?? null;
-        const managerIsLive = Boolean(
-          liveManagerId && unifiedSessions.some((s) => s.id === liveManagerId && !s.archived),
-        );
-        const trimmed = prompt?.trim();
-        if (managerIsLive && liveManagerId) {
-          if (!trimmed) {
-            openPortfolioThread(liveManagerId);
-          } else {
-            await sendPromptToPortfolioManager(liveManagerId, trimmed, store.sessions);
+        await runPortfolioManagerAction(async () => {
+          // Resolve the authoritative Portfolio Manager from the backend inside the
+          // serialized manager queue so overlapping requests never spawn duplicate managers.
+          const latest = await refreshPortfolioReports({ throwOnError: true });
+          const liveManagerId = latest.portfolioManagerSessionId ?? null;
+          const liveLocalSessions =
+            typeof getSessionStore === "function" ? getSessionStore().sessions : store.sessions;
+          const managerIsLive = Boolean(
+            liveManagerId &&
+              (unifiedSessions.some((s) => s.id === liveManagerId && !s.archived) ||
+                liveLocalSessions.some((s) => s.id === liveManagerId && !s.archived)),
+          );
+          const trimmed = prompt?.trim();
+          if (managerIsLive && liveManagerId) {
+            if (!trimmed) {
+              openPortfolioThread(liveManagerId);
+            } else {
+              await sendPromptToPortfolioManager(liveManagerId, trimmed, liveLocalSessions);
+            }
+            return;
           }
-          return;
-        }
-        await createPortfolioManagerSession(trimmed);
+          await createPortfolioManagerSession(trimmed);
+        });
       } catch (cause) {
         setManagerError(errorMessage(cause));
       } finally {

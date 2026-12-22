@@ -551,6 +551,17 @@ where
             auth_err = Some(err);
             return Ok(None);
         }
+        if let Some(ref sid) = cleaned {
+            ensure!(
+                !crate::store::index::local_sections::is_remote_session_key(sid),
+                "Portfolio Manager must be a local session."
+            );
+            let (live_sessions, _) = crate::store::index::load_sessions_and_sections_uncached()?;
+            ensure!(
+                live_sessions.iter().any(|s| s.id == *sid),
+                "Portfolio Manager session does not exist."
+            );
+        }
         let mut state = load_reports_in(dir)?;
         state.portfolio_manager_session_id = cleaned;
         store::write_json(&reports_path(dir), &state)?;
@@ -799,6 +810,23 @@ mod tests {
     fn reports_crud_and_camel_case_serialization_roundtrip() {
         let _home = crate::store::temp_home();
         assert_eq!(load_reports().unwrap(), WorkstreamReportsState::default());
+
+        // Remote or nonexistent sessions cannot be designated as Portfolio Manager.
+        assert!(set_portfolio_manager(Some("missing-pm".into())).is_err());
+        assert!(set_portfolio_manager(Some("machine:gpu-1:proj-1:sess-1".into())).is_err());
+
+        let pm_entry: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "pm-1",
+            "projectPath": "/repo",
+            "cwd": "/repo",
+            "title": "Portfolio Manager",
+            "created": "2026-12-01T00:00:00Z",
+            "modified": "2026-12-01T00:00:00Z",
+            "archived": false,
+            "tabs": []
+        }))
+        .unwrap();
+        crate::store::index::save(&[pm_entry]).unwrap();
 
         let updated_state = set_portfolio_manager(Some("pm-1".into())).unwrap();
         assert_eq!(updated_state.portfolio_manager_session_id.as_deref(), Some("pm-1"));
