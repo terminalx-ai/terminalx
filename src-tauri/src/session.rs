@@ -1643,6 +1643,10 @@ pub struct TabRuntime {
     /// Tool call IDs currently executing inside the open turn (`ToolCallStarted`
     /// seen, matching `ToolCallCompleted` not yet received).
     pub(crate) open_tool_calls: HashSet<String>,
+    /// The structured agent has streamed text, thinking or a tool call in the
+    /// open turn. It has the work, so its silence is not a stall, also in a
+    /// turn it reopened by itself with no prompt of ours in flight.
+    pub(crate) agent_worked_in_turn: bool,
     pub recovery: Option<RecoveryKind>,
     /// The warnings this tab raised and what became of them (#815).
     pub incidents: crate::recovery_log::Tracker,
@@ -1826,6 +1830,7 @@ impl TabRuntime {
             self.compact_completed = false;
             self.compact_boundary_at = None;
             self.open_tool_calls.clear();
+            self.agent_worked_in_turn = false;
         }
         self.turn_open = true;
         self.last_activity = Instant::now();
@@ -3911,6 +3916,7 @@ impl SessionManager {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
                 }
+                rt.agent_worked_in_turn = true;
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
                 }
@@ -5190,24 +5196,19 @@ impl SessionManager {
         }
     }
 
-    /// Mid-turn silence threshold before the watcher raises a non-destructive
-    /// `RecoveryKind::Timeout` warning, or `None` when a live structured provider
-    /// owns its own turn lifecycle and should not be timed out for silence.
+    /// How long the open turn may be silent before the watcher raises a
+    /// `RecoveryKind::Timeout` warning, or `None` when silence says nothing.
     fn stall_timeout(&self, rt: &TabRuntime, patience: recovery::Patience) -> Option<Duration> {
         match &rt.engine {
-            Engine::StructuredStdio(state) => {
-                if !self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id) {
-                    // Bounded wait while a structured provider is still starting up,
-                    // finishing its handshake (`initialize` / `session/new` / `system/init`),
-                    // awaiting `turn/start` confirmation on a warm pooled server, or if
-                    // its child exited without delivering an exit callback.
-                    return Some(patience.stall);
-                }
-                // Healthy confirmed structured turns (Claude, Codex, Pi, OpenCode, etc.)
-                // return `None` — their turns end via protocol frames, process exit, or
-                // explicit Stop. Only dialects with an opt-in quirk (e.g. Antigravity at
-                // 15m) warn on mid-turn silence.
-                state.provider.turn_inactivity_timeout()
+            // A live structured agent that has the turn may think, or wait on
+            // its own workers, for as long as it likes, whichever provider it
+            // is: the turn ends by protocol frame, process exit or Stop.
+            // Only an agent that never took the turn up (hung while starting,
+            // or gone without an exit callback) is still waited for.
+            Engine::StructuredStdio(_) => {
+                let has_turn = self.structured_chat.has_confirmed_live_turn(&rt.session_id, &rt.tab_id)
+                    || (rt.agent_worked_in_turn && self.structured_chat.is_alive(&rt.session_id, &rt.tab_id));
+                (!has_turn).then_some(patience.stall)
             }
             // A CLI the reader started by hand answers its own questions in
             // its own screen, and nothing says when it is doing so: silence
@@ -5924,6 +5925,7 @@ impl SessionManager {
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
+            agent_worked_in_turn: false,
             last_settings_report: None,
             collaboration_stance: None, collaboration_raw: None,
             collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), collaboration_settings: HashMap::new(),

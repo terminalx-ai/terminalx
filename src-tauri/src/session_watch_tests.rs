@@ -449,6 +449,7 @@ impl Rig {
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
+            agent_worked_in_turn: false,
             last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
@@ -5565,8 +5566,8 @@ fn live_claude_structured_stdio_turn_does_not_timeout_on_silence() {
 
 #[cfg(unix)]
 #[test]
-fn live_antigravity_structured_stdio_turn_uses_opt_in_inactivity_timeout() {
-    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent, SubagentState}, TabStructuredState};
+fn live_antigravity_turn_never_times_out_on_silence() {
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
 
     let rig = Rig::of(CliKind::Claude, "");
     let engine = &rig.manager.structured_chat;
@@ -5575,8 +5576,16 @@ fn live_antigravity_structured_stdio_turn_uses_opt_in_inactivity_timeout() {
             case "$line" in
                 *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
                 *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-sess"}}' ;;
-                *'"method":"session/prompt"'*)
+                *'"method":"session/prompt"'*analyze*|*analyze*'"method":"session/prompt"'*)
+                    first=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
                     echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"starting"}}}}'
+                    ;;
+                *'"method":"session/prompt"'*)
+                    second=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+                    for id in $first $second; do
+                        echo '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+                    done
+                    echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"one worker is done"}}}}'
                     ;;
             esac
         done
@@ -5607,94 +5616,40 @@ fn live_antigravity_structured_stdio_turn_uses_opt_in_inactivity_timeout() {
     let streamed = Mutex::new(String::new());
     rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &first_ev, &streamed);
 
-    let limit = ProviderKind::Antigravity
-        .turn_inactivity_timeout()
-        .expect("Antigravity opts in to inactivity timeout");
-    let last_output = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
+    let stays_working = |what: &str| {
+        let last_output = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
+        for quiet in [PATIENCE.stall, Duration::from_secs(15 * 60), crate::cloud_activity::MAX_TURN_SILENCE + MOMENT] {
+            rig.now.set(last_output + quiet + MOMENT);
+            rig.tick();
+            assert_eq!(rig.recovery(), None, "{what} must not time out after {quiet:?}");
+            assert_eq!(rig.banner(), None);
+            assert_eq!(rig.status(), TabStatus::InProgress);
+            assert!(rig.turn_open());
+        }
+        assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget still expires at MAX_TURN_SILENCE");
+    };
+    stays_working("a prompt in flight");
 
-    // 5m and 10m do not warn; Antigravity uses its 15m opt-in inactivity timeout.
-    rig.now.set(last_output + limit - MOMENT);
-    rig.tick();
-    assert_eq!(rig.recovery(), None);
-    assert_eq!(rig.status(), TabStatus::InProgress);
-
-    // Open tool calls, active subagents, and pending approvals each pause the 15m timeout.
-    rig.rt.lock().unwrap().open_tool_calls.insert("agy-tool-1".into());
-    rig.now.set(last_output + limit + MOMENT);
-    rig.tick();
-    assert_eq!(rig.recovery(), None, "open tool call pauses Antigravity inactivity timeout");
-    rig.rt.lock().unwrap().open_tool_calls.remove("agy-tool-1");
-
-    rig.manager.handle_structured_stdio_event(
-        &rig.rt,
-        SESSION,
-        TAB,
-        &StructuredEvent::SubagentUpdate {
-            child_id: "agy-sub-1".into(),
-            label: Some("worker".into()),
-            state: SubagentState::Working,
-            tokens: None,
-            error: None,
-        },
-        &streamed,
-    );
-    rig.tick();
-    assert_eq!(rig.recovery(), None, "active subagent pauses Antigravity inactivity timeout");
-    rig.manager.handle_structured_stdio_event(
-        &rig.rt,
-        SESSION,
-        TAB,
-        &StructuredEvent::SubagentUpdate {
-            child_id: "agy-sub-1".into(),
-            label: Some("worker".into()),
-            state: SubagentState::Completed,
-            tokens: None,
-            error: None,
-        },
-        &streamed,
-    );
-
-    {
-        let mut rt = rig.rt.lock().unwrap();
-        rt.pending.insert(
-            "agy-ask-1".into(),
-            PendingAsk {
-                tool_use_id: "agy-tool-ask".into(),
-                tool_name: "Bash".into(),
-                input: json!({}),
-                suggestions: Vec::new(),
-            },
-        );
+    // The prompts settle, then a background worker's report reopens the turn
+    // with no prompt in flight. The agent waits on its other workers in silence.
+    engine.send_prompt(SESSION, TAB, "report").unwrap();
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(5)).expect("settled turn, then a worker's report");
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+        match event {
+            StructuredEvent::TurnCompleted { .. } => assert!(!rig.turn_open()),
+            StructuredEvent::TokenDelta { .. } => break,
+            _ => {}
+        }
     }
-    let after_subagent = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
-    rig.now.set(after_subagent + limit + MOMENT);
-    rig.tick();
-    assert_eq!(rig.recovery(), None, "pending approval pauses Antigravity inactivity timeout");
-    rig.rt.lock().unwrap().pending.remove("agy-ask-1");
+    assert!(rig.turn_open());
+    assert!(!engine.has_confirmed_live_turn(SESSION, TAB));
+    stays_working("a turn the agent reopened");
 
-    // Once quiet past 15m with no active work or pending ask, warn without force-closing.
+    // An agent that is gone without a word is still reported.
+    engine.shutdown_all();
     rig.tick();
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
-    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout));
-    assert_eq!(rig.status(), TabStatus::Waiting);
-    assert!(rig.turn_open());
-
-    // Even past 60m, watch_tabs does not force-close the open turn.
-    rig.now.set(after_subagent + crate::cloud_activity::MAX_TURN_SILENCE + MOMENT);
-    rig.tick();
-    assert!(rig.turn_open());
-
-    // Subsequent progress clears the warning and restores InProgress.
-    rig.manager.handle_structured_stdio_event(
-        &rig.rt,
-        SESSION,
-        TAB,
-        &StructuredEvent::TokenDelta { text: "resumed".into(), block_id: Some("b1".into()) },
-        &streamed,
-    );
-    assert_eq!(rig.recovery(), None);
-    assert_eq!(rig.status(), TabStatus::InProgress);
-    engine.shutdown_all();
 }
 
 #[test]

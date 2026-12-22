@@ -493,8 +493,8 @@ pub fn startup_failure(agent: &str, exit: &EarlyExit) -> String {
 /// How long the session watcher waits before it says anything about a turn.
 #[derive(Debug, Clone, Copy)]
 pub struct Patience {
-    /// Base silence interval for legacy PTY tabs, unconfirmed warm-server turns,
-    /// and fallback detection when no live structured process owns the turn.
+    /// Silence interval for legacy PTY tabs, structured agents that never took
+    /// the turn up, and turns no live structured process owns.
     pub stall: std::time::Duration,
     /// How long the hooks get to close a turn the transcript says has ended.
     pub settle: std::time::Duration,

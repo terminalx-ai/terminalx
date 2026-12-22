@@ -93,6 +93,8 @@ pub(crate) struct TabRecord {
     #[serde(default)]
     pub stalled_ms: Option<u64>,
     #[serde(default)]
+    pub agent_worked_in_turn: bool,
+    #[serde(default)]
     pub reported_mode_to_judge: Option<String>,
     #[serde(default)]
     pub message_times: HashMap<String, String>,
@@ -726,6 +728,7 @@ impl SessionManager {
             last_activity_ms: ago(rt.last_activity),
             recovery: rt.recovery,
             stalled_ms: rt.stalled_at.map(ago),
+            agent_worked_in_turn: rt.agent_worked_in_turn,
             reported_mode_to_judge: rt.reported_mode_to_judge.clone(),
             message_times: rt.message_times.clone(),
             left_at: rt.left_at.clone(),
@@ -870,6 +873,7 @@ impl SessionManager {
         rt.last_activity = back(record.last_activity_ms);
         rt.recovery = record.recovery;
         rt.stalled_at = record.stalled_ms.map(back);
+        rt.agent_worked_in_turn = record.agent_worked_in_turn;
         let handed = record.incidents.clone();
         rt.incident(|incidents, ctx| incidents.adopt(ctx, handed));
         rt.reported_mode_to_judge = record.reported_mode_to_judge;
@@ -1528,6 +1532,7 @@ done
             last_activity_ms: 100,
             recovery: None,
             stalled_ms: None,
+            agent_worked_in_turn: false,
             reported_mode_to_judge: None,
             message_times: HashMap::new(),
             left_at: None,
@@ -1763,6 +1768,7 @@ sleep 5
             last_activity_ms: 50,
             recovery: None,
             stalled_ms: None,
+            agent_worked_in_turn: false,
             reported_mode_to_judge: None,
             message_times: HashMap::new(),
             left_at: None,
