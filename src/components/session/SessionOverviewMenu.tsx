@@ -512,16 +512,16 @@ function OverviewSection({
         onClick={onToggle}
         className="group/sec flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-veil-card/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
-        <span className="text-xs font-medium text-muted-foreground group-hover/sec:text-foreground">
+        <span className="min-w-0 truncate text-xs font-medium text-muted-foreground group-hover/sec:text-foreground">
           {label}
         </span>
         <span
           data-testid={`overview-section-count-${sectionKey}`}
-          className="inline-flex min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium tabular-nums text-muted-foreground"
+          className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium tabular-nums text-muted-foreground"
         >
           {count}
         </span>
-        <span className="ml-auto text-faint opacity-0 transition-opacity group-hover/sec:opacity-100 group-focus-visible/sec:opacity-100">
+        <span className="ml-auto shrink-0 text-faint opacity-0 transition-opacity group-hover/sec:opacity-100 group-focus-visible/sec:opacity-100">
           {expanded ? (
             <ChevronDown aria-hidden className="size-3.5" />
           ) : (
@@ -693,12 +693,14 @@ export function SessionOverviewMenu({
   useLayoutEffect(() => {
     if (!open) {
       setCollisionBoundary(undefined);
+      setAlignOffset(0);
       return;
     }
     const trigger = triggerRef.current;
     if (!trigger) return;
     const column = trigger.closest<HTMLElement>("[data-conversation-column]");
-    const edgeContainer = column ?? trigger.closest<HTMLElement>("header");
+    const header = trigger.closest<HTMLElement>("header");
+    const edgeContainer = column ?? header;
     setCollisionBoundary(column ?? undefined);
     if (!edgeContainer) {
       setAlignOffset(0);
@@ -713,17 +715,36 @@ export function SessionOverviewMenu({
       }
       setAlignOffset(computeOverviewAlignOffset(trigRect.right, containerRect.right));
     };
+    const handleTransitionEnd = (event: TransitionEvent) => {
+      if (
+        event.propertyName === "width" ||
+        event.propertyName === "margin-left" ||
+        event.propertyName === "margin-right" ||
+        event.propertyName === "padding-left" ||
+        event.propertyName === "padding-right"
+      ) {
+        updatePosition();
+      }
+    };
     updatePosition();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updatePosition) : null;
     ro?.observe(edgeContainer);
     ro?.observe(trigger);
     const actionsRow = trigger.parentElement;
     if (actionsRow && actionsRow !== edgeContainer) ro?.observe(actionsRow);
-    actionsRow?.addEventListener("transitionend", updatePosition);
+    // Catch sibling additions/removals inside <header> (such as Windows/Linux WindowControls).
+    const mo =
+      header && typeof MutationObserver !== "undefined"
+        ? new MutationObserver(updatePosition)
+        : null;
+    if (header) mo?.observe(header, { childList: true });
+    const transitionHost = header ?? actionsRow;
+    transitionHost?.addEventListener("transitionend", handleTransitionEnd);
     window.addEventListener("resize", updatePosition);
     return () => {
       ro?.disconnect();
-      actionsRow?.removeEventListener("transitionend", updatePosition);
+      mo?.disconnect();
+      transitionHost?.removeEventListener("transitionend", handleTransitionEnd);
       window.removeEventListener("resize", updatePosition);
     };
   }, [open, prefs.panelOpen, calmHeader]);
@@ -1308,17 +1329,17 @@ export function SessionOverviewMenu({
                     type="button"
                     data-testid="overview-more-expand-all"
                     onClick={() => setAllSections(true)}
-                    className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
-                    Expand all sections
+                    <span className="truncate">Expand all sections</span>
                   </button>
                   <button
                     type="button"
                     data-testid="overview-more-collapse-all"
                     onClick={() => setAllSections(false)}
-                    className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
-                    Collapse all sections
+                    <span className="truncate">Collapse all sections</span>
                   </button>
                 </>
               )}
@@ -1326,10 +1347,10 @@ export function SessionOverviewMenu({
                 type="button"
                 data-testid="overview-more-refresh"
                 onClick={handleRefresh}
-                className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
-                <RefreshCw aria-hidden className="size-3 text-muted-foreground" />
-                Refresh overview
+                <RefreshCw aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                <span className="truncate">Refresh overview</span>
               </button>
               <button
                 type="button"
@@ -1338,9 +1359,9 @@ export function SessionOverviewMenu({
                   setPrefs({ panelOpen: !prefs.panelOpen });
                   closeMenu();
                 }}
-                className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
-                {prefs.panelOpen ? "Hide right panel" : "Show right panel"}
+                <span className="truncate">{prefs.panelOpen ? "Hide right panel" : "Show right panel"}</span>
               </button>
             </div>
           )}
@@ -1448,7 +1469,7 @@ export function SessionOverviewMenu({
                     title={`#${pr.number} ${pr.title}`}
                     className={cn(
                       "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-                      pr.url && "pr-8",
+                      pr.url && "group-hover/row:pr-8 group-focus-within/row:pr-8",
                     )}
                   >
                     <PrStateIcon state={pr.state} />

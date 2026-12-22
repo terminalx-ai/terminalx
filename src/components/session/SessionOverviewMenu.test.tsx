@@ -656,11 +656,12 @@ describe("SessionOverviewMenu data extractors", () => {
     expect(menu.className).toContain("w-[204px]");
     expect(menu.className).toContain("max-w-[calc(100vw-16px)]");
 
-    // Overflow (⋮) menu buttons include focus-visible rings.
+    // Overflow (⋮) menu buttons include focus-visible rings and single-line truncation.
     fireEvent.click(within(menu).getByTestId("session-overview-more-button"));
     const moreMenu = within(menu).getByTestId("session-overview-more-menu");
     for (const button of within(moreMenu).getAllByRole("button")) {
       expect(button.className).toContain("focus-visible:ring-2");
+      expect(button.querySelector("span.truncate")).not.toBeNull();
     }
 
     // Modified Files section is expanded by default; check filename truncation classes.
@@ -690,5 +691,59 @@ describe("SessionOverviewMenu data extractors", () => {
     // Guard non-finite inputs.
     expect(computeOverviewAlignOffset(Number.NaN, 1440)).toBe(0);
     expect(computeOverviewAlignOffset(1402, Number.POSITIVE_INFINITY)).toBe(0);
+  });
+
+  it("re-measures alignment on layout transitions inside the conversation column while ignoring non-layout hover transitions", async () => {
+    const view = render(
+      <TooltipProvider>
+        <div data-conversation-column data-testid="conversation-col">
+          <header data-testid="session-header">
+            <div data-testid="session-header-actions">
+              <SessionOverviewMenu
+                session={makeSession()}
+                isGit
+                local
+                pullRequests={SAMPLE_PRS}
+                subagents={[]}
+                backgroundTasks={SAMPLE_TASKS}
+                goals={[]}
+                artifacts={[]}
+                uploads={[]}
+              />
+            </div>
+          </header>
+        </div>
+      </TooltipProvider>,
+    );
+
+    const col = view.getByTestId("conversation-col");
+    const header = view.getByTestId("session-header");
+    const trigger = view.getByTestId("session-overview-menu-button");
+    const colRectSpy = vi.spyOn(col, "getBoundingClientRect").mockReturnValue(new DOMRect(276, 0, 1156, 900));
+    const triggerRectSpy = vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(1366, 6, 28, 28));
+
+    fireEvent.click(trigger);
+    const menu = await screen.findByTestId("session-overview-menu");
+    expect(within(menu).getByTestId("overview-section-toggle-tasks").querySelector("span.truncate")).not.toBeNull();
+    expect(within(menu).getByTestId("overview-pr-1757").className).toContain("group-hover/row:pr-8");
+    expect(within(menu).getByTestId("overview-pr-1757").className).not.toContain(" pr-8");
+
+    const readsAfterOpen = triggerRectSpy.mock.calls.length;
+    expect(readsAfterOpen).toBeGreaterThanOrEqual(1);
+
+    // Non-layout color transition bubbling from a sibling header icon must not trigger layout reads.
+    const colorEvent = new Event("transitionend", { bubbles: true }) as TransitionEvent;
+    Object.defineProperty(colorEvent, "propertyName", { value: "background-color" });
+    header.dispatchEvent(colorEvent);
+    expect(triggerRectSpy.mock.calls.length).toBe(readsAfterOpen);
+
+    // Layout transition (e.g., HeaderPanelToggle folding width) must re-measure alignment.
+    const widthEvent = new Event("transitionend", { bubbles: true }) as TransitionEvent;
+    Object.defineProperty(widthEvent, "propertyName", { value: "width" });
+    header.dispatchEvent(widthEvent);
+    expect(triggerRectSpy.mock.calls.length).toBeGreaterThan(readsAfterOpen);
+
+    colRectSpy.mockRestore();
+    triggerRectSpy.mockRestore();
   });
 });
