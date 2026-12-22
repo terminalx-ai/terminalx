@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { Dialog, DialogContent, DialogTitle } from "./dialog";
 import { TooltipProvider, WithTooltip } from "./tooltip";
 
@@ -40,4 +40,32 @@ it("still names a button outside any dialog when it is focused", () => {
   render(<TooltipProvider><WithTooltip label="Show panel"><button type="button">Panel</button></WithTooltip></TooltipProvider>);
   fireEvent.focus(screen.getByRole("button", { name: "Panel" }));
   expect(screen.getByRole("tooltip").textContent).toContain("Show panel");
+});
+
+it("closes a dialog with one Escape while the pointer rests on one of its buttons", () => {
+  vi.useFakeTimers();
+  try {
+    render(<Viewer />);
+    fireEvent.pointerMove(screen.getByRole("button", { name: "Download" }));
+    act(() => void vi.advanceTimersByTime(600));
+    expect(screen.getByRole("tooltip").textContent).toContain("Download table");
+    const heard = vi.fn();
+    window.addEventListener("keydown", heard);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    window.removeEventListener("keydown", heard);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The one key the reader pressed, not a second made for the dialog.
+    expect(heard).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("closes only the tooltip with an Escape outside any dialog", () => {
+  render(<TooltipProvider><WithTooltip label="Show panel"><button type="button">Panel</button></WithTooltip></TooltipProvider>);
+  const button = screen.getByRole("button", { name: "Panel" });
+  fireEvent.focus(button);
+  expect(fireEvent.keyDown(button, { key: "Escape" })).toBe(false);
+  expect(screen.queryByRole("tooltip")).toBeNull();
 });
