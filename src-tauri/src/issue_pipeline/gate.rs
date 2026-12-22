@@ -267,7 +267,7 @@ pub fn gating_names(pr: &PrSnapshot, ignored_checks: &[String]) -> Vec<String> {
 }
 
 /// The checks that gate this commit, as (failed, pending) names.
-fn gating_checks(pr: &PrSnapshot, ignored_checks: &[String]) -> (Vec<String>, Vec<String>) {
+pub(super) fn gating_checks(pr: &PrSnapshot, ignored_checks: &[String]) -> (Vec<String>, Vec<String>) {
     let mut failed = Vec::new();
     let mut pending = Vec::new();
     let mut sort = |name: &str, state: &str| match check_bucket(state) {
