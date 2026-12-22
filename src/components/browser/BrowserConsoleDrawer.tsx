@@ -15,6 +15,7 @@ import {
   TriangleAlert,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 import {
@@ -567,7 +568,7 @@ export function BrowserConsoleDrawer({
                 onClick={() => void loadSnapshot()}
                 className="shrink-0 gap-1 rounded-full"
               >
-                <RefreshCw className={cn("size-3", snapshotLoading && "animate-spin")} />
+                {snapshotLoading ? <ProcessingMark size={12} tone="current" decorative /> : <RefreshCw className="size-3" />}
                 <span>Refresh</span>
               </Button>
             </div>

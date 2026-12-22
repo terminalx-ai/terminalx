@@ -14,7 +14,6 @@ import {
   Info,
   Layers,
   List,
-  Loader2,
   MessageSquarePlus,
   RotateCcw,
   ShieldAlert,
@@ -22,6 +21,7 @@ import {
   Sparkles,
   WandSparkles,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
@@ -619,7 +619,7 @@ export function SemanticReviewGuide({
               className="space-y-2.5 rounded-xl border border-card-edge bg-card p-4 shadow-card"
             >
               <div className="flex items-center gap-2 text-xs font-medium text-foreground">
-                <Loader2 aria-hidden className="size-3.5 animate-spin text-accent" />
+                <ProcessingMark size={14} tone="current" decorative className="text-accent" />
                 <span>Analyzing semantic diff groups &amp; move blocks…</span>
               </div>
               <div className="h-3 w-2/3 animate-pulse rounded bg-well" />
@@ -1274,7 +1274,7 @@ export function SemanticReviewGuide({
                                                 >
                                                   {isDispatching ? (
                                                     <>
-                                                      <Loader2 aria-hidden className="size-3 animate-spin" />
+                                                      <ProcessingMark size={12} tone="current" decorative />
                                                       <span>Dispatching…</span>
                                                     </>
                                                   ) : isDispatched ? (

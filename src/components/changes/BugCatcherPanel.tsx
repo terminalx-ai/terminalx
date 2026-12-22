@@ -6,7 +6,6 @@ import {
   Cpu,
   ExternalLink,
   Info,
-  Loader2,
   MessageSquarePlus,
   RotateCcw,
   Send,
@@ -16,6 +15,7 @@ import {
   WandSparkles,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl, validateExternalWebUrl } from "@/lib/externalUrl";
@@ -235,7 +235,7 @@ export function InlinePrCommentComposer({
           >
             {posting ? (
               <>
-                <Loader2 aria-hidden className="size-3 animate-spin" />
+                <ProcessingMark size={12} tone="current" decorative />
                 <span>Posting…</span>
               </>
             ) : (
@@ -710,7 +710,7 @@ export function BugCatcherPanel({
             className="space-y-2 rounded-xl border border-hairline bg-card p-3.5 text-xs text-muted-foreground"
           >
             <div className="flex items-center gap-2">
-              <Loader2 aria-hidden className="size-3.5 animate-spin text-accent" />
+              <ProcessingMark size={14} tone="current" decorative className="text-accent" />
               <span>Scanning diff for risks &amp; bugs…</span>
             </div>
             <div className="h-2.5 w-3/4 animate-pulse rounded bg-well" />
@@ -921,7 +921,7 @@ export function BugCatcherPanel({
                     >
                       {isDispatching ? (
                         <>
-                          <Loader2 aria-hidden className="size-3 animate-spin" />
+                          <ProcessingMark size={12} tone="current" decorative />
                           <span>Dispatching…</span>
                         </>
                       ) : isDispatched ? (

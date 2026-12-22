@@ -4,12 +4,12 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  Loader2,
   Monitor,
   Plus,
   Upload,
   UserRound,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { setBotsSidebarSkipped } from "@/components/bots/BotsSidebarSection";
 import { NewBotModal } from "@/components/bots/NewBotModal";
 import { BotMascotAvatar } from "@/components/bots/BotMascotAvatar";
@@ -602,7 +602,7 @@ export function BotsSettingsTab({
                         disabled={linearBusy}
                         onClick={() => void handleConnectLinearOAuth()}
                       >
-                        {linearBusy && <Loader2 className="size-3.5 animate-spin" />}
+                        {linearBusy && <ProcessingMark size={14} tone="current" decorative />}
                         Connect Linear
                       </Button>
                       <Button
@@ -936,7 +936,7 @@ export function BotsSettingsTab({
                   onClick={() => void handleSetUpGoogle()}
                   data-testid="bots-settings-setup-google"
                 >
-                  {googleBusy && <Loader2 className="size-3.5 animate-spin" />}
+                  {googleBusy && <ProcessingMark size={14} tone="current" decorative />}
                   {googleAccounts.length > 0
                     ? "Add another account"
                     : googleConfig?.configured
@@ -996,7 +996,7 @@ export function BotsSettingsTab({
                       className="bg-foreground text-background hover:bg-foreground/90"
                       onClick={() => void handleSaveGoogleClientAndSignIn()}
                     >
-                      {googleBusy && <Loader2 className="size-3 animate-spin" />}
+                      {googleBusy && <ProcessingMark size={12} tone="current" decorative />}
                       Save &amp; Sign in
                     </Button>
                     <Button

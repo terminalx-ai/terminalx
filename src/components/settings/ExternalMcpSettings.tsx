@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { copyText } from "@/lib/clipboard";
@@ -400,7 +401,7 @@ export function ExternalMcpSettings() {
           disabled={busy || tunnelBusy}
           onClick={() => void refresh()}
         >
-          <RefreshCw aria-hidden className={cn("size-3.5", busy && "animate-spin")} />
+          {busy ? <ProcessingMark size={14} tone="current" decorative /> : <RefreshCw aria-hidden className="size-3.5" />}
           Refresh
         </Button>
       </div>
