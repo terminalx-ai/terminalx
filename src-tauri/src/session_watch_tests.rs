@@ -7318,6 +7318,74 @@ done"#;
     assert!(lost.is_empty(), "the failure was lost: {lost:?}");
 }
 
+/// Codex opened before the first message, as a tab does when it is shown, and
+/// refused a thread. Each message until then fails with Codex's own words, the
+/// first too, and once Codex accepts, the same chat goes on.
+#[cfg(unix)]
+#[test]
+fn a_message_after_codex_refused_a_thread_asks_for_one_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    assert!(crate::binpath::set_priority_dir(bin.path()));
+    let program = bin.path().join("codex");
+    std::fs::write(&program, r#"#!/bin/sh
+here=${0%/*}
+case "$1" in --version) echo 'codex-cli 0.166.0'; exit 0 ;; esac
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*)
+      if [ -e "$here/accepts" ]; then printf '{"id":%s,"result":{"thread":{"id":"thread-1"}}}\n' "$id"
+      else printf '{"id":%s,"error":{"code":-32600,"message":"%s"}}\n' "$id" "$(cat "$here/words")"; fi
+      echo asked >> "$here/asked" ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"turn-1"}}}\n' "$id"
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}'
+      printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}' ;;
+  esac
+done
+"#).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut wrong = Vec::new();
+    for words in ["Not logged in", "This model is not available"] {
+        for file in ["accepts", "asked"] { let _ = std::fs::remove_file(bin.path().join(file)); }
+        std::fs::write(bin.path().join("words"), words).unwrap();
+        let rig = Rig::of(CliKind::Codex, "");
+        rig.rt.lock().unwrap().engine = Engine::None;
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(), "title": "Refused",
+            "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": "codex", "transport": "structuredStdio", "created": index::now() }]
+        })).unwrap();
+        index::save(&[entry.clone()]).unwrap();
+        rig.manager.prewarm_structured_stdio_tab(&entry, entry.tab(TAB).unwrap());
+        let until = Instant::now() + Duration::from_secs(30);
+        while !(bin.path().join("asked").exists() && matches!(rig.rt.lock().unwrap().engine, Engine::StructuredStdio(_))) {
+            assert!(Instant::now() < until, "{words}: Codex was never asked for a thread");
+            std::thread::sleep(MOMENT);
+        }
+        // Nothing shows that the app has read the refusal, so it is given time to.
+        std::thread::sleep(Duration::from_millis(300));
+        for (prompt, accepts) in [("one", false), ("two", false), ("three", true)] {
+            if accepts { std::fs::write(bin.path().join("accepts"), "").unwrap(); }
+            let before = rig.events().len();
+            rig.manager.send(SESSION, TAB, prompt.into(), Vec::new()).unwrap();
+            let until = Instant::now() + Duration::from_secs(15);
+            while rig.turn_open() && Instant::now() < until { std::thread::sleep(MOMENT); }
+            let said: Vec<_> = rig.events().into_iter().skip(before).map(|event| event.payload).collect();
+            let right = if accepts {
+                said.iter().any(|payload| matches!(payload, Payload::TurnCompleted { status: TurnStatus::Ok, .. }))
+            } else {
+                serde_json::to_string(&said).unwrap().contains(words)
+            };
+            if rig.turn_open() || !right { wrong.push(format!("{words}, {prompt}: open {}, {said:?}", rig.turn_open())); }
+        }
+        rig.manager.structured_chat().shutdown_all();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude() {
     let rig = Rig::of(CliKind::Claude, "");
