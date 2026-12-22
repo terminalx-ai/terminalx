@@ -76,19 +76,32 @@ try {
       await raise(page); // Repeated attention replaces each tab's notice.
       assert.equal(await notices(page).count(), 0, "notices defer while an approval is visible");
       assert.ok(await allow.evaluate(el => el === document.activeElement), "arrival keeps approval focus");
+      // A chat just brought up lays its transcript out a few times and goes back to its end each time, which undoes a
+      // scroll made meanwhile. So it is scrolled to again when it was undone, and a failure when the chat
+      // never lets the reader stay there.
       const revealInScroller = async (locator) => {
-        await locator.scrollIntoViewIfNeeded();
-        await locator.evaluate(el => {
-          let p = el.parentElement;
-          while (p && !(p.scrollHeight > p.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
-          if (!p) return;
-          const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
-          const pr = p.getBoundingClientRect();
-          const er = el.getBoundingClientRect();
-          if (er.top < pr.top + 12) p.scrollTop -= Math.max(64, Math.ceil((pr.top + 12 - er.top) / zoom) + 16);
-          else if (er.bottom > pr.bottom - 12) p.scrollTop += Math.ceil((er.bottom - (pr.bottom - 12)) / zoom) + 8;
-        });
-        await painted(page);
+        for (let attempt = 1; ; attempt++) {
+          await locator.scrollIntoViewIfNeeded();
+          await locator.evaluate(el => {
+            let p = el.parentElement;
+            while (p && !(p.scrollHeight > p.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+            if (!p) return;
+            const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+            const pr = p.getBoundingClientRect();
+            const er = el.getBoundingClientRect();
+            if (er.top < pr.top + 12) p.scrollTop -= Math.max(64, Math.ceil((pr.top + 12 - er.top) / zoom) + 16);
+            else if (er.bottom > pr.bottom - 12) p.scrollTop += Math.ceil((er.bottom - (pr.bottom - 12)) / zoom) + 8;
+          });
+          await page.waitForTimeout(300);
+          const place = await locator.evaluate(el => {
+            let p = el.parentElement;
+            while (p && !(p.scrollHeight > p.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+            const er = el.getBoundingClientRect(), pr = p?.getBoundingClientRect();
+            return { top: er.top, bottom: er.bottom, chat: pr && { top: pr.top, bottom: pr.bottom } };
+          });
+          if (!place.chat || (place.top >= place.chat.top && place.bottom <= place.chat.bottom)) return;
+          assert.ok(attempt < 8, `the chat does not stay where it was scrolled to: ${JSON.stringify(place)}`);
+        }
       };
       await revealInScroller(detail);
       await unobscured(detail, "command text");

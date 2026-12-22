@@ -340,6 +340,15 @@ export async function openAgentTab(page, label) {
   await palette.waitFor({ state: "hidden" });
   // One chat fills the centre; in a split view each has a pane of its own.
   await page.locator('main [role="tabpanel"]:not([aria-hidden="true"]), main [data-testid^="split-pane-header-"]').first().waitFor();
+  // Then until it holds still. A chat just brought up lays out its transcript and follows its end, and the focus comes
+  // back from the palette: a scroll made meanwhile is undone, and a key pressed goes elsewhere.
+  await page.waitForFunction(() => {
+    const said = JSON.stringify([...document.querySelectorAll("main [data-chat-scroller]")].map((node) => [node.scrollHeight, node.scrollTop, node.clientHeight]));
+    const last = window.__PW_SETTLED__;
+    if (!last || last.said !== said || last.focus !== document.activeElement) window.__PW_SETTLED__ = { said, focus: document.activeElement, since: performance.now() };
+    return performance.now() - window.__PW_SETTLED__.since >= 400;
+  });
+  await page.evaluate(() => { delete window.__PW_SETTLED__; });
 }
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

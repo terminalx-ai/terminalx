@@ -271,25 +271,29 @@ try {
       const following = page.getByRole("region", { name: "Following", exact: true });
       await following.getByRole("button", { name: "Shared workspace", exact: true }).click();
       await sidebarShown(page, false);
-      const unfollow = page.getByRole("button", { name: "Following", exact: true });
-      await reachable(unfollow, "Following header control");
-      assert.equal(await unfollow.getAttribute("aria-pressed"), "true");
-      await unfollow.click();
-      const follow = page.getByRole("button", { name: "Follow", exact: true });
-      await follow.waitFor();
+      // The workspace opens on its chat (88eee44a5); Follow is in the menu of the chip that says where it runs.
+      const followItem = async (label, use) => {
+        const panel = await menu(page, page.getByTestId("session-location"));
+        const item = panel.getByRole("menuitem", { name: label, exact: true });
+        await item.waitFor();
+        await reachable(item, `${label} menu item`);
+        if (use) await item.click();
+        else await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+      };
+      await followItem("Following", true);
       // The sidebar is on screen whenever its Following section is counted.
       await sidebarShown(page, true);
       await sidebar(page);
-      assert.equal(await following.count(), 0, "unfollow removed authorized sidebar row");
+      await following.waitFor({ state: "detached" });
       await sidebarShown(page, false);
-      await follow.click();
+      await followItem("Follow", true);
       await page.waitForFunction(() => !!window.__PW_TEAM__.followPending);
-      assert.equal(await follow.isDisabled(), true);
+      await followItem("Follow", false);
       await sidebarShown(page, true);
       await sidebar(page);
       assert.equal(await following.count(), 0, "pending preference is not optimistic access");
       await page.evaluate(() => window.__PW_TEAM__.followPending());
-      await unfollow.waitFor();
       await following.getByRole("button", { name: "Shared workspace", exact: true }).waitFor();
 
       const dialog = await reassign(page);
