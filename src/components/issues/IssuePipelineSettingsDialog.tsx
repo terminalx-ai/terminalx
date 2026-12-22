@@ -310,7 +310,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
             />
           )}
             {canFixChecks(project.issuePipeline) && <>
-              <SettingRow disabled={off} label="Fix failed checks" description="Sends a failed check to the author session, up to the number of fixes below. Every fix is reviewed again before a merge. Each uses the author's and the reviewer's agent."
+              <SettingRow disabled={off} label="Fix failed checks" description="Sends a failed check to the author session, up to the number of fixes below. Every fix is reviewed again before a merge. Each uses the author's and the reviewer's agent. For new sessions: one already running keeps its own switch."
                 control={<Switch aria-label="Fix failed checks" disabled={off} checked={fixChecks.enabled} onCheckedChange={(enabled) => void save({ fixChecks: { ...fixChecks, enabled } })} />} />
               <SettingRow disabled={off || !fixChecks.enabled} label="CI fix rounds" description="Per pull request. Then the run stops and asks you."
                 control={<Segmented aria-label="CI fix rounds" disabled={off || !fixChecks.enabled} value={String(fixChecks.maxRounds)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => void save({ fixChecks: { ...fixChecks, maxRounds: Number(value) } })} />} />
