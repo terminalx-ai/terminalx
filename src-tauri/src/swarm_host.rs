@@ -3023,15 +3023,23 @@ mod tests {
         assert!(wt.join("README.md").exists(), "a worker that did not exit keeps its worktree");
     }
 
-    /// A swarm's root is the top of a git work tree, on every route that sets it.
+    /// A swarm's root accepts the top of a git work tree as well as non-git folders (including
+    /// multi-repo parent directories), while rejecting subdirectories nested inside a git repo
+    /// and missing/non-directory paths on every route that sets it.
     #[test]
     fn a_swarm_root_must_be_the_top_of_a_git_work_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let Some(repo) = git_repo(tmp.path()) else { return };
         let plain = tmp.path().join("plain");
+        let multi_repo_parent = tmp.path().join("june");
+        let child_repo = multi_repo_parent.join("june-server");
         let inside = repo.join("sub");
+        let file = tmp.path().join("not-a-dir.txt");
         std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(&child_repo).unwrap();
+        git_in(&child_repo, &["init", "-q"]);
         std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(&file, "x").unwrap();
         let (host, _mgr, driver, _swarm_id) = host_with_coordinator(&tmp, &repo);
         driver.insert_tab(
             TabMeta {
@@ -3044,7 +3052,7 @@ mod tests {
             },
             false,
         );
-        for root in [&plain, &inside, &tmp.path().join("missing")] {
+        for root in [&inside, &file, &tmp.path().join("missing")] {
             let root = root.to_string_lossy().into_owned();
             assert!(host.ensure_coordinator_with_root("s2", "t2", Some("S"), Some("G"), Some(&root)).is_err(), "{root}");
             let create = |extra: serde_json::Value| {
@@ -3055,11 +3063,16 @@ mod tests {
             assert!(create(serde_json::json!({})).is_err(), "{root}");
             assert!(create(serde_json::json!({"sessionId": "s3", "tabId": "t3"})).is_err(), "{root}");
         }
-        let created = host
-            .dispatch_runtime_call("create", serde_json::json!({"title": "S", "goal": "G", "rootDir": repo.to_string_lossy()}))
-            .unwrap();
-        assert!(!created["rootDir"].as_str().unwrap().is_empty());
-        host.ensure_coordinator_with_root("s2", "t2", Some("S"), Some("G"), Some(&repo.to_string_lossy())).unwrap();
+        for allowed in [&repo, &plain, &multi_repo_parent] {
+            let created = host
+                .dispatch_runtime_call(
+                    "create",
+                    serde_json::json!({"title": "S", "goal": "G", "rootDir": allowed.to_string_lossy()}),
+                )
+                .unwrap_or_else(|e| panic!("expected {} to be allowed: {e:#}", allowed.display()));
+            assert!(!created["rootDir"].as_str().unwrap().is_empty());
+        }
+        host.ensure_coordinator_with_root("s2", "t2", Some("S"), Some("G"), Some(&multi_repo_parent.to_string_lossy())).unwrap();
     }
 
     #[test]

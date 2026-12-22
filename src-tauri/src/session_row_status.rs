@@ -60,7 +60,7 @@ impl Source for LiveSource {
     fn background(&self) -> HashSet<String> {
         let runtimes: Vec<_> = self.0.tabs.lock().unwrap().iter().map(|(key, rt)| (key.clone(), rt.clone())).collect();
         let jobs = runtimes.into_iter().filter_map(|(key, runtime)| {
-            let (watch, leader, listed) = {
+            let (watch, leader, listed, sid, tid) = {
                 let rt = runtime.lock().unwrap();
                 if matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) { return None; }
                 let leader = match &rt.engine {
@@ -68,10 +68,18 @@ impl Source for LiveSource {
                     Engine::None => None,
                     Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
                 };
-                (rt.background.clone(), leader, !rt.last_background_tasks.is_empty())
+                (
+                    rt.background.clone(),
+                    leader,
+                    !rt.last_background_tasks.is_empty() || !rt.structured_active_subagents.is_empty(),
+                    rt.session_id.clone(),
+                    rt.tab_id.clone(),
+                )
             };
-            // Transcript work also runs outside the tab lock and request path.
-            let outstanding = listed || watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some());
+            // Transcript and swarm checks run outside the tab lock and request path.
+            let outstanding = listed
+                || self.0.has_active_swarm_work(&sid, &tid)
+                || watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some());
             Some((key, leader, outstanding))
         }).collect();
         background_jobs(jobs, crate::idle_agents::process_table)
@@ -163,8 +171,13 @@ impl SessionManager {
                 let runtime = self.tabs.lock().unwrap().get(&key).cloned();
                 let (status, activity, listed) = runtime.as_ref().map(|rt| {
                     let rt = rt.lock().unwrap();
-                    (rt.status, activity(&rt), !rt.last_background_tasks.is_empty())
+                    (
+                        rt.status,
+                        activity(&rt),
+                        !rt.last_background_tasks.is_empty() || !rt.structured_active_subagents.is_empty(),
+                    )
                 }).unwrap_or((tab.status, None, false));
+                let listed = listed || self.has_active_swarm_work(&session.id, &tab.id);
                 let activity = tab_activity(status, activity, listed, || self.row_prs.background(&key));
                 json!({"status":status,"activity":activity})
             }).collect();

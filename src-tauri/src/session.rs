@@ -217,6 +217,8 @@ struct StructuredLaunchInputs {
 // helpers must not start planning or call a tool to announce their work.
 const STEP_GUIDANCE: &str = "When starting a non-trivial task, briefly confirm what you understood and how you plan to execute it in one or two concise sentences before diving into long tool runs, and share brief progress updates at key milestones so the user knows you are not stuck (skip for trivial one-step requests). For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
 
+const SWARM_TOOL_GUIDANCE: &str = "When the user asks to use a swarm (even without typing /swarm), always use TerminalX's MCP swarm tools (`manage_swarm`, `post_message`, `read_board`, and `swarm_wait`) rather than any provider-native built-in `swarm` tool, raw agent CLIs, or ad-hoc subprocesses, so the swarm appears in TerminalX's live Swarm board and stays tracked by the session. Call `manage_swarm(action=\"status\")` or `manage_swarm(action=\"add\", ...)` to start and spawn workers, and park with `swarm_wait` while waiting for workers. Never tell the user to run `/swarm board` or press `alt+s`.";
+
 /// The one appended prompt a terminal launch of `tab` gives its agent: the
 /// workspace's prompts, the desktop tools' note, a sparse checkout's folders
 /// and, in a bot's chat, the bot's rules, role and memory as they are now.
@@ -2718,8 +2720,10 @@ impl SessionManager {
         if !cloud_cfg.args.trim().is_empty() {
             extra_args.extend(codex_stdio::shell_words(&cloud_cfg.args));
         }
+        let loaded_settings = store::settings::load_arc();
         let design_note = crate::design_context::agent_note(Path::new(cwd));
-        let prompt_notes = [cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE), design_note.as_deref()];
+        let swarm_guidance = loaded_settings.experimental.agent_tools_mcp.then_some(SWARM_TOOL_GUIDANCE);
+        let prompt_notes = [cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE), swarm_guidance, design_note.as_deref()];
         let cli_prompt_args = crate::cloud_config::prompt_argv(provider.as_str(), &prompt_notes);
         let system_prompt_append = if cli_prompt_args.is_empty() {
             crate::bots::chat::join_notes(&prompt_notes)
@@ -2734,7 +2738,6 @@ impl SessionManager {
         if *provider == ProviderKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
             env.entry("CLAUDE_CODE_ENABLE_TODO_TOOLS".to_owned()).or_insert_with(|| "1".into());
         }
-        let loaded_settings = store::settings::load_arc();
         if loaded_settings.experimental.agent_tools_mcp {
             match provider {
                 ProviderKind::Claude => match std::env::current_exe() {
@@ -3730,10 +3733,17 @@ impl SessionManager {
                 }
             }
             if let StructuredEvent::SubagentUpdate { child_id, state, .. } = event {
+                let was_empty = rt.structured_active_subagents.is_empty();
                 if matches!(state, crate::structured_chat::provider::SubagentState::Working) {
                     rt.structured_active_subagents.insert(child_id.clone());
                 } else {
                     rt.structured_active_subagents.remove(child_id);
+                }
+                let is_empty = rt.structured_active_subagents.is_empty();
+                if was_empty && !is_empty {
+                    self.row_prs.notify_local_change();
+                } else if !was_empty && is_empty {
+                    self.row_prs.clear_background(&key_of(session_id, tab_id));
                 }
             }
             if let StructuredEvent::RuntimeRequest { request } = event {
@@ -6195,6 +6205,16 @@ impl SessionManager {
     /// Return the live [`SwarmHost`] if it has already been initialized on this manager.
     pub fn swarm_host_if_loaded(&self) -> Option<Arc<crate::swarm_host::SwarmHost>> {
         self.swarm_host.get().cloned()
+    }
+
+    /// Whether `(session_id, tab_id)` belongs to a live, non-superseded swarm with other
+    /// workers still actively running (local or remote). Must be called outside any `TabRuntime`
+    /// mutex lock to respect the swarm/tab lock ordering.
+    pub(crate) fn has_active_swarm_work(&self, session_id: &str, tab_id: &str) -> bool {
+        let Some(host) = self.swarm_host_if_loaded() else {
+            return false;
+        };
+        host.manager().tab_has_active_swarm_workers(session_id, tab_id)
     }
 
     /// Install an explicit [`SwarmHost`] (primarily for isolated tests).
@@ -8825,7 +8845,7 @@ impl SessionManager {
     /// and the turn it wakes, an agent is as quiet as one with nothing to do.
     /// `None` when it left nothing, or is not running.
     pub(crate) fn background_work(&self, session_id: &str, tab_id: &str) -> Option<String> {
-        let (watch, leader) = {
+        let (watch, leader, active_subagents) = {
             let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
             let rt = runtime.lock().unwrap();
             let leader = match &rt.engine {
@@ -8833,8 +8853,14 @@ impl SessionManager {
                 Engine::None => None,
                 Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
             };
-            (rt.background.clone(), leader)
+            (rt.background.clone(), leader, !rt.structured_active_subagents.is_empty())
         };
+        if active_subagents {
+            return Some("active subagents".into());
+        }
+        if self.has_active_swarm_work(session_id, tab_id) {
+            return Some("active swarm workers".into());
+        }
         // Read outside the tab's lock: it is a file, and may have grown a lot.
         if let Some(what) = watch.and_then(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now())) {
             return Some(what);
@@ -8926,6 +8952,7 @@ impl SessionManager {
             || rt.stdio_starting
             || !rt.pending.is_empty()
             || !rt.queued.is_empty()
+            || !rt.structured_active_subagents.is_empty()
             || rt.held_queue.keeps_runtime_busy()
             || matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting);
         if busy {
@@ -11030,7 +11057,11 @@ impl SessionManager {
         // The text itself travels in a variable the shell expands as one
         // word, never on its command line, and the agent is not left with it.
         crate::bots::chat::look_before_launch(self.sink().as_ref(), entry);
-        let workspace = crate::bots::chat::join_notes(&[config.prompt.as_deref(), Some(STEP_GUIDANCE)]);
+        let swarm_guidance = store::settings::load_arc()
+            .experimental
+            .agent_tools_mcp
+            .then_some(SWARM_TOOL_GUIDANCE);
+        let workspace = crate::bots::chat::join_notes(&[config.prompt.as_deref(), Some(STEP_GUIDANCE), swarm_guidance]);
         let prompt = cli_prompt(entry, tab, workspace.as_deref(), computer.note)?;
         if let Some(value) = prompt.value {
             env.push((crate::cloud_config::APPENDED_PROMPT_ENV.to_string(), value));

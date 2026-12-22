@@ -102,6 +102,7 @@ let sessionSwarmVersion = 0;
 let hydratedOnce = false;
 const hydratedBuckets = new Set<string>();
 const inFlightRefreshes = new Map<string, Promise<void>>();
+const pendingRefreshBuckets = new Set<string>();
 const sessionSwarmListeners = new Set<() => void>();
 let boardEventUnlisten: (() => void) | null = null;
 let boardEventSubscribing = false;
@@ -324,6 +325,7 @@ export function resetSwarmSessionCache(): void {
   hydratedOnce = false;
   hydratedBuckets.clear();
   inFlightRefreshes.clear();
+  pendingRefreshBuckets.clear();
   if (boardEventUnlisten) {
     boardEventUnlisten();
     boardEventUnlisten = null;
@@ -336,7 +338,13 @@ function ensureBoardEventSubscription(): void {
   if (boardEventUnlisten || boardEventSubscribing || sessionSwarmListeners.size === 0) return;
   boardEventSubscribing = true;
   void subscribeSwarmBoardEvents((event) => {
-    if (event.kind === "swarmCreated" || event.kind === "memberAdded" || event.kind === "memberKilled") {
+    if (
+      event.kind === "swarmCreated" ||
+      event.kind === "memberAdded" ||
+      event.kind === "memberKilled" ||
+      event.kind === "memberStateChanged"
+    ) {
+      snapshotCache.delete(`local\u0000${event.swarmId}`);
       snapshotCache.delete(event.swarmId);
       void refreshSessionSwarms();
     }
@@ -437,6 +445,7 @@ export async function refreshSessionSwarms(
   const bucket = remoteTarget ? remoteBucketKey(remoteTarget) : "local";
   const inFlight = inFlightRefreshes.get(bucket);
   if (inFlight) {
+    pendingRefreshBuckets.add(bucket);
     await inFlight;
     if (sessionId && tabIds && tabIds.length > 0 && !sessionInfoBySession.has(sessionId)) {
       rebuildSessionSwarmIndex({ sessionId, tabIds: new Set(tabIds) });
@@ -446,66 +455,72 @@ export async function refreshSessionSwarms(
 
   const run = (async () => {
     try {
-      if (remoteTarget) {
-        const remoteCtx = await resolveRemoteSwarmClient(remoteTarget).catch(() => null);
-        if (!remoteCtx || !remoteCtx.client.hasCapability("swarm/1")) {
+      let passes = 0;
+      do {
+        pendingRefreshBuckets.delete(bucket);
+        passes += 1;
+        if (remoteTarget) {
+          const remoteCtx = await resolveRemoteSwarmClient(remoteTarget).catch(() => null);
+          if (!remoteCtx || !remoteCtx.client.hasCapability("swarm/1")) {
+            hydratedBuckets.add(bucket);
+            notifySessionSwarmListeners();
+            return;
+          }
+        }
+        const summaries = await listSwarms(undefined, remoteTarget);
+        if (!Array.isArray(summaries)) {
+          if (bucket === "local") hydratedOnce = true;
           hydratedBuckets.add(bucket);
           notifySessionSwarmListeners();
           return;
         }
-      }
-      const summaries = await listSwarms(undefined, remoteTarget);
-      if (!Array.isArray(summaries)) {
+
+        const inspected = summaries.slice(0, MAX_SWARMS_TO_INSPECT);
+        const liveKeys = new Set(inspected.map((s) => `${bucket}\u0000${s.swarmId}`));
+        for (const [cachedKey, record] of snapshotCache.entries()) {
+          if (record.bucket === bucket && !liveKeys.has(cachedKey)) {
+            snapshotCache.delete(cachedKey);
+          }
+        }
+
+        await Promise.all(
+          inspected.map(async (summary: SwarmSummary) => {
+            const sig = `${summary.updatedAt}:${summary.workerCount}:${summary.latestSeq}`;
+            const cacheKey = `${bucket}\u0000${summary.swarmId}`;
+            const existing = snapshotCache.get(cacheKey);
+            if (existing && existing.signature === sig) return;
+            try {
+              const snapshot = await getSwarmSnapshot(summary.swarmId, remoteTarget);
+              if (!snapshot || typeof snapshot.swarmId !== "string") return;
+              snapshotCache.set(cacheKey, {
+                bucket,
+                signature: sig,
+                updatedAt: summary.updatedAt || snapshot.updatedAt || snapshot.createdAt || "",
+                activeWorkerCount: summary.activeWorkerCount ?? 0,
+                snapshot,
+              });
+            } catch {
+              // Skip unreadable/vanished swarm snapshots gracefully.
+            }
+          }),
+        );
+
         if (bucket === "local") hydratedOnce = true;
         hydratedBuckets.add(bucket);
+        rebuildSessionSwarmIndex(
+          sessionId && tabIds && tabIds.length > 0
+            ? { sessionId, tabIds: new Set(tabIds) }
+            : undefined,
+        );
+        // Always notify once after hydration so resolving flags settle even when 0 swarms exist.
         notifySessionSwarmListeners();
-        return;
-      }
-
-      const inspected = summaries.slice(0, MAX_SWARMS_TO_INSPECT);
-      const liveKeys = new Set(inspected.map((s) => `${bucket}\u0000${s.swarmId}`));
-      for (const [cachedKey, record] of snapshotCache.entries()) {
-        if (record.bucket === bucket && !liveKeys.has(cachedKey)) {
-          snapshotCache.delete(cachedKey);
-        }
-      }
-
-      await Promise.all(
-        inspected.map(async (summary: SwarmSummary) => {
-          const sig = `${summary.updatedAt}:${summary.workerCount}:${summary.latestSeq}`;
-          const cacheKey = `${bucket}\u0000${summary.swarmId}`;
-          const existing = snapshotCache.get(cacheKey);
-          if (existing && existing.signature === sig) return;
-          try {
-            const snapshot = await getSwarmSnapshot(summary.swarmId, remoteTarget);
-            if (!snapshot || typeof snapshot.swarmId !== "string") return;
-            snapshotCache.set(cacheKey, {
-              bucket,
-              signature: sig,
-              updatedAt: summary.updatedAt || snapshot.updatedAt || snapshot.createdAt || "",
-              activeWorkerCount: summary.activeWorkerCount ?? 0,
-              snapshot,
-            });
-          } catch {
-            // Skip unreadable/vanished swarm snapshots gracefully.
-          }
-        }),
-      );
-
-      if (bucket === "local") hydratedOnce = true;
-      hydratedBuckets.add(bucket);
-      rebuildSessionSwarmIndex(
-        sessionId && tabIds && tabIds.length > 0
-          ? { sessionId, tabIds: new Set(tabIds) }
-          : undefined,
-      );
-      // Always notify once after hydration so resolving flags settle even when 0 swarms exist.
-      notifySessionSwarmListeners();
+      } while (pendingRefreshBuckets.has(bucket) && passes < 3);
     } catch {
       if (bucket === "local") hydratedOnce = true;
       hydratedBuckets.add(bucket);
       notifySessionSwarmListeners();
     } finally {
+      pendingRefreshBuckets.delete(bucket);
       inFlightRefreshes.delete(bucket);
     }
   })();
