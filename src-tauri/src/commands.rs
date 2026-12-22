@@ -2743,6 +2743,77 @@ pub async fn edit_local_section(app: AppHandle, edit: index::local_sections::Sec
     }).await.map_err(err)?
 }
 
+// ---------------------------------------------------------------- workstreams
+
+#[tauri::command]
+pub async fn workstreams_reports_get() -> CmdResult<store::workstreams::WorkstreamReportsState> {
+    tauri::async_runtime::spawn_blocking(|| store::workstreams::load_reports().map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn workstreams_report_publish(
+    app: AppHandle,
+    input: store::workstreams::PublishReportInput,
+) -> CmdResult<store::workstreams::WorkstreamReport> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = store::workstreams::publish_report(input).map_err(err)?;
+        let _ = app.emit(
+            "workstreams_changed",
+            &serde_json::json!({ "kind": "report_published", "sectionId": saved.section_id }),
+        );
+        Ok(saved)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn workstreams_changelog_list(
+    query: Option<store::workstreams::ChangelogQuery>,
+) -> CmdResult<store::workstreams::ChangelogPage> {
+    tauri::async_runtime::spawn_blocking(move || {
+        store::workstreams::list_changelog(query.unwrap_or_default()).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn workstreams_changelog_append(
+    app: AppHandle,
+    input: store::workstreams::AppendChangelogInput,
+) -> CmdResult<store::workstreams::ChangelogEntry> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = store::workstreams::append_changelog(input).map_err(err)?;
+        let _ = app.emit(
+            "workstreams_changed",
+            &serde_json::json!({ "kind": "changelog_appended", "sectionId": entry.section_id }),
+        );
+        Ok(entry)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn workstreams_portfolio_manager_set(
+    app: AppHandle,
+    session_id: Option<String>,
+) -> CmdResult<store::workstreams::WorkstreamReportsState> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = store::workstreams::set_portfolio_manager(session_id).map_err(err)?;
+        let _ = app.emit(
+            "workstreams_changed",
+            &serde_json::json!({ "kind": "portfolio_manager_set" }),
+        );
+        Ok(saved)
+    })
+    .await
+    .map_err(err)?
+}
+
 // ---------------------------------------------------------------- automations
 
 // Every command that asks the local runtime is a socket round trip that waits

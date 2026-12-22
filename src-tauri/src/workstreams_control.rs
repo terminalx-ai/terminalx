@@ -1,0 +1,548 @@
+//! Control API handlers for structured workstream reports, changelog, and
+//! Portfolio Manager assignment (`workstreams.*`).
+
+use super::*;
+use crate::store::workstreams::{
+    self, AppendChangelogInput, ChangelogKind, ChangelogQuery, PublishReportInput,
+    WorkstreamMilestoneInput,
+};
+
+/// Event emitted whenever reports, changelog entries, or the Portfolio Manager change.
+pub const WORKSTREAMS_CHANGED_EVENT: &str = "workstreams_changed";
+
+/// Extract `managerSessionIds` from a local section's workstream metadata.
+// Track 1 integration: use section.workstream once Track 1 adds typed workstream fields to LocalSection.
+fn section_manager_session_ids(section: &index::local_sections::LocalSection) -> Vec<String> {
+    section
+        .unknown
+        .get("workstream")
+        .and_then(|w| w.get("managerSessionIds"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_workstream_manager_for_section(session_id: &str, section_id: &str) -> Result<bool, ControlError> {
+    let sections = index::local_sections::load().map_err(ControlError::internal)?;
+    Ok(sections
+        .sections
+        .iter()
+        .find(|section| section.id == section_id)
+        .is_some_and(|section| {
+            section_manager_session_ids(section)
+                .iter()
+                .any(|id| id == session_id)
+        }))
+}
+
+fn resolve_session_label(session_id: &str, tab_id: Option<&str>) -> Option<String> {
+    let entry = index::get(session_id).ok()?;
+    let title = entry.title.trim();
+    if !title.is_empty() {
+        return Some(title.to_owned());
+    }
+    if let Some(tid) = tab_id {
+        if let Some(tab) = entry.tab(tid) {
+            if let Some(tab_title) = tab.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(tab_title.to_owned());
+            }
+            if !tab.harness.trim().is_empty() {
+                return Some(tab.harness.clone());
+            }
+        }
+    }
+    Some("Agent session".to_owned())
+}
+
+fn ensure_scoped_tab_may_write(
+    cap: &crate::hooks::TabCapability,
+    section_id: Option<&str>,
+    action: &str,
+) -> Result<(String, Option<String>), ControlError> {
+    if matches!(cap.orchestration_role.as_str(), "worker" | "verifier") {
+        return Err(ControlError::new(
+            "forbidden",
+            format!("An orchestration worker tab cannot {action}."),
+            Some("Only a Workstream Manager or the Portfolio Manager may update workstream state.".into()),
+        ));
+    }
+    let entry = index::get(&cap.session_id).ok();
+    if entry
+        .as_ref()
+        .is_some_and(crate::orchestration::guard::limited)
+    {
+        return Err(ControlError::new(
+            "forbidden",
+            format!("A limited orchestration worker cannot {action}."),
+            Some("Only a Workstream Manager or the Portfolio Manager may update workstream state.".into()),
+        ));
+    }
+    let mut rank = permission_mode_rank(&cap.permission_mode);
+    if let Some(tab) = entry.as_ref().and_then(|s| s.tab(&cap.tab_id)) {
+        rank = rank.min(permission_mode_rank(&tab.permission_mode));
+    }
+    if rank < 3 {
+        return Err(ControlError::new(
+            "forbidden",
+            format!(
+                "This tab cannot {action} in `{}` mode: auto or bypass-permissions mode is required.",
+                cap.permission_mode
+            ),
+            Some("Switch the tab to auto or bypass-permissions mode to publish workstream updates.".into()),
+        ));
+    }
+
+    let reports_state = workstreams::load_reports().map_err(ControlError::internal)?;
+    let is_portfolio_manager = reports_state
+        .portfolio_manager_session_id
+        .as_deref()
+        == Some(cap.session_id.as_str());
+
+    if !is_portfolio_manager {
+        match section_id {
+            Some(sid) => {
+                if !is_workstream_manager_for_section(&cap.session_id, sid)? {
+                    return Err(ControlError::new(
+                        "forbidden",
+                        format!("Only a designated manager for this workstream or the Portfolio Manager may {action}."),
+                        Some("Assign this session as a workstream manager or as the Portfolio Manager.".into()),
+                    ));
+                }
+            }
+            None => {
+                return Err(ControlError::new(
+                    "forbidden",
+                    format!("Only the Portfolio Manager may {action} without a sectionId."),
+                    Some("Specify a sectionId you manage, or assign this session as the Portfolio Manager.".into()),
+                ));
+            }
+        }
+    }
+
+    let label = resolve_session_label(&cap.session_id, Some(&cap.tab_id));
+    Ok((cap.session_id.clone(), label))
+}
+
+impl ControlService {
+    pub(super) fn workstreams(&self, command: &str, params: Value) -> Result<Value, ControlError> {
+        match command {
+            "workstreams.report.get" => {
+                let state = workstreams::load_reports().map_err(ControlError::internal)?;
+                if let Some(section_id) = optional_string(&params, "sectionId") {
+                    let report = state.reports.get(&section_id).cloned();
+                    serde_json::to_value(report).map_err(ControlError::internal)
+                } else {
+                    serde_json::to_value(state).map_err(ControlError::internal)
+                }
+            }
+            "workstreams.report.publish" => {
+                let section_id = required_string(&params, "sectionId")?;
+                let goal = required_string(&params, "goal")?;
+                let finish_line = required_string(&params, "finishLine")?;
+                let cadence_note = optional_string(&params, "cadenceNote");
+                let milestones: Vec<WorkstreamMilestoneInput> = match params.get("milestones") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(raw) => serde_json::from_value(raw.clone())
+                        .map_err(|e| ControlError::invalid(format!("Invalid milestones: {e}")))?,
+                };
+
+                let (updated_by_session_id, updated_by_label) =
+                    if let Some(cap) = crate::hooks::caller_capability() {
+                        let (sid, label) = ensure_scoped_tab_may_write(
+                            &cap,
+                            Some(&section_id),
+                            "publish a workstream report",
+                        )?;
+                        (Some(sid), label)
+                    } else {
+                        let sid = optional_string(&params, "updatedBySessionId");
+                        let label = optional_string(&params, "updatedByLabel")
+                            .or_else(|| sid.as_deref().and_then(|id| resolve_session_label(id, None)));
+                        (sid, label)
+                    };
+
+                let saved = workstreams::publish_report(PublishReportInput {
+                    section_id,
+                    goal,
+                    finish_line,
+                    cadence_note,
+                    milestones,
+                    updated_by_session_id,
+                    updated_by_label,
+                })
+                .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+
+                self.sink.emit(
+                    WORKSTREAMS_CHANGED_EVENT,
+                    &json!({
+                        "kind": "report_published",
+                        "sectionId": saved.section_id,
+                    }),
+                );
+                serde_json::to_value(saved).map_err(ControlError::internal)
+            }
+            "workstreams.changelog.list" => {
+                let section_id = optional_string(&params, "sectionId");
+                let kind: Option<ChangelogKind> = match params.get("kind") {
+                    None | Some(Value::Null) => None,
+                    Some(raw) => Some(
+                        serde_json::from_value(raw.clone())
+                            .map_err(|e| ControlError::invalid(format!("Invalid changelog kind: {e}")))?,
+                    ),
+                };
+                let limit = params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
+                let before = optional_string(&params, "before");
+
+                let page = workstreams::list_changelog(ChangelogQuery {
+                    section_id,
+                    kind,
+                    limit,
+                    before,
+                })
+                .map_err(ControlError::internal)?;
+                serde_json::to_value(page).map_err(ControlError::internal)
+            }
+            "workstreams.changelog.append" => {
+                let section_id = optional_string(&params, "sectionId");
+                let kind: ChangelogKind = params
+                    .get("kind")
+                    .ok_or_else(|| ControlError::invalid("Missing kind."))
+                    .and_then(|raw| {
+                        serde_json::from_value(raw.clone())
+                            .map_err(|e| ControlError::invalid(format!("Invalid changelog kind: {e}")))
+                    })?;
+                let summary = required_string(&params, "summary")?;
+                let detail = optional_string(&params, "detail");
+
+                let (actor_session_id, actor_label, revert_edit_id) =
+                    if let Some(cap) = crate::hooks::caller_capability() {
+                        let (sid, label) = ensure_scoped_tab_may_write(
+                            &cap,
+                            section_id.as_deref(),
+                            "append a workstream changelog entry",
+                        )?;
+                        (Some(sid), label, None)
+                    } else {
+                        let sid = optional_string(&params, "actorSessionId");
+                        let label = optional_string(&params, "actorLabel")
+                            .or_else(|| sid.as_deref().and_then(|id| resolve_session_label(id, None)));
+                        let revert = optional_string(&params, "revertEditId");
+                        (sid, label, revert)
+                    };
+
+                let entry = workstreams::append_changelog(AppendChangelogInput {
+                    section_id,
+                    kind,
+                    summary,
+                    detail,
+                    actor_session_id,
+                    actor_label,
+                    revert_edit_id,
+                })
+                .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+
+                self.sink.emit(
+                    WORKSTREAMS_CHANGED_EVENT,
+                    &json!({
+                        "kind": "changelog_appended",
+                        "sectionId": entry.section_id,
+                    }),
+                );
+                serde_json::to_value(entry).map_err(ControlError::internal)
+            }
+            "workstreams.portfolioManager.set" => {
+                if crate::hooks::caller_capability().is_some() {
+                    return Err(ControlError::new(
+                        "forbidden",
+                        "Agent tabs cannot change the designated Portfolio Manager.",
+                        Some("Assign the Portfolio Manager from TerminalX or a human terminal.".into()),
+                    ));
+                }
+                let session_id = optional_string(&params, "sessionId");
+                let state = workstreams::set_portfolio_manager(session_id)
+                    .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+                self.sink.emit(
+                    WORKSTREAMS_CHANGED_EVENT,
+                    &json!({
+                        "kind": "portfolio_manager_set",
+                    }),
+                );
+                serde_json::to_value(state).map_err(ControlError::internal)
+            }
+            _ => Err(ControlError::invalid(format!("Unknown workstreams command `{command}`."))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::tests::headless_service;
+    use crate::store::index::local_sections::{self, SectionEdit};
+
+    fn make_session(title: &str) -> (SessionEntry, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let entry = crate::session_ops::create_session_entry(
+            serde_json::from_value(json!({
+                "projectPath": project.path,
+                "useWorktree": false,
+                "title": title,
+                "tab": { "harness": "codex", "permissionMode": "bypassPermissions" },
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (entry, dir)
+    }
+
+    fn cap_for(session: &SessionEntry, mode: &str, role: &str) -> crate::hooks::TabCapability {
+        crate::hooks::TabCapability {
+            session_id: session.id.clone(),
+            tab_id: session.tabs[0].id.clone(),
+            launch_id: "launch-1".into(),
+            permission_mode: mode.into(),
+            bot_id: None,
+            bot_access: None,
+            orchestration_role: role.into(),
+        }
+    }
+
+    fn attach_workstream_manager(section_id: &str, manager_session_id: &str) {
+        let index_path = crate::store::root().unwrap().join("sessions/index.json");
+        let mut raw: Value = crate::store::read_json(&index_path).unwrap().unwrap();
+        let sections = raw["localSections"].as_array_mut().unwrap();
+        let section = sections
+            .iter_mut()
+            .find(|s| s["id"].as_str() == Some(section_id))
+            .unwrap();
+        section["workstream"] = json!({ "managerSessionIds": [manager_session_id] });
+        crate::store::write_json(&index_path, &raw).unwrap();
+    }
+
+    #[test]
+    fn scoped_tab_enforces_modes_worker_role_and_workstream_vs_portfolio_scope() {
+        let _home = crate::store::temp_home();
+        let (ws_mgr, _d1) = make_session("Schema v3 Program Manager");
+        let (pm_sess, _d2) = make_session("Portfolio Manager");
+        let (bystander, _d3) = make_session("Random Thread");
+        let (service, sink) = headless_service();
+        let mut heard = sink.subscribe();
+
+        let sec_a = local_sections::edit(SectionEdit::Create {
+            name: "Schema v3".into(),
+            emoji: None,
+            session_ids: vec![],
+        })
+        .unwrap()
+        .sections[0]
+            .id
+            .clone();
+        let sec_b = local_sections::edit(SectionEdit::Create {
+            name: "Translation".into(),
+            emoji: None,
+            session_ids: vec![],
+        })
+        .unwrap()
+        .sections[1]
+            .id
+            .clone();
+        attach_workstream_manager(&sec_a, &ws_mgr.id);
+
+        // Master/unscoped sets Portfolio Manager; emits workstreams_changed.
+        let pm_set = service
+            .execute(
+                "workstreams.portfolioManager.set",
+                json!({ "sessionId": pm_sess.id }),
+                "r-pm",
+            )
+            .unwrap();
+        assert_eq!(pm_set["portfolioManagerSessionId"], pm_sess.id);
+
+        // Agent tabs cannot call workstreams.portfolioManager.set.
+        crate::hooks::with_caller_capability(
+            Some(cap_for(&pm_sess, "bypassPermissions", "standard")),
+            || {
+                let err = service
+                    .execute(
+                        "workstreams.portfolioManager.set",
+                        json!({ "sessionId": bystander.id }),
+                        "r-pm-deny",
+                    )
+                    .unwrap_err();
+                assert_eq!(err.code, "forbidden");
+            },
+        );
+
+        // Plan, manual, and acceptEdits modes cannot publish or append even if they are Portfolio Manager.
+        for mode in ["plan", "manual", "acceptEdits"] {
+            crate::hooks::with_caller_capability(Some(cap_for(&pm_sess, mode, "standard")), || {
+                // Read-only commands succeed in restricted modes.
+                assert!(service.execute("workstreams.report.get", json!({}), "r-get").is_ok());
+                assert!(service.execute("workstreams.changelog.list", json!({}), "r-log").is_ok());
+
+                let pub_err = service
+                    .execute(
+                        "workstreams.report.publish",
+                        json!({ "sectionId": sec_a, "goal": "G", "finishLine": "F" }),
+                        "r-pub",
+                    )
+                    .unwrap_err();
+                assert_eq!(pub_err.code, "forbidden");
+
+                let app_err = service
+                    .execute(
+                        "workstreams.changelog.append",
+                        json!({ "sectionId": sec_a, "kind": "decision", "summary": "S" }),
+                        "r-app",
+                    )
+                    .unwrap_err();
+                assert_eq!(app_err.code, "forbidden");
+            });
+        }
+
+        // Leaf orchestration workers are blocked even in bypassPermissions mode.
+        for role in ["worker", "verifier"] {
+            crate::hooks::with_caller_capability(
+                Some(cap_for(&pm_sess, "bypassPermissions", role)),
+                || {
+                    let pub_err = service
+                        .execute(
+                            "workstreams.report.publish",
+                            json!({ "sectionId": sec_a, "goal": "G", "finishLine": "F" }),
+                            "r-wpub",
+                        )
+                        .unwrap_err();
+                    assert_eq!(pub_err.code, "forbidden");
+                    let app_err = service
+                        .execute(
+                            "workstreams.changelog.append",
+                            json!({ "sectionId": sec_a, "kind": "decision", "summary": "S" }),
+                            "r-wapp",
+                        )
+                        .unwrap_err();
+                    assert_eq!(app_err.code, "forbidden");
+                },
+            );
+        }
+
+        // Bystander cannot publish or append even in bypassPermissions.
+        crate::hooks::with_caller_capability(
+            Some(cap_for(&bystander, "bypassPermissions", "standard")),
+            || {
+                let err = service
+                    .execute(
+                        "workstreams.report.publish",
+                        json!({ "sectionId": sec_a, "goal": "G", "finishLine": "F" }),
+                        "r-by",
+                    )
+                    .unwrap_err();
+                assert_eq!(err.code, "forbidden");
+            },
+        );
+
+        // Workstream Manager can publish for sec_a (auto-stamped identity, ignoring spoofed fields),
+        // but is refused for sec_b and refused for portfolio-wide changelog append.
+        crate::hooks::with_caller_capability(
+            Some(cap_for(&ws_mgr, "auto", "standard")),
+            || {
+                let published = service
+                    .execute(
+                        "workstreams.report.publish",
+                        json!({
+                            "sectionId": sec_a,
+                            "goal": "Unify v3 schema",
+                            "finishLine": "Zero regression on core-24",
+                            "milestones": [{ "id": "m1", "title": "Wave 1", "status": "done" }],
+                            "updatedBySessionId": "spoofed",
+                            "updatedByLabel": "Spoofed"
+                        }),
+                        "r-wsmgr-ok",
+                    )
+                    .unwrap();
+                assert_eq!(published["updatedBySessionId"], ws_mgr.id);
+                assert_eq!(published["updatedByLabel"], "Schema v3 Program Manager");
+
+                let wrong_sec = service
+                    .execute(
+                        "workstreams.report.publish",
+                        json!({ "sectionId": sec_b, "goal": "G", "finishLine": "F" }),
+                        "r-wsmgr-other",
+                    )
+                    .unwrap_err();
+                assert_eq!(wrong_sec.code, "forbidden");
+
+                let no_sec = service
+                    .execute(
+                        "workstreams.changelog.append",
+                        json!({ "kind": "decision", "summary": "Global note" }),
+                        "r-wsmgr-global",
+                    )
+                    .unwrap_err();
+                assert_eq!(no_sec.code, "forbidden");
+            },
+        );
+
+        // Portfolio Manager can publish for sec_b and append portfolio-wide changelog entries.
+        crate::hooks::with_caller_capability(
+            Some(cap_for(&pm_sess, "bypassPermissions", "standard")),
+            || {
+                let published = service
+                    .execute(
+                        "workstreams.report.publish",
+                        json!({ "sectionId": sec_b, "goal": "Ship v4", "finishLine": "100% parity" }),
+                        "r-pm-pub",
+                    )
+                    .unwrap();
+                assert_eq!(published["updatedBySessionId"], pm_sess.id);
+                assert_eq!(published["updatedByLabel"], "Portfolio Manager");
+
+                let logged = service
+                    .execute(
+                        "workstreams.changelog.append",
+                        json!({
+                            "kind": "quota_rebalance",
+                            "summary": "Rebalanced weekly pool",
+                            "detail": "Shifted wave 4 capacity",
+                            "revertEditId": "should-not-stick"
+                        }),
+                        "r-pm-log",
+                    )
+                    .unwrap();
+                assert_eq!(logged["actorSessionId"], pm_sess.id);
+                assert_eq!(logged["actorLabel"], "Portfolio Manager");
+                assert!(logged.get("revertEditId").is_none());
+            },
+        );
+
+        // Single-section get vs full state get.
+        let single = service
+            .execute("workstreams.report.get", json!({ "sectionId": sec_a }), "r-single")
+            .unwrap();
+        assert_eq!(single["sectionId"], sec_a);
+        assert_eq!(single["goal"], "Unify v3 schema");
+
+        let full = service
+            .execute("workstreams.report.get", json!({}), "r-full")
+            .unwrap();
+        assert_eq!(full["portfolioManagerSessionId"], pm_sess.id);
+        assert!(full["reports"][&sec_a].is_object());
+        assert!(full["reports"][&sec_b].is_object());
+
+        // Verify workstreams_changed events were emitted.
+        let changed_count = std::iter::from_fn(|| heard.try_recv().ok())
+            .filter(|published| &*published.event == WORKSTREAMS_CHANGED_EVENT)
+            .count();
+        assert!(changed_count >= 4);
+    }
+}
