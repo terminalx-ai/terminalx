@@ -994,6 +994,14 @@ pub trait StructuredProvider: Send + Sync {
     fn has_confirmed_turn(&self) -> bool {
         false
     }
+
+    /// End, as completed, a turn the agent reopened by itself and has left
+    /// idle. Only for a protocol that marks no end to such a turn; `false`
+    /// when a prompt or question is outstanding, or the provider ends its own.
+    /// The end arrives as an event, off this thread.
+    fn end_idle_turn(&self) -> bool {
+        false
+    }
 }
 
 /// Return `true` when `mode` requests full bypass / auto-approve permissions

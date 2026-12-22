@@ -5567,7 +5567,7 @@ fn live_claude_structured_stdio_turn_does_not_timeout_on_silence() {
 #[cfg(unix)]
 #[test]
 fn live_antigravity_turn_never_times_out_on_silence() {
-    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent}, TabStructuredState};
+    use crate::structured_chat::{provider::{ProviderKind, StructuredEvent, SubagentState}, TabStructuredState};
 
     let rig = Rig::of(CliKind::Claude, "");
     let engine = &rig.manager.structured_chat;
@@ -5631,11 +5631,12 @@ fn live_antigravity_turn_never_times_out_on_silence() {
     stays_working("a prompt in flight");
 
     // The prompts settle, then a background worker's report reopens the turn
-    // with no prompt in flight. The agent waits on its other workers in silence.
+    // with no prompt in flight.
+    let handle = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &streamed);
     engine.send_prompt(SESSION, TAB, "report").unwrap();
     loop {
         let event = rx.recv_timeout(Duration::from_secs(5)).expect("settled turn, then a worker's report");
-        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+        handle(&event);
         match event {
             StructuredEvent::TurnCompleted { .. } => assert!(!rig.turn_open()),
             StructuredEvent::TokenDelta { .. } => break,
@@ -5644,12 +5645,70 @@ fn live_antigravity_turn_never_times_out_on_silence() {
     }
     assert!(rig.turn_open());
     assert!(!engine.has_confirmed_live_turn(SESSION, TAB));
-    stays_working("a turn the agent reopened");
 
-    // An agent that is gone without a word is still reported.
+    // The agent waits on its other worker in silence.
+    let other_worker = |state| handle(&StructuredEvent::SubagentUpdate {
+        child_id: "other".into(), label: None, state, tokens: None, error: None,
+    });
+    other_worker(SubagentState::Working);
+    stays_working("a turn waiting on a worker");
+
+    // With nothing left to wait for, no frame says the turn is over: it ends
+    // quietly, and what the agent said is kept.
+    other_worker(SubagentState::Completed);
+    let quiet_since = rig.rt.lock().unwrap().last_activity.max(engine.last_activity(SESSION, TAB).unwrap());
+    rig.now.set(quiet_since + PATIENCE.stall - MOMENT);
+    rig.tick();
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "not before it has been quiet for long");
+    rig.now.set(quiet_since + PATIENCE.stall);
+    rig.tick();
+    let end = rx.recv_timeout(Duration::from_secs(5)).expect("the idle turn's end");
+    assert!(matches!(end, StructuredEvent::TurnCompleted { .. }));
+    handle(&end);
+    assert!(!rig.turn_open());
+    assert_eq!(rig.status(), TabStatus::Completed);
+    assert_eq!((rig.recovery(), rig.banner()), (None, None));
+    assert!(serde_json::to_string(&rig.events().iter().map(|event| &event.payload).collect::<Vec<_>>()).unwrap().contains("one worker is done"));
+
+    // An agent that is gone without a word, mid-turn, is still reported.
+    handle(&StructuredEvent::TokenDelta { text: "more".into(), block_id: None });
     engine.shutdown_all();
+    let gone = rig.rt.lock().unwrap().last_activity;
+    rig.now.set(gone + PATIENCE.stall);
     rig.tick();
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+}
+
+/// A process that exited without a word leaves its turn open. The one started
+/// for the next message has done nothing in it yet, so its silence is reported.
+#[cfg(unix)]
+#[test]
+fn a_new_process_does_not_inherit_the_work_of_the_one_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::of(CliKind::Claude, "");
+    let program = rig._dir.path().join("claude");
+    std::fs::write(&program, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _claude = claude::pty::claude_program_for_tests(program);
+    index::save(&[serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(), "title": "Restart",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": TAB, "harness": "claude", "transport": "structuredStdio", "created": index::now() }]
+    })).unwrap()]).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.open_turn();
+        rt.agent_worked_in_turn = true;
+        rt.open_tool_calls.insert("lost".into());
+    }
+    rig.manager.send(SESSION, TAB, "go on".into(), Vec::new()).unwrap();
+    assert!(rig.manager.structured_chat.is_alive(SESSION, TAB));
+    let sent = rig.rt.lock().unwrap().last_activity.max(rig.manager.structured_chat.last_activity(SESSION, TAB).unwrap());
+    rig.now.set(sent + PATIENCE.stall);
+    rig.tick();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    rig.manager.structured_chat.shutdown_all();
 }
 
 #[test]

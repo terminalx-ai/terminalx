@@ -517,6 +517,20 @@ impl StructuredProvider for AcpStdioDriver {
             .has_confirmed_turn()
     }
 
+    fn end_idle_turn(&self) -> bool {
+        let idle = self.is_alive()
+            && self.protocol.lock().unwrap_or_else(|e| e.into_inner()).owes_no_turn_end();
+        if idle {
+            self.dispatch_events_async(vec![StructuredEvent::TurnCompleted {
+                turn_id: None,
+                status: crate::structured_chat::provider::StructuredTurnStatus::Completed,
+                final_text: None,
+                usage: None,
+            }]);
+        }
+        idle
+    }
+
     #[cfg(unix)]
     fn freeze_for_handover(
         &self,

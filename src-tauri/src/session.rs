@@ -3915,6 +3915,11 @@ impl SessionManager {
                 if !rt.turn_open {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
+                    // Not kept above, where the turn was still closed: without
+                    // it the reply would be saved with its beginning missing.
+                    if let StructuredEvent::TokenDelta { text, .. } = event {
+                        streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clone_from(text);
+                    }
                 }
                 rt.agent_worked_in_turn = true;
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
@@ -4716,6 +4721,10 @@ impl SessionManager {
         );
         if !steering_mid_turn {
             rt.open_turn();
+            // `open_turn` keeps these for a turn still open, as one is when its
+            // process exited without a word. They were that process's, not this one's.
+            rt.agent_worked_in_turn = false;
+            rt.open_tool_calls.clear();
             rt.turn_started_at = Some(ActiveInstant::now());
         }
         drop(rt);
@@ -5175,6 +5184,17 @@ impl SessionManager {
                 }
                 continue;
             }
+            // A turn the agent reopened by itself, and has been quiet in since:
+            // its provider may never say that it ended, and a message queued
+            // behind it would wait for good. Later work opens it again.
+            if rt.agent_worked_in_turn
+                && !active_work_in_flight
+                && !rt.awaiting_answer()
+                && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, Some(patience.stall))
+                && self.structured_chat.end_idle_turn(&rt.session_id, &rt.tab_id)
+            {
+                continue;
+            }
             if !active_work_in_flight
                 && !rt.awaiting_answer()
                 && recovery::is_stale(
@@ -5202,7 +5222,8 @@ impl SessionManager {
         match &rt.engine {
             // A live structured agent that has the turn may think, or wait on
             // its own workers, for as long as it likes, whichever provider it
-            // is: the turn ends by protocol frame, process exit or Stop.
+            // is: the turn ends by protocol frame, process exit or Stop, or
+            // by `end_idle_turn` where the protocol marks no end.
             // Only an agent that never took the turn up (hung while starting,
             // or gone without an exit callback) is still waited for.
             Engine::StructuredStdio(_) => {
