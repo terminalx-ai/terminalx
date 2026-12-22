@@ -453,6 +453,19 @@ impl AcpProtocol {
             && (self.pending_prompt_id.is_some() || !self.in_flight_prompts.is_empty())
     }
 
+    /// ACP ends a turn only by answering its `session/prompt`. What the agent
+    /// does with none in flight, as when a background worker reports back, has
+    /// no end of its own.
+    pub fn owes_no_turn_end(&self) -> bool {
+        self.initialized
+            && self.session_opened
+            && self.pending_prompt_id.is_none()
+            && self.in_flight_prompts.is_empty()
+            && self.queued_prompts.is_empty()
+            && self.pending_requests.is_empty()
+            && self.pending_tool_question.is_none()
+    }
+
     pub fn discovered_models(&self) -> &[DiscoveredModel] {
         &self.discovered_models
     }
