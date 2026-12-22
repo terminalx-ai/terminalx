@@ -524,6 +524,35 @@ describe("fixing failed checks", () => {
     expect(invoke).toHaveBeenCalledWith("issue_pipeline_act", { id: "p1", action: "stopCiFix" });
   });
 
+  // What the engine sends, by phase: a round is counted when it is sent, and the old stop stays beside `allowed`.
+  it.each([
+    ["rerun", "running checks again", {}],
+    ["reading", "fixing CI", {}],
+    ["authorBusy", "waiting for the author", {}],
+    ["authorBusy", "waiting for the author", { allowed: true, stop: { kind: "limit", text: "Still failing.", at: "2026-12-22T10:00:00Z", actions: ["allowCiFix"] } }],
+  ])("can be stopped and says what it does before a fix is sent: %s", (phase, detail, ciFix) => {
+    render(<IssuePipelinePanel pipeline={run({ round: 1, phase, ...ciFix }, { note: "What the engine is doing about the checks." })} />);
+    expect(screen.getByRole("list", { name: "Stages" }).textContent).toMatch(new RegExp(`Merge${detail}$`));
+    expect(screen.getByText("What the engine is doing about the checks.")).toBeTruthy();
+    expect(buttons()).toEqual(["Stop fixing CI"]);
+  });
+
+  it("stops only the next fix once one is pushed, and offers that no more with the switch off", async () => {
+    const reviewing = (fixChecks: boolean) => run({ phase: "waiting" }, { stage: "review", state: "working", fixChecks });
+    invoke.mockImplementation(async () => reviewing(false));
+    const view = render(<IssuePipelinePanel pipeline={reviewing(true)} />);
+    expect(screen.getByRole("list", { name: "Stages" }).textContent).toContain("ReviewCI fix 2");
+    fireEvent.click(screen.getByRole("button", { name: "Stop fixing CI" }));
+    expect(await screen.findByText("No further CI fix is started. The one already pushed goes on.")).toBeTruthy();
+    view.rerender(<IssuePipelinePanel pipeline={reviewing(false)} />);
+    expect(buttons()).toEqual([]);
+  });
+
+  it("calls a fix in progress while the author works on a person's answer", () => {
+    render(<IssuePipelinePanel pipeline={run({ history: [{ round: 2, commit: C1, checks: ["e2e"] }] }, { state: "working", answered: { kind: "checksFailed" }, note: "Answered; waiting for the author session to report." })} />);
+    expect(screen.getByTestId("pipeline-ci-fixes").textContent).toBe("CI fixes2 of 3 used2For e2eIn progress");
+  });
+
   it.each([
     ["one more fix first", { actions: ["allowCiFix"] }, {}, ["Allow one more fix", "Re-run check"]],
     ["a push of one commit, then a fix", { kind: "stopped", commit: C9, actions: ["pushCiFix", "allowCiFix"] }, {}, ["Push and review 9c04be1", "Allow one more fix", "Review the change", "Re-run check"]],
@@ -538,9 +567,19 @@ describe("fixing failed checks", () => {
     expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
   });
 
+  it("says why a push was refused beside its button, once", async () => {
+    const refusal = "An agent is at work in the author's checkout.";
+    invoke.mockImplementation(async (command: string, args: { action?: string }) => { if (args?.action === "pushCiFix") throw refusal; return command === "changes_between" ? CHANGED : stopped({}); });
+    render(<IssuePipelinePanel pipeline={stopped({ kind: "failed", commit: C9, actions: ["pushCiFix"] })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Push and review 9c04be1" }));
+    const alert = await screen.findByText(refusal);
+    expect(alert.parentElement!.contains(screen.getByTestId("pipeline-check-failed"))).toBe(true);
+  });
+
   it("asks before it pushes past the guard, and pushes exactly the commit it names", async () => {
     const guarded = stopped({ kind: "protected", text: "CI fix 2 changes deploy configuration (.github/workflows/ci.yml), which this project leaves to a person. Commit 9c04be1 was not pushed.", commit: C9, actions: ["approveCiFix"] });
-    invoke.mockImplementation(async (command: string) => command === "changes_between" ? CHANGED : guarded);
+    const pushed = { ...guarded, stage: "review" as const, state: "working" as const, ciFix: { ...guarded.ciFix!, stop: undefined, phase: "waiting" } };
+    invoke.mockImplementation(async (command: string, args?: { action?: string }) => command === "changes_between" ? CHANGED : args?.action === "approveCiFix" ? pushed : guarded);
     render(<IssuePipelinePanel pipeline={guarded} />);
     const approve = screen.getByRole("button", { name: "Approve and push 9c04be1" });
     const acts = () => invoke.mock.calls.filter(([command, args]) => command === "issue_pipeline_act" && (args as { action: string }).action !== "refresh").map(([, args]) => args);
@@ -575,11 +614,20 @@ describe("fixing failed checks", () => {
     for (const name of ["Review the change", "Approve and push 9c04be1"]) expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
   });
 
-  it("keeps the manual way while fixing is off", () => {
-    render(<IssuePipelinePanel pipeline={waiting(failing, ["build", "e2e"], { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] } })} />);
+  it("keeps the manual way while fixing is off, and turns fixing on for this run", async () => {
+    const off = waiting(failing, ["build", "e2e"], { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] } });
+    invoke.mockImplementation(async () => ({ ...off, fixChecks: true }));
+    // An engine that cannot fix checks sends no such setting: "absent" is not "off", and nothing is offered.
+    const { unmount } = render(<IssuePipelinePanel pipeline={off} />);
+    expect(screen.queryByRole("switch", { name: "Fix failed checks" })).toBeNull();
+    expect(buttons()).toEqual(["Send the failure to the author", "Re-run check"]);
+    unmount();
+    sessionStore.projects = [{ path: "/repo", name: "Widgets", issuePipeline: settings({ fixChecks: { enabled: false, maxRounds: 3, rerunFirst: true } }) }];
+    render(<IssuePipelinePanel pipeline={off} />);
     expect(buttons()).toEqual(["Send the failure to the author", "Re-run check"]);
     expect(screen.queryByTestId("pipeline-ci-fixes")).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Fix failed checks" })).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Fix failed checks" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_fix_checks", { id: "p1", value: true }));
   });
 
   it("offers none of its actions for a run that carries no record of a fix, whatever state it is in", () => {
@@ -588,5 +636,18 @@ describe("fixing failed checks", () => {
       expect(buttons().filter((text) => /one more fix|Approve and push|Push and review|Stop fixing/.test(text ?? ""))).toEqual([]);
       unmount();
     }
+  });
+
+  it("falls back to project maxRounds when ciFix.maxRounds is 0 and omits pushed notice on push failure", async () => {
+    sessionStore.projects = [{ path: "/repo", name: "Widgets", issuePipeline: settings({ fixChecks: { enabled: true, maxRounds: 4, rerunFirst: true } }) }];
+    const stillStopped = stopped({ kind: "failed", text: "CI fix 1 could not be pushed: remote rejected. Commit 9c04be1 was not pushed.", commit: C9, actions: ["pushCiFix"] });
+    const zeroLimit = { ...stillStopped, ciFix: { ...stillStopped.ciFix!, maxRounds: 0 } };
+    invoke.mockImplementation(async (command: string) => command === "changes_between" ? CHANGED : stillStopped);
+    render(<IssuePipelinePanel pipeline={zeroLimit} />);
+    expect(screen.getByText("Up to 4 fixes for this pull request. Each uses the author's and the reviewer's agent.")).toBeTruthy();
+    expect(screen.getByTestId("pipeline-ci-fixes").textContent).toContain("2 of 4 used");
+    fireEvent.click(screen.getByRole("button", { name: "Push and review 9c04be1" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_act", { id: "p1", action: "pushCiFix", commit: C9 }));
+    expect(screen.queryByText(/was pushed and is being reviewed/)).toBeNull();
   });
 });

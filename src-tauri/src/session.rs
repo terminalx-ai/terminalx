@@ -533,13 +533,15 @@ struct CameFrom<'a> {
     /// The automatic continuation it is, held to its dispatch until it is sent.
     /// The app's own, so never a person's.
     resumes: Option<&'a str>,
+    /// The Autopilot run whose own request it is, by its id. Never a person's.
+    pipeline: Option<&'a str>,
 }
 
 /// A phone's message and a shared session's guest's are a person's by where
 /// they come in. Every other way in has to say so.
 impl From<crate::recovery_log::Origin> for CameFrom<'_> {
     fn from(origin: crate::recovery_log::Origin) -> Self {
-        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None }
+        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None }
     }
 }
 
@@ -549,6 +551,8 @@ impl From<crate::recovery_log::Origin> for CameFrom<'_> {
 struct Asker {
     /// The turn the tab is in, or was in last, began with a person's message.
     turn: bool,
+    /// The Autopilot run whose request alone began it.
+    pipeline: Option<String>,
     /// What the app sent and the agent may not have taken yet.
     sent: Vec<SentText>,
 }
@@ -558,6 +562,7 @@ struct SentText {
     /// The chat's message for it; none until that is published.
     seq: Option<u64>,
     by_person: bool,
+    pipeline: Option<String>,
     text: String,
 }
 
@@ -581,6 +586,12 @@ impl Asker {
         let holds = |by_person: bool| self.sent.iter().any(|sent| sent.by_person == by_person && prompt.contains(&sent.text) && (!by_person || !sent.text.is_empty()));
         let only_a_persons = self.sent.iter().all(|sent| sent.by_person);
         self.turn = typed && !holds(false) && (only_a_persons || holds(true));
+        // A run's request is its own only when it is the sole message and the
+        // submitted prompt matches its exact words (no pre-typed terminal text joined in).
+        self.pipeline = match self.sent.as_slice() {
+            [only] if typed && !only.text.is_empty() && prompt == only.text => only.pipeline.clone(),
+            _ => None,
+        };
         self.turn
     }
 
@@ -5687,11 +5698,12 @@ impl SessionManager {
         Ok(match method {
             "attach" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), true, crate::issue_pipeline::SwitchActor::Person)?),
             "startAgent" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), params["adoptPr"].as_bool().unwrap_or(false), crate::issue_pipeline::SwitchActor::SelfUi { session_id: params["caller"]["session"].as_str().map(str::to_owned), tab_id: params["caller"]["tab"].as_str().map(str::to_owned) })?),
-            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: None, trial: params["trial"].as_bool() },None,&crate::issue_pipeline::SwitchActor::Person)?),
+            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: None, trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool() },None,&crate::issue_pipeline::SwitchActor::Person)?),
             "continue" => engine::continue_launch(&host,string("sessionId")?,string("tabId")?,&serde_json::from_value(params["options"].clone())?)?.map(started).unwrap_or(serde_json::Value::Null),
             "autoMerge" => serde_json::to_value(engine::set_auto_merge(&host,string("id")?,params["value"].as_bool().context("value is required")?)?)?,
             "resolveConflicts" => serde_json::to_value(engine::set_resolve_conflicts_by(&host,string("id")?,params["value"].as_bool().context("value is required")?,crate::issue_pipeline::SwitchActor::Person)?)?,
-            "act" => serde_json::to_value(engine::act(&host,string("id")?,serde_json::from_value(params["action"].clone())?)?)?,
+            "act" => serde_json::to_value(engine::act_on(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str())?)?,
+            "fixChecks" => serde_json::to_value(engine::set_fix_checks_by(&host,string("id")?,params["value"].as_bool().context("value is required")?,crate::issue_pipeline::SwitchActor::Person)?)?,
             _ => anyhow::bail!("unsupported desktop pipeline operation"),
         })
     }
@@ -7742,6 +7754,18 @@ impl SessionManager {
         self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, crate::recovery_log::Origin::Programmatic.into())
     }
 
+    /// [`Self::send`] for an Autopilot run's own request to its author.
+    pub(crate) fn send_from_pipeline(&self, session_id: &str, tab_id: &str, text: String, pipeline: &str) -> Result<SendOutcome> {
+        self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, CameFrom { pipeline: Some(pipeline), ..crate::recovery_log::Origin::Programmatic.into() })
+    }
+
+    /// Whether the turn a tab is in, or was in last, began with that run's
+    /// request and nothing else. Known only while the runtime lives.
+    pub(crate) fn turn_by_pipeline(&self, session_id: &str, tab_id: &str, pipeline: &str) -> bool {
+        let rt = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        rt.is_some_and(|rt| rt.lock().unwrap().asker.pipeline.as_deref() == Some(pipeline))
+    }
+
     /// Whether the turn a tab is in began with a person's message. A CLI says
     /// so as it begins: between two turns nobody asked for the next one yet.
     pub(crate) fn turn_by_person(&self, session_id: &str, tab_id: &str) -> bool {
@@ -8155,30 +8179,31 @@ impl SessionManager {
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, from: impl Into<CameFrom<'a>>,
     ) -> Result<SendOutcome> {
         let from: CameFrom<'_> = from.into();
-        self.note_sent(session_id, tab_id, &prompt.agent, from.by_person)?;
-        let outcome = self.send_noted(admission, session_id, tab_id, prompt, images, receipt, from);
-        if let Ok(rt) = self.runtime(session_id, tab_id) {
-            let given = outcome.as_ref().ok().and_then(|outcome| outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. }))).map(|event| event.seq);
-            let mut rt = rt.lock().unwrap();
-            if let Some(at) = rt.asker.sent.iter().rposition(|sent| sent.seq.is_none()) {
-                // Refused or held: no turn will begin with it.
-                match given { Some(seq) => rt.asker.sent[at].seq = Some(seq), None => { rt.asker.sent.remove(at); } }
-            }
-        }
-        outcome
+        self.send_noted(admission, session_id, tab_id, prompt, images, receipt, from)
     }
 
-    /// Whose message is being sent, noted before anything is typed: the CLI
-    /// may report the prompt submitted at once.
-    fn note_sent(&self, session_id: &str, tab_id: &str, text: &str, by_person: bool) -> Result<()> {
+    /// Whose message is being sent, noted right before delivery (after any
+    /// attached files or context are appended) because the CLI may report the
+    /// prompt submitted at once. Returns the previous `asker.pipeline` so a
+    /// refused/held send does not wipe an active pipeline turn's attribution.
+    fn note_sent(&self, session_id: &str, tab_id: &str, text: &str, from: CameFrom<'_>) -> Result<Option<String>> {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
+        let prev_pipeline = rt.asker.pipeline.clone();
         let idle = !rt.turn_open_for_prompts();
         if idle { settle_asker(&mut rt); }
-        rt.asker.sent.push(SentText { seq: None, by_person, text: bare(text) });
+        let pipeline = from.pipeline.map(str::to_owned);
+        let alone = rt.asker.sent.is_empty();
+        rt.asker.sent.push(SentText { seq: None, by_person: from.by_person, pipeline: pipeline.clone(), text: bare(text) });
         // The CLI's hook says whose turn begins when; no other engine does.
-        if idle || !matches!(rt.engine, Engine::Cli(_)) { rt.asker.turn = by_person; }
-        Ok(())
+        // Any message arriving mid-turn means the active turn is no longer solely a pipeline fix.
+        if idle || !matches!(rt.engine, Engine::Cli(_)) {
+            rt.asker.turn = from.by_person;
+            rt.asker.pipeline = pipeline.filter(|_| idle && alone);
+        } else {
+            rt.asker.pipeline = None;
+        }
+        Ok(prev_pipeline)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8186,7 +8211,7 @@ impl SessionManager {
         session_id: &str, tab_id: &str, mut prompt: PromptText,
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, from: CameFrom<'_>,
     ) -> Result<SendOutcome> {
-        let CameFrom { origin, by_person, resumes } = from;
+        let CameFrom { origin, by_person, resumes, .. } = from;
         // Authoritative cross-device handoff fence enforced under per-tab admission lock,
         // covering ordinary, confirmed, mobile, member, and programmatic sends atomically.
         self.handoff_fences.ensure_writable(session_id, tab_id)?;
@@ -8231,6 +8256,7 @@ impl SessionManager {
         });
         let found = found_and_rev.map(|(open, pending, _)| (open, pending));
         let non_local_rev_before = found_and_rev.map(|(_, _, rev)| rev);
+        let prev_pipeline = self.note_sent(session_id, tab_id, &prompt.agent, from)?;
         let outcome = self.deliver_admitted(
             admission,
             session_id,
@@ -8240,6 +8266,20 @@ impl SessionManager {
             receipt,
             from,
         );
+        if let Ok(rt) = self.runtime(session_id, tab_id) {
+            let given = outcome.as_ref().ok().and_then(|outcome| outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. }))).map(|event| event.seq);
+            let mut rt = rt.lock().unwrap();
+            if let Some(at) = rt.asker.sent.iter().rposition(|sent| sent.seq.is_none()) {
+                // Refused or held: no turn will begin with it.
+                match given {
+                    Some(seq) => rt.asker.sent[at].seq = Some(seq),
+                    None => {
+                        let removed = rt.asker.sent.remove(at);
+                        rt.asker.pipeline = if removed.pipeline.is_some() { None } else { prev_pipeline };
+                    }
+                }
+            }
+        }
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
         // Bind local-owner provenance ONLY when opening a genuinely new turn AND no

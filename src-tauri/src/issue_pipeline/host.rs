@@ -156,6 +156,19 @@ fn diff(cwd: &Path, base: &str, head: &str) -> Result<Diff> {
     Ok(Diff { paths: names.lines().filter(|line| !line.is_empty()).map(String::from).collect(), patch })
 }
 
+/// The files deleted or moved between two commits ([`engine::Host::gone`]).
+fn gone(cwd: &Path, from: &str, to: &str) -> Result<Vec<(String, Option<String>)>> {
+    let listed = crate::git::run(cwd, &["diff", "--name-status", "-z", "--diff-filter=DR", "--find-renames", from, to, "--"])?;
+    let mut cells = listed.split('\0').filter(|cell| !cell.is_empty());
+    let mut gone = Vec::new();
+    while let Some(status) = cells.next() {
+        let was = cells.next().context("git named no file for a change")?.to_string();
+        let now = if status.starts_with('R') { Some(cells.next().context("git did not say where a file was moved")?.to_string()) } else { None };
+        gone.push((was, now));
+    }
+    Ok(gone)
+}
+
 /// How long a push may take before it is given up on.
 const PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -163,6 +176,10 @@ const PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 pub(crate) fn privacy_transfer_entry(cwd: &Path, action: &str) -> Result<()> {
     match action {
         "push" => push(cwd),
+        "pushCommit" => {
+            let branch = crate::git::current_branch(cwd).context("no branch")?;
+            push_commit(cwd, &branch, &branch, &workspace(cwd)?.head)
+        }
         "read" => remote_head(cwd, "origin", "main").map(|_| ()),
         "fetch" => resolution_needed(cwd, "main", "main", false, None).map(|_| ()),
         _ => unreachable!(),
@@ -181,7 +198,21 @@ fn push(cwd: &Path) -> Result<()> {
     let branch = crate::git::current_branch(cwd).context("the checkout is not on a branch")?;
     let has_upstream = crate::git::run(cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_ok();
     let args: Vec<&str> = if has_upstream { vec!["push"] } else { vec!["push", "-u", "origin", &branch] };
-    crate::git::run_within(cwd, &args, PUSH_TIMEOUT, &|| false).map_err(|error| match error {
+    push_with(cwd, &args)
+}
+
+/// [`push`] for one commit that was read: an agent may leave a process behind
+/// that commits again, and the branch's name would send that too. To where
+/// `git push` sends the branch.
+fn push_commit(cwd: &Path, branch: &str, to: &str, commit: &str) -> Result<()> {
+    let _request = crate::github_process::scope();
+    if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) { bail!("{commit:?} is no commit."); }
+    let remote = crate::git::push_remote(cwd, branch).unwrap_or_else(|| "origin".into());
+    push_with(cwd, &["push", "--", &remote, &format!("{commit}:refs/heads/{to}")])
+}
+
+fn push_with(cwd: &Path, args: &[&str]) -> Result<()> {
+    crate::git::run_within(cwd, args, PUSH_TIMEOUT, &|| false).map_err(|error| match error {
         crate::git::RunError::TimedOut => anyhow!("git push did not finish within {} minutes.", PUSH_TIMEOUT.as_secs() / 60),
         crate::git::RunError::Stopped => anyhow!("git push was stopped."),
         crate::git::RunError::Failed(message) => anyhow!("{message}"),
@@ -367,6 +398,16 @@ fn unpushed(cwd: &Path, commit: &str) -> bool {
     crate::git::run(cwd, &["branch", "--remotes", "--contains", commit]).is_ok_and(|branches| branches.trim().is_empty())
 }
 
+impl LocalHost {
+    /// Nobody is there to approve an environment for a message TerminalX sends itself.
+    fn prepare_send(&self, to: &SessionRef) -> Result<()> {
+        let running = self.manager.runs_in_own_process(&to.session_id, &to.tab_id)
+            .then(|| self.manager.environment_changed(&SessionManager::pane_id(&to.tab_id))).transpose()?;
+        crate::store::environment::prepare_unattended(&index::get(&to.session_id)?.cwd, running)?;
+        Ok(())
+    }
+}
+
 impl Host for LocalHost {
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
@@ -389,9 +430,7 @@ impl Host for LocalHost {
     }
 
     fn send(&self, to: &SessionRef, prompt: &str) -> Result<()> {
-        let running = self.manager.runs_in_own_process(&to.session_id, &to.tab_id)
-            .then(|| self.manager.environment_changed(&SessionManager::pane_id(&to.tab_id))).transpose()?;
-        crate::store::environment::prepare_unattended(&index::get(&to.session_id)?.cwd, running)?;
+        self.prepare_send(to)?;
         self.manager.send(&to.session_id, &to.tab_id, prompt.to_string(), Vec::new())?;
         Ok(())
     }
@@ -521,6 +560,48 @@ impl Host for LocalHost {
         crate::unfinished_merge::abort(cwd, head, merge_head)
     }
 
+    fn defer_ci_fix(&self, pipeline_id: &str) -> bool {
+        let host = self.clone();
+        let id = pipeline_id.to_string();
+        std::thread::Builder::new().name("pipeline-ci-fix".into()).spawn(crate::github_process::queued(move || super::engine::fix_checks_now(&host, &id))).is_ok()
+    }
+
+    fn send_fix(&self, to: &SessionRef, prompt: &str, pipeline_id: &str) -> Result<()> {
+        self.prepare_send(to)?;
+        self.manager.send_from_pipeline(&to.session_id, &to.tab_id, prompt.to_string(), pipeline_id)?;
+        Ok(())
+    }
+
+    fn turn_for(&self, who: &SessionRef, pipeline_id: &str) -> bool {
+        self.manager.turn_by_pipeline(&who.session_id, &who.tab_id, pipeline_id)
+    }
+
+    fn run_attempts(&self, pr_url: &str, runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> {
+        crate::github::checks::attempts(pr_url, runs)
+    }
+
+    fn rerun_failed(&self, pr_url: &str, check_url: &str) -> Result<()> {
+        crate::github::checks::rerun(Path::new("."), pr_url, check_url, true)
+    }
+
+    fn failed_logs(&self, pr_url: &str, head_sha: &str, checks: &[crate::github::PrCheck]) -> Result<crate::github::checks::FailedLogs> {
+        crate::github::checks::logs_of(pr_url, head_sha, checks)
+    }
+
+    fn save_check_log(&self, session_id: &str, log: &str) -> Result<std::path::PathBuf> {
+        let path = crate::store::attachments_dir(session_id)?.join(format!("check-failures-{}.log", uuid::Uuid::now_v7()));
+        crate::store::write_atomic(&path, log.as_bytes())?;
+        Ok(path)
+    }
+
+    fn fix_instructions(&self, project_path: &str) -> Option<String> {
+        crate::store::projects::repository_prompts(Path::new(project_path)).fix_checks
+    }
+
+    fn gone(&self, cwd: &Path, from: &str, to: &str) -> Result<Vec<(String, Option<String>)>> {
+        gone(cwd, from, to)
+    }
+
     fn defer_local_check(&self, pipeline_id: &str) -> bool {
         let host = self.clone();
         let id = pipeline_id.to_string();
@@ -571,6 +652,10 @@ impl Host for LocalHost {
 
     fn push(&self, cwd: &Path) -> Result<()> {
         push(cwd)
+    }
+
+    fn push_commit(&self, cwd: &Path, branch: &str, to: &str, commit: &str) -> Result<()> {
+        push_commit(cwd, branch, to, commit)
     }
 
     fn push_resolution(&self, cwd: &Path, resolution: &super::Resolution, branch: &str, head: &str) -> Result<()> {
@@ -976,6 +1061,50 @@ mod tests {
         git(root, &["commit", "-qm", "advance main"]);
         git(root, &["push", "-q", "origin", "main"]);
         assert!(!remote_resolution_complete(root, &pr).unwrap());
+    }
+
+    #[test]
+    fn a_ci_fix_goes_out_as_the_one_commit_that_was_read_to_where_the_branch_is_pushed() {
+        let (dir, upstream, fork, pr) = fork_with_conflicts();
+        let root = dir.path();
+        let reference = "refs/heads/raccoon/433-work";
+        let commit = |file: &str| {
+            std::fs::write(root.join(file), file).unwrap();
+            git(root, &["add", "."]);
+            git(root, &["commit", "-qm", file]);
+            git(root, &["rev-parse", "HEAD"])
+        };
+        let read = commit("fix.txt");
+        commit("late.txt");
+        git(root, &["config", "branch.raccoon/433-work.pushRemote", "fork"]);
+        push_commit(root, "raccoon/433-work", &pr.head, &read).unwrap();
+        assert_eq!(git(fork.path(), &["rev-parse", reference]), read);
+        assert!(git(root, &["ls-remote", upstream.path().to_str().unwrap(), reference]).is_empty());
+        // Never forced: what somebody pushed since stays.
+        assert!(push_commit(root, "raccoon/433-work", &pr.head, &pr.head_sha).is_err());
+        assert_eq!(git(fork.path(), &["rev-parse", reference]), read);
+        for odd in ["", "HEAD", "+HEAD", "--force"] { assert!(push_commit(root, "raccoon/433-work", &pr.head, odd).is_err(), "{odd}"); }
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_known_with_where_it_went() {
+        let dir = repository();
+        let root = dir.path();
+        let long = |seed: &str| (0..40).map(|line| format!("{seed} line {line}\n")).collect::<String>();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        for (file, seed) in [("tests/login.test.ts", "login"), ("tests/größe a.test.ts", "size"), ("tests/kept.test.ts", "kept")] { std::fs::write(root.join(file), long(seed)).unwrap(); }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "tests"]);
+        let from = git(root, &["rev-parse", "HEAD"]);
+        std::fs::rename(root.join("tests/login.test.ts"), root.join("login.txt")).unwrap();
+        std::fs::remove_file(root.join("tests/größe a.test.ts")).unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "gone"]);
+        let to = git(root, &["rev-parse", "HEAD"]);
+        let mut found = gone(root, &from, &to).unwrap();
+        found.sort();
+        assert_eq!(found, [("tests/größe a.test.ts".to_string(), None), ("tests/login.test.ts".to_string(), Some("login.txt".to_string()))]);
+        assert!(gone(root, &from, &from).unwrap().is_empty());
     }
 
     #[test]

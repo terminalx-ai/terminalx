@@ -180,6 +180,8 @@ mod tests {
             reviewer: Some(SessionRef { session_id: "reviewer".into(), tab_id: "t1".into() }),
             auto_merge: false,
             trial: None,
+            fix_checks: false,
+            ci_fix: None,
             resolver: None,
             resolution: None,
             interrupted_resolution: None,

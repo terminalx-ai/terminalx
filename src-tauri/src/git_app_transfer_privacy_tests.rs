@@ -139,14 +139,14 @@ pub(super) fn run(root: &Path, managed: bool) {
     pipeline::run(root, managed);
     putty(root, managed);
     recursive(root, managed);
-    for action in ["branch", "worktree", "clone", "push", "read", "fetch"] {
+    for action in ["branch", "worktree", "clone", "push", "pushCommit", "read", "fetch"] {
         println!("privacy generic transfer entry: managed={managed}/{action}");
         let _environment = Environment::new(root);
         policy(false, managed);
         let f = Fixture::new(root, &format!("generic-{action}"));
         configure_clone(&f);
         if action == "worktree" { f.workspace("git.pull").unwrap(); }
-        if action == "push" { f.workspace("git.pull").unwrap(); f.commit_for_push(); }
+        if action.starts_with("push") { f.workspace("git.pull").unwrap(); f.commit_for_push(); }
         policy(true, managed);
         assert!(!invoke(&f, action, 0));
         let before = f.transfers();

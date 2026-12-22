@@ -1111,13 +1111,14 @@ export const Chat = memo(function Chat({
         </div>
       )}
       </div>
-      {/* Over the transcript's foot: what scrolls down passes behind the see-through composer, fading into the chat as it goes.
+      {/* Over the transcript's foot: the 24px lip above the footer fades into the chat ground, and the footer
+          itself sits on solid chat ground so banners and gaps above the composer never let scrolled text bleed through.
           It stops short of the scrollbar's gutter, so its fade never paints over the thumb at the end (#1287).
           Never taller than the chat: a short window (760×600 at 150% zoom) shrinks what stands above the composer, which
           scrolls, rather than running it up under the tab strip. Where it fits, the column changes nothing. */}
       <div ref={footerRef} className={cn("pointer-events-none absolute bottom-0 left-0 right-(--scrollbar-size) z-20 flex max-h-full flex-col justify-end [&>*]:pointer-events-auto", promptMapClearance)}>
-        <div aria-hidden className="pointer-events-none! absolute inset-x-0 -top-6 bottom-0 -z-10 bg-[linear-gradient(to_bottom,transparent,var(--color-chat)_70%)]" />
-        {/* Above the composer, never behind it: the composer is see-through. */}
+        <div aria-hidden data-testid="chat-footer-backdrop" className="pointer-events-none! absolute inset-x-0 -top-6 bottom-0 -z-10 bg-[linear-gradient(to_bottom,transparent,var(--color-chat)_1.5rem)]" />
+        {/* Above the footer, never covered by it. */}
         <div
           data-testid="latest-button-wrap"
           className={cn(

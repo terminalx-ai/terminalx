@@ -41,7 +41,7 @@ export function ReadingAloudBar({ sessionId, tabId }: { sessionId: string; tabId
       <div
         role="status"
         data-testid="reading-aloud-bar"
-        className="flex items-center gap-2 rounded-panel border border-border-control bg-popover/95 px-3.5 py-2 text-xs text-foreground shadow-elevated"
+        className="flex items-center gap-2 rounded-panel border border-border-control bg-popover px-3.5 py-2 text-xs text-foreground shadow-elevated"
       >
         {state.status === "loading" ? (
           <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />

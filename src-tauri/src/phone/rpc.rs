@@ -7720,6 +7720,12 @@ mod tests {
         crate::store::write_json(&store::root().unwrap().join("issue-pipelines.json"), &json!({ "pipelines": [pipeline("new", "2026-10-12T00:00:00.000Z", json!({ "state": "working", "answered": { "kind": "localChecksFailed" } }))] })).unwrap();
         let answered = row("s-author")["pipeline"].clone();
         assert_eq!(answered, json!({ "state": "working", "stage": "merge", "answered": { "kind": "localChecksFailed" } }));
+
+        // Failed checks being fixed: how far, and none of what failed.
+        crate::store::write_json(&store::root().unwrap().join("issue-pipelines.json"), &json!({ "pipelines": [pipeline("new", "2026-10-12T00:00:00.000Z", json!({
+            "state": "working", "fixChecks": true, "ciFix": { "round": 2, "maxRounds": 3, "phase": "fixing", "commit": "abc", "checks": ["secret check"], "fingerprint": "f" },
+        }))] })).unwrap();
+        assert_eq!(row("s-author")["pipeline"]["ciFix"], json!({ "round": 2, "maxRounds": 3, "phase": "fixing" }));
     }
 
     #[test]
@@ -8487,6 +8493,7 @@ mod tests {
         assert_eq!((held["error"]["code"].as_str(), held["error"]["message"].as_str()), (Some("conflict"), Some("This project is in Trial. Leave Trial first.")));
         assert_eq!(store::projects::issue_pipeline_settings(&proj.path).unwrap(), before);
         let other = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({ "projectId": proj_id, "maxRounds": 4 })).unwrap();
+        assert_eq!(other["settings"]["fixChecks"], json!({ "enabled": false, "maxRounds": 3, "rerunFirst": true }), "what the app can do, always said");
         assert_eq!((&other["settings"]["trial"], &other["settings"]["autoMerge"], &other["settings"]["maxRounds"]), (&json!(true), &json!(false), &json!(4)));
         store::projects::leave_trial(&proj.path).unwrap();
 

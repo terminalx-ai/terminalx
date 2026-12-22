@@ -76,7 +76,7 @@ export function SidekickDelegationStrip({
       data-testid="sidekick-delegation-strip"
       data-expanded={expanded ? "true" : "false"}
       className={cn(
-        "overflow-hidden rounded-card border border-card-edge bg-card text-card-foreground transition-colors",
+        "overflow-hidden rounded-card border border-card-edge bg-composer text-card-foreground transition-colors",
         className,
       )}
     >

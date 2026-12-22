@@ -2504,6 +2504,7 @@ pub struct ProjectsResponse {
 pub async fn list_projects() -> CmdResult<ProjectsResponse> {
     tauri::async_runtime::spawn_blocking(|| {
         let (projects, last_selected) = projects::list().map_err(err)?;
+        let projects: Vec<Project> = projects.into_iter().map(projects::shown).collect();
         Ok(ProjectsResponse { projects, last_selected })
     })
     .await
@@ -2534,7 +2535,7 @@ pub async fn add_project(app: AppHandle, window: tauri::WebviewWindow, path: Str
     tauri::async_runtime::spawn_blocking(move || {
         let project = projects::add(&path).map_err(err)?;
         let _ = app.emit(PROJECTS_CHANGED_EVENT, &());
-        Ok(project)
+        Ok(projects::shown(project))
     })
     .await
     .map_err(err)?
@@ -6427,9 +6428,16 @@ pub async fn issue_pipeline_set_resolve_conflicts(app: AppHandle, id: String, va
 }
 
 #[tauri::command]
-pub async fn issue_pipeline_act(app: AppHandle, id: String, action: crate::issue_pipeline::engine::Action) -> CmdResult<crate::issue_pipeline::Pipeline> {
+pub async fn issue_pipeline_set_fix_checks(app: AppHandle, id: String, value: bool) -> CmdResult<crate::issue_pipeline::Pipeline> {
     let sessions = app.state::<AppState>().sessions().map_err(err)?;
-    github_work(move || sessions.pipeline("act", serde_json::json!({"id":id,"action":action})).map_err(err)).await.map_err(err)?
+    github_work(move || sessions.pipeline("fixChecks", serde_json::json!({"id":id,"value":value})).map_err(err)).await.map_err(err)?
+}
+
+/// `commit` is the one the person saw, for an action that pushes it.
+#[tauri::command]
+pub async fn issue_pipeline_act(app: AppHandle, id: String, action: crate::issue_pipeline::engine::Action, commit: Option<String>) -> CmdResult<crate::issue_pipeline::Pipeline> {
+    let sessions = app.state::<AppState>().sessions().map_err(err)?;
+    github_work(move || sessions.pipeline("act", serde_json::json!({"id":id,"action":action,"commit":commit})).map_err(err)).await.map_err(err)?
 }
 
 /// Move a cloud workspace's Linear issue to its team's review state with the
@@ -7884,7 +7892,7 @@ pub async fn update_project(app: AppHandle, window: tauri::WebviewWindow, path: 
         }
         let project = projects::update(&path, patch).map_err(err)?;
         let _ = app.emit(PROJECTS_CHANGED_EVENT, &());
-        Ok(project)
+        Ok(projects::shown(project))
     })
     .await
     .map_err(err)?
@@ -7898,7 +7906,7 @@ pub async fn project_leave_trial(app: AppHandle, window: tauri::WebviewWindow, p
     tauri::async_runtime::spawn_blocking(move || {
         let project = projects::leave_trial(&path).map_err(err)?;
         let _ = app.emit(PROJECTS_CHANGED_EVENT, &());
-        Ok(project)
+        Ok(projects::shown(project))
     })
     .await
     .map_err(err)?
@@ -7947,7 +7955,7 @@ pub async fn set_project_logo(app: AppHandle, window: tauri::WebviewWindow, path
         };
         let project = projects::update(&path, projects::ProjectPatch { logo: Some(logo), ..Default::default() }).map_err(err)?;
         let _ = app.emit(PROJECTS_CHANGED_EVENT, &());
-        Ok(project)
+        Ok(projects::shown(project))
     })
     .await
     .map_err(err)?
