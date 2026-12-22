@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 import { setToastsHovered } from "@/lib/toastHover";
@@ -44,6 +44,17 @@ const PLACES: Record<"main" | "floating", Place> = {
   },
 };
 
+/** A touch's click comes a moment after the finger lifts; the deck waits for it at most this long. */
+const TOUCH_CLICK_MS = 400;
+
+/**
+ * What holds the deck where it is: the pointer over it, the focus in it, or a press under way. While held it does not
+ * move, whatever the page behind it does, so a press lands on what was under it. Kept in a ref, since the page's
+ * observers can run between a press and the next render.
+ */
+type Hold = { hover: boolean; focus: boolean; press: boolean };
+const isHeld = (hold: Hold) => hold.hover || hold.focus || hold.press;
+
 type BottomClearance = { bottom: number; maxHeight: number };
 
 function nodeAffectsAvoid(node: Node): boolean {
@@ -57,7 +68,7 @@ function nodeAffectsAvoid(node: Node): boolean {
  * held-queue tray is open and the default bottom-right zone intersects `[data-composer-box]`,
  * `[data-held-tray]`, or `[data-toast-avoid]`. Always evaluates against the default unlifted zone
  * first and iteratively clears stacked controls (e.g. held tray above composer) to prevent
- * oscillation.
+ * oscillation. A held deck keeps its bottom edge, and is measured again once it is let go.
  */
 function useBottomClearance(
   place: Place,
@@ -67,10 +78,13 @@ function useBottomClearance(
   active: boolean,
   hasErrorToastHint: boolean,
   expanded: boolean,
+  hold: { readonly current: Hold },
+  held: boolean,
 ): BottomClearance | null {
   const [clearance, setClearance] = useState<BottomClearance | null>(null);
   const expandedRef = useRef(expanded);
-  const measureRef = useRef<(() => void) | null>(null);
+  const heldBefore = useRef(held);
+  const measureRef = useRef<((expansion?: boolean) => void) | null>(null);
   const { right, bottomInset, widthPx } = place;
 
   useLayoutEffect(() => {
@@ -79,8 +93,12 @@ function useBottomClearance(
       (stackElement?.querySelector(LIFTING_NOTICE) !== null && stackElement !== null);
     const hasInitialHeldTray = document.querySelector("[data-held-tray]") !== null;
     if (!active || !stackElement || (!hasInitialError && !hasInitialHeldTray)) {
-      measureRef.current = null;
-      setClearance(null);
+      const settle = () => {
+        if (!isHeld(hold.current)) setClearance(null);
+      };
+      measureRef.current = active ? settle : null;
+      if (active) settle();
+      else setClearance(null);
       return;
     }
 
@@ -91,7 +109,28 @@ function useBottomClearance(
       layoutObserver?.disconnect();
     };
 
-    const measure = () => {
+    // Respect any visible waiting notice in the top-right column when vertical space permits.
+    const topLimit = (bottomY: number, needed: number) => {
+      const topBox = topColumnElement?.getBoundingClientRect();
+      if (!topBox || topBox.width <= 0 || topBox.height <= 0 || topBox.bottom <= TOP_SAFE_MARGIN) return TOP_SAFE_MARGIN;
+      const belowTopNotice = Math.ceil(topBox.bottom) + CLEARANCE;
+      return bottomY - belowTopNotice >= needed ? belowTopNotice : TOP_SAFE_MARGIN;
+    };
+
+    const measure = (cause: "layout" | "expansion" | "resize" = "layout") => {
+      // The window's own resize still counts: a held place could be outside the new window.
+      if (cause !== "resize" && isHeld(hold.current)) {
+        // Opened up under the pointer, only its height is new; the bottom edge, and the card on it, stay.
+        if (cause === "expansion") {
+          setClearance((prev) => {
+            if (!prev) return prev;
+            const bottomY = window.innerHeight - prev.bottom;
+            const maxHeight = Math.max(Math.round(bottomY - topLimit(bottomY, MIN_STACK)), MIN_STACK);
+            return prev.maxHeight === maxHeight ? prev : { bottom: prev.bottom, maxHeight };
+          });
+        }
+        return;
+      }
       if (document.querySelector(MODAL_OVERLAY) !== null) {
         setClearance((prev) => (prev === null ? prev : null));
         return;
@@ -153,18 +192,7 @@ function useBottomClearance(
         return;
       }
 
-      // Respect any visible waiting notice in the top-right column when vertical space permits.
-      const minNeededForTopClearance = isExpanded ? MIN_STACK : Math.max(MIN_STACK, collapsedHeight);
-      let topLimitY = TOP_SAFE_MARGIN;
-      if (topColumnElement) {
-        const topBox = topColumnElement.getBoundingClientRect();
-        if (topBox.width > 0 && topBox.height > 0 && topBox.bottom > TOP_SAFE_MARGIN) {
-          const belowTopNotice = Math.ceil(topBox.bottom) + CLEARANCE;
-          if (candidateBottomY - belowTopNotice >= minNeededForTopClearance) {
-            topLimitY = belowTopNotice;
-          }
-        }
-      }
+      const topLimitY = topLimit(candidateBottomY, isExpanded ? MIN_STACK : Math.max(MIN_STACK, collapsedHeight));
 
       const maxViewportHeight = Math.max(window.innerHeight - topLimitY - TOP_SAFE_MARGIN, MIN_STACK);
       const requiredHeight = isExpanded
@@ -182,7 +210,8 @@ function useBottomClearance(
       );
     };
 
-    measureRef.current = measure;
+    measureRef.current = (expansion) => measure(expansion ? "expansion" : "layout");
+    const onResize = () => measure("resize");
     measure();
     let frame = 0;
     const schedule = () => {
@@ -260,21 +289,23 @@ function useBottomClearance(
 
     syncAvoidObservers();
     syncLayoutMutationObservers();
-    window.addEventListener("resize", schedule);
+    window.addEventListener("resize", onResize);
 
     return () => {
       measureRef.current = null;
       if (frame) cancelAnimationFrame(frame);
-      window.removeEventListener("resize", schedule);
+      window.removeEventListener("resize", onResize);
       disconnectObservers();
     };
-  }, [active, hasErrorToastHint, stackElement, hoverRegionElement, topColumnElement, right, bottomInset, widthPx]);
+  }, [active, hasErrorToastHint, stackElement, hoverRegionElement, topColumnElement, right, bottomInset, widthPx, hold]);
 
   useLayoutEffect(() => {
     const changed = expandedRef.current !== expanded;
+    const letGo = heldBefore.current && !held;
     expandedRef.current = expanded;
-    if (changed && active) measureRef.current?.();
-  }, [active, expanded]);
+    heldBefore.current = held;
+    if ((changed || letGo) && active) measureRef.current?.(changed);
+  }, [active, expanded, held]);
 
   return clearance;
 }
@@ -385,6 +416,9 @@ function applyDeckLayout(root: HTMLElement, cards: HTMLElement[], expanded: bool
   }
 }
 
+/** How far a card's top is from the deck's bottom edge, by layout alone: cards also move by transforms, which end. */
+const aboveBottom = (root: HTMLElement, card: HTMLElement) => root.offsetHeight + root.scrollTop - card.offsetTop;
+
 /**
  * Where a window's notices show. Optional top-right `waiting` notices stay under the tabs, while
  * all in-app notices and toasts — including update notices (`children` and `InNoticeColumn`
@@ -400,24 +434,46 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
   const [hasErrorToast, setHasErrorToast] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const hold = useRef<Hold>({ hover: false, focus: false, press: false });
+  /** The card being used, and where it stood: what comes and goes around it must not move it. */
+  const anchor = useRef<{ card: HTMLElement; above: number } | null>(null);
+  const known = useRef<Set<HTMLElement>>(new Set());
+  const endPress = useRef<(() => void) | null>(null);
 
   const ref = useCallback((node: HTMLDivElement | null) => {
     setStack(node);
     setElement(node);
   }, []);
 
-  const interacting = (hovered || focused) && count > 0;
+  const interacting = (hovered || focused || pressed) && count > 0;
   const expanded = interacting && count >= 2;
   const hiddenCount = !expanded && count > MAX_PEEK + 1 ? count - (MAX_PEEK + 1) : 0;
-  const clearance = useBottomClearance(place, element, hoverRegion, topColumn, count > 0, hasErrorToast, expanded);
+  const clearance = useBottomClearance(place, element, hoverRegion, topColumn, count > 0, hasErrorToast, expanded, hold, interacting);
 
   // Reset hover/focus holds whenever the last toast leaves.
   useEffect(() => {
     if (count === 0) {
+      hold.current = { hover: false, focus: false, press: false };
+      endPress.current?.();
       setHovered(false);
       setFocused(false);
+      setPressed(false);
     }
   }, [count]);
+  useEffect(() => () => endPress.current?.(), []);
+
+  // A toast that is gone from under the pointer sends no leave: the next move elsewhere says it.
+  useEffect(() => {
+    if (!hovered || !hoverRegion) return;
+    const onMove = (event: PointerEvent) => {
+      if (event.target instanceof Node && hoverRegion.contains(event.target)) return;
+      hold.current.hover = false;
+      setHovered(false);
+    };
+    document.addEventListener("pointermove", onMove, true);
+    return () => document.removeEventListener("pointermove", onMove, true);
+  }, [hovered, hoverRegion]);
 
   // Pause auto-dismiss timers while the user is hovering or focused inside the toast stack.
   useEffect(() => {
@@ -432,12 +488,44 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
     let ro: ResizeObserver | null = null;
     let observedFront: HTMLElement | null = null;
 
+    /** What arrived goes on top, away from the card in use; what else moved that card is taken back. */
+    const keepAnchor = (root: HTMLElement, cards: HTMLElement[]) => {
+      if (known.current.size > 0) {
+        let top = Math.min(0, ...cards.map((card) => Number(card.style.order) || 0));
+        for (const card of cards) if (!known.current.has(card)) card.style.order = String(--top);
+      }
+      const at = anchor.current;
+      if (!at) return;
+      // The card itself is gone, by its own button most likely: the others close up.
+      if (!root.contains(at.card)) {
+        anchor.current = null;
+        return;
+      }
+      const moved = at.above - aboveBottom(root, at.card);
+      if (moved === 0) return;
+      root.scrollTop += moved;
+      const left = at.above - aboveBottom(root, at.card);
+      if (left !== 0) {
+        const room = Math.max(0, (Number.parseInt(root.style.paddingBottom, 10) || 0) + left);
+        root.style.paddingBottom = room ? `${room}px` : "";
+      }
+    };
+
     const sync = () => {
       const cards = collectToastCards(element);
       setCount((prev) => (prev === cards.length ? prev : cards.length));
       const nextHasError = element.querySelector('[data-error-toast]:not([data-toast-tone="success"])') !== null;
       setHasErrorToast((prev) => (prev === nextHasError ? prev : nextHasError));
-      applyDeckLayout(element, cards, expanded);
+      const held = isHeld(hold.current);
+      // Held, a second toast opens the deck at once and never lands on the one in use.
+      applyDeckLayout(element, cards, expanded || held);
+      if (held) keepAnchor(element, cards);
+      else {
+        anchor.current = null;
+        element.style.paddingBottom = "";
+        for (const card of cards) card.style.order = "";
+      }
+      known.current = new Set(cards);
 
       if (typeof ResizeObserver !== "undefined") {
         const nextFront = cards.length >= 2 && !expanded ? cards[cards.length - 1] : null;
@@ -464,7 +552,13 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
               record.target === element ||
               (record.target instanceof HTMLElement && record.target.classList.contains("contents")),
           );
-          if (relevant) sync();
+          if (!relevant) return;
+          // A removed card takes the focus with it and sends no blur.
+          if (hold.current.focus && records.some((record) => record.removedNodes.length > 0) && !element.contains(document.activeElement)) {
+            hold.current.focus = false;
+            setFocused(false);
+          }
+          sync();
         })
       : null;
     mo?.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-error-toast", "data-toast-tone"] });
@@ -473,7 +567,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
       ro?.disconnect();
       mo?.disconnect();
     };
-  }, [element, expanded]);
+  }, [element, expanded, interacting]);
 
   // When expanding an overflowing deck, start scrolled to the bottom so the newest card stays under the cursor.
   useLayoutEffect(() => {
@@ -486,19 +580,62 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
     const next = collectToastCards(element).length;
     setCount((prev) => (prev === next ? prev : next));
   };
+  /** Remember the card that is being used, for `keepAnchor`. */
+  const noteAnchor = (target: EventTarget | null) => {
+    if (!element || !(target instanceof Node)) return;
+    const card = collectToastCards(element).find((candidate) => candidate.contains(target));
+    if (card) anchor.current = { card, above: aboveBottom(element, card) };
+  };
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    refreshCount();
+    noteAnchor(event.target);
+    endPress.current?.();
+    hold.current.press = true;
+    setPressed(true);
+    let timer: number | undefined;
+    const stop = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", end, true);
+      window.removeEventListener("blur", end);
+      window.removeEventListener("click", onClick, true);
+      endPress.current = null;
+    };
+    const end = () => {
+      stop();
+      hold.current.press = false;
+      setPressed(false);
+    };
+    // The click follows the release, at once for a mouse and a moment later for a finger; its own handlers run first.
+    const onUp = (up: PointerEvent) => { timer = window.setTimeout(end, up.pointerType === "touch" ? TOUCH_CLICK_MS : 0); };
+    const onClick = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(end, 0);
+    };
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", end, true);
+    window.addEventListener("blur", end);
+    window.addEventListener("click", onClick, true);
+    endPress.current = stop;
+  };
   const handleMouseEnter = () => {
+    hold.current.hover = true;
     refreshCount();
     setHovered(true);
   };
   const handleMouseLeave = () => {
+    hold.current.hover = false;
     setHovered(false);
   };
-  const handleFocus = () => {
+  const handleFocus = (event: FocusEvent<HTMLDivElement>) => {
+    hold.current.focus = true;
+    noteAnchor(event.target);
     refreshCount();
     setFocused(true);
   };
   const handleBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      hold.current.focus = false;
       setFocused(false);
     }
   };
@@ -519,6 +656,8 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
           data-notice-hover-region=""
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
+          onPointerDownCapture={handlePointerDown}
+          onPointerOver={(event) => noteAnchor(event.target)}
           className={cn("flex flex-col gap-2", expanded ? "min-h-0" : "shrink-0")}
         >
           {hiddenCount > 0 && (
@@ -536,6 +675,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
             data-notice-count={String(count)}
             data-notice-stack-state={count === 0 ? "empty" : count === 1 ? "single" : expanded ? "expanded" : "collapsed"}
             onFocus={handleFocus}
+            onScroll={() => { if (element && anchor.current) anchor.current.above = aboveBottom(element, anchor.current.card); }}
             onBlur={handleBlur}
             style={expanded && clearance ? { maxHeight: `min(60dvh, ${clearance.maxHeight}px)` } : undefined}
             className={cn(
