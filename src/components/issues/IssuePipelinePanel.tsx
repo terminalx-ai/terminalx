@@ -12,8 +12,8 @@ import { cn } from "@/lib/cn";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { lookAtCloudPipeline } from "@/lib/cloudPipelines";
-import { sendFailedChecks } from "@/lib/fixCheckErrors";
-import { actOnAnyPipeline, actOnPipeline, checksHeadline, countOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
+import { hasActionsLog, sendFailedChecks } from "@/lib/fixCheckErrors";
+import { actOnAnyPipeline, actOnPipeline, checksHeadline, countOf, inTrial, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { FindingSeverity, IssuePipeline, PipelineAction, PipelineFinding } from "@/types/issuePipeline";
@@ -161,11 +161,16 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   const findings = [...(pipeline.verdict?.findings ?? [])].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
   const checksLine = reviewChecksLine(pipeline.verdict);
   const done = pipeline.state === "merged";
+  const trial = inTrial(pipeline);
+  // A run that left Trial goes on as any other; what Trial said is told again once its pull request ended.
+  const trialWords = trial || trialOutcome(pipeline)
+    ? [trialLine(pipeline) ?? (done ? null : "This run is in Trial. Autopilot stops at Ready to merge and records what Auto would have done."), trialOutcome(pipeline)].filter(Boolean).join(" ")
+    : null;
   const now = useNow(pipeline.checks != null && pipeline.state === "waiting");
   const checks = pipelineChecksView(pipeline, now);
   const failedChecks = checks?.outcome === "failed" ? checks.failing : [];
   // Each failed Actions run once, as the pull request panel re-runs them.
-  const failedRuns = [...new Map(failedChecks.filter((check) => check.actions && check.url).map((check) => [check.actions!.runId, check])).values()];
+  const failedRuns = [...new Map(failedChecks.filter(hasActionsLog).map((check) => [check.actions!.runId, check])).values()];
   const runUrl = failedChecks.map((check) => webUrl(check.url)).find(Boolean) ?? null;
   const authorCwd = store.sessions.find((session) => session.id === pipeline.author.sessionId)?.cwd ?? null;
   // The words stay where there is no list, and where the list cannot say what is awaited (workflow evidence).
@@ -198,7 +203,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <section aria-label="Pipeline" className="flex shrink-0 flex-col gap-2.5 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
+    <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2.5 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="flex items-baseline gap-1.5">
           <PipelineStatus pipeline={pipeline} headline={checksHeadline(checks)} className="text-xs" />
@@ -237,6 +242,8 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           {pipeline.note}
         </p>
       )}
+
+      {trialWords && <p data-testid="pipeline-trial" className="text-xs leading-relaxed text-foreground">{trialWords}</p>}
 
       <ol className="flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="Stages">
         {steps.map((step) => (
@@ -281,7 +288,20 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           onCheckedChange={(value) => void run("resolveConflicts", () => place ? setCloudPipelineResolveConflicts(pipeline, value) : setPipelineResolveConflicts(pipeline.id, value))} />
       </label>}
 
-      {!done && !place && (
+      {!done && !place && trial && (
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-well px-3 py-2 text-xs">
+          <span className="min-w-0">
+            <span className="block font-medium">Merge when green</span>
+            <span className="text-faint">{TRIAL_RUN_HELD}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-2.5">
+            <Button size="xs" variant="outline" disabled={busy != null} onClick={() => void run("leaveTrial", () => actOnPipeline(pipeline.id, "leaveTrial"))}>Leave Trial</Button>
+            <Switch aria-label="Merge when green" size="sm" checked={false} disabled onCheckedChange={() => {}} />
+          </span>
+        </div>
+      )}
+
+      {!done && !place && !trial && (
         <label className="flex items-center justify-between gap-3 rounded-lg bg-well px-3 py-2 text-xs">
           <span className="min-w-0">
             <span className="block font-medium">Merge when green</span>
@@ -306,8 +326,9 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           {failedChecks.length > 0 && (
             <>
               {!place && (() => {
-                const sendTitle = !authorHere ? "The author session is not on this computer." : failedRuns.length === 0 ? "Only a GitHub Actions run's logs can be sent." : "Send the failed check logs to the author session";
-                const sendDisabled = busy != null || !authorHere || failedRuns.length === 0;
+                const sendTitle = !authorHere ? "The author session is not on this computer." : failedRuns.length === 0 ? "Send the author session what the failed checks report: name, text and link"
+                  : failedChecks.every(hasActionsLog) ? "Send the failed check logs to the author session" : "Send the author session the failed check logs, and the name, text and link of the checks without one";
+                const sendDisabled = busy != null || !authorHere;
                 return (
                   <span className="inline-flex" title={sendTitle}>
                     <Button
@@ -315,7 +336,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
                       variant="accent"
                       disabled={sendDisabled}
                       title={sendTitle}
-                      onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId))).then((said) => said && "Sent the failure to the author session."))}
+                      onClick={() => void run("sendFailure", () => primeSharedPrompts(pipeline.author.sessionId).then(() => sendFailedChecks(pipeline.author.sessionId, pipeline.author.tabId, pipeline.pr!.url, actionInstructions("fixChecks", pipeline.author.sessionId), undefined, undefined, failedChecks)).then((said) => said && "Sent the failure to the author session."))}
                     >
                       {busy === "sendFailure" ? <ProcessingMark size="icon" tone="current" decorative /> : <CornerUpLeft />}
                       Send the failure to the author
@@ -337,7 +358,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
                         void run("rerun", async () => {
                           const authority = await gh.checkAuthority();
                           for (const check of failedRuns) await gh.rerunCheck(authorCwd!, pipeline.pr!.url, check.url!, true, authority);
-                          return `Re-run requested for ${countOf(failedRuns.length, "Actions run")}. The pipeline waits on ${failedRuns.length === 1 ? "it" : "them"} once GitHub starts ${failedRuns.length === 1 ? "it" : "them"}.`;
+                          return `Re-run requested for ${countOf(failedRuns.length, "Actions run")}. Autopilot waits on ${failedRuns.length === 1 ? "it" : "them"} once GitHub starts ${failedRuns.length === 1 ? "it" : "them"}.`;
                         })
                       }
                     >

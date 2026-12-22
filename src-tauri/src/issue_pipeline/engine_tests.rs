@@ -1705,7 +1705,7 @@ fn a_merge_made_elsewhere_is_noticed_and_recorded_as_such() {
     assert_eq!(merged.state, State::Merged);
     assert_eq!(merged.merged.unwrap().by, MergedBy::Elsewhere);
     assert!(run.merges().is_empty());
-    assert_eq!(merged.events.last().unwrap().message, "Merged outside this pipeline: pull request #7 at 1111111111 into main.");
+    assert_eq!(merged.events.last().unwrap().message, "Merged outside Autopilot: pull request #7 at 1111111111 into main.");
 }
 
 fn a_pull_request_closed_without_merging_is_reported() {

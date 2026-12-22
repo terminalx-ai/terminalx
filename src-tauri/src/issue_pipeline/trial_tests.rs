@@ -183,6 +183,7 @@ fn a_run_in_trial_records_what_automatic_merge_would_have_done_and_why() {
             assert_eq!(decisions(&after), [(C1.into(), would.into(), kind.map(str::to_owned), None)], "{hold}");
             let decision = after.trial.as_ref().unwrap().decisions[0].clone();
             assert!(chrono::DateTime::parse_from_rfc3339(&decision.at).is_ok());
+            if hold == "settings" { assert!(decision.reason.as_ref().unwrap().text.ends_with("projects.json is not readable. Nothing is merged automatically until they can be read."), "{:?}", decision.reason); }
             if hold == "protected" { assert_eq!(decision.reason.unwrap().text, "It changes database migrations (migrations/0042_users.sql)."); }
             // The same answer is not said again, however often it is looked at.
             for _ in 0..3 { run.poll(); }

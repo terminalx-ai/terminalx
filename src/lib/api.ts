@@ -788,6 +788,8 @@ export const api = {
   removeProject: (path: string) => invoke<void>("remove_project", { path }),
   selectProject: (path: string) => invoke<void>("select_project", { path }),
   updateProject: (path: string, patch: ProjectPatch) => invoke<Project>("update_project", { path, patch }),
+  /** For a person only: the project leaves Trial, with automatic merge off. No other save clears Trial. */
+  leaveProjectTrial: (path: string) => invoke<Project>("project_leave_trial", { path }),
   setProjectLogo: (path: string, source: string | null) => invoke<Project>("set_project_logo", { path, source }),
   detectProjectFavicons: (path: string) => invoke<DetectedFavicon[]>("detect_project_favicons", { path }),
   listWorkspaces: (projectPath: string) => invoke<Workspace[]>("list_workspaces", { projectPath }),
@@ -4913,8 +4915,8 @@ export interface GithubIdentity {
 export const issuePipelines = {
   list: () => invoke<IssuePipeline[]>("issue_pipelines_list"),
   /** Rejects, with the reason, for a session the pipeline cannot serve (one on the default branch, a project that turned it off). */
-  start: (sessionId: string, tabId: string, autoMerge: boolean | null) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge }),
-  continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
+  start: (sessionId: string, tabId: string, autoMerge: boolean | null, trial?: boolean) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge, ...(trial === undefined ? {} : { trial }) }),
+  continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
   setResolveConflicts: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_resolve_conflicts", { id, value }),
   setAutoMerge: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_auto_merge", { id, value }),
   act: (id: string, action: PipelineAction) => invoke<IssuePipeline>("issue_pipeline_act", { id, action }),

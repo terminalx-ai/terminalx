@@ -39,7 +39,8 @@ fn git(cwd: &Path, args: &[&str]) {
 /// An agent that answers nothing and never ends: a turn that is still running.
 fn quiet_agent(dir: &Path) -> String {
     let path = dir.join("agent");
-    std::fs::write(&path, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.ran\"\nexec sleep 600\n").unwrap();
+    // Moved into place whole: a test polls for the file, and must never read half a list.
+    std::fs::write(&path, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.$$\"\nmv \"$0.$$\" \"$0.ran\"\nexec sleep 600\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
