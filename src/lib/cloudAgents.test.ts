@@ -1002,6 +1002,8 @@ describe("cloud agent tabs store", () => {
     const entry = await sendToCloudAgent(dev, "t-1", "hello", client);
     expect(client.mutate).toHaveBeenCalledWith("session.send", { sessionId: "s-1", tabId: "t-1", text: "hello" }, expect.stringMatching(/^send-[0-9a-f]{32}$/));
     expect(entry.state).toBe("applied");
+    await sendToCloudAgent(dev, "t-1", "from an agent", client, [], { fromAgent: true });
+    expect(client.mutate).toHaveBeenLastCalledWith("session.send", { sessionId: "s-1", tabId: "t-1", text: "from an agent", fromAgent: true }, expect.stringMatching(/^send-/));
     // What the runtime refused to type or to queue is said in its own words, not as a bare code (PRO-88).
     const refusals = [
       new WorkspaceRpcError("conflict", "A turn is running: send this command when it has ended.", "session.send", { reason: "command-not-queued" }),

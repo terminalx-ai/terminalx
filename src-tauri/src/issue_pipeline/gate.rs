@@ -197,6 +197,14 @@ impl StopReason {
     }
 }
 
+/// What a wait names when every check reported passed and nothing on GitHub
+/// says whether that is all of them: no required check, no Actions run and no
+/// check suite. It may never end by itself.
+pub const MORE_CHECKS: &str = "whether more checks will come";
+
+/// What a person can do about [`MORE_CHECKS`].
+pub const MORE_CHECKS_NOTE: &str = "The checks reported so far passed, but GitHub does not say whether more will come. Mark a check as required on GitHub, or merge there yourself.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wait {
     Checks(Vec<String>),
@@ -390,7 +398,7 @@ pub fn decide(facts: &Facts<'_>) -> Gate {
                 return Gate::NeedsYou(StopReason::ChecksFailed { names: failed });
             }
             if !pr.checks.is_empty() && validation.is_empty() && pr.required_checks.as_ref().is_none_or(|checks| checks.is_empty()) {
-                return Gate::Wait(Wait::Checks(vec!["CI producer evidence or required status checks".into()]));
+                return Gate::Wait(Wait::Checks(vec![MORE_CHECKS.into()]));
             }
             if pr.checks.is_empty() && (!facts.allow_no_ci || !validation.is_empty()) {
                 return Gate::Wait(Wait::Checks(vec!["checks on the reviewed commit (or explicit allowNoCi policy)".into()]));

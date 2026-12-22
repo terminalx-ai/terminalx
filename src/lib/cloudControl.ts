@@ -732,6 +732,8 @@ async function sendOnce(params: Params) {
       throw forbidden(`This cloud session cannot be held to its bot's access from here (${rule.why}): this desktop holds no tab of it to set the mode on, so the message was not sent.`);
     }
   }
+  // Set by the runtime the command came in at, which knows its caller.
+  const fromAgent = params.fromAgent === true;
   const before = new Set(getCloudAgents(scope).outbox.map((entry) => entry.clientCommandId));
   const known = getCloudAgents(scope).tabs.find((candidate) => candidate.tabId === tab.tabId) ?? tab;
   const knew = Math.max(known.info.lastSeq, lastSeq(target.sessionId, tab.tabId));
@@ -741,18 +743,18 @@ async function sendOnce(params: Params) {
     // The server decides (PRO-89): posted so that it starts nothing, a workspace that is not running refuses it
     // and keeps nothing. No list read a moment ago can be stale. Then the Settings grant authorizes the wake.
     try {
-      await backend.send(tab.tabId, message, [], { wake: false });
+      await backend.send(tab.tabId, message, [], { wake: false, fromAgent });
     } catch (error) {
       if (!workspaceStopped(error)) throw error;
       void refreshCloudCatalog(target.orgId).catch(() => undefined);
       await confirmResume();
       // The same message again: native code posts the envelope that was refused, under its one command id.
-      await backend.send(tab.tabId, message, []);
+      await backend.send(tab.tabId, message, [], { fromAgent });
     }
   } else {
     // A server that does not know the option: go by the list, read again now.
     if (await mayBeStopped(target, state)) await confirmResume();
-    await backend.send(tab.tabId, message, []);
+    await backend.send(tab.tabId, message, [], { fromAgent });
   }
   const entry = getCloudAgents(scope).outbox.find((candidate) => !before.has(candidate.clientCommandId) && candidate.tabId === tab.tabId);
   if (entry) {

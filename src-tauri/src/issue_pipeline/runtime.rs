@@ -118,6 +118,11 @@ impl SessionObserver for RuntimeObserver {
         let (session, tab) = (session_id.to_string(), tab_id.to_string());
         self.off_thread(session_id, tab_id, move |host| engine::answered(host, &session, &tab));
     }
+
+    fn message_held(&self, session_id: &str, tab_id: &str, why: &str) {
+        let (session, tab, why) = (session_id.to_string(), tab_id.to_string(), why.to_string());
+        self.off_thread(session_id, tab_id, move |host| engine::message_held(host, &session, &tab, &why));
+    }
 }
 
 /// Pick up the workspace's pipelines where they were and watch the pull

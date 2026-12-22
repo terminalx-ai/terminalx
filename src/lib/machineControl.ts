@@ -487,7 +487,7 @@ async function sendOnce(params: Params) {
   const scope = machineAgentScope(machine.machineId);
   const knew = Math.max(tab.info.lastSeq, lastSeq(target.sessionId, tab.tabId));
   try {
-    await sendToCloudAgent(scope, tab.tabId, message, client);
+    await sendToCloudAgent(scope, tab.tabId, message, client, [], { fromAgent: params.fromAgent === true });
   } catch (error) {
     throw fromMachine(error);
   }

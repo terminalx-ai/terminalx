@@ -61,6 +61,10 @@ pub const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// The step a push of the pipeline's branch is reported under.
 const PUSHING_BRANCH: &str = "Pushing the branch";
 
+/// How the reason of a stop on a held message ends, which is also how it is
+/// known again when the message is sent.
+const SEND_HELD: &str = "press Send now on the held message.";
+
 /// The step a CI fix that was not pushed is reported under.
 const PUSHING_CI_FIX: &str = "Pushing the CI fix";
 
@@ -112,6 +116,12 @@ pub trait Host: Send + Sync {
     fn agent_busy(&self, who: &SessionRef) -> bool {
         self.session(&who.session_id).is_ok_and(|session| session.tab(&who.tab_id).is_some_and(|tab| matches!(tab.status, crate::store::index::TabStatus::InProgress | crate::store::index::TabStatus::Waiting)))
     }
+    /// Whether a message for a conversation waits in its held queue for a person to send it.
+    fn holds_message(&self, _who: &SessionRef) -> bool { false }
+    /// Whether the turn a conversation is in began with a message known to be a person's.
+    fn asked_by_person(&self, _who: &SessionRef) -> bool { false }
+    /// Whether `commit` is on no remote branch the checkout knows of.
+    fn unpushed(&self, _cwd: &Path, _commit: &str) -> bool { false }
     /// Stop a conversation's agent, and whatever it left running in the
     /// background, if it sits idle; `note` is left in its transcript. The
     /// conversation stays, and its next prompt resumes it. An agent a person
@@ -858,7 +868,7 @@ impl Step<'_> {
     /// not when that turn ends (#725). Nothing else changes: the turn's end
     /// is still what decides, as it would have for the stop.
     fn take_answer(&mut self) {
-        if self.p.state != State::NeedsYou || !answerable(&self.p) || !self.host.agent_busy(&self.p.author) {
+        if self.p.state != State::NeedsYou || !answerable(&self.p) || !self.host.agent_busy(&self.p.author) || !self.host.asked_by_person(&self.p.author) {
             return;
         }
         let Some(reason) = self.p.reason.clone() else { return };
@@ -866,6 +876,30 @@ impl Step<'_> {
         self.p.answered = Some(reason);
         let author = self.p.author.session_id.clone();
         self.record("answered", "A person answered the author session; its next report settles the pipeline.").session_id = Some(author);
+    }
+
+    /// A message for `role` waits in its held queue, which nothing but a person
+    /// empties. An author that was answered out of a stop goes back to it, so
+    /// that sending the message answers it again: a fix for a failed check is
+    /// pushed only for that answer.
+    fn message_held(&mut self, role: Role, why: &str) {
+        let detail = format!("{why}, so the message for it was held, not sent. Answer or clear that in the terminal, then {SEND_HELD}");
+        match self.p.answered.clone().filter(|_| role == Role::Author) {
+            Some(reason) => {
+                let note = format!("{} {detail}", reason.describe());
+                self.settle(State::NeedsYou, Some(reason), note);
+            }
+            None => self.needs_you(StopReason::SessionStopped { role: role.label().into(), detail }),
+        }
+    }
+
+    /// What a moved branch leaves out: the author has a commit of its own that
+    /// was never pushed, as a CI fix is when someone else pushes first.
+    fn unpushed_note(&self, reason: &StopReason) -> Option<String> {
+        let StopReason::HeadMoved { reviewed, head } = reason else { return None };
+        let workspace = self.host.workspace(&self.cwd).ok()?;
+        let own = workspace.branch.as_deref() == Some(self.p.branch.as_str()) && !same_commit(&workspace.head, reviewed) && !same_commit(&workspace.head, head);
+        (own && self.host.unpushed(&self.cwd, &workspace.head)).then(|| format!("{} The author's fix {} is only in this session's checkout and was not pushed.", reason.describe(), short(&workspace.head)))
     }
 
     /// The turn a person's answer started ended without settling anything
@@ -2349,6 +2383,14 @@ impl Step<'_> {
                 let waited = DateTime::parse_from_rfc3339(&since).map(|since| (self.host.now() - since.with_timezone(&Utc)).num_minutes()).unwrap_or(0);
                 self.p.waiting_since = Some(since.clone());
                 match wait {
+                    // Every check there is has passed: said at once, since
+                    // only a person can end this one.
+                    Wait::Checks(names) if names == [gate::MORE_CHECKS] => {
+                        let stalled = waited >= i64::from(CHECKS_WAIT_MINUTES);
+                        self.note_checks(&pr, previous_checks, Some(since), !stalled);
+                        let (state, reason) = if stalled { (State::NeedsYou, Some(StopReason::ChecksStalled { names, minutes: CHECKS_WAIT_MINUTES })) } else { (State::Waiting, None) };
+                        self.settle(state, reason, gate::MORE_CHECKS_NOTE);
+                    }
                     Wait::Checks(names) if waited >= i64::from(CHECKS_WAIT_MINUTES) => {
                         self.note_checks(&pr, previous_checks, Some(since), false);
                         self.needs_you(StopReason::ChecksStalled { names, minutes: CHECKS_WAIT_MINUTES });
@@ -2385,6 +2427,10 @@ impl Step<'_> {
                     if self.looking && matches!(&self.p.reason, Some(StopReason::Failed { step, .. }) if step == PUSHING_CI_FIX) {
                         return Ok(());
                     }
+                }
+                if let Some(note) = self.unpushed_note(&reason) {
+                    self.settle(State::NeedsYou, Some(reason), note);
+                    return Ok(());
                 }
                 self.needs_you(reason);
             }
@@ -3153,8 +3199,53 @@ pub(crate) fn retry_interrupted_resolver<T>(host: &dyn Host, session_id: &str, t
 /// turn it started decides again (#725). Anyone else's answer, and an answer
 /// to any other stop (a required review, a closed pull request), changes nothing.
 pub fn answered(host: &dyn Host, session_id: &str, tab_id: &str) {
-    if let Some((pipeline, Role::Author)) = taking_part_now(host, session_id, tab_id) {
-        answer_if_stopped(host, &pipeline);
+    match taking_part_now(host, session_id, tab_id) {
+        Some((pipeline, Role::Author)) => answer_if_stopped(host, &pipeline),
+        Some((pipeline, Role::Reviewer)) if held_review(&pipeline) => review_resumed(host, &pipeline.id),
+        _ => {}
+    }
+}
+
+/// Whether a review is stopped only because the reviewer's message was held.
+fn held_review(pipeline: &Pipeline) -> bool {
+    pipeline.stage == Stage::Review && pipeline.state == State::NeedsYou
+        && matches!(&pipeline.reason, Some(StopReason::SessionStopped { role, detail }) if role == Role::Reviewer.label() && detail.ends_with(SEND_HELD))
+}
+
+/// The message held for the reviewer was sent: the review goes on.
+fn review_resumed(host: &dyn Host, id: &str) {
+    if let Err(error) = run(host, id, false, OnError::Report, |step| {
+        let Some(reviewer) = step.p.reviewer.clone().filter(|_| held_review(&step.p)) else { return Ok(()) };
+        if step.host.agent_busy(&reviewer) && step.host.asked_by_person(&reviewer) {
+            step.settle(State::Working, None, "The reviewer has its message; waiting for its verdict.");
+            step.record("answered", "The message held for the reviewer was sent.").session_id = Some(reviewer.session_id);
+        }
+        Ok(())
+    }) {
+        log::warn!("issue pipeline {id}: {error:#}");
+    }
+}
+
+/// TerminalX could not type a message into the author's or the reviewer's
+/// terminal, and holds it for a person. The turn that message was for never
+/// began, so nothing else would end the wait. `why` is what the terminal shows.
+pub fn message_held(host: &dyn Host, session_id: &str, tab_id: &str, why: &str) {
+    let Some((pipeline, role)) = taking_part_now(host, session_id, tab_id) else { return };
+    let who = SessionRef { session_id: session_id.into(), tab_id: tab_id.into() };
+    let result = run(host, &pipeline.id, false, OnError::Report, |step| {
+        let waiting_on_it = match role {
+            Role::Author => matches!(step.p.stage, Stage::Work | Stage::Address) || step.p.answered.is_some(),
+            Role::Reviewer => step.p.stage == Stage::Review,
+            Role::Resolver => false,
+        };
+        // Sent already, by the time this step has the pipeline: nothing waits.
+        if waiting_on_it && step.p.role_of(session_id, tab_id) == Some(role) && step.p.state == State::Working && step.host.holds_message(&who) {
+            step.message_held(role, why);
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("issue pipeline {}: {error:#}", pipeline.id);
     }
 }
 

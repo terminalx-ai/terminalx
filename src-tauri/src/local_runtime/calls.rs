@@ -12,6 +12,12 @@ fn string<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
     params[key].as_str().with_context(|| format!("{key} must be a string"))
 }
 
+/// The calls that send a message, or send one on.
+pub const SENDS: &[&str] = &["runtime.session.send", "runtime.session.resendUnsent", "runtime.session.resendMessage", "runtime.session.heldQueue"];
+/// Set on [`SENDS`] by the control socket, which knows the caller. Absent, no
+/// person is known to have asked.
+pub const BY_PERSON: &str = "byPerson";
+
 pub fn execute(manager: &SessionManager, sink: &Arc<dyn EventSink>, command: &str, params: Value) -> Result<Value> {
     if let Some(method) = command.strip_prefix("runtime.secrets.") {
         return handle_vault_rpc(manager, method, params);
@@ -338,6 +344,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         }
         _ => {}
     }
+    let by_person = params[BY_PERSON] == true;
     let session = string(&params, "sessionId")?;
     let tab = string(&params, "tabId")?;
     let value = match method {
@@ -387,21 +394,25 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "pane" => serde_json::to_value(manager.pane_of(session, tab))?,
         "queued" => serde_json::to_value(manager.queued(session, tab))?,
         "sendConfirmed" => serde_json::to_value(manager.send_confirmed(session, tab, string(&params, "text")?.into())?)?,
-        "resendUnsent" => serde_json::to_value(manager.resend_unsent(session, tab)?)?,
-        "resendMessage" => serde_json::to_value(manager.resend_message(session, tab, params["seq"].as_u64().context("seq is required")?)?)?,
+        "resendUnsent" => serde_json::to_value(manager.resend_unsent(session, tab, by_person)?)?,
+        "resendMessage" => serde_json::to_value(manager.resend_message(session, tab, params["seq"].as_u64().context("seq is required")?, by_person)?)?,
         "submitWaiting" => json!(manager.submit_waiting(session, tab, params["seq"].as_u64().context("seq is required")?)?),
         "prepareContinuation" => serde_json::to_value(crate::continuation::prepare(session, tab, manager.tracked_transcript(session, tab), params["portable"].as_bool() == Some(true))?)?,
-        "send" => serde_json::to_value(manager.send_pressed_with_request(session, tab, string(&params, "text")?.into(),
-            serde_json::from_value(params.get("images").cloned().unwrap_or_else(|| json!([])))?, params["pressedAt"].as_i64(),
-            serde_json::from_value(params.get("files").cloned().unwrap_or_else(|| json!([])))?,
-            serde_json::from_value(params["promptRequestId"].clone())?)?)?,
+        "send" => {
+            let images = serde_json::from_value(params.get("images").cloned().unwrap_or_else(|| json!([])))?;
+            let files = serde_json::from_value(params.get("files").cloned().unwrap_or_else(|| json!([])))?;
+            let request = serde_json::from_value(params["promptRequestId"].clone())?;
+            let (text, pressed_at) = (string(&params, "text")?.to_string(), params["pressedAt"].as_i64());
+            serde_json::to_value(if by_person { manager.send_from_person(session, tab, text, images, pressed_at, files, request) }
+                else { manager.send_pressed_with_request(session, tab, text, images, pressed_at, files, request) }?)?
+        }
         "terminalViewReport" => { manager.note_terminal_view(session, tab, &serde_json::from_value(params["report"].clone())?)?; Value::Null }
         "incidentUi" => { manager.note_incident_ui(session, tab, &serde_json::from_value(params["report"].clone())?)?; Value::Null }
         "sendShown" => { manager.note_shown(session, tab, params["seq"].as_u64().context("seq is required")?, &serde_json::from_value(params["timings"].clone())?)?; Value::Null }
         "interrupt" => json!(manager.interrupt(session, tab)?),
         "stop" => { manager.stop(session, tab)?; Value::Null }
         "closeTab" => { manager.close_tab(session, tab)?; Value::Null }
-        "heldQueue" => serde_json::to_value(manager.change_held(session, tab, serde_json::from_value(params["change"].clone())?)?)?,
+        "heldQueue" => serde_json::to_value(manager.change_held_by(session, tab, serde_json::from_value(params["change"].clone())?, by_person)?)?,
         "sendQueuedNow" => { manager.send_queued_now(session, tab, params["seq"].as_u64().context("seq is required")?)?; Value::Null }
         "cancelQueued" => serde_json::to_value(manager.cancel_queued(session, tab, string(&params, "messageId")?)?)?,
         "permission" => {

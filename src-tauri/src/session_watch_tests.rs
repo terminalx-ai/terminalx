@@ -127,6 +127,8 @@ struct Observer {
     answered: Mutex<Vec<(String, String)>>,
     /// Automation failures and lost runs, by message.
     failed: Mutex<Vec<String>>,
+    /// What the terminal showed when a message for it was held.
+    held: Mutex<Vec<String>>,
 }
 
 impl SessionObserver for Observer {
@@ -135,6 +137,9 @@ impl SessionObserver for Observer {
     }
     fn answered(&self, session: &str, tab: &str) {
         self.answered.lock().unwrap().push((session.into(), tab.into()));
+    }
+    fn message_held(&self, _session: &str, _tab: &str, why: &str) {
+        self.held.lock().unwrap().push(why.into());
     }
     fn automation_failed(&self, _session: &str, _tab: &str, message: &str) {
         self.failed.lock().unwrap().push(message.into());
@@ -463,6 +468,7 @@ impl Rig {
             structured_task_calls: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
+            asker: Default::default(),
             log_path: dir.path().join("tab.jsonl"),
             me: std::sync::Weak::new(),
         }));

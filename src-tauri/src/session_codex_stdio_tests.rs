@@ -191,7 +191,7 @@ fn recreated_runtime_reconciles_pending_prompts_and_acknowledged_turns() {
             let saved = unsent::said_in(&store::log_path("stdio-recovery", "tab").unwrap(), None);
             assert_eq!(saved.since.last().unwrap().seq, pending, "{state}: restore by prompt identity");
             assert!(saved.since.last().unwrap().unconfirmed);
-            assert!(reopened.resend_unsent("stdio-recovery", "tab").unwrap_err().to_string().contains("unconfirmed"));
+            assert!(reopened.resend_unsent("stdio-recovery", "tab", true).unwrap_err().to_string().contains("unconfirmed"));
         }
         assert!(events.iter().any(|event| matches!(&event.payload, Payload::UserMessage { text, .. } if text == "first")));
         assert_eq!(rt.lock().unwrap().queued.len(), usize::from(state == "live"));
@@ -753,7 +753,7 @@ fn continuation_fixture(case: &str) {
                 std::thread::sleep(Duration::from_millis(20));
             }
             std::fs::write(bin.join("mode"), "").unwrap();
-            assert!(manager.resend_unsent("stdio-owner", "tab").unwrap_err().to_string().contains("unconfirmed"));
+            assert!(manager.resend_unsent("stdio-owner", "tab", true).unwrap_err().to_string().contains("unconfirmed"));
             manager.send("stdio-owner", "tab", "the brief".into(), vec![]).unwrap();
             settled(1);
             assert_eq!(starts(), ["the brief"], "the brief goes once, when the reader resends it");
@@ -761,7 +761,7 @@ fn continuation_fixture(case: &str) {
         "resend-after-restart" | "resend-no-helper-tools" => {
             manager.load_events("stdio-owner", "tab").unwrap();
             assert_eq!(rt.lock().unwrap().recovery, Some(RecoveryKind::DeliveryUnconfirmed), "missing acknowledgement cannot prove non-delivery");
-            manager.resend_unsent("stdio-owner", "tab").unwrap();
+            manager.resend_unsent("stdio-owner", "tab", true).unwrap();
             settled(1);
             let methods: Vec<_> = frames().iter().map(|frame| frame["method"].as_str().unwrap().to_owned()).collect();
             assert_eq!(methods, ["initialize", "initialized", "thread/resume", "turn/start"]);
@@ -1798,7 +1798,7 @@ fn busy_fixture() {
         // not erase it from the actual resend path.
         assert_eq!(manager.unsent_prompt("stdio-owner", "tab").unwrap().0, "retain this unsent successor");
         release("fail-start");
-        let resent = manager.resend_unsent("stdio-owner", "tab").unwrap();
+        let resent = manager.resend_unsent("stdio-owner", "tab", true).unwrap();
         wait("the retained successor is resent", &|events| starts(events, resent.events[0].seq) == 1
             && events.iter().any(|event| matches!(event.payload, Payload::TurnCompleted { status: TurnStatus::Ok, .. }) && event.seq > resent.events[0].seq));
         assert_eq!(requests().iter().filter(|request| request.contains("retain this unsent successor")).count(), 1);

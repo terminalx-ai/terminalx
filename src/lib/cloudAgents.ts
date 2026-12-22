@@ -1408,7 +1408,7 @@ async function enqueue(
  * A prompt: now if the agent is idle, else queued as a follow-up by the runtime.
  * With `wake: false` it starts nothing: a workspace that is not running refuses it (`WORKSPACE_STOPPED`) and nothing is kept.
  */
-export async function sendToCloudAgent(scope: CloudAgentScope, tabId: string, text: string, client: WorkspaceRpcClient | null, images: ImageInput[] = [], options: { wake?: boolean; files?: FileInput[] } = {}) {
+export async function sendToCloudAgent(scope: CloudAgentScope, tabId: string, text: string, client: WorkspaceRpcClient | null, images: ImageInput[] = [], options: { wake?: boolean; files?: FileInput[]; fromAgent?: boolean } = {}) {
   const s = store(scope);
   const tab = s.tabs.get(tabId);
   const files = options.files ?? [];
@@ -1434,11 +1434,13 @@ export async function sendToCloudAgent(scope: CloudAgentScope, tabId: string, te
     attached = await uploadCloudImages(client!, { sessionId: tab.info.sessionId, tabId }, images);
   }
   const withAttachments = { ...(attached.length ? { images: attached } : {}), ...(attachedFiles.length ? { files: attachedFiles } : {}) };
-  if (isDevScope(scope)) return sendOverLiveRpc(scope, tabId, text, client, attached, attachedFiles);
+  // Only an agent's message is marked: the runtime takes any other for the person's it is sent for.
+  const mark = options.fromAgent ? { fromAgent: true } : {};
+  if (isDevScope(scope)) return sendOverLiveRpc(scope, tabId, text, client, attached, attachedFiles, mark);
   const sent = tab?.pendingConfig ?? null;
   // With settings on board, an earlier notice is replaced by this message's own receipt.
   if (sent) clearSettingsIgnored(s, tabId);
-  const entry = await enqueue(scope, tabId, "send", { text, ...(sent ?? {}), ...withAttachments }, client, { wake: options.wake });
+  const entry = await enqueue(scope, tabId, "send", { text, ...(sent ?? {}), ...withAttachments, ...mark }, client, { wake: options.wake });
   if (images.length || files.length) sentAttachments.set(entry.clientCommandId, { images, files });
   // Only what went out is settled; a change made meanwhile waits for the next.
   const current = s.tabs.get(tabId);
@@ -1489,7 +1491,7 @@ function appliedEntry(tabId: string, kind: OutboxEntry["kind"], text?: string, r
  * prompt during a turn waits in the tab's follow-up queue there. Settings
  * chosen while away ride with it, as they ride with a mailbox send.
  */
-async function sendOverLiveRpc(scope: CloudAgentScope, tabId: string, text: string, client: WorkspaceRpcClient | null, images: CloudImageRef[] = [], files: CloudFileRef[] = []): Promise<OutboxEntry> {
+async function sendOverLiveRpc(scope: CloudAgentScope, tabId: string, text: string, client: WorkspaceRpcClient | null, images: CloudImageRef[] = [], files: CloudFileRef[] = [], mark: { fromAgent?: boolean } = {}): Promise<OutboxEntry> {
   const s = store(scope);
   const target = liveTarget(scope, tabId, client);
   const durable = takesLiveCommands(scope, target.client);
@@ -1498,7 +1500,7 @@ async function sendOverLiveRpc(scope: CloudAgentScope, tabId: string, text: stri
   // Its id names the follow-up it becomes when a turn runs (#1328), for a change to it later.
   const requestId = `send-${crypto.randomUUID().replace(/-/g, "")}`;
   try {
-    receipt = await target.client.mutate<{ settingsIgnored?: boolean }>("session.send", { sessionId: target.sessionId, tabId, text, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(settings ?? {}) }, requestId);
+    receipt = await target.client.mutate<{ settingsIgnored?: boolean }>("session.send", { sessionId: target.sessionId, tabId, text, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(settings ?? {}), ...mark }, requestId);
   } catch (error) {
     throw liveCommandError(error);
   }

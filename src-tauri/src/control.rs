@@ -561,6 +561,12 @@ impl ControlService {
             let _admission = crate::local_vm::supervisor::admit(lifetime).map_err(ControlError::internal)?;
             return crate::local_vm::host::request(method, params["params"].clone()).map_err(ControlError::internal);
         }
+        // Only the runtime a command first reaches knows its caller: what passes it on to a cloud session or
+        // another computer carries this, and never takes it away.
+        let mut params = params;
+        if matches!(command, "cloud.send" | "machine.send") && sender.agent().is_some() && params.is_object() {
+            params[crate::cloud_agents::mailbox::FROM_AGENT] = json!(true);
+        }
         // A run's worker stays within its limits on other machines too (S-08: resolved caller).
         if let Some(action) = command.strip_prefix("machine.") {
             refuse_limited_machine_caller(&caller, action, &params)?;
@@ -766,6 +772,11 @@ impl ControlService {
                     // Bots (PRO-468): what gives a bot more than it has comes from the window, a person, only.
                     let params = {
                         let mut params = params;
+                        if crate::local_runtime::calls::SENDS.contains(&command) {
+                            // Said here, over whatever the request says of itself.
+                            let Some(params) = params.as_object_mut() else { return Err(ControlError::invalid("The parameters must be an object.")) };
+                            params.insert(crate::local_runtime::calls::BY_PERSON.into(), json!(sender == Sender::Person));
+                        }
                         if command == crate::serve_cli::consent::BOTS_COMMAND {
                             #[cfg(unix)]
                             let run = self.endpoint.socket.parent().ok_or_else(|| ControlError::internal("the control socket has no directory"))?.to_owned();
@@ -1133,10 +1144,12 @@ impl ControlService {
             "send" => {
                 let target = resolve_target(&required_string(&params, "target")?)?;
                 let text = required_string(&params, "text")?;
-                let outcome = self
-                    .manager
-                    .send(&target.session.id, &target.tab.id, text, Vec::new())
-                    .map_err(ControlError::internal)?;
+                // As `archive_actor` tells them apart: only a person's message is a person's answer.
+                let outcome = match sender.agent() {
+                    Some(_) => self.manager.send_from_agent(&target.session.id, &target.tab.id, text),
+                    None => self.manager.send_from_person(&target.session.id, &target.tab.id, text, Vec::new(), None, Vec::new(), None),
+                }
+                .map_err(ControlError::internal)?;
                 Ok(
                     json!({"sessionId": target.session.id, "tabId": target.tab.id, "outcome": outcome}),
                 )
@@ -7737,6 +7750,34 @@ mod tests {
         assert_eq!(refused.code, "agent_not_approved", "{refused:?}");
         assert!(refused.message.contains("never approved here"), "{refused:?}");
         assert_eq!(index::load().unwrap().len(), before, "no session was made");
+    }
+
+    /// `send` tells a person from an agent as `sessions.archive` does (#725).
+    /// A stand-in is the only agent this starts.
+    #[cfg(unix)]
+    #[test]
+    fn send_knows_an_agents_message_from_a_persons() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("claude");
+        std::fs::write(&program, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _claude = crate::harness::claude::pty::claude_program_for_tests(program);
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let project = projects::add(checkout.to_str().unwrap()).unwrap();
+        let new = || crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "useWorktree": false, "title": "test", "tab": {"harness": "claude"},
+        })).unwrap()).unwrap();
+        let (own, by_agent, by_person) = (new(), new(), new());
+        let (service, _sink) = headless_service();
+        let send = |to: &SessionEntry| service.execute("send", json!({"target": to.id, "text": "The check failed. Fix it."}), "r").unwrap();
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || send(&by_agent));
+        send(&by_person);
+        let persons = [&by_agent, &by_person].map(|session| service.manager.turn_by_person(&session.id, &session.tabs[0].id));
+        service.manager.terminals().kill_all();
+        assert_eq!(persons, [false, true]);
     }
 
     /// A tab's agent cannot prompt its own tab, by session or by tab: the
