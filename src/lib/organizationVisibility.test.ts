@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountStatus, CloudWorkspaceListItem } from "@/lib/api";
 import { getPrefs, setPrefs } from "@/lib/prefs";
-import { ONLY_THIS_MAC, organizationRunningCount, organizationSwitchTargets, organizationVisibility, reconcileOrganizationPrefs, setOrganizationHidden } from "./organizationVisibility";
+import { ONLY_THIS_MAC, organizationName, organizationRunningCount, organizationSwitchTargets, organizationVisibility, reconcileOrganizationPrefs, setOrganizationHidden } from "./organizationVisibility";
 import { getCloudCatalog } from "@/lib/cloudCatalog";
 
 const mocks = vi.hoisted(() => ({ status: null as unknown as AccountStatus, ask: vi.fn() }));
@@ -141,5 +141,13 @@ describe("running workspace counts", () => {
     expect(organizationRunningCount("a", { ...catalog, orgs: { a: { ...orgCatalog, quota } } })).toBe(5);
     // With no running limit (PRO-371) the server still says how many run.
     expect(organizationRunningCount("a", { ...catalog, orgs: { a: { ...orgCatalog, quota: { used: 5, running: { used: 5 }, total: { used: 9 } } } } })).toBe(5);
+  });
+});
+
+describe("organizations with the same name", () => {
+  it("are told apart by their address; a name of its own stays as it is", () => {
+    const twins = [{ ...org("org-000001", "Demo"), slug: "demo" }, { ...org("org-000002", "Demo"), slug: "demo-2" }, org("org-000003", "Demo"), org("c", "Gamma")];
+    mocks.status = { ...account, organizations: twins } as AccountStatus;
+    expect(twins.map(organizationName)).toEqual(["Demo · demo", "Demo · demo-2", "Demo · 000003", "Gamma"]);
   });
 });

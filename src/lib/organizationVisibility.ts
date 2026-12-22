@@ -12,8 +12,13 @@ import { parseCloudWorkspaceKey } from "@/types/target";
 
 type VisibilityPrefs = Pick<Prefs, "hiddenOrganizations" | "organizationDisplay" | "selectedOrganization">;
 
+/** What an organization is called, with its short address after it where another of this person's has the same name. */
 export function organizationName(org: OrganizationSummary): string {
-  return org.isPersonal ? "Personal" : org.name;
+  if (org.isPersonal) return "Personal";
+  const status = getAccount()?.status;
+  const mine = status?.state === "signed-in" ? (status.organizations ?? []) : [];
+  const shared = mine.some((other) => other.id !== org.id && !other.isPersonal && other.name.trim() === org.name.trim());
+  return shared ? `${org.name} · ${org.slug || org.id.slice(-6)}` : org.name;
 }
 
 // Stored in the existing One organization preference. This value cannot be a membership ID.
