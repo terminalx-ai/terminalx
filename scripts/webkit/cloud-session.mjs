@@ -7,9 +7,8 @@
 //   transcript stay unscrolled, the app shell stays at the window's top, and
 //   the header and the composer stay inside the window;
 // - the transcript follows the bottom through a turn someone else drives;
-// - a terminal someone else opens joins the session's tabs without reopening
-//   it: its panel arrives, the latest-shell shortcut shows it (and hides the
-//   chat), and switching to tab 1 shows the agent tab again;
+// - a terminal someone else opens joins the side panel's dock without reopening
+//   the session, and the latest-shell shortcut shows it beside the chat;
 // - the session header at 960 px with the side panel open: the title keeps
 //   its first 12 characters and the chips give way to their icons;
 // - the composer's toolbar at 1000x520 and 1280x760, with the Notes drawer
@@ -357,42 +356,35 @@ for (const role of ["manager", "viewer"]) {
   });
   failed += report(`${name}`, { "the document, body, root and app shell cannot be scrolled": forced.every((top) => top === 0) }, forced);
 
-  // ---- a terminal someone else opens joins the session's tabs
-  // A cloud session draws no tab strip: its tabs are the panels, one shown
-  // (`aria-hidden="false"`) and the rest hidden, switched by shortcut. The
-  // terminal's panel arrives through the terminal poll, without reopening.
-  const agentPanel = page.locator('[role="tabpanel"][id^="session-agent-panel"]');
-  const terminalPanel = page.locator('[role="tabpanel"][id^="session-terminal-panel"]');
-  const before = await terminalPanel.count();
+  // ---- a terminal someone else opens joins the session's terminals
+  // The centre is the chat alone; a cloud session's terminals are tabs of the side panel's dock (3a43c2eda). A new one
+  // arrives through the terminal poll, without reopening, and the latest-shell shortcut shows it beside the chat.
+  const dock = page.getByTestId("cloud-terminal-dock");
+  await page.keyboard.press("Meta+J");
+  await dock.waitFor();
+  const terminalTabs = dock.getByRole("tab").filter({ hasNotText: /^(Setup|Run)/ });
+  const before = await terminalTabs.count();
   await page.evaluate(() => window.__PW_RUNTIME__.openTerminal(true));
-  const appeared = await terminalPanel.waitFor({ timeout: 12_000, state: "attached" }).then(() => true, () => false);
-  const selection = async () => ({
-    agent: await agentPanel.getAttribute("aria-hidden"),
-    terminal: appeared ? await terminalPanel.getAttribute("aria-hidden") : null,
-    terminalShown: await page.locator('[data-testid="cloud-terminal"]').isVisible(),
-    chatShown: await page.locator("[data-chat-scroller]").isVisible(),
-  });
-  const atFirst = await selection();
-  // "Activate latest shell tab" (session.latestShell), then "Switch to tab 1" (session.tab1),
-  // which is Shift+Cmd+1 since Overview took Cmd+1 (94f8e9d0).
+  const appeared = await terminalTabs.first().waitFor({ timeout: 12_000 }).then(() => true, () => false);
   await page.keyboard.press("Meta+J");
   await page.locator('[data-testid="cloud-terminal"]').waitFor({ state: "visible" });
-  const onTerminal = await selection();
-  await page.keyboard.press("Meta+Shift+1");
-  await page.locator("[data-chat-scroller]").waitFor({ state: "visible" });
-  const onAgent = await selection();
+  const beside = await page.evaluate(() => {
+    const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+    const [chat, terminal] = [box("main [data-chat-scroller]"), box('[data-testid="cloud-terminal"]')];
+    return { chat: chat && { left: chat.left, right: chat.right, width: chat.width }, terminal: terminal && { left: terminal.left, right: terminal.right, width: terminal.width } };
+  });
+  const selectedTab = await terminalTabs.first().getAttribute("aria-selected").catch(() => null);
   failed += report(
-    `${name}, terminals among the tabs`,
+    `${name}, terminals in the dock`,
     {
-      "a terminal opened by someone else gets a tab panel without reopening the session": before === 0 && appeared,
-      "the agent tab shows at first, the terminal's panel hidden": atFirst.agent === "false" && atFirst.terminal === "true" && atFirst.chatShown && !atFirst.terminalShown,
-      "the latest-shell shortcut shows the terminal, and only it": onTerminal.terminal === "false" && onTerminal.agent === "true" && onTerminal.terminalShown && !onTerminal.chatShown,
-      "switching to tab 1 shows the agent tab again": onAgent.agent === "false" && onAgent.terminal === "true" && onAgent.chatShown && !onAgent.terminalShown,
+      "a terminal opened by someone else gets a tab in the dock without reopening the session": before === 0 && appeared,
+      "the latest-shell shortcut shows it": selectedTab === "true" && !!beside.terminal && beside.terminal.width > 100,
+      "the chat stays on screen, beside it": !!beside.chat && beside.chat.width > 100 && beside.chat.right <= beside.terminal.left + SLACK,
     },
-    { before, appeared, atFirst, onTerminal, onAgent },
+    { before, appeared, selectedTab, beside },
   );
   layout = await measure(page);
-  failed += report(`${name}, after switching tabs`, inPlace(layout), layout);
+  failed += report(`${name}, with a terminal open`, inPlace(layout), layout);
   if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await page.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/cloud-session-${role}.png` });
   await page.close();
 }
@@ -736,7 +728,10 @@ function headerChecks(measured, { collapsed, terminalSwitch = false }) {
 // Each width without and with a working terminal-view switch (PRO-86): the
 // switch is one more button on the right, and the title keeps its room.
 for (const terminalSwitch of [false, true]) {
-  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "driver", canApprove: true, lines: 4, branch: "terminalx/share-demo-57f2a9c0", agentTerminal: terminalSwitch } }, { width: 960, height: 700 });
+  const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "driver", canApprove: true, lines: 4, branch: "terminalx/share-demo-57f2a9c0", agentTerminal: terminalSwitch } }, { width: 960, height: 700 }, {
+    // Switching a chat to its terminal is an experiment that is off by default, for cloud sessions too (3808040da).
+    extra: `window.__PW_STUB__.answers.experimental_settings = { nativeCodex: false, experimentalChatTerminalHandoff: ${terminalSwitch} };`,
+  });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
   await joined(page);
   // The side panel is the one `aside` inside the main slot, next to the header.
@@ -761,7 +756,7 @@ for (const terminalSwitch of [false, true]) {
 // The permission mode in a narrow composer. It was a picker in the toolbar
 // whose label was cut to "B" at 960 px with the side panel open, then (#584) a
 // submenu of More options. Since PRO-397 it is a chip beside the model again,
-// with a short word for the long modes: what must hold at every width is that
+// with the mode's own label: what must hold at every width is that
 // the chip stays in the toolbar and pressable, with its shield and its word
 // whole, and that its menu names the mode in full.
 const permissionButton = (page) =>
@@ -801,8 +796,6 @@ function permissionChecks(measured) {
 
 const MODE_TONE = { bypassPermissions: "danger", manual: "guarded", plan: "plan" };
 const MODE_LABEL = { bypassPermissions: "Bypass permissions", manual: "Ask every time", plan: "Plan" };
-const MODE_MENU_TITLE = { bypassPermissions: "Bypass", manual: "Ask every time", plan: "Plan" };
-const MODE_SHORT = { bypassPermissions: "Bypass", manual: "Ask", plan: "Plan" };
 for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4, permissionMode } }, { width: 960, height: 700 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
@@ -827,9 +820,9 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
       "the side panel is open": !!measured?.panel,
       ...permissionChecks(measured),
       "the chip wears the mode's shield": !!measured && measured.icon && measured.tone === MODE_TONE[permissionMode],
-      "the chip says the mode in a short word": !!measured && measured.label === MODE_SHORT[permissionMode],
+      "the chip says the mode as its menu does (462cd49d2)": !!measured && measured.label === MODE_LABEL[permissionMode],
       "the chip's accessible name says which mode is in force": !!measured && measured.name === `Permission mode: ${MODE_LABEL[permissionMode]}`,
-      "its menu names the mode in force, whole": item.label === MODE_MENU_TITLE[permissionMode] && item.whole,
+      "its menu names the mode in force, whole": item.label === MODE_LABEL[permissionMode] && item.whole,
     },
     { button: measured, item },
   );

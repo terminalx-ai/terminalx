@@ -13,10 +13,6 @@ export const parked = new Map([
     waits: "the same tab control: dragging a chat's tab to the edge split the view (3a43c2eda); Split right · Chat still does",
     fails: /waiting for getByRole\('tab', \{ name: 'Agent a2'/,
   }],
-  ["split-after-restart", {
-    waits: "whether a split view is kept over a restart, as the panes made from tabs were before 3a43c2eda",
-    fails: /waiting for .*split-pane-header-/,
-  }],
   ["bot-works-in-and-channels", {
     waits: "where a bot's \"Works in\" and its channels' state and activity go: the page that has them cannot be opened since bad3aeae5",
     fails: /waiting for getByTestId\('bot-drawer-settings'\)\.getByTestId\('bot-settings'\)/,

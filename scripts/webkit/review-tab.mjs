@@ -114,7 +114,12 @@ try {
     await stack.waitFor();
     await stack.locator(".cm-content").first().waitFor();
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    // The review is a tab of the side panel beside Changes, which is still on its scope behind it.
+    const reviewSelected = (await page.getByTestId("panel-review-tab-stack").getAttribute("aria-selected")) === "true";
+    await page.getByTestId("panel-core-tab-changes").click();
+    await scope.waitFor();
     const panel = {
+      reviewSelected,
       changesSelected: (await page.getByTestId("panel-core-tab-changes").getAttribute("aria-selected")) === "true",
       // PRO-393: the scope is a button naming the scope it shows, not a select.
       scope: (await scope.innerText()).trim(),

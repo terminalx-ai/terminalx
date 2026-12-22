@@ -169,7 +169,7 @@ async function check(browser, url, colorScheme) {
 
   await dock.locator(".xterm").evaluate((el) => { window.__MOVED_XTERM__ = el; });
   await dock.getByRole("button", { name: "Move to tab" }).click();
-  const full = page.getByRole("tabpanel").filter({ has: page.getByRole("button", { name: "Move to dock" }) });
+  const full = page.locator('[data-right-panel] [data-testid^="panel-terminal-view-"]').filter({ has: page.getByRole("button", { name: "Move to dock" }) }).filter({ visible: true });
   await full.waitFor();
   assert(await full.locator(".xterm").evaluate((el) => el === window.__MOVED_XTERM__), "same xterm moved to tab");
   // The tab's header row: the shell's icon, name and folder, Move to dock and Clear, above the output.
@@ -187,9 +187,10 @@ async function check(browser, url, colorScheme) {
   const card = await search.evaluate((bar) => {
     const r = bar.getBoundingClientRect(), f = bar.closest('[data-testid="terminal-drop-target"]').getBoundingClientRect();
     const screen = bar.closest('[data-testid="terminal-drop-target"]').querySelector(".xterm-screen").getBoundingClientRect();
-    return { width: r.width, rightGap: f.right - r.right, topGap: r.top - f.top, bottom: r.bottom, screenTop: screen.top };
+    return { width: r.width, frameWidth: f.width, leftGap: r.left - f.left, rightGap: f.right - r.right, topGap: r.top - f.top, bottom: r.bottom, screenTop: screen.top };
   });
-  assert(card.width >= 465 && card.width <= 485, `the find bar is a card about 475px wide (${card.width})`);
+  // About 475px where there is room for it; in a narrower panel, the panel's width less its margins.
+  assert(card.leftGap >= 0 && card.width <= 485 && card.width >= Math.min(465, card.frameWidth - 32), `the find bar fits its panel (${card.width} in ${card.frameWidth})`);
   assert(card.rightGap >= 0 && card.rightGap <= 16, `the card sits at the right (${card.rightGap})`);
   assert(card.bottom <= card.screenTop, `the card ends above the output (${card.bottom} > ${card.screenTop})`);
   // Every row is on screen: focusing the field scrolled nothing out of view.
@@ -213,9 +214,7 @@ async function check(browser, url, colorScheme) {
     console.log(`capture ${findShot}`);
   }
   await page.keyboard.press("Escape");
-  // Moving into a closed panel must acquire the new host without recreating xterm.
-  await page.getByRole("button", { name: "Toggle panel", exact: true }).click();
-  await dock.waitFor({ state: "detached" });
+  // Moving back into the dock must acquire the new host without recreating xterm.
   // The header's controls are ordinary buttons in the tab order.
   await full.getByRole("button", { name: "Move to dock" }).focus();
   assert(await full.getByRole("button", { name: "Move to dock" }).evaluate((el) => document.activeElement === el), "the header exposes Move to dock to keyboard navigation");

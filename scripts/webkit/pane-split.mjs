@@ -151,15 +151,14 @@ try {
     await page.close();
 
     const again = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra, colorScheme });
-    failed += await runParked("split-after-restart", again, async () => {
-      await openReview(again);
-      await again.getByTestId("split-pane-trigger").click();
-      await again.getByTestId("split-horizontal-chat").click();
-      await again.locator('main [data-testid^="split-pane-header-"]').nth(1).waitFor({ timeout: 10_000 });
-      await again.reload();
-      await again.getByTestId("workspace-panes").waitFor({ timeout: 15_000 });
-      await again.locator('main [data-testid^="split-pane-header-"]').nth(1).waitFor();
-    });
+    // A split is a layout someone made: it is still there after a restart.
+    await openReview(again);
+    await again.getByTestId("split-pane-trigger").click();
+    await again.getByTestId("split-horizontal-chat").click();
+    await again.locator('main [data-testid^="split-pane-header-"]').nth(1).waitFor();
+    await again.reload();
+    await again.getByTestId("workspace-panes").waitFor();
+    await again.locator('main [data-testid^="split-pane-header-"]').nth(1).waitFor();
     await again.close();
   }
 } finally {
