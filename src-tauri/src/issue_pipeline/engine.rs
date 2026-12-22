@@ -2515,7 +2515,7 @@ impl Step<'_> {
 
 /// Nothing merges by itself on settings nobody could read.
 fn settings_unread(error: &str) -> StopReason {
-    StopReason::Failed { step: "Reading the project's settings".into(), message: format!("{error} Nothing is merged automatically until they can be read.") }
+    StopReason::Failed { step: "Reading the project's settings".into(), message: format!("{}. Nothing is merged automatically until they can be read.", error.trim_end().trim_end_matches('.')) }
 }
 
 /// What [`Step::carry_forward`] made of a moved head.
