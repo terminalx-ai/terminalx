@@ -6,7 +6,7 @@ import { experimental } from "@/lib/api";
 import { closeCloudAgentTab, loadCloudAgents, markCloudAgentsOffline, reconcileCloudAgents, syncLiveTabs, useCloudAgents, watchLiveTabs } from "@/lib/cloudAgents";
 import { useRuntimeModels } from "@/lib/cloudModels";
 import { cloudAgentLabel, cloudTabTitle } from "@/lib/cloudRowState";
-import { tabEntry, type CloudSessionModel, type ConnectionChip } from "@/lib/cloudSession";
+import { tabEntry, terminalProcess, type CloudSessionModel, type ConnectionChip } from "@/lib/cloudSession";
 import { closeCloudTerminal, createCloudTerminal, followCloudTerminals, sessionTerminals, syncCloudTerminals, useCloudTerminals } from "@/lib/cloudTerminals";
 import { cloudGitSource, desktopGitIdentity } from "@/lib/gitSource";
 import { machineAgentScope, useMachineProjects } from "@/lib/machineCatalog";
@@ -320,7 +320,10 @@ export function useMachineSession(key: string): CloudSessionModel | null {
     [agents.tabs],
   );
   const agentPty = agentPtyServed(workspaceKey, connected && client ? client.hasCapability("agent-pty/1") : null);
-  const agentProcess = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.process ?? null, [agents.tabs]);
+  const agentProcess = useCallback((tabId: string) => {
+    const tab = agents.tabs.find((candidate) => candidate.tabId === tabId);
+    return tab ? terminalProcess(tab.info) : null;
+  }, [agents.tabs]);
   const signIn = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.signIn ?? null, [agents.tabs]);
   // Nothing wakes a machine: it is on, or it is away.
   const wake = useCallback(async () => undefined, []);

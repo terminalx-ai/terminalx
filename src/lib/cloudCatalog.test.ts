@@ -71,6 +71,7 @@ import {
   resyncCloudInboxCatalog,
   rememberCreatedWorkspace,
   resetCloudCatalog,
+  resumeCloudWorkspace,
   serializeCatalog,
   subscribeCloudCatalog,
   usesCatalogFeed,
@@ -1999,4 +2000,33 @@ it("drops live presence at the persistence boundary without changing independent
   expect(stored.following).toBe(true);
   expect(stored.workspace.creator?.userId).toBe("new-owner");
   expect(current.presence?.activeMembers).toHaveLength(1);
+});
+
+describe("resuming a stopped workspace", () => {
+  const stopped = () => item("w1", { state: "suspended" });
+  const label = () => deriveCloudActivity(getCloudCatalog().orgs[ORG].workspaces[0], {}).label;
+  beforeEach(async () => {
+    signIn();
+    mocks.api.cloudWorkspaces.mockResolvedValue({ workspaces: [stopped()] });
+    mocks.api.cloudWorkspaceRepositories.mockResolvedValue({ repositories: [] });
+    bootCloudCatalog();
+    await refreshCloudCatalog(ORG);
+  });
+
+  it("says so from the click, while the server has not answered", async () => {
+    let answer = (_: unknown) => {};
+    mocks.api.cloudWorkspaceResume.mockReturnValue(new Promise((resolve) => void (answer = resolve)));
+    expect(label()).toBe("Stopped");
+    const asked = resumeCloudWorkspace(stopped());
+    expect(label()).toBe("Resuming");
+    answer(null);
+    await asked;
+    expect(label()).toBe("Stopped");
+  });
+
+  it("takes it back when the server refuses", async () => {
+    mocks.api.cloudWorkspaceResume.mockRejectedValue(new Error("no"));
+    await expect(resumeCloudWorkspace(stopped())).rejects.toThrow("no");
+    expect(label()).toBe("Stopped");
+  });
 });

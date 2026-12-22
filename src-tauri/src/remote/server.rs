@@ -777,6 +777,7 @@ impl WorkspaceRpc {
     }
 
     fn serving(scope: Scope, generation: u64, sink: Arc<dyn EventSink>, terminals: Arc<Terminals>, sessions: Option<SessionManager>) -> Arc<Self> {
+        let hosted = matches!(scope, Scope::Workspace { .. });
         let workspace_identity = match &scope {
             Scope::Workspace { project, .. } => format!("workspace:{}", project.root.to_string_lossy()),
             Scope::Machine { identity, .. } => format!("machine:{}", identity.machine_id),
@@ -816,7 +817,7 @@ impl WorkspaceRpc {
             swarm_event_seq: AtomicU64::new(0),
             wake_reconnect: super::wake_reconnect::WakeReconnectCoordinator::new(),
             peers: Mutex::new(HashMap::new()),
-            ports: Arc::new(super::ports::Ports::default()),
+            ports: Arc::new(super::ports::Ports::hosted(hosted)),
             #[cfg(any(target_os = "linux", all(test, unix)))]
             desktop_ports: Arc::new(super::ports::Ports::desktop()),
             #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -1083,6 +1084,17 @@ impl WorkspaceRpc {
             let (file_root, repository) = checkout.map_or((None, None), |(root, repo)| (Some(root), repo));
             fields.insert("fileRoot".into(), json!(file_root));
             fields.insert("fileRepository".into(), json!(repository));
+        }
+        // A workspace's session in a worktree of its own: Files and Changes are
+        // that checkout's, not the workspace root's. Null once it is gone; not
+        // said for one kept outside the workspace, whose files are not served.
+        if let (Scope::Workspace { project, .. }, Some(_), Some(fields)) = (&self.scope, &session.worktree_name, value.as_object_mut()) {
+            let gone = session.worktree_removed || !Path::new(&session.cwd).is_dir();
+            let checkout = if gone { None } else { project.git.workspace_worktree_of(Path::new(&session.cwd)) };
+            if gone || checkout.is_some() {
+                fields.insert("fileRoot".into(), json!(checkout));
+                fields.insert("fileRepository".into(), json!(checkout));
+            }
         }
         if let Some(accounts) = accounts {
             super::machine_session::account_labels(&mut value, session, accounts);
@@ -2860,7 +2872,9 @@ impl WorkspaceRpc {
         let lease = if take_over {
             self.collab.claim(&tab_id, user, now, busy, true)
         } else {
-            self.collab.acquire_idle(&tab_id, user, now, busy)
+            // Another person connected who may drive the tab as well.
+            let others = self.live_peers().iter().any(|other| other.user_id.as_deref().is_some_and(|id| id != user) && self.access(other).can_drive());
+            self.collab.acquire_idle(&tab_id, user, now, busy, others)
         }
         .map_err(lease_refusal)?;
         Ok(json!({ "lease": lease }))
@@ -4022,8 +4036,11 @@ impl WorkspaceRpc {
             .filter(|tab| !tab.pending_permissions.is_empty() || matches!(tab.status, index::TabStatus::InProgress | index::TabStatus::Waiting))
             .map(|tab| (tab.session_id.clone(), tab.tab_id.clone()))
             .collect();
-        let busy: HashSet<(String, String)> = tabs.iter().filter(|tab| tab.process == "running").map(|tab| (tab.session_id.clone(), tab.tab_id.clone())).chain(turns.iter().cloned()).collect();
-        let running = |session: &str, tab: &str| busy.contains(&(session.to_string(), tab.to_string())) || self.sessions.as_ref().is_some_and(|manager| manager.is_running(session, tab));
+        // A chat agent's process stays up between turns: the manager says
+        // whether it holds the folder; without one the report is all there is.
+        let holds = |session: &str, tab: &str| self.sessions.as_ref().map(|manager| manager.holds_checkout(session, tab));
+        let busy: HashSet<(String, String)> = tabs.iter().filter(|tab| tab.process == "running" && holds(&tab.session_id, &tab.tab_id) != Some(false)).map(|tab| (tab.session_id.clone(), tab.tab_id.clone())).chain(turns.iter().cloned()).collect();
+        let running = |session: &str, tab: &str| busy.contains(&(session.to_string(), tab.to_string())) || holds(session, tab) == Some(true);
         let live = |sessions: &[SessionEntry]| crate::worktree_cleanup::Live { turns: turns.clone(), ..crate::worktree_cleanup::Live::observe(&self.terminals, sessions, &running) };
         let stop_agents = |entry: &SessionEntry| match self.sessions.as_ref() {
             Some(manager) => manager.stop_agents_confirmed(entry).map_err(|error| format!("{error:#}")),
@@ -6420,8 +6437,11 @@ impl WorkspaceRpc {
                 // would post "Session closed" into its log and read an
                 // unread reply. A running one, or one whose earlier stop is
                 // still unconfirmed (#467), is stopped and must confirm.
-                if manager.is_running(&session.id, tab_id) || manager.stop_unconfirmed(&session.id, tab_id) {
+                if manager.runs_in_own_process(&session.id, tab_id) || manager.holds_checkout(&session.id, tab_id) || manager.stop_unconfirmed(&session.id, tab_id) {
                     manager.stop(&session.id, tab_id).map_err(RpcError::internal)?;
+                } else if manager.is_running(&session.id, tab_id) {
+                    // A chat between turns: only its waiting process ends.
+                    manager.end_idle_chat(&session.id, tab_id).map_err(RpcError::internal)?;
                 }
             }
         }

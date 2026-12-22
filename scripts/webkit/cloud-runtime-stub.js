@@ -74,9 +74,17 @@
 
   const outbox = (f.outbox ?? []).map((entry, i) => ({ clientCommandId: `c${i + 1}`, tabId: TAB, kind: "send", state: "rejected", createdAt: now - 1000 + i, updatedAt: now - 1000 + i, ...entry }));
   let status = "idle";
+  // What the agent asks and nobody has answered, and every live command this window sent about it.
+  let waitingFor = [];
+  const commands = [];
+  const settle = (kind) => {
+    waitingFor = [];
+    setTimeout(() => setStatus(kind === "permission-decision" ? "in_progress" : "idle"), 0);
+  };
   // `model` and `permissionMode`: what the composer's pickers read (their labels decide how wide its toolbar wants to be).
+  // `tabProcess`: what the runtime says of the agent's process; a chat agent on an older one reads "exited" while it works.
   // `signIn`: the tab's agent has no way to sign in (PRO-78), and the tab says so.
-  const tabInfo = () => ({ sessionId: SESSION, tabId: TAB, title: tab.title, harness: "claude", model: f.model ?? "", effort: null, permissionMode: f.permissionMode ?? "default", status, process: "running", pendingPermissions: [], followUps: [], lastSeq: seq, created: at, modified: at, ...(f.signIn ? { signIn: f.signIn } : {}), ...(f.login ? { login: f.login } : {}) });
+  const tabInfo = () => ({ sessionId: SESSION, tabId: TAB, title: tab.title, harness: "claude", model: f.model ?? "", effort: null, permissionMode: f.permissionMode ?? "default", status, process: f.tabProcess ?? "running", pendingPermissions: waitingFor, followUps: [], lastSeq: seq, created: at, modified: at, ...(f.signIn ? { signIn: f.signIn } : {}), ...(f.login ? { login: f.login } : {}) });
   const terminals = [];
   const terminal = (sessionId) => ({ ptyId: `p${terminals.length + 1}`, number: terminals.length + 1, epoch: "e1", pid: 100 + terminals.length, cwd: "/w", cols: 80, rows: 24, createdAt: now, offset: 0, exited: false, exitCode: null, control: "none", controllerId: null, ...(sessionId ? { sessionId } : {}) });
   const notes = [];
@@ -204,6 +212,12 @@
     // `f.outbox`: commands the runtime settled, such as the refusals a plain driver gets (PRO-88).
     cloud_agent_outbox_sync: () => outbox,
     cloud_agent_outbox: () => outbox,
+    // A stop or an answer the reader sends: kept for the test, and taken by the agent at once.
+    cloud_agent_enqueue: ({ kind, payload, ...rest }) => {
+      commands.push({ kind, payload });
+      settle(kind);
+      return { clientCommandId: `sent-${commands.length}`, tabId: rest.tabId ?? TAB, kind, state: "applied", createdAt: Date.now(), updatedAt: Date.now(), payload };
+    },
     cloud_agent_checkpoint: null,
     git_identity: { name: "You", email: "you@example.com" },
     cloud_remote_attach: () => {
@@ -224,6 +238,7 @@
   });
 
   window.__PW_RUNTIME__ = {
+    commands,
     sessionTitle: title,
     /** The tabs the app asked this runtime to hand over to, add or close, in order (`f.handoff`). */
     asked,
@@ -239,7 +254,9 @@
     },
     /** The running turn asks for permission. */
     ask() {
-      push({ type: "permission_requested", requestId: `req-${seq}`, toolUseId: `tool-${seq}`, toolName: "Bash", input: { command: "touch /tmp/asked" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] });
+      const requestId = `req-${seq}`;
+      waitingFor = [{ requestId, toolName: "Bash", input: { command: "touch /tmp/asked" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] }];
+      push({ type: "permission_requested", requestId, toolUseId: `tool-${seq}`, toolName: "Bash", input: { command: "touch /tmp/asked" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] });
       setStatus("waiting");
     },
     /** Someone else opens a terminal: in this session (`pty/2`), or one that belongs to no session. */

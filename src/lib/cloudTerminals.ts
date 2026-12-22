@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { agentPtyId, type PtyAttachment, type PtyControl, type PtyCursor, type PtyInfo, type PtyRun, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { disposeInstance, getInstance, peekInstance, type TerminalInstance } from "@/lib/terminal";
+import { isWindows } from "@/lib/platform";
 import { countTerminalData } from "@/lib/terminalCounters";
 import { acknowledgeTerminalResize, coordinateTerminalResize, followTerminalOutputSize, isOutputResize, reassertTerminalResize, requestTerminalResize, stopTerminalOutput, writeTerminalOutput, type OutputSize } from "@/lib/terminalOutput";
 
@@ -160,6 +161,15 @@ export function errorCode(error: unknown): string {
 }
 
 /**
+ * Ctrl+V pastes on Windows, as in that system's own terminals. xterm would send it as ^V, which a shell on
+ * this computer pastes from the clipboard itself; one in a workspace cannot reach this clipboard. Left to the
+ * browser, the key raises the paste event the terminal already handles.
+ */
+function pasteWithCtrlV({ term }: TerminalInstance) {
+  term.attachCustomKeyEventHandler?.((event) => !(event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.code === "KeyV"));
+}
+
+/**
  * Makes the xterm for a cloud terminal from `base`, wired so input and size
  * go to whichever client is bound now: a view survives the connection it
  * was made on. Pass it to `getInstance` (directly or through TerminalView).
@@ -167,6 +177,7 @@ export function errorCode(error: unknown): string {
 export function cloudTerminalFactory(workspace: string, terminal: CloudTerminal, base: () => TerminalInstance): () => TerminalInstance {
   return () => {
     const instance = base();
+    if (isWindows) pasteWithCtrlV(instance);
     const current = () => terminalOf(workspace, terminal.id);
     // xterm's `onData` carries two different things: what a person typed
     // (keys, paste, IME), and what the emulator says by itself (focus in and

@@ -3594,7 +3594,16 @@ impl SessionManager {
                         (None, None, None, true)
                     }
                 } else {
-                    (tab.provider_session_id.clone(), None, None, false)
+                    // An agent started ahead of the first message names its
+                    // conversation at once but writes it down only with that
+                    // message. Asked to resume one with no file, Claude Code
+                    // refuses and exits (#663): it is started afresh instead.
+                    let written = |id: &String| {
+                        let found = |path: PathBuf| path.is_file();
+                        projects.as_deref().is_none_or(|root| found(claude::transcript::locate_in(root, tab_cwd, id)))
+                            || crate::agent_data::locate_claude(tab, tab_cwd, id).is_some_and(found)
+                    };
+                    (tab.provider_session_id.clone().filter(written), None, None, false)
                 }
             } else {
                 (tab.provider_session_id.clone(), None, None, false)
@@ -3737,6 +3746,9 @@ impl SessionManager {
                 rt.structured_bg_tasks.remove(task_id);
             }
             self.publish_structured_background_tasks(&mut rt);
+            if !*running {
+                self.take_up_structured_settings(&mut rt);
+            }
             return;
         }
         let turn_is_open = rt_arc.lock().unwrap().turn_open;
@@ -3820,6 +3832,12 @@ impl SessionManager {
                 (!text.trim().is_empty()).then_some(text)
             };
             if let Some(text) = fallback_text {
+                // An agent that dies mid-answer never sends the message its
+                // text was for: what it had said is kept as said, ahead of why
+                // it stopped.
+                if matches!(event, StructuredEvent::ProviderExited { .. }) {
+                    payloads.insert(0, Payload::AssistantText { block: None, text: text.clone() });
+                }
                 for payload in &mut payloads {
                     if let Payload::TurnCompleted { final_text, .. } = payload {
                         if final_text.as_deref().is_none_or(|s| s.trim().is_empty()) {
@@ -4170,6 +4188,9 @@ impl SessionManager {
             // A refused sign-in: the agent holding it is set aside first, under
             // this same lock, so nothing sent meanwhile can reach it.
             let retire = signed_out && self.set_aside_signed_out_structured(&mut rt, claim_queued);
+            if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) {
+                self.take_up_structured_settings(&mut rt);
+            }
             // Claimed once everything this event says is out: what follows a
             // turn's end (a notice about why it ended) belongs to that turn,
             // not to the queued prompt's.
@@ -4425,7 +4446,12 @@ impl SessionManager {
         let expected_turn_gen = rt.turn_generation;
         let stop_rev_before = rt.stop_rev;
 
-        let needs_start = !matches!(rt.engine, Engine::StructuredStdio(_))
+        let moved = self.take_up_structured_settings(&mut rt)
+            .then(|| index::get(&session_id).ok().and_then(|entry| entry.tab(&tab_id).cloned())).flatten();
+        let tab = moved.as_ref().unwrap_or(tab);
+        let outdated = !Self::structured_work_open(&rt) && self.structured_chat.settings_outdated(&session_id, &tab_id);
+        let needs_start = outdated
+            || !matches!(rt.engine, Engine::StructuredStdio(_))
             || !self.structured_chat.is_alive(&session_id, &tab_id);
         if needs_start {
             // Broadcast InProgress immediately before blocking on binary
@@ -4436,6 +4462,9 @@ impl SessionManager {
             // files, or spawning/joining the provider process so status readers
             // and stdout callbacks never contend on this tab's lock.
             drop(rt);
+            if outdated {
+                self.structured_chat.retire_outdated(&session_id, &tab_id);
+            }
             let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token) =
                 match self.prepare_structured_stdio_launch_with_minted(rt_arc, entry, tab) {
                     Ok(prepared) => prepared,
@@ -6871,12 +6900,19 @@ impl SessionManager {
         crate::cloud_grants::sign_in_required_for_launch(harness, &launch)
     }
 
-    /// Which login the tab's agent started with in this cloud workspace:
-    /// `organization` or `route` (PRO-200). `None` when none, or not yet.
-    pub fn agent_login(&self, session_id: &str, tab_id: &str) -> Option<&'static str> {
-        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
-        let launch = runtime.map_or_else(|| key_of(session_id, tab_id), |runtime| runtime.lock().unwrap().launch_key());
-        crate::cloud_grants::login_for_launch(&launch)
+    /// [`Self::sign_in_required`] for a tab, and which login its agent started
+    /// with in this cloud workspace: `organization` or `route` (PRO-200),
+    /// `None` when none, or not yet. Never waits for the tab: while its lock is
+    /// held, its launch goes by the name its transport gives it.
+    pub fn sign_in_now(&self, session_id: &str, tab: &TabEntry) -> (Option<crate::cloud_grants::SignInRequired>, Option<&'static str>) {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, &tab.id)).cloned();
+        let launch = match runtime.as_ref().map(|runtime| runtime.try_lock()) {
+            Some(Ok(rt)) => rt.launch_key(),
+            Some(Err(std::sync::TryLockError::Poisoned(poisoned))) => poisoned.into_inner().launch_key(),
+            Some(Err(std::sync::TryLockError::WouldBlock)) if tab.transport == crate::store::index::AgentTransport::Pty => tab.pane_id(),
+            _ => key_of(session_id, &tab.id),
+        };
+        (crate::cloud_grants::sign_in_required_for_launch(&tab.harness, &launch), crate::cloud_grants::login_for_launch(&launch))
     }
 
     /// Whether an earlier stop of this tab is still unconfirmed: retained
@@ -7061,10 +7097,59 @@ impl SessionManager {
             return true;
         }
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        runtime.is_some_and(|runtime| self.agent_running(&runtime.lock().unwrap()))
+    }
+
+    /// Whether the tab has a live agent of any kind: a child of its own, a CLI
+    /// in its pane, or a structured chat's driver, which holds its process
+    /// itself and so is neither.
+    fn agent_running(&self, rt: &TabRuntime) -> bool {
+        rt.child.is_some() || self.tab_process_alive(rt)
+    }
+
+    /// Whether the tab's agent keeps the folder it runs in from being removed
+    /// or archived. A structured chat's process stays up between turns, and
+    /// may be up before its first one: only one with work holds the folder.
+    pub fn holds_checkout(&self, session_id: &str, tab_id: &str) -> bool {
+        let idle_chat = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned().is_some_and(|runtime| {
+            let rt = runtime.lock().unwrap();
+            rt.child.is_none()
+                && matches!(rt.engine, Engine::StructuredStdio(_))
+                && !Self::structured_work_open(&rt)
+                && !matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting)
+        });
+        self.is_running(session_id, tab_id) && !(idle_chat && self.pipeline_idle(session_id, tab_id))
+    }
+
+    /// End the process of a chat that has nothing to do, as closing its tab
+    /// does. Nothing is stopped: a reply nobody has looked at stays unread.
+    pub fn end_idle_chat(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        self.stop_with(session_id, tab_id, true)
+    }
+
+    /// [`Self::is_running`] without waiting: a tab whose lock is held is being
+    /// launched, handed a message or stopped, so its agent counts as running.
+    /// What changed is said again once it is done.
+    pub fn is_running_now(&self, session_id: &str, tab_id: &str) -> bool {
+        #[cfg(test)]
+        if PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key_of(session_id, tab_id)) {
+            return true;
+        }
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        runtime.is_some_and(|runtime| match runtime.try_lock() {
+            Ok(rt) => self.agent_running(&rt),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => self.agent_running(&poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        })
+    }
+
+    /// Whether the tab's agent is one [`Self::environment_changed`] can answer
+    /// for: it has a child or a pane of its own.
+    pub fn runs_in_own_process(&self, session_id: &str, tab_id: &str) -> bool {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
         runtime.is_some_and(|runtime| {
             let runtime = runtime.lock().unwrap();
-            runtime.child.is_some()
-                || matches!(&runtime.engine, Engine::Cli(cli) if self.terminals.is_running(&cli.pane_id))
+            runtime.child.is_some() || matches!(&runtime.engine, Engine::Cli(cli) if self.terminals.is_running(&cli.pane_id))
         })
     }
 
@@ -7089,8 +7174,27 @@ impl SessionManager {
     pub fn waits_only_on_recovery(&self, session_id: &str, tab_id: &str) -> bool {
         let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
         let rt = runtime.lock().unwrap();
+        Self::only_recovers(&rt)
+    }
+
+    fn only_recovers(rt: &TabRuntime) -> bool {
         rt.status == TabStatus::Waiting && rt.recovery.is_some() && !rt.turn_open && rt.pending.is_empty() && !rt.stopping && rt.stdio_retiring.is_none()
             && matches!(rt.engine, Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_))
+    }
+
+    /// Whether the tab works or is about to, as a prompt's sender judges it
+    /// ([`crate::cloud_agents::AgentOps::busy`]), without waiting: a tab whose
+    /// lock is held is being launched, handed a message or stopped.
+    pub fn busy_now(&self, session_id: &str, tab_id: &str) -> bool {
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
+        let rt = match runtime.try_lock() {
+            Ok(rt) => rt,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+        };
+        rt.turn_open
+            || rt.switching_route()
+            || (self.agent_running(&rt) && matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && !Self::only_recovers(&rt))
     }
 
     pub fn running_tabs(&self) -> Vec<RunningTab> {
@@ -7099,9 +7203,7 @@ impl SessionManager {
             .into_iter()
             .filter_map(|runtime| {
                 let runtime = runtime.lock().unwrap();
-                let running = runtime.child.is_some()
-                    || matches!(&runtime.engine, Engine::Cli(cli) if self.terminals.is_running(&cli.pane_id));
-                running.then(|| RunningTab {
+                self.agent_running(&runtime).then(|| RunningTab {
                     session_id: runtime.session_id.clone(),
                     tab_id: runtime.tab_id.clone(),
                     harness: runtime.harness.clone(),
@@ -9302,6 +9404,16 @@ impl SessionManager {
                 return Ok(());
             }
         }
+        // The turn it waited for is over, and a change asked for meanwhile is
+        // the tab's by now. Work an outdated agent still has in the background
+        // is not cut off for it: the change waits for a later message.
+        let works_on = {
+            let rt = rt_arc.lock().unwrap();
+            !rt.structured_bg_tasks.is_empty() || !rt.structured_active_subagents.is_empty()
+        };
+        if !works_on {
+            self.structured_chat.retire_outdated(session_id, tab_id);
+        }
         let mut target_instance_id = self.structured_chat.current_instance_id(session_id, tab_id);
         if target_instance_id.is_none() || !self.structured_chat.is_alive(session_id, tab_id) {
             if let Ok(entry) = index::get(session_id) {
@@ -9912,7 +10024,12 @@ impl SessionManager {
             let leader = match &rt.engine {
                 Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
                 Engine::None => None,
-                Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
+                // On Windows only a terminal's agent is in a job to look in; a
+                // chat's would read as one that could not be checked, for good.
+                // What Claude Code reports of its own is in `quiet`.
+                Engine::StructuredStdio(_) if cfg!(windows) => None,
+                Engine::StructuredStdio(_) => self.structured_chat.own_child_pid(session_id, tab_id),
+                Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
             };
             (rt.background.clone(), leader, !rt.structured_active_subagents.is_empty())
         };
@@ -10015,6 +10132,7 @@ impl SessionManager {
             || !rt.queued.is_empty()
             || !rt.structured_active_subagents.is_empty()
             || rt.held_queue.keeps_runtime_busy()
+            || (matches!(rt.engine, Engine::StructuredStdio(_)) && Self::structured_work_open(rt))
             || matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting);
         if busy {
             return None;
@@ -10129,6 +10247,7 @@ impl SessionManager {
                 rt.engine = Engine::None;
                 rt.structured_callback_token = None;
                 rt.structured_bg_tasks.clear();
+                rt.structured_active_subagents.clear();
                 rt.structured_task_calls.clear();
                 if !rt.last_background_tasks.is_empty() {
                     rt.last_background_tasks.clear();
@@ -10144,6 +10263,8 @@ impl SessionManager {
                 rt.stop_rev = rt.stop_rev.wrapping_add(1);
                 rt.stopping = false;
                 rt.stop_in_flight = false;
+                // What a changed model or effort waited for is over.
+                self.take_up_structured_settings(&mut rt);
                 return Ok(());
             }
         }
@@ -10971,8 +11092,54 @@ impl SessionManager {
             (Engine::Cli(_), Apply::Restart) => rt.turn_open,
             // The reply to `session/set_model` is its answer.
             (Engine::Acp(_), Apply::Live) => true,
+            // A Claude chat's process reads both when it starts. What it is
+            // doing is finished first; the next message then goes to one
+            // started on the new settings (`take_up_structured_settings`).
+            (Engine::StructuredStdio(state), Apply::Live) if state.provider == crate::structured_chat::provider::ProviderKind::Claude => {
+                rt.status == TabStatus::InProgress || Self::structured_work_open(rt)
+            }
             // OpenCode names the model on each prompt: nothing to wait for.
             _ => false,
+        }
+    }
+
+    /// Whether a structured agent has anything that ending its process would lose.
+    fn structured_work_open(rt: &TabRuntime) -> bool {
+        rt.turn_open || !rt.pending.is_empty() || !rt.structured_bg_tasks.is_empty() || !rt.structured_active_subagents.is_empty()
+    }
+
+    /// Make a model or effort that was asked for while a Claude chat was busy
+    /// the tab's own, now that it is not. Its next message starts an agent on
+    /// them. True when the tab's settings moved.
+    fn take_up_structured_settings(&self, rt: &mut TabRuntime) -> bool {
+        if rt.harness != "claude" || !matches!(rt.engine, Engine::None | Engine::StructuredStdio(_)) || Self::structured_work_open(rt) {
+            return false;
+        }
+        let asked = |rt: &TabRuntime| {
+            index::get(&rt.session_id).ok().and_then(|entry| entry.tab(&rt.tab_id).map(|tab| tab.requested_model.is_some() || tab.requested_effort.is_some())).unwrap_or(false)
+        };
+        if !asked(rt) {
+            return false;
+        }
+        // Whoever asked may no longer be allowed to: their change is withdrawn.
+        let _privacy = match self.admit_pending_settings(rt) {
+            Ok(leases) => leases,
+            Err(error) => { log::warn!("admit deferred settings: {error:#}"); return false; }
+        };
+        let settled = self.update_settings(rt, |s| {
+            s.accepted(Setting::Model);
+            s.accepted(Setting::Effort);
+        });
+        match settled {
+            Ok((_, after)) => {
+                let set = self.structured_chat.set_model(&rt.session_id, &rt.tab_id, &after.model)
+                    .and_then(|_| self.structured_chat.set_effort(&rt.session_id, &rt.tab_id, after.effort.as_deref()));
+                if let Err(error) = set {
+                    log::warn!("settings of {}/{}: {error:#}", rt.session_id, rt.tab_id);
+                }
+                true
+            }
+            Err(error) => { log::warn!("take up deferred settings: {error:#}"); false }
         }
     }
 
@@ -11715,7 +11882,9 @@ impl SessionManager {
         }
         let turn_open = rt.turn_open;
         let waits = self.change_waits(&rt, Setting::Effort)
-            && (HarnessId::parse(&rt.harness).settings().effort == Apply::Restart || effort.is_some_and(|e| !e.is_empty()));
+            && (HarnessId::parse(&rt.harness).settings().effort == Apply::Restart
+                || matches!(rt.engine, Engine::StructuredStdio(_))
+                || effort.is_some_and(|e| !e.is_empty()));
         let (before, after) = self.update_settings(&mut rt, |s| s.request_effort(effort, waits))?;
         Self::remember_configuration(&mut rt, &after, "effort", policy.as_ref());
         let mut respawn = false;
@@ -11738,7 +11907,7 @@ impl SessionManager {
             }
             Engine::Acp(_) | Engine::OpenCode(_) => {}
             Engine::CodexStdio(e) => e.set_effort(after.effort.as_deref()),
-            Engine::StructuredStdio(state) if state.provider.is_acp() => {
+            Engine::StructuredStdio(_) => {
                 if let Err(error) = self.structured_chat.set_effort(session_id, tab_id, after.effort.as_deref()) {
                     log::warn!("live structured set_effort failed for {session_id}/{tab_id}: {error:#}");
                 }
@@ -15546,7 +15715,9 @@ impl SessionManager {
     /// once its turn ends: what would start its next turn waits, so that
     /// turn runs on the next login.
     pub(crate) fn switching_route(&self, session_id: &str, tab_id: &str) -> bool {
-        self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).is_some_and(|runtime| runtime.lock().unwrap().switching_route())
+        // Every tab is found through `tabs`: it is not held while waiting for this one.
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        runtime.is_some_and(|runtime| runtime.lock().unwrap().switching_route())
     }
 
     /// A setting the CLI only reads at startup changed mid-turn: the restart

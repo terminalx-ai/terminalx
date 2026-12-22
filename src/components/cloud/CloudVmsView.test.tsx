@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => {
     openNewCloudWorkspace: vi.fn(),
     openCloudSetup: vi.fn(),
     selectCloudSession: vi.fn(),
+    selectSessionTab: vi.fn(),
     selectCloudWorkspace: vi.fn(),
     startCloudSessionIn: vi.fn(),
     showPanelTab: vi.fn(),
@@ -111,6 +112,8 @@ vi.mock("@/lib/sessions", () => ({
   selectCloudWorkspace: mocks.selectCloudWorkspace,
   startCloudSessionIn: mocks.startCloudSessionIn,
 }));
+
+vi.mock("@/lib/terminal", () => ({ selectSessionTab: mocks.selectSessionTab }));
 
 vi.mock("@/lib/panelTab", () => ({
   showPanelTab: mocks.showPanelTab,
@@ -620,4 +623,25 @@ describe("CloudVmsView", () => {
     fireEvent.click(screen.getByTestId("cloud-vms-empty-primary"));
     expect(mocks.openNewCloudWorkspace).toHaveBeenCalledWith(true, { organizationId: "org-2" });
   });
+});
+
+it("opens the chat that waits for an answer, on its waiting tab, before a newer one", () => {
+  mocks.accountStatus = {
+    state: "signed-in",
+    identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+    organizations: [{ id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+  } as AccountStatus;
+  mocks.catalog = {
+    ...mocks.catalog,
+    orgs: { "org-1": { orgId: "org-1", workspaces: [makeWorkspace()], repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} } as never },
+  };
+  const tabOf = (tabId: string, status: "idle" | "waiting") => ({ tabId, harness: "claude", title: null, status, requestIds: [], waitingOn: null, from: "live" }) as never;
+  mocks.dashboardSessions = [
+    makeDashboardSession({ key: "cloud:org-1:ws-1:asks", lastMessageAt: "2026-12-12T10:00:00.000Z", tabs: [tabOf("t1", "idle"), tabOf("t2", "waiting")] }),
+    makeDashboardSession({ key: "cloud:org-1:ws-1:newer", lastMessageAt: "2026-12-12T13:00:00.000Z" }),
+  ];
+  renderView();
+  fireEvent.click(screen.getAllByTestId("cloud-vm-open-chat")[0]);
+  expect(mocks.selectCloudSession).toHaveBeenCalledWith("cloud:org-1:ws-1:asks");
+  expect(mocks.selectSessionTab).toHaveBeenCalledWith("cloud:org-1:ws-1:asks", { kind: "agent", id: "t2" });
 });

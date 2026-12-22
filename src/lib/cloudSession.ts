@@ -233,6 +233,11 @@ export function cloudWorkspaceStatus(chip: ConnectionChip): WorkspaceStatus {
 /** Everything SessionView needs to show a cloud session beyond its backend. */
 export interface CloudSessionModel {
   backend: SessionBackend;
+  /**
+   * What Files and Changes show: the session's own `worktree`, the `workspace`'s folder it works in, that folder
+   * although it works in a worktree an older runtime does not name (`unnamed`), or nothing, its worktree `gone`.
+   */
+  checkout?: SessionPlace["kind"];
   /** The session as SessionView reads a local one; its `cwd` is the workspace's display root, never a local path. */
   session: SessionEntry;
   orgId: string;
@@ -379,10 +384,36 @@ export const CLOSE_NEEDS_MANAGER = "Closing tabs and terminals needs a workspace
 const NO_TERMINALS: CloudTerminal[] = [];
 
 function statusShown(tab: CloudAgentTab, asleep: boolean): TabEntry["status"] {
-  const { status, process } = tab.info;
+  const { status, process, pendingPermissions } = tab.info;
+  // The runtime holds a request open for as long as someone can answer it, so the tab waits whatever it says of the
+  // process: an older one reports a chat agent, which has no terminal, as exited while it asks.
+  if (!asleep && pendingPermissions.length > 0) return "waiting";
   // A stopped workspace is never shown as Working (PRO-23 rule 5), nor a tab whose process ended.
   if ((asleep || process === "exited") && (status === "in_progress" || status === "waiting")) return "idle";
   return status;
+}
+
+/** Where a cloud session works, as its runtime says it. */
+export type SessionPlace = { kind: "workspace" | "unnamed" | "gone" } | { kind: "worktree"; repo: string };
+
+export function sessionPlace(session: Pick<RuntimeSession, "worktreeName" | "fileRepository"> | null): SessionPlace {
+  if (!session?.worktreeName) return { kind: "workspace" };
+  if (session.fileRepository === undefined) return { kind: "unnamed" };
+  return session.fileRepository ? { kind: "worktree", repo: session.fileRepository } : { kind: "gone" };
+}
+
+/** The repository Changes shows: the one the reader picked, else the session's own worktree, else the primary one. */
+export function shownRepository(repositories: readonly RemoteRepository[] | null, place: SessionPlace, picked: string | null): string | null {
+  if (!repositories || place.kind === "gone") return null;
+  const has = (repo: string) => repositories.some((candidate) => candidate.repo === repo);
+  if (picked && has(picked)) return picked;
+  if (place.kind === "worktree") return has(place.repo) ? place.repo : null;
+  return repositories[0]?.repo ?? null;
+}
+
+/** The tab's process as its terminal view reads it: a chat agent runs without a terminal to attach to. */
+export function terminalProcess(info: CloudAgentTab["info"]): CloudAgentTab["info"]["process"] {
+  return info.transport === "structuredStdio" && info.process === "running" ? "exited" : info.process;
 }
 
 /** A runtime's agent tab as SessionView reads a tab (a cloud workspace's, or a machine's). */
@@ -671,33 +702,37 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   // (a demoted admin's may linger until the runtime closes it).
   const manage = connected && state.authority === "manage" && (!sharingKnown(you) || you.role === "manager");
 
-  // Git: the workspace's repositories, one at a time.
+  // Only this session's: after a switch the last one read may still be the previous session's.
+  const ownSession = runtimeSession?.id === runtimeSessionId ? runtimeSession : null;
+  // Where the session works: its own worktree, else the workspace's folder.
+  const place = sessionPlace(ownSession);
+  const checkout = place.kind === "worktree" ? place.repo : null;
+
+  // Git: the workspace's repositories, one at a time; the session's worktree first.
   const [repositories, setRepositories] = useState<RemoteRepository[] | null>(null);
-  const [repository, setRepository] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  useEffect(() => setPicked(null), [runtimeSessionId]);
   useEffect(() => {
     if (!generation || !client) return;
     let cancelled = false;
-    listRepositories(client)
-      .then((found) => {
-        if (cancelled) return;
-        setRepositories(found);
-        // The primary one when there are several, until the reader picks another.
-        setRepository((current) => (current && found.some((repo) => repo.repo === current) ? current : (found[0]?.repo ?? null)));
-      })
+    listRepositories(client, checkout ?? undefined)
+      .then((found) => !cancelled && setRepositories(found))
       .catch(() => !cancelled && setRepositories([]));
     return () => {
       cancelled = true;
     };
-  }, [generation, client]);
+  }, [generation, client, checkout]);
+  const repository = shownRepository(repositories, place, picked);
+  // An older runtime names no worktree: what is shown is the workspace's own folder, which this session does not
+  // work in, so nothing is changed there on its behalf.
+  const mayWrite = manage && place.kind !== "unnamed";
   const gitSource = useMemo(
-    () => (connected && client && repository ? cloudGitSource({ workspaceKey, remote: new RemoteGit(client, repository), canWrite: manage, author: desktopGitIdentity }) : undefined),
-    [connected, client, repository, workspaceKey, manage],
+    () => (connected && client && repository ? cloudGitSource({ workspaceKey, remote: new RemoteGit(client, repository), canWrite: mayWrite, author: desktopGitIdentity }) : undefined),
+    [connected, client, repository, workspaceKey, mayWrite],
   );
 
   // Files: through the runtime's fs/1, read-only unless this attachment manages it.
   // The runtime names the worktree; the session entry below never does (its `cwd` is a display root).
-  // Only this session's: after a switch the last one read may still be the previous session's.
-  const ownSession = runtimeSession?.id === runtimeSessionId ? runtimeSession : null;
   const worktreeName = ownSession?.worktreeName ?? null;
   const worktreePath = ownSession?.cwd ?? "";
   const removesWorktrees = manage && !!client?.hasCapability("workspace/1");
@@ -713,7 +748,13 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         : undefined,
     [client, removesWorktrees, worktreeName, worktreePath, orgId, workspaceId, workspaceKey, runtimeSessionId, key],
   );
-  const fileSource = useMemo(() => (connected && client ? cloudFileSource(workspaceKey, client, !manage) : undefined), [connected, client, workspaceKey, manage]);
+  const filesBase = checkout ?? "";
+  const filesKey = filesBase ? `${workspaceKey}/${filesBase}` : workspaceKey;
+  const filesGone = place.kind === "gone";
+  const fileSource = useMemo(
+    () => (connected && client && !filesGone ? cloudFileSource(filesKey, client, !mayWrite, filesBase) : undefined),
+    [connected, client, filesGone, filesKey, mayWrite, filesBase],
+  );
   useEffect(() => {
     if (!fileSource) return;
     const unregister = registerFileSource(fileSource);
@@ -775,7 +816,10 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   );
   // PRO-86: whether the runtime serves agent terminals; its last word outlives the connection.
   const agentPty = agentPtyServed(workspaceKey, connected && client ? client.hasCapability("agent-pty/1") : null);
-  const agentProcess = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.process ?? null, []);
+  const agentProcess = useCallback((tabId: string) => {
+    const tab = agentsRef.current.tabs.find((candidate) => candidate.tabId === tabId);
+    return tab ? terminalProcess(tab.info) : null;
+  }, []);
   // PRO-110: what the runtime says of the tab's agent's sign-in, for the notice over the tab.
   const signIn = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.signIn ?? null, []);
   // PRO-200: which login the tab's agent started with, for the usage-limit card.
@@ -834,7 +878,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     return () => clearTimeout(timer);
   }, [lastKnownWorking, scope]);
 
-  const root = cloudWorkspaceRoot(orgId, workspaceId);
+  const root = (filesBase ? `${cloudWorkspaceRoot(orgId, workspaceId)}/${filesBase}` : cloudWorkspaceRoot(orgId, workspaceId)) as RemotePath;
   const repo = item ? repositoryOf(item, catalog.createMemory) : null;
   // A workspace gone from this person's list (made private again, unshared)
   // keeps the names their sidebar showed for it; one never listed has a neutral one.
@@ -1018,7 +1062,8 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     terminalBase,
     repositories,
     repository,
-    selectRepository: setRepository,
+    selectRepository: setPicked,
+    checkout: locked ? "workspace" : place.kind,
     gitSource: locked ? undefined : gitSource,
     fileSource: locked ? undefined : fileSource,
     removableWorkspace: locked ? undefined : removableWorkspace,

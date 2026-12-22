@@ -34,6 +34,7 @@ import {
   formatBrowserNotesPrompt,
   removeAnnotation,
   sendBrowserNotesToComposer,
+  sendBrowserScreenshotToComposer,
   subscribeComposerFiles,
   updateAnnotationNote,
 } from "./browserAnnotations";
@@ -230,5 +231,28 @@ describe("page text in the notes (7.6)", () => {
     const [note] = addAnnotation([], { tool: "element", start: { x: 0.2, y: 0.3 }, end: { x: 0.5, y: 0.5 }, note: "Here", element: null });
     expect(note).toMatchObject({ tool: "element", start: { x: 0.2, y: 0.3 }, end: { x: 0.2, y: 0.3 } });
     expect(formatBrowserNotesPrompt({ url: "http://x/", notes: [note] })).toBe("Browser notes for http://x/:\n1. [Element] Here\n   (Couldn't read the element at this point.)");
+  });
+});
+
+describe("a picture for an agent on another computer", () => {
+  it("is attached to the tab named, with no path of this computer in the message", async () => {
+    storeAttachments.mockClear();
+    setDraft("tab-cloud", "");
+    const queued: FileInput[][] = [];
+    const unsub = subscribeComposerFiles("tab-cloud", (files) => queued.push(files));
+
+    const result = await sendBrowserScreenshotToComposer({
+      sessionId: "cloud:org-1:ws-1:s-1",
+      tabId: "tab-cloud",
+      attachOnly: true,
+      pageUrl: "cloud-desktop://dev",
+      imageSrc: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    expect(result).toMatchObject({ tabId: "tab-cloud", storedPath: null });
+    expect(storeAttachments).not.toHaveBeenCalled();
+    expect(getDraft("tab-cloud")).toBe("Browser screenshot of cloud-desktop://dev");
+    expect(queued.flat().map((file) => file.mediaType)).toEqual(["image/png"]);
+    unsub();
   });
 });

@@ -389,9 +389,15 @@ impl Collaboration {
     /// agent receives does), and after one's own idle lease lapsed or was
     /// released, the same person waits another [`LEASE_IDLE_MS`] before
     /// taking that tab again, so a driver cannot keep every tab to
-    /// themselves by re-acquiring. A running turn is not idle.
-    pub fn acquire_idle(&self, tab_id: &str, user_id: &str, now: u64, busy: bool) -> Result<TabLease, LeaseRefusal> {
-        if !busy {
+    /// themselves by re-acquiring. A running turn is not idle. The wait gives
+    /// the `others` who could drive their chance: with nobody else here there
+    /// is none to give.
+    pub fn acquire_idle(&self, tab_id: &str, user_id: &str, now: u64, busy: bool, others: bool) -> Result<TabLease, LeaseRefusal> {
+        if !busy && !others {
+            if let Some(lease) = self.leases.lock().unwrap().get(tab_id).filter(|lease| lease.holder_id == user_id && lease.expires_at > now) {
+                return Ok(lease.clone());
+            }
+        } else if !busy {
             let leases = self.leases.lock().unwrap();
             if let Some(lease) = leases.get(tab_id).filter(|lease| lease.holder_id == user_id) {
                 if lease.expires_at > now {
@@ -688,30 +694,45 @@ mod tests {
     #[test]
     fn an_idle_lease_is_not_kept_by_asking_again_and_lapses_to_others_first() {
         let collab = Collaboration::new();
-        let first = collab.acquire_idle("t", "a", 1_000, false).unwrap();
+        let first = collab.acquire_idle("t", "a", 1_000, false, true).unwrap();
         // Asking again while holding it does not extend it.
-        assert_eq!(collab.acquire_idle("t", "a", 60_000, false).unwrap().expires_at, first.expires_at);
+        assert_eq!(collab.acquire_idle("t", "a", 60_000, false, true).unwrap().expires_at, first.expires_at);
         // It lapsed: for one more lease period the same person cannot take it
         // back, and anyone else can.
         let lapsed = first.expires_at + 1;
-        assert_eq!(collab.acquire_idle("t", "a", lapsed, false), Err(LeaseRefusal::Cooldown { until: first.expires_at + LEASE_IDLE_MS }));
-        assert_eq!(collab.acquire_idle("t", "b", lapsed, false).unwrap().holder_id, "b");
+        assert_eq!(collab.acquire_idle("t", "a", lapsed, false, true), Err(LeaseRefusal::Cooldown { until: first.expires_at + LEASE_IDLE_MS }));
+        assert_eq!(collab.acquire_idle("t", "b", lapsed, false, true).unwrap().holder_id, "b");
         // After the cool-down, "a" may take a free tab again.
-        let other = collab.acquire_idle("u", "a", 1_000, false).unwrap();
-        assert!(collab.acquire_idle("u", "a", other.expires_at + LEASE_IDLE_MS, false).is_ok());
+        let other = collab.acquire_idle("u", "a", 1_000, false, true).unwrap();
+        assert!(collab.acquire_idle("u", "a", other.expires_at + LEASE_IDLE_MS, false, true).is_ok());
         // A running turn is not idle: the holder keeps it while it runs.
-        assert!(collab.acquire_idle("u", "a", other.expires_at + 3 * LEASE_IDLE_MS, true).is_ok());
+        assert!(collab.acquire_idle("u", "a", other.expires_at + 3 * LEASE_IDLE_MS, true, true).is_ok());
+    }
+
+    #[test]
+    fn taking_the_wheel_again_does_not_wait_when_nobody_else_could() {
+        let collab = Collaboration::new();
+        let first = collab.acquire_idle("t", "a", 1_000, false, false).unwrap();
+        // Asking again while holding it still does not extend it.
+        assert_eq!(collab.acquire_idle("t", "a", 60_000, false, false).unwrap().expires_at, first.expires_at);
+        let lapsed = first.expires_at + 1;
+        assert_eq!(collab.acquire_idle("t", "a", lapsed, false, false).unwrap().holder_id, "a");
+        assert!(collab.release("t", "a", false));
+        let now = crate::cloud_agents::now_ms();
+        assert!(collab.acquire_idle("t", "a", now + 1, false, false).is_ok());
+        // Somebody else's tab is still theirs.
+        assert!(matches!(collab.acquire_idle("t", "b", now + 2, false, false), Err(LeaseRefusal::Held(_))));
     }
 
     #[test]
     fn releasing_and_taking_the_wheel_again_waits_one_lease_period() {
         let collab = Collaboration::new();
         let now = crate::cloud_agents::now_ms();
-        collab.acquire_idle("t", "a", now, false).unwrap();
+        collab.acquire_idle("t", "a", now, false, true).unwrap();
         assert!(collab.release("t", "a", false));
-        assert!(matches!(collab.acquire_idle("t", "a", now + 1, false), Err(LeaseRefusal::Cooldown { .. })));
-        assert_eq!(collab.acquire_idle("t", "b", now + 1, false).unwrap().holder_id, "b");
+        assert!(matches!(collab.acquire_idle("t", "a", now + 1, false, true), Err(LeaseRefusal::Cooldown { .. })));
+        assert_eq!(collab.acquire_idle("t", "b", now + 1, false, true).unwrap().holder_id, "b");
         assert!(collab.release("t", "b", false));
-        assert!(collab.acquire_idle("t", "a", now + LEASE_IDLE_MS + 5_000, false).is_ok());
+        assert!(collab.acquire_idle("t", "a", now + LEASE_IDLE_MS + 5_000, false, true).is_ok());
     }
 }
