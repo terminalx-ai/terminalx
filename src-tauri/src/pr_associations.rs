@@ -721,6 +721,9 @@ mod tests {
         writer.write_all(b"\n").unwrap();
         read_new_events(&journal, &mut cursor, "one", "/fixture", &mut found).unwrap();
         assert_eq!(found[0].number, 2);
+        // Windows replaces no file that is open, and the app opens a journal
+        // only for the line it adds.
+        drop(writer);
         crate::store::write_atomic(&journal, format!("{}\n{}", start("one"), completed("one", 3)).as_bytes()).unwrap();
         read_new_events(&journal, &mut cursor, "one", "/fixture", &mut found).unwrap();
         assert_eq!(found[1].number, 3);
