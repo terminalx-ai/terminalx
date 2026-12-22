@@ -392,6 +392,40 @@ export function getSessionSwarmInfo(
 }
 
 /**
+ * Whether a live, non-superseded swarm bound to `sessionId` or `tabId` currently has
+ * any non-coordinator worker in a `working` or `blocked` state.
+ */
+export function hasActiveSwarmWorkers(
+  sessionId: string | undefined,
+  tabId?: string,
+): boolean {
+  const runtimeSid = extractRuntimeSessionId(sessionId);
+  const trimmedTabId = tabId?.trim();
+  if (!sessionId && !trimmedTabId) return false;
+  for (const record of snapshotCache.values()) {
+    const snap = record.snapshot;
+    if (snap.supersededBy?.trim() || supersededSwarmIds.has(snap.swarmId)) continue;
+    const members = membersOfSnapshot(snap);
+    const belongs = members.some((m) => {
+      const mSid = m.sessionId?.trim();
+      const mTid = m.tabId?.trim();
+      return (
+        (Boolean(sessionId) && (mSid === sessionId || (Boolean(runtimeSid) && mSid === runtimeSid))) ||
+        (Boolean(trimmedTabId) && mTid === trimmedTabId)
+      );
+    });
+    if (!belongs) continue;
+    const hasWorkingOther = members.some(
+      (m) =>
+        normalizeHandle(m.name) !== "coordinator" &&
+        (m.state === "working" || m.state === "blocked"),
+    );
+    if (hasWorkingOther) return true;
+  }
+  return false;
+}
+
+/**
  * Resolve the effective swarm ID to display for `sessionId`.
  * Uses `explicitOrActiveId` when it is not known to belong to a different session;
  * falls back to the persisted swarm resolved for `sessionId` when `explicitOrActiveId`
