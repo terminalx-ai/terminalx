@@ -244,13 +244,24 @@ pub fn cli_available() -> bool {
     resolve_provider_binary(&ProviderKind::Antigravity, None).is_some()
 }
 
-/// Canonical Antigravity OAuth credential filenames shared across readiness
-/// detection, isolated usage staging, and sign-out cleanup.
+/// Canonical Antigravity OAuth credential filenames inside TerminalX's isolated
+/// per-account Antigravity profile directory.
 pub const OAUTH_CREDENTIAL_FILES: &[&str] = &[
     "antigravity-acp/antigravity-oauth-token",
     "antigravity-acp/oauth_creds.json",
+    "antigravity-cli/antigravity-oauth-token",
     "oauth_creds.json",
     "credentials.json",
+];
+
+/// Antigravity-exclusive OAuth credential filenames under the shared host `~/.gemini/`
+/// directory. Deliberately excludes `~/.gemini/oauth_creds.json` and
+/// `~/.gemini/credentials.json` so Gemini CLI's own login can never trigger false
+/// Antigravity readiness or be destroyed by Antigravity sign-out.
+pub const HOST_ANTIGRAVITY_OAUTH_FILES: &[&str] = &[
+    "antigravity-acp/antigravity-oauth-token",
+    "antigravity-acp/oauth_creds.json",
+    "antigravity-cli/antigravity-oauth-token",
 ];
 
 /// Shared authentication-method-aware profile resolver matching
@@ -272,16 +283,16 @@ pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
     let cfg = load_auth_config(key);
     if uses_isolated_profile(key, cfg.auth_method.as_str()) {
         let profile_dir = default_antigravity_profile_dir(key);
-        has_oauth_credentials_in_dir(&profile_dir)
+        has_oauth_credentials_in_dir(&profile_dir, OAUTH_CREDENTIAL_FILES)
     } else if let Some(home) = dirs::home_dir() {
-        has_oauth_credentials_in_dir(&home.join(".gemini"))
+        has_oauth_credentials_in_dir(&home.join(".gemini"), HOST_ANTIGRAVITY_OAUTH_FILES)
     } else {
         false
     }
 }
 
-fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path) -> bool {
-    OAUTH_CREDENTIAL_FILES.iter().any(|rel| {
+fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path, files: &[&str]) -> bool {
+    files.iter().any(|rel| {
         let path = profile_dir.join(rel);
         std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 2)
     })
@@ -334,7 +345,7 @@ pub fn sign_out(account_key: &str) -> anyhow::Result<AntigravitySignInStatus> {
                 anyhow::anyhow!("cannot determine home directory to remove Antigravity OAuth credentials")
             })?;
             let host_gemini_dir = home.join(".gemini");
-            for rel in OAUTH_CREDENTIAL_FILES {
+            for rel in HOST_ANTIGRAVITY_OAUTH_FILES {
                 let p = host_gemini_dir.join(rel);
                 remove_file_if_present(&p, "Antigravity host OAuth credential")?;
             }

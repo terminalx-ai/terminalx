@@ -1074,11 +1074,12 @@ fn spawn_independent_expiry_cleanup(ttl_secs: u64, grant_dir: &Path) -> Result<(
     let mut cmd = std::process::Command::new("/bin/sh");
     // Verify BOTH absolute binaries execute cleanly (`sleep 0` and `rm -f` probe),
     // start the real countdown timer in the background and confirm its PID is alive,
-    // and ONLY THEN print `READY` so any failing timer fails closed before credentials
-    // are materialized.
+    // and ONLY THEN print `READY`. Crucially, cleanup runs UNCONDITIONALLY after
+    // `wait "$spid"` even if the timer exits non-zero (fail-closed: never leaves
+    // credentials on tmpfs if the timer fails or is interrupted).
     cmd.args([
         "-c",
-        r#""$2" 0 >/dev/null 2>&1 || exit 1; "$3" -f -- "$4/.tx-expiry-probe" >/dev/null 2>&1 || exit 1; "$2" "$1" >/dev/null 2>&1 & spid=$!; kill -0 "$spid" 2>/dev/null || exit 1; printf 'READY\n'; exec >/dev/null 2>&1; wait "$spid" && "$3" -rf -- "$4""#,
+        r#""$2" 0 >/dev/null 2>&1 || exit 1; "$3" -f -- "$4/.tx-expiry-probe" >/dev/null 2>&1 || exit 1; "$2" "$1" >/dev/null 2>&1 & spid=$!; kill -0 "$spid" 2>/dev/null || exit 1; printf 'READY\n'; exec >/dev/null 2>&1; wait "$spid"; rc=$?; "$3" -rf -- "$4"; exit "$rc""#,
         "tx-grant-ttl",
     ])
     .arg(bounded_secs.to_string())

@@ -213,9 +213,7 @@ pub fn build_codex_app_server_command(config: &StructuredSessionConfig) -> Comma
         cmd.arg(arg);
     }
     cmd.arg("app-server");
-    for (k, v) in &config.env {
-        cmd.env(k, v);
-    }
+    crate::structured_chat::provider::apply_config_env(&mut cmd, &config.env);
     apply_login_path(&mut cmd, &binary, &config.env);
     cmd
 }
@@ -1861,9 +1859,9 @@ pub struct PooledCodexDriver {
     lease: PoolLease<SharedCodexServer>,
     listener_id: u64,
     protocol: Arc<Mutex<CodexProtocol>>,
-    closed: AtomicBool,
-    /// Dedicated unpooled server (used when isolated secrets are injected so
-    /// secrets never leak across tabs sharing the warm pool).
+    closed: Arc<AtomicBool>,
+    /// Dedicated unpooled server (used when isolated secrets or lent grants are
+    /// injected so credentials never leak across tabs sharing the warm pool).
     dedicated: bool,
 }
 
@@ -1926,20 +1924,29 @@ impl PooledCodexDriver {
         proto.initialized = true;
         let open_thread_frame = proto.build_open_thread(None);
         let protocol = Arc::new(Mutex::new(proto));
+        let closed = Arc::new(AtomicBool::new(false));
         let proto_for_cb = Arc::clone(&protocol);
+        let closed_for_cb = Arc::clone(&closed);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
 
         let listener_id = lease.server.subscribe(Arc::new(move |frame| {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-            let parsed = {
+            let events = {
                 let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
-                p.receive(frame, now_ms)
+                // Synchronize outbound callback frames with `close()` under the
+                // protocol lock so a Stop racing with `thread/start` completion
+                // can never transmit a queued `turn/start` after close.
+                if closed_for_cb.load(Ordering::SeqCst) {
+                    return;
+                }
+                let parsed = p.receive(frame, now_ms);
+                for out_frame in parsed.outbound_frames {
+                    let _ = server_for_cb.send(&out_frame);
+                }
+                parsed.events
             };
-            for out_frame in parsed.outbound_frames {
-                let _ = server_for_cb.send(&out_frame);
-            }
-            for ev in parsed.events {
+            for ev in events {
                 on_event(ev);
             }
         }));
@@ -1954,7 +1961,7 @@ impl PooledCodexDriver {
             lease,
             listener_id,
             protocol,
-            closed: AtomicBool::new(false),
+            closed,
             dedicated,
         })
     }
@@ -1973,20 +1980,26 @@ impl PooledCodexDriver {
     {
         let proto = CodexProtocol::from_snapshot(snapshot, Some(lease.server.rpc_id_counter()));
         let protocol = Arc::new(Mutex::new(proto));
+        let closed = Arc::new(AtomicBool::new(false));
         let proto_for_cb = Arc::clone(&protocol);
+        let closed_for_cb = Arc::clone(&closed);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
 
         let listener_id = lease.server.subscribe(Arc::new(move |frame| {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-            let parsed = {
+            let events = {
                 let mut p = proto_for_cb.lock().unwrap_or_else(|e| e.into_inner());
-                p.receive(frame, now_ms)
+                if closed_for_cb.load(Ordering::SeqCst) {
+                    return;
+                }
+                let parsed = p.receive(frame, now_ms);
+                for out_frame in parsed.outbound_frames {
+                    let _ = server_for_cb.send(&out_frame);
+                }
+                parsed.events
             };
-            for out_frame in parsed.outbound_frames {
-                let _ = server_for_cb.send(&out_frame);
-            }
-            for ev in parsed.events {
+            for ev in events {
                 on_event(ev);
             }
         }));
@@ -1996,7 +2009,7 @@ impl PooledCodexDriver {
             lease,
             listener_id,
             protocol,
-            closed: AtomicBool::new(false),
+            closed,
             dedicated: false,
         }
     }
@@ -2021,6 +2034,123 @@ impl PooledCodexDriver {
             supports_dynamic_models: true,
             supports_openrouter: true,
         }
+    }
+
+    fn close_internal(&self, sync_grace: Option<Duration>) -> anyhow::Result<()> {
+        let (interrupt_frame, pending_early_turn) = {
+            let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
+            if self.closed.swap(true, Ordering::SeqCst) {
+                return Ok(());
+            }
+            p.pending_prompt = None;
+            let interrupt = p.build_turn_interrupt();
+            let pending = if interrupt.is_none()
+                && !self.dedicated
+                && (p.awaiting_completion || !p.pending_turn_req_ids.is_empty())
+            {
+                p.thread_id
+                    .clone()
+                    .map(|tid| (tid, p.pending_turn_req_ids.clone()))
+            } else {
+                None
+            };
+            (interrupt, pending)
+        };
+        if let Some(frame) = interrupt_frame {
+            let _ = self.lease.server.send(&frame);
+        } else if let Some((thread_id, pending_req_ids)) = pending_early_turn {
+            // A `turn/start` was submitted on a shared pooled server, but Stop arrived
+            // before `active_turn_id` came back. Attach a one-shot listener to interrupt
+            // the turn the instant Codex announces its `turnId`, then self-unsubscribe.
+            let srv = Arc::clone(&self.lease.server);
+            let fired = Arc::new(AtomicBool::new(false));
+            let fired_cb = Arc::clone(&fired);
+            let slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+            let slot_cb = Arc::clone(&slot);
+            let srv_cb = Arc::clone(&srv);
+            let watch_id = srv.subscribe(Arc::new(move |frame| {
+                let Some(val) = frame else {
+                    if let Some(id) = slot_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        srv_cb.unsubscribe(id);
+                    }
+                    return;
+                };
+                if fired_cb.load(Ordering::SeqCst) {
+                    return;
+                }
+                let turn_id = if val
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|rid| pending_req_ids.contains(&rid))
+                {
+                    val.get("result")
+                        .and_then(|r| {
+                            r.pointer("/turn/id")
+                                .or_else(|| r.get("turnId"))
+                                .or_else(|| r.get("turn_id"))
+                        })
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                } else if val.get("method").and_then(Value::as_str) == Some("turn/started") {
+                    let params = val.get("params");
+                    let tid_matches = params
+                        .and_then(|p| {
+                            p.get("threadId")
+                                .or_else(|| p.get("thread_id"))
+                                .or_else(|| p.pointer("/thread/id"))
+                        })
+                        .and_then(Value::as_str)
+                        .is_none_or(|t| t == thread_id);
+                    if tid_matches {
+                        params
+                            .and_then(|p| {
+                                p.pointer("/turn/id")
+                                    .or_else(|| p.get("turnId"))
+                                    .or_else(|| p.get("turn_id"))
+                            })
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(tid) = turn_id {
+                    if !fired_cb.swap(true, Ordering::SeqCst) {
+                        let req_id = srv_cb.rpc_id_counter().fetch_add(1, Ordering::Relaxed);
+                        let _ = srv_cb.send(&json!({
+                            "id": req_id,
+                            "method": "turn/interrupt",
+                            "params": {
+                                "threadId": thread_id,
+                                "turnId": tid,
+                            }
+                        }));
+                        if let Some(id) = slot_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            srv_cb.unsubscribe(id);
+                        }
+                    }
+                }
+            }));
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(watch_id);
+            if fired.load(Ordering::SeqCst) {
+                if let Some(id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    srv.unsubscribe(id);
+                }
+            }
+        }
+        self.lease.server.unsubscribe(self.listener_id);
+        if self.dedicated {
+            match sync_grace {
+                Some(grace) => self.lease.server.retire_sync(grace),
+                None => self.lease.server.retire(),
+            }
+        } else {
+            self.pool
+                .release_at(&self.lease.key, self.lease.server_id, Instant::now());
+        }
+        Ok(())
     }
 }
 
@@ -2104,47 +2234,11 @@ impl StructuredProvider for PooledCodexDriver {
     }
 
     fn close(&self) -> anyhow::Result<()> {
-        let interrupt_frame = {
-            let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
-            if self.closed.swap(true, Ordering::SeqCst) {
-                return Ok(());
-            }
-            p.pending_prompt = None;
-            p.build_turn_interrupt()
-        };
-        if let Some(frame) = interrupt_frame {
-            let _ = self.lease.server.send(&frame);
-        }
-        self.lease.server.unsubscribe(self.listener_id);
-        if self.dedicated {
-            self.lease.server.retire();
-        } else {
-            self.pool
-                .release_at(&self.lease.key, self.lease.server_id, Instant::now());
-        }
-        Ok(())
+        self.close_internal(None)
     }
 
     fn close_sync(&self, grace: Duration) -> anyhow::Result<()> {
-        let interrupt_frame = {
-            let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
-            if self.closed.swap(true, Ordering::SeqCst) {
-                return Ok(());
-            }
-            p.pending_prompt = None;
-            p.build_turn_interrupt()
-        };
-        if let Some(frame) = interrupt_frame {
-            let _ = self.lease.server.send(&frame);
-        }
-        self.lease.server.unsubscribe(self.listener_id);
-        if self.dedicated {
-            self.lease.server.retire_sync(grace);
-        } else {
-            self.pool
-                .release_at(&self.lease.key, self.lease.server_id, Instant::now());
-        }
-        Ok(())
+        self.close_internal(Some(grace))
     }
 
     fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()> {

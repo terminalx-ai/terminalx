@@ -800,10 +800,22 @@ impl SessionManager {
         };
         let cancelled = {
             let mut rt = rt_arc.lock().unwrap();
+            // Revalidate lent-grant ownership & liveness under `rt` lock so revocation
+            // racing during `self.host.spawn` never leaves a credential-bearing child running.
+            let lent_revoked = grant.lent_grant_id.as_deref().is_some_and(|gid| {
+                rt.lent_grant_id.as_deref() != Some(gid)
+                    || !crate::remote::auth_relay::is_lent_grant_active("codex", gid)
+            });
+            if lent_revoked {
+                rt.lent_grant_id = None;
+            }
             // Stop retains the launch until startup has settled. Even a late
             // cancelled child must be installed as a cleanup witness, never
             // discarded on an error path or replaced by a key-based lookup.
-            let cancelled = !same_launch(&rt, launch) || rt.stopping || matches!(&rt.engine, Engine::CodexStdio(e) if e.exited || e.blocked);
+            let cancelled = !same_launch(&rt, launch)
+                || rt.stopping
+                || lent_revoked
+                || matches!(&rt.engine, Engine::CodexStdio(e) if e.exited || e.blocked);
             rt.environment = environment.stamp;
             rt.child_pid = Some(child.pid);
             self.note_child(&rt);

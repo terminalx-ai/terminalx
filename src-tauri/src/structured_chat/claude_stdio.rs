@@ -127,9 +127,7 @@ fn build_claude_command_inner(config: &StructuredSessionConfig, print_flag: bool
     cmd.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     cmd.env("CLAUDE_CODE_ENTRYPOINT", "terminalx");
 
-    for (k, v) in &config.env {
-        cmd.env(k, v);
-    }
+    crate::structured_chat::provider::apply_config_env(&mut cmd, &config.env);
     apply_login_path(&mut cmd, &binary, &config.env);
     if let Some(route) = &config.custom_route {
         apply_custom_route_env(&mut cmd, &ProviderKind::Claude, route);

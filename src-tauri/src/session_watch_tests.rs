@@ -433,6 +433,7 @@ impl Rig {
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
+            non_local_input_rev: 0,
             lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),

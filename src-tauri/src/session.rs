@@ -1529,6 +1529,11 @@ pub struct TabRuntime {
     /// (not rejected or merely queued) without remote collaboration, mobile, shared-session,
     /// or bot authority. Auto-resume is strictly gated on matching this exact generation.
     turn_local_owner_generation: Option<u64>,
+    /// Monotonic counter incremented under the runtime lock whenever ANY non-local
+    /// input (mobile prompt/approval/question/raw terminal write, remote collaborator,
+    /// shared guest, or bot) touches this tab, preventing an in-flight desktop prompt
+    /// delivery from restoring `turn_local_owner_generation` after a concurrent invalidation.
+    non_local_input_rev: u64,
     /// Ephemeral lent grant ID (`auth-relay/1`) bound to this tab's running agent so
     /// revocation, replacement, or expiry retires live processes and blocks further prompts.
     lent_grant_id: Option<String>,
@@ -2713,8 +2718,14 @@ impl SessionManager {
             );
         }
 
-        env.remove("TERMINALX_PORT");
-        env.remove("TERMINALX_PORTS");
+        env.insert(
+            "TERMINALX_PORT".to_string(),
+            crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string(),
+        );
+        env.insert(
+            "TERMINALX_PORTS".to_string(),
+            crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string(),
+        );
         if let Ok(ports) = index::workspace_ports::environment(cwd) {
             for (k, v) in ports {
                 env.insert(k, v);
@@ -2856,13 +2867,18 @@ impl SessionManager {
             },
         )
         .unwrap_or_default();
+        let mut env_unset: Vec<String> = Vec::new();
         for (name, value) in &grant.env {
             match value {
                 Some(v) => {
+                    env_unset.retain(|u| u != name);
                     env.insert(name.clone(), v.clone());
                 }
                 None => {
                     env.remove(name);
+                    if !env_unset.iter().any(|u| u == name) {
+                        env_unset.push(name.clone());
+                    }
                 }
             }
         }
@@ -2911,6 +2927,10 @@ impl SessionManager {
             .filter(|e| !e.is_empty())
             .map(str::to_owned);
 
+        for name in env_unset {
+            env.entry(name)
+                .or_insert_with(|| crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string());
+        }
         StructuredSessionConfig {
             session_id: "prewarm".to_string(),
             tab_id: "standby".to_string(),
@@ -3224,13 +3244,18 @@ impl SessionManager {
         if let Ok(mut rt) = rt_arc.lock() {
             rt.lent_grant_id = lent_grant_id.clone();
         }
+        let mut env_unset: Vec<String> = Vec::new();
         for (name, value) in &grant.env {
             match value {
                 Some(v) => {
+                    env_unset.retain(|u| u != name);
                     env.insert(name.clone(), v.clone());
                 }
                 None => {
                     env.remove(name);
+                    if !env_unset.iter().any(|u| u == name) {
+                        env_unset.push(name.clone());
+                    }
                 }
             }
         }
@@ -3431,6 +3456,13 @@ impl SessionManager {
             });
         }
 
+        // Propagate explicit env removals into `StructuredSessionConfig::env` via
+        // `ENV_UNSET_SENTINEL` so every structured command builder strips inherited
+        // parent-process credentials via `Command::env_remove`.
+        for name in env_unset {
+            env.entry(name)
+                .or_insert_with(|| crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string());
+        }
         let config = StructuredSessionConfig {
             session_id,
             tab_id,
@@ -5414,6 +5446,7 @@ impl SessionManager {
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
+            non_local_input_rev: 0,
             lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
@@ -7557,7 +7590,12 @@ impl SessionManager {
             && prompt.author.is_none()
             && prompt.bot.is_none();
         // What the send found, before it changed anything.
-        let found = self.runtime(session_id, tab_id).ok().map(|rt| { let rt = rt.lock().unwrap(); (rt.turn_open, rt.pending.len()) });
+        let found_and_rev = self.runtime(session_id, tab_id).ok().map(|rt| {
+            let rt = rt.lock().unwrap();
+            (rt.turn_open, rt.pending.len(), rt.non_local_input_rev)
+        });
+        let found = found_and_rev.map(|(open, pending, _)| (open, pending));
+        let non_local_rev_before = found_and_rev.map(|(_, _, rev)| rev);
         let outcome = self.deliver_admitted(
             admission,
             session_id,
@@ -7569,13 +7607,16 @@ impl SessionManager {
         );
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
-        // Bind local-owner provenance ONLY when opening a genuinely new turn (not when
-        // steering an already-open turn or queuing behind one). Any accepted non-local
-        // prompt immediately invalidates local-only ownership for the rest of the turn.
+        // Bind local-owner provenance ONLY when opening a genuinely new turn AND no
+        // non-local input (e.g. concurrent mobile raw terminal input, approval, or
+        // steering) touched this tab while delivery was in flight.
         let was_turn_open = found.is_some_and(|(open, _)| open);
         if let Ok(rt_arc) = self.runtime(session_id, tab_id) {
             let mut rt = rt_arc.lock().unwrap();
             if !is_local_owner_prompt {
+                rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+                rt.turn_local_owner_generation = None;
+            } else if non_local_rev_before.is_some_and(|rev| rt.non_local_input_rev != rev) {
                 rt.turn_local_owner_generation = None;
             } else if !outcome.queued && !was_turn_open {
                 rt.turn_local_owner_generation = Some(rt.turn_generation);
@@ -9754,6 +9795,7 @@ impl SessionManager {
         // A mobile or remote-collaborator approval directs the active turn; invalidate
         // unattended local-only recovery ownership immediately under the runtime lock.
         if mobile.is_some() || policy.is_some() {
+            rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
         }
@@ -9992,6 +10034,7 @@ impl SessionManager {
         // A mobile or remote-collaborator question answer provides substantive guidance
         // to the active turn; invalidate unattended local-only recovery immediately.
         if mobile.is_some() || policy.is_some() {
+            rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
         }
@@ -16592,6 +16635,7 @@ impl SessionManager {
             if let Engine::Cli(cli) = &rt.engine {
                 if cli.pane_id == pane {
                     rt.collaboration_raw = Some(cli.tail.clone());
+                    rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
                     rt.turn_local_owner_generation = None;
                     drop(rt);
                     if let Some((sid, tid)) = key.rsplit_once('/') {

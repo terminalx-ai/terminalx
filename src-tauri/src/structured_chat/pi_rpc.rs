@@ -47,9 +47,7 @@ pub fn build_pi_command(config: &StructuredSessionConfig) -> Command {
         cmd.env("PI_PERMISSION_MODE", "plan");
     }
     cmd.env("PI_NO_PTY", "1");
-    for (k, v) in &config.env {
-        cmd.env(k, v);
-    }
+    crate::structured_chat::provider::apply_config_env(&mut cmd, &config.env);
     apply_login_path(&mut cmd, &binary, &config.env);
     if let Some(key) = config.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
         cmd.env("OPENROUTER_API_KEY", key.trim());
