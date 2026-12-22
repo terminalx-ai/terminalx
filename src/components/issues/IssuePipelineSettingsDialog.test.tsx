@@ -265,6 +265,8 @@ it("fixes failed checks only once the project says so, and keeps the rest of tha
   const fix = () => screen.getByRole("switch", { name: "Fix failed checks" });
   const again = () => screen.getByRole("switch", { name: "Run a failed check again first" }) as HTMLButtonElement;
   expect([fix().getAttribute("aria-checked"), shown("CI fix rounds"), again().getAttribute("aria-checked"), again().disabled]).toEqual(["false", "3", "true", true]);
+  // Turning it off here is no brake for a run that is already fixing: the run's own switch is.
+  expect(screen.getByText(/For new sessions: one already running keeps its own switch\.$/)).toBeTruthy();
   fireEvent.click(fix());
   await waitFor(() => expect(saved()?.fixChecks).toEqual({ enabled: true, maxRounds: 3, rerunFirst: true }));
   rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, fixChecks: { enabled: true, maxRounds: 5, rerunFirst: false } })} open onOpenChange={() => {}} />);
