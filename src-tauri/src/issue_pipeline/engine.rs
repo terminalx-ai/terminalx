@@ -2451,7 +2451,7 @@ impl Step<'_> {
         let how = match by {
             MergedBy::Pipeline => "TerminalX merged",
             MergedBy::Person => "Merged from the issue page:",
-            MergedBy::Elsewhere => "Merged outside this pipeline:",
+            MergedBy::Elsewhere => "Merged outside Autopilot:",
         };
         let note = format!("{how} pull request #{} at {} into {}.", link.number, short(commit), link.base);
         if let Some(trial) = self.p.trial.as_mut() { trial.ended(Some(commit)); }
