@@ -18,7 +18,7 @@ import { chooseInApp } from "@/lib/confirm";
 import { openReviewStack } from "@/lib/editors";
 import { localGitSource } from "@/lib/gitSource";
 import { hasActionsLog, sendFailedChecks } from "@/lib/fixCheckErrors";
-import { actOnAnyPipeline, actOnPipeline, canFixChecks, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, fixChecksOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineFixChecks, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
+import { actOnAnyPipeline, actOnPipeline, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { CiFix, CiFixAction, FindingSeverity, IssuePipeline, PipelineAction, PipelineFinding } from "@/types/issuePipeline";
@@ -194,7 +194,7 @@ function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
 export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   const store = useSessionStore();
   const catalog = useCloudCatalog();
-  const [busy, setBusy] = useState<PipelineAction | CiFixAction | "autoMerge" | "fixChecks" | "resolveConflicts" | "sendFailure" | "rerun" | null>(null);
+  const [busy, setBusy] = useState<PipelineAction | CiFixAction | "autoMerge" | "resolveConflicts" | "sendFailure" | "rerun" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recordOpen, setRecordOpen] = useState(false);
@@ -229,7 +229,6 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   // Running the check again comes before a fix where the code may not be at fault.
   const fixLater = stop?.kind === "unreadable" || stop?.kind === "notCode";
   const fixing = place ? null : ciFixing(pipeline);
-  const fixLimit = pipeline.ciFix?.maxRounds ?? fixChecksOf(settings).maxRounds;
   // Each failed Actions run once, as the pull request panel re-runs them.
   const failedRuns = [...new Map(failedChecks.filter(hasActionsLog).map((check) => [check.actions!.runId, check])).values()];
   const runUrl = failedChecks.map((check) => webUrl(check.url)).find(Boolean) ?? null;
@@ -248,7 +247,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   const showNote = pipeline.note && (!checks || (checks.outcome === "waiting" ? checks.counts.waiting === 0 : checks.outcome === "stalled"));
 
   const run = useCallback(
-    async (what: PipelineAction | CiFixAction | "autoMerge" | "fixChecks" | "resolveConflicts" | "sendFailure" | "rerun", work: () => Promise<unknown>) => {
+    async (what: PipelineAction | CiFixAction | "autoMerge" | "resolveConflicts" | "sendFailure" | "rerun", work: () => Promise<unknown>) => {
       setBusy(what);
       setError(null);
       setNotice(null);
@@ -446,14 +445,6 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         <span>Resolve conflicts automatically</span>
         <Switch aria-label="Resolve conflicts automatically" size="sm" checked={pipeline.resolveConflicts ?? false} disabled={busy != null}
           onCheckedChange={(value) => void run("resolveConflicts", () => place ? setCloudPipelineResolveConflicts(pipeline, value) : setPipelineResolveConflicts(pipeline.id, value))} />
-      </label>}
-
-      {!done && !place && canFixChecks(project?.issuePipeline) && <label className="flex items-center justify-between gap-3 rounded-lg bg-well px-3 py-2 text-xs">
-        <span className="min-w-0">
-          <span className="block font-medium">Fix failed checks</span>
-          <span className="text-faint">Up to {fixLimit} {fixLimit === 1 ? "fix" : "fixes"} for this pull request. Each uses the author's and the reviewer's agent.</span>
-        </span>
-        <Switch aria-label="Fix failed checks" size="sm" checked={pipeline.fixChecks ?? false} disabled={busy != null} onCheckedChange={(value) => void run("fixChecks", () => setPipelineFixChecks(pipeline.id, value))} />
       </label>}
 
       {!done && !place && trial && (

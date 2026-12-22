@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { canFixChecks, pipelineSettings, pipelineLaunchDefaults, continuePipeline, startPipeline, setPipelineFixChecks, setPipelineResolveConflicts } from "@/lib/issuePipeline";
+import { canFixChecks, pipelineSettings, pipelineLaunchDefaults, continuePipeline, startPipeline, setPipelineResolveConflicts } from "@/lib/issuePipeline";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 
 export interface PipelineLaunch {
@@ -47,7 +47,6 @@ export async function preparePipelineLaunch(sessionId: string, tabId: string, pr
   if (!automates(choice)) return prompt;
   const started = await startPipeline(sessionId, tabId, choice.autoMerge, ...(choice.trial === undefined ? [] : [choice.trial]));
   await setPipelineResolveConflicts(started.pipeline.id, choice.resolveConflicts);
-  if (choice.fixChecks !== undefined && choice.fixChecks !== (started.pipeline.fixChecks ?? false)) await setPipelineFixChecks(started.pipeline.id, choice.fixChecks);
   return `${prompt}\n\n${started.authorBrief}`;
 }
 

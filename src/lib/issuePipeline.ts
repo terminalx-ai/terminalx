@@ -129,12 +129,6 @@ export async function setPipelineAutoMerge(id: string, value: boolean): Promise<
   return pipeline;
 }
 
-export async function setPipelineFixChecks(id: string, value: boolean): Promise<IssuePipeline> {
-  const pipeline = await pipelinesApi.setFixChecks(id, value);
-  upsertPipeline(pipeline);
-  return pipeline;
-}
-
 export async function actOnPipeline(id: string, action: PipelineAction | CiFixAction, commit?: string): Promise<IssuePipeline> {
   const pipeline = await pipelinesApi.act(id, action, ...(commit === undefined ? [] : [commit]));
   upsertPipeline(pipeline);
