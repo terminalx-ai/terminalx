@@ -17,6 +17,7 @@ vi.mock("@/lib/externalUrl", () => ({ openExternalWebUrl }));
 const {
   clearPairedMachineUnauthenticated,
   getPairedMachineAuthAlerts,
+  installRemoteAuthRelayBridge,
   isUnauthenticatedMachineError,
   lendEphemeralAccessGrant,
   reportPairedMachineUnauthenticated,
@@ -24,6 +25,7 @@ const {
   revokeEphemeralAccessGrant,
   signInPairedMachineFromThisComputer,
 } = await import("@/lib/remoteAuthRelay");
+const { invokeRemoteAuthRelay } = await import("@/lib/recovery");
 
 function mockClient(overrides: Partial<WorkspaceRpcClient> = {}): WorkspaceRpcClient {
   return {
@@ -232,5 +234,52 @@ describe("remoteAuthRelay", () => {
 
     const revoked = await revokeEphemeralAccessGrant(client, "codex");
     expect(revoked).toEqual({ provider: "codex", revoked: true });
+  });
+
+  it("bridges Track 2 mid-turn invokeRemoteAuthRelay into Track 1 auth-relay/1", async () => {
+    const startRes: AuthRelayStartResult = {
+      attemptId: "att-bridge-1",
+      cli: "claude",
+      flow: "oauthLoopback",
+      authorizeUrl: "https://claude.ai/oauth/authorize?state=remote_s&redirect_uri=http%3A%2F%2F127.0.0.1%3A4411%2Fcb",
+      callbackPath: "/cb",
+      expiresInSeconds: 300,
+    };
+    const callback: AuthRelayCallbackParams = {
+      attemptId: "att-bridge-1",
+      callbackPath: "/cb",
+      query: [["code", "ok_code"], ["state", "remote_s"]],
+    };
+    invoke
+      .mockResolvedValueOnce({
+        relayId: "relay-bridge-1",
+        machineId: "m-ssh-bridge",
+        attemptId: "att-bridge-1",
+        cli: "claude",
+        flow: "oauthLoopback",
+        browserAuthorizeUrl: "https://claude.ai/oauth/authorize?state=desktop_s",
+        expiresInSeconds: 300,
+      })
+      .mockResolvedValueOnce({ status: "ready", callback });
+
+    const client = mockClient({
+      authRelayStart: vi.fn(async () => startRes),
+      authRelayCallback: vi.fn(async () => ({ attemptId: "att-bridge-1", phase: "completed" as const })),
+    });
+
+    const unregister = installRemoteAuthRelayBridge((id) => (id === "m-ssh-bridge" ? client : null));
+    try {
+      const result = await invokeRemoteAuthRelay({
+        sessionId: "machine:m-ssh-bridge:s-1",
+        harness: "claude",
+        reason: "token_expired",
+        errorText: "401 token expired",
+      });
+      expect(result).toEqual({ status: "authenticated" });
+      expect(client.authRelayStart).toHaveBeenCalledWith({ cli: "claude" });
+      expect(client.authRelayCallback).toHaveBeenCalledWith(callback);
+    } finally {
+      unregister();
+    }
   });
 });

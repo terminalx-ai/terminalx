@@ -11,6 +11,9 @@ import type {
   WorkspaceRpcClient,
 } from "@terminalx/portable/workspace";
 import { openExternalWebUrl } from "@/lib/externalUrl";
+import { liveMachineClient } from "@/lib/machineCatalog";
+import { registerRemoteAuthRelay, type RemoteAuthRelayResult } from "@/lib/recovery";
+import { parseMachineKey } from "@/types/target";
 
 /**
  * Zero-terminal subscription auth for paired SSH machines (`auth-relay/1`).
@@ -414,4 +417,51 @@ export async function revokeEphemeralAccessGrant(
     throw new Error("This paired machine does not support auth-relay/1.");
   }
   return client.authGrantRevoke(provider);
+}
+
+/**
+ * Connect Track 1's `auth-relay/1` zero-terminal sign-in flow into Track 2's
+ * mid-turn inline re-auth recovery hook (`registerRemoteAuthRelay`), so 401 /
+ * expired-token failures on paired SSH machines recover in 1 click without
+ * losing chat context.
+ */
+export function installRemoteAuthRelayBridge(
+  resolveClient: (machineId: string) => WorkspaceRpcClient | null = liveMachineClient,
+): () => void {
+  return registerRemoteAuthRelay(async (request): Promise<RemoteAuthRelayResult> => {
+    const machineId = request.machineId ?? parseMachineKey(request.sessionId)?.machineId ?? null;
+    if (!machineId) {
+      return { status: "failed", message: "No paired machine target found for remote sign-in." };
+    }
+    if (!isRemoteAuthRelayCli(request.harness)) {
+      return { status: "failed", message: `Remote auth relay does not support ${request.harness}.` };
+    }
+    const client = resolveClient(machineId);
+    if (!client) {
+      return { status: "failed", message: "Paired machine is not connected right now." };
+    }
+    try {
+      const outcome = await signInPairedMachineFromThisComputer(client, {
+        machineId,
+        cli: request.harness,
+      });
+      if (outcome.status === "completed") {
+        return { status: "authenticated" };
+      }
+      if (outcome.status === "codeExchangePending") {
+        return {
+          status: "pending",
+          verificationUrl: outcome.authorizeUrl,
+          userCode: outcome.userCode ?? undefined,
+        };
+      }
+      if (outcome.status === "cancelled") {
+        return { status: "cancelled" };
+      }
+      return { status: "failed", message: "Remote sign-in expired. Please try again." };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { status: "failed", message };
+    }
+  });
 }
