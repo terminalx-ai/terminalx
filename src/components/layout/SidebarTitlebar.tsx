@@ -3,7 +3,7 @@ import { useRef, useState, useSyncExternalStore, type PointerEvent } from "react
 import { useCloudProjectChoices } from "@/components/session/CloudNewSession";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { canonicalProject, sidebarProjectOf } from "@/lib/sidebarView";
-import { Check, ChevronDown, Cloud, Home, Info, ListFilter, Monitor, PanelLeft, Search, SlidersHorizontal, X } from "@/icons";
+import { Check, ChevronDown, Cloud, Home, Info, ListFilter, Monitor, PanelLeftFilled, Search, SlidersHorizontal, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import {
@@ -115,7 +115,7 @@ export function SidebarTitlebar({
           }}
           className={HEADER_ICON_BUTTON}
         >
-          <PanelLeft />
+          <PanelLeftFilled />
         </Button>
       </WithTooltip>
     </div>

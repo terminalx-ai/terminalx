@@ -10,7 +10,7 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightClose, Server, SessionContinue, SquareTerminal, Terminal } from "@/icons";
+import { ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightFilled, Server, SessionContinue, SquareTerminal, Terminal } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -341,7 +341,7 @@ function CloudPanelPlaceholder({
             className={HEADER_ICON_BUTTON}
             onClick={() => setPrefs({ panelOpen: false })}
           >
-            <PanelRightClose />
+            <PanelRightFilled />
           </Button>
         </WithTooltip>
         <WindowControls />

@@ -23,6 +23,8 @@ export {
   EllipsisVertical,
   PanelLeft,
   PanelRight,
+  PanelLeftFilled,
+  PanelRightFilled,
   Settings,
   ExternalLink,
   Copy,

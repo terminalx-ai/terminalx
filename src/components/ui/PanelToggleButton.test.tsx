@@ -27,12 +27,12 @@ describe("PanelToggleButton", () => {
     expect(icon(button)).toBe("panel-right");
   });
 
-  it("open: the panel-close icon and Hide …, never read as \"Hide panel, pressed\"", () => {
+  it("open: the same icon with its side filled, and Hide …, never read as \"Hide panel, pressed\"", () => {
     renderToggle({ open: true });
     const button = screen.getByRole("button", { name: "Hide panel" });
     expect(button.hasAttribute("aria-pressed")).toBe(false);
     expect(button.getAttribute("data-state")).toBe("open");
-    expect(icon(button)).toBe("panel-right-close");
+    expect(icon(button)).toBe("panel-right-filled");
   });
 
   it("a left panel uses the left icons", () => {
@@ -43,7 +43,7 @@ describe("PanelToggleButton", () => {
         <PanelToggleButton side="left" open onToggle={() => {}} label="sidebar" />
       </TooltipProvider>,
     );
-    expect(icon(screen.getByRole("button", { name: "Hide sidebar" }))).toBe("panel-left-close");
+    expect(icon(screen.getByRole("button", { name: "Hide sidebar" }))).toBe("panel-left-filled");
   });
 
   it("keeps the same button across states, so focus stays put", () => {

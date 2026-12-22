@@ -891,7 +891,7 @@ it("gives the turn review's Agent Edits rail one Show/Hide toggle, last in its b
   expect(toggles).toHaveLength(1);
   const toggle = toggles[0]!;
   expect(toggle.getAttribute("aria-label")).toBe("Hide Agent Edits");
-  expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-close");
+  expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-filled");
   expect(within(header).getAllByRole("button").at(-1)).toBe(toggle);
 
   fireEvent.click(toggle);
@@ -917,7 +917,7 @@ it("gives the combined view's changed-files rail one Show/Hide toggle, last in t
   expect(toggles).toHaveLength(1);
   const toggle = toggles[0]!;
   expect(toggle.getAttribute("aria-label")).toBe("Hide changed files");
-  expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-close");
+  expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-filled");
   expect(within(bar).getAllByRole("button").at(-1)).toBe(toggle);
 
   fireEvent.click(toggle);

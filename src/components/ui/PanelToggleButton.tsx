@@ -1,5 +1,5 @@
 import { forwardRef, type ReactNode } from "react";
-import { PanelLeft, PanelLeftClose, PanelRight, PanelRightClose } from "@/icons";
+import { PanelLeft, PanelLeftFilled, PanelRight, PanelRightFilled } from "@/icons";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { ShortcutId } from "@/lib/shortcuts";
@@ -17,8 +17,8 @@ export const HEADER_ICON_BUTTON =
 const COMPACT_ICON_BUTTON = "size-6 [&_svg]:size-3.5";
 
 const ICONS = {
-  left: { closed: PanelLeft, open: PanelLeftClose, closedName: "panel-left", openName: "panel-left-close" },
-  right: { closed: PanelRight, open: PanelRightClose, closedName: "panel-right", openName: "panel-right-close" },
+  left: { closed: PanelLeft, open: PanelLeftFilled, closedName: "panel-left", openName: "panel-left-filled" },
+  right: { closed: PanelRight, open: PanelRightFilled, closedName: "panel-right", openName: "panel-right-filled" },
 } as const;
 
 export type PanelToggleButtonProps = Omit<ButtonProps, "onClick" | "children" | "size" | "variant"> & {
@@ -38,7 +38,7 @@ export type PanelToggleButtonProps = Omit<ButtonProps, "onClick" | "children" | 
 
 /**
  * Shows or hides a side panel, the one way the app draws that. Closed: the panel icon and "Show …". Open: the
- * panel-close icon and "Hide …". It is the last button of its bar, and a panel has one of these at a time.
+ * same icon with its side filled in, and "Hide …". It is the last button of its bar, and a panel has one of these at a time.
  */
 export const PanelToggleButton = forwardRef<HTMLButtonElement, PanelToggleButtonProps>(function PanelToggleButton(
   { side, open, onToggle, label, shortcut, compact = false, badge, className, ...rest },

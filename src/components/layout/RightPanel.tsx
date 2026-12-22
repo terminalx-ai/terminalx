@@ -9,7 +9,7 @@ import {
   Minimize2,
   Monitor,
   Network,
-  PanelRightClose,
+  PanelRightFilled,
   Plug,
   Plus,
   Puzzle,
@@ -2317,7 +2317,7 @@ export const RightPanel = memo(function RightPanel({
               className={HEADER_ICON_BUTTON}
               onClick={() => (onClose ? onClose() : setPrefs({ panelOpen: false }))}
             >
-              <PanelRightClose />
+              <PanelRightFilled />
             </Button>
           </WithTooltip>
 

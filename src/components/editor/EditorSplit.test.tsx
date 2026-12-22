@@ -430,7 +430,7 @@ it("shows or hides the editor pane with one toggle at a time: Hide last in the s
   expect(toggles()).toHaveLength(1);
   const hide = screen.getByRole("button", { name: "Hide editor pane" });
   expect(hide.getAttribute("data-state")).toBe("open");
-  expect(hide.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-close");
+  expect(hide.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-filled");
   const strip = screen.getByRole("tablist", { name: "Open files" });
   expect(Array.from(strip.querySelectorAll("button")).at(-1)).toBe(hide);
 

@@ -461,7 +461,7 @@ describe("BotView panel toggles", () => {
     const toggle = screen.getByTestId("bot-inspector-toggle");
     expect(screen.getAllByRole("button", { name: /right panel/i })).toHaveLength(1);
     expect(toggle.getAttribute("aria-label")).toBe("Hide right panel");
-    expect(icon(toggle)).toBe("panel-right-close");
+    expect(icon(toggle)).toBe("panel-right-filled");
     expect(within(header).getAllByRole("button").at(-1)).toBe(toggle);
 
     fireEvent.click(toggle);

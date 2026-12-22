@@ -30,7 +30,7 @@ import {
   Monitor,
   Network,
   Palette,
-  PanelLeft,
+  PanelLeft, PanelLeftFilled,
   Plug,
   Return,
   Search,
@@ -825,7 +825,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               }}
               className="shrink-0 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
-              <PanelLeft />
+              {narrowNavOpen ? <PanelLeftFilled /> : <PanelLeft />}
             </Button>
             {narrowSearchOpen ? (
               <div className="min-w-0 flex-1">{renderSearchField(true)}</div>
