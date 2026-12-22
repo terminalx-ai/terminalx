@@ -1244,11 +1244,87 @@ impl StructuredChatEngine {
             .map(|opt| opt.expect("non-prewarm start always returns info"))
     }
 
+    /// Atomically inspect and (when live and compatible) reuse an existing session entry
+    /// under `self.sessions`, setting `adopted_by_foreground` before releasing the map lock
+    /// so `stop_prewarm_if_unadopted` can never remove or close a driver that a foreground
+    /// launch has just claimed.
+    ///
+    /// Returns:
+    /// - `Ok(Some(None))` when `prewarm_only` observes an already-live session (caller must leave it untouched).
+    /// - `Ok(Some(Some(info)))` when a compatible live driver was reused (and atomically adopted if `!prewarm_only`).
+    /// - `Ok(None)` when no live compatible driver exists and the caller should proceed to spawn.
+    fn try_reuse_live_entry(
+        &self,
+        key: &str,
+        config: &StructuredSessionConfig,
+        lent_binding: &Option<(String, String)>,
+        on_event: &mut Option<EventCallback>,
+        prewarm_only: bool,
+    ) -> anyhow::Result<Option<Option<StructuredSessionInfo>>> {
+        let mut expired_grant: Option<(String, String)> = None;
+        let outcome = {
+            let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = map.get(key) {
+                if !entry.stopped.load(Ordering::SeqCst) {
+                    if prewarm_only && Self::live_info(key, entry).is_some() {
+                        // Never disturb or replace an already-live session from a late prewarm.
+                        Some(None)
+                    } else if entry.lent_grant == *lent_binding {
+                        if let Some((provider, gid)) = lent_binding {
+                            if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
+                                expired_grant = Some((provider.clone(), gid.clone()));
+                                None
+                            } else if let Some(info) = Self::live_info(key, entry) {
+                                if !prewarm_only {
+                                    entry.adopted_by_foreground.store(true, Ordering::SeqCst);
+                                }
+                                if let Some(cb) = on_event.take() {
+                                    *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some(cb);
+                                }
+                                Some(Some(info))
+                            } else {
+                                None
+                            }
+                        } else if let Some(info) = Self::live_info(key, entry) {
+                            if !prewarm_only {
+                                entry.adopted_by_foreground.store(true, Ordering::SeqCst);
+                            }
+                            if let Some(cb) = on_event.take() {
+                                *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(cb);
+                            }
+                            // Never mutate an already-live driver's permission mode on the
+                            // fast reuse path (a stale/cancelled dispatcher carrying older
+                            // settings must not overwrite a replacement's restrictive mode).
+                            Some(Some(info))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((provider, gid)) = expired_grant {
+            self.stop_session_if_lent_grant(&config.session_id, &config.tab_id, &provider, &gid);
+            anyhow::bail!(
+                "Temporary lent credential for {provider} has expired or been revoked."
+            );
+        }
+        Ok(outcome)
+    }
+
     fn start_session_inner(
         &self,
         config: StructuredSessionConfig,
         secret_handle_ids: Vec<String>,
-        on_event: Option<EventCallback>,
+        mut on_event: Option<EventCallback>,
         lent_grant_id: Option<String>,
         prewarm_only: bool,
     ) -> anyhow::Result<Option<StructuredSessionInfo>> {
@@ -1284,48 +1360,18 @@ impl StructuredChatEngine {
         }
         let key = tab_key(&config.session_id, &config.tab_id);
 
-        // Fast path: reuse an existing live driver ONLY if it is not stopped,
-        // has no fresh explicit secret handles to inject, and its immutable
-        // `(provider, grant_id)` identity matches `lent_binding`.
+        // Fast path: atomically reuse an existing live driver under `self.sessions` ONLY
+        // if it is not stopped, has no fresh explicit secret handles to inject, and its
+        // immutable `(provider, grant_id)` identity matches `lent_binding`.
         if secret_handle_ids.is_empty() {
-            let existing_entry = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&key)
-                .cloned();
-            if let Some(entry) = existing_entry {
-                if prewarm_only && !entry.stopped.load(Ordering::SeqCst) && Self::live_info(&key, &entry).is_some() {
-                    // Never disturb or replace an already-live session from a late prewarm.
-                    return Ok(None);
-                }
-                if entry.lent_grant == lent_binding && !entry.stopped.load(Ordering::SeqCst) {
-                    if let Some((ref provider, ref gid)) = lent_binding {
-                        if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
-                            self.stop_session_if_lent_grant(
-                                &config.session_id,
-                                &config.tab_id,
-                                provider,
-                                gid,
-                            );
-                            anyhow::bail!(
-                                "Temporary lent credential for {provider} has expired or been revoked."
-                            );
-                        }
-                    }
-                    if let Some(info) = Self::live_info(&key, &entry) {
-                        if !prewarm_only {
-                            entry.adopted_by_foreground.store(true, Ordering::SeqCst);
-                        }
-                        if on_event.is_some() {
-                            *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
-                        }
-                        // Never mutate an already-live driver's permission mode on the
-                        // fast reuse path (a stale/cancelled dispatcher carrying older
-                        // settings must not overwrite a replacement's restrictive mode).
-                        return Ok(Some(info));
-                    }
-                }
+            if let Some(res) = self.try_reuse_live_entry(
+                &key,
+                &config,
+                &lent_binding,
+                &mut on_event,
+                prewarm_only,
+            )? {
+                return Ok(res);
             }
         }
 
@@ -1350,43 +1396,14 @@ impl StructuredChatEngine {
                     done = cvar.wait(done).unwrap_or_else(|e| e.into_inner());
                 }
                 if secret_handle_ids.is_empty() {
-                    let existing_entry = self
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&key)
-                        .cloned();
-                    if let Some(entry) = existing_entry {
-                        if prewarm_only && !entry.stopped.load(Ordering::SeqCst) && Self::live_info(&key, &entry).is_some() {
-                            return Ok(None);
-                        }
-                        if entry.lent_grant == lent_binding
-                            && !entry.stopped.load(Ordering::SeqCst)
-                        {
-                            if let Some((ref provider, ref gid)) = lent_binding {
-                                if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
-                                    self.stop_session_if_lent_grant(
-                                        &config.session_id,
-                                        &config.tab_id,
-                                        provider,
-                                        gid,
-                                    );
-                                    anyhow::bail!(
-                                        "Temporary lent credential for {provider} has expired or been revoked."
-                                    );
-                                }
-                            }
-                            if let Some(info) = Self::live_info(&key, &entry) {
-                                if !prewarm_only {
-                                    entry.adopted_by_foreground.store(true, Ordering::SeqCst);
-                                }
-                                if on_event.is_some() {
-                                    *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) =
-                                        on_event;
-                                }
-                                return Ok(Some(info));
-                            }
-                        }
+                    if let Some(res) = self.try_reuse_live_entry(
+                        &key,
+                        &config,
+                        &lent_binding,
+                        &mut on_event,
+                        prewarm_only,
+                    )? {
+                        return Ok(res);
                     }
                 }
             }
@@ -1436,42 +1453,14 @@ impl StructuredChatEngine {
                     current_unix_ms(),
                 )
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
-        } else {
-            let existing_entry = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&key)
-                .cloned();
-            if let Some(entry) = existing_entry {
-                if prewarm_only && !entry.stopped.load(Ordering::SeqCst) && Self::live_info(&key, &entry).is_some() {
-                    return Ok(None);
-                }
-                if entry.lent_grant == lent_binding && !entry.stopped.load(Ordering::SeqCst) {
-                    if let Some((ref provider, ref gid)) = lent_binding {
-                        if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
-                            self.stop_session_if_lent_grant(
-                                &config.session_id,
-                                &config.tab_id,
-                                provider,
-                                gid,
-                            );
-                            anyhow::bail!(
-                                "Temporary lent credential for {provider} has expired or been revoked."
-                            );
-                        }
-                    }
-                    if let Some(info) = Self::live_info(&key, &entry) {
-                        if !prewarm_only {
-                            entry.adopted_by_foreground.store(true, Ordering::SeqCst);
-                        }
-                        if on_event.is_some() {
-                            *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
-                        }
-                        return Ok(Some(info));
-                    }
-                }
-            }
+        } else if let Some(res) = self.try_reuse_live_entry(
+            &key,
+            &config,
+            &lent_binding,
+            &mut on_event,
+            prewarm_only,
+        )? {
+            return Ok(res);
         }
 
         // Revalidate incoming lent grant inside the single-flight gate BEFORE
@@ -1485,67 +1474,52 @@ impl StructuredChatEngine {
             }
         }
 
-        // Retire any existing live driver BEFORE installing the replacement entry;
-        // if `lent_grant` changed (ordinary <-> lent or grant A -> grant B), mark the
-        // old entry `stopped = true` under its driver lock so no concurrent respawn on
-        // the old `Arc` can ever combine stale `lent_grant` with new `config`.
+        // Retire any existing driver BEFORE installing the fresh replacement entry,
+        // marking the previous entry `stopped = true` under its driver lock so no
+        // stale callback or instance ID can ever collide with the replacement driver.
         let prev_entry = self
             .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
             .cloned();
-        let binding_changed = prev_entry
-            .as_ref()
-            .is_some_and(|e| e.lent_grant != lent_binding);
-        if let Some(prev) = prev_entry {
+        let preserved_spool = prev_entry.as_ref().and_then(|prev| {
+            let was_stopped = prev.stopped.load(Ordering::SeqCst);
             let old_driver = {
                 let mut guard = prev.driver.lock().unwrap_or_else(|e| e.into_inner());
-                if binding_changed {
-                    prev.stopped.store(true, Ordering::SeqCst);
-                }
+                prev.stopped.store(true, Ordering::SeqCst);
+                *prev.callback.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 guard.take()
             };
             if let Some(old_driver) = old_driver {
                 let _ = old_driver.close_sync(Duration::from_millis(200));
             }
-        }
+            (!was_stopped && prev.lent_grant == lent_binding).then(|| Arc::clone(&prev.spool))
+        });
 
-        // Install a fresh `StructuredSessionEntry` whenever absent, stopped, or changing
-        // `lent_grant` identity so `entry.lent_grant` is immutable for the entry's lifetime.
+        // Always install a fresh `StructuredSessionEntry` with a new `instance_id` and
+        // exact `adopted_by_foreground = !prewarm_only` when spawning a new driver.
+        // This guarantees a prewarm replacing a dead foreground driver starts unadopted
+        // (so `session.rs` publishes the replacement callback token) and can never share
+        // an `instance_id` with an earlier stopped or exited driver.
         let entry = {
             let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            let need_fresh = map.get(&key).is_none_or(|e| {
-                e.stopped.load(Ordering::SeqCst) || e.lent_grant != lent_binding
+            let instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed);
+            let fresh = Arc::new(StructuredSessionEntry {
+                config: Mutex::new(config.clone()),
+                driver: Mutex::new(None),
+                spool: preserved_spool.unwrap_or_else(|| Arc::new(ProviderRelaySpool::default())),
+                callback: Mutex::new(on_event.clone()),
+                last_activity: Mutex::new(Instant::now()),
+                has_redaction_snapshot: AtomicBool::new(false),
+                stopped: AtomicBool::new(false),
+                active_sidekick_cancel: Mutex::new(None),
+                lent_grant: lent_binding.clone(),
+                instance_id,
+                adopted_by_foreground: AtomicBool::new(!prewarm_only),
             });
-            if need_fresh {
-                let instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed);
-                let fresh = Arc::new(StructuredSessionEntry {
-                    config: Mutex::new(config.clone()),
-                    driver: Mutex::new(None),
-                    spool: Arc::new(ProviderRelaySpool::default()),
-                    callback: Mutex::new(on_event.clone()),
-                    last_activity: Mutex::new(Instant::now()),
-                    has_redaction_snapshot: AtomicBool::new(false),
-                    stopped: AtomicBool::new(false),
-                    active_sidekick_cancel: Mutex::new(None),
-                    lent_grant: lent_binding.clone(),
-                    instance_id,
-                    adopted_by_foreground: AtomicBool::new(!prewarm_only),
-                });
-                map.insert(key.clone(), Arc::clone(&fresh));
-                fresh
-            } else {
-                let existing = Arc::clone(map.get(&key).expect("checked above"));
-                if !prewarm_only {
-                    existing.adopted_by_foreground.store(true, Ordering::SeqCst);
-                }
-                if on_event.is_some() {
-                    *existing.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
-                }
-                *existing.config.lock().unwrap_or_else(|e| e.into_inner()) = config.clone();
-                existing
-            }
+            map.insert(key.clone(), Arc::clone(&fresh));
+            fresh
         };
         {
             let mut lg_map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
@@ -5034,5 +5008,101 @@ done
             .unwrap_err();
         assert!(err.to_string().contains("timed out"));
         assert_eq!(engine.sidekick().active_sidekick_turns(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prewarm_replacing_dead_foreground_driver_starts_unadopted_and_protects_adoption() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let short_lived = dir.path().join("short-lived.sh");
+        std::fs::write(
+            &short_lived,
+            "#!/bin/sh\n\
+             echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fg-1\"}'\n\
+             exit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&short_lived, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let long_lived = dir.path().join("long-lived.sh");
+        std::fs::write(
+            &long_lived,
+            "#!/bin/sh\n\
+             echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"pw-2\"}'\n\
+             while IFS= read -r line; do\n\
+               echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n\
+             done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&long_lived, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let make_cfg = |bin: PathBuf| StructuredSessionConfig {
+            session_id: "sess-pw".into(),
+            tab_id: "tab-pw".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(bin),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: None,
+            permission_mode: Some("default".into()),
+            provider_session_id: None,
+            fork_from: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+
+        let engine = StructuredChatEngine::new();
+        // 1. Foreground launch creates an adopted entry whose driver exits naturally.
+        let fg_info = engine
+            .start_session_with_lent_grant(make_cfg(short_lived), None, None)
+            .unwrap();
+        assert!(engine.is_adopted_by_foreground("sess-pw", "tab-pw", fg_info.instance_id));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while engine.is_alive("sess-pw", "tab-pw") {
+            assert!(Instant::now() < deadline, "short-lived provider did not exit");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        // 2. Prewarm replacing the dead foreground driver must get a fresh instance_id
+        //    with `adopted_by_foreground == false` so session.rs publishes its callback token.
+        let pw_info = engine
+            .prewarm_session_with_lent_grant(make_cfg(long_lived.clone()), None, None)
+            .unwrap()
+            .expect("prewarm should replace exited foreground driver");
+        assert!(pw_info.created_fresh);
+        assert_ne!(pw_info.instance_id, fg_info.instance_id);
+        assert!(
+            !engine.is_adopted_by_foreground("sess-pw", "tab-pw", pw_info.instance_id),
+            "prewarm replacing a dead foreground driver must start unadopted"
+        );
+
+        // 3. Foreground launch atomically adopts the live prewarmed driver under `sessions` lock,
+        //    so a subsequent `stop_prewarm_if_unadopted` leaves the adopted driver alive.
+        let reused = engine
+            .start_session_with_lent_grant(make_cfg(long_lived), None, None)
+            .unwrap();
+        assert_eq!(reused.instance_id, pw_info.instance_id);
+        assert!(!reused.created_fresh);
+        assert!(engine.is_adopted_by_foreground("sess-pw", "tab-pw", pw_info.instance_id));
+
+        engine.stop_prewarm_if_unadopted("sess-pw", "tab-pw", pw_info.instance_id);
+        assert!(
+            engine.is_alive("sess-pw", "tab-pw"),
+            "adopted prewarm driver must not be closed by stop_prewarm_if_unadopted"
+        );
+
+        engine.stop_session("sess-pw", "tab-pw").unwrap();
     }
 }
