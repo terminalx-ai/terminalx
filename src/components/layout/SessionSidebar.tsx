@@ -2577,6 +2577,10 @@ export function ConversationRow({
     prefs.sidebarSubtitleWorktree && !worker && !removed
       ? (session.worktreeName || (branch && branch !== "main" && branch !== "master" ? branch : null))
       : null;
+  const suffix = shape !== "one" ? null
+    : visibility.showDraftPreview && draft ? <DraftPreview text={draft} />
+    : worktreeSubtitle ? <span className="min-w-0 truncate">{worktreeSubtitle}</span>
+    : null;
   const prInfo = session.rowStatus?.branchStatus?.pr ?? null;
   const prState: "merged" | "draft" | "failing" | "open" | null =
     rowStatus.icon === "merged" || prInfo?.state === "MERGED"
@@ -2726,6 +2730,8 @@ export function ConversationRow({
               <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
+              {/* An idle row stays one line, so what a second line would say follows its title, giving way to it. */}
+              {suffix && <span data-testid="row-suffix" className="flex max-w-[45%] shrink-0 items-center text-xs text-faint">{suffix}</span>}
               {!shape && unreadDot}
               {botBadge && (
                 <span

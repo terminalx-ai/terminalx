@@ -1437,12 +1437,12 @@ it("restores on the first Escape even while Restore's tooltip is open and claims
   }
 });
 
-it("animates Maximize only when both the animations preference and the system allow motion", () => {
+it("animates Maximize unless the system asks for less motion, whether or not the raccoon is hidden", () => {
   prefsState.animations = false;
   const view = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-motion" />);
   fireEvent.click(screen.getByTestId("right-panel-maximize"));
   const aside = () => document.querySelector<HTMLElement>("[data-right-panel]")!;
-  expect(aside().className).not.toContain("duration-(--duration-panel)");
+  expect(aside().className).toContain("duration-(--duration-panel)");
   view.unmount();
   prefsState.animations = true;
   const matchMedia = window.matchMedia;

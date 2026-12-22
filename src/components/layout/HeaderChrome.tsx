@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HEADER_ICON_BUTTON, PanelToggleButton } from "@/components/ui/PanelToggleButton";
 import { cn } from "@/lib/cn";
-import { usePrefs } from "@/lib/prefs";
 import { useReducedMotion } from "@/lib/reducedMotion";
 
 /** One look for every icon button in a title strip; it lives beside the panel toggle that is built on it. */
@@ -23,7 +22,7 @@ export function HeaderPanelToggle({ panelOpen, onToggle, legacy = false, classNa
   className?: string;
 }) {
   const reduced = useReducedMotion();
-  const motion = usePrefs().animations && !reduced;
+  const motion = !reduced;
   const slot = useRef<HTMLSpanElement>(null);
   const [rendered, setRendered] = useState(!panelOpen);
   // Opened from here, focus would fall to the page as this folds away: hand it to the panel's own Hide panel.

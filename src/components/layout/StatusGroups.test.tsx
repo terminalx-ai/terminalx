@@ -241,11 +241,11 @@ describe("StatusGroups", () => {
     expect(screen.queryByRole("button", { name: /^Show \d+ more$/ })).toBeNull();
   });
 
-  it("stills the fold chevron when motion is off in the app or the system", () => {
+  it("stills the fold chevron when the system asks for less motion, not when the raccoon is hidden", () => {
     setPrefs({ animations: false });
     try {
       mountIdle();
-      expect(screen.getByTestId("status-group-fold").getAttribute("class")).not.toContain("transition");
+      expect(screen.getByTestId("status-group-fold").getAttribute("class")).toContain("transition-transform");
     } finally {
       setPrefs({ animations: true });
     }

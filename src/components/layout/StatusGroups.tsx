@@ -10,6 +10,7 @@ import {
   type SidebarStatusGroup,
   type SidebarStatusSession,
 } from "@/lib/sidebarView";
+import { useReducedMotion } from "@/lib/reducedMotion";
 import { isLocalKey } from "@/types/target";
 import { actionRow } from "./RowActions";
 import { cn } from "@/lib/cn";
@@ -110,7 +111,8 @@ const revealsOnRow = "invisible opacity-0 transition-opacity duration-100 group-
 function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, filtered, sessions, activeId, draw }: { status: SidebarStatusGroup; scope: string; onAdd?: () => void; filtered: boolean; sessions: T[]; activeId: string | null; draw: (rows: T[]) => ReactNode }) {
   const [stored, toggle] = useFold(`status:${scope}:${status}`, true);
   const [more, setMore] = useState(false);
-  // A filter shows every match, so it opens a folded group.
+  const reduced = useReducedMotion();
+  // A filter shows every match, so it opens a folded group and keeps none behind "Show N more".
   const open = stored || filtered;
   const label = SIDEBAR_STATUS_GROUP_LABELS[status];
   const count = sessions.length;
@@ -124,7 +126,7 @@ function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, fil
   return <li data-status-group={status} className="mb-2.5 last:mb-0"><StatusGroupContext.Provider value={status}><SidebarRowShapeContext.Provider value={status === "idle" ? "one" : "two"}>
     <div className={cn(actionRow, "flex h-8 min-w-0 items-center rounded-lg transition-colors duration-150 hover:bg-surface-hover")}>
       <button type="button" data-row-trigger onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-muted-foreground outline-none">
-        <ChevronDown aria-hidden data-testid="status-group-fold" className={cn("size-3 shrink-0 text-faint transition-transform duration-200", !open && "-rotate-90")} />
+        <ChevronDown aria-hidden data-testid="status-group-fold" className={cn("size-3 shrink-0 text-faint", !reduced && "transition-transform duration-200", !open && "-rotate-90")} />
         <StatusGroupIcon status={status} />
         <span data-status-group-label className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{label}</span>
         <span data-testid="status-group-count" className={cn("flex h-6 min-w-6 shrink-0 items-center justify-center font-mono text-xs tabular-nums text-faint", onAdd && yieldsToAdd)}>{count}</span>
@@ -136,17 +138,17 @@ function StatusGroup<T extends SidebarStatusSession>({ status, scope, onAdd, fil
     <FoldBody open={open} testId="status-group-rows">
       <ul className="flex flex-col [--indent:10px]">{draw(shown)}</ul>
       {capped && <>
-        <FoldBody open={more} testId="status-group-more-rows">
+        <FoldBody open={more || filtered} testId="status-group-more-rows">
           <ul className="flex flex-col [--indent:10px]">{draw(rest)}</ul>
         </FoldBody>
-        <button
+        {!filtered && <button
           type="button"
           aria-expanded={more}
           onClick={() => setMore((value) => !value)}
           className="flex h-7 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+10px)] pr-2 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         >
           {more ? "Show less" : `Show ${rest.length} more`}
-        </button>
+        </button>}
       </>}
     </FoldBody>
   </SidebarRowShapeContext.Provider></StatusGroupContext.Provider></li>;

@@ -36,14 +36,14 @@ export function toggleTerminalDrawer() {
  * Closed, it keeps the dock mounted (invisible and inert), so a shell never
  * remounts or flashes when the drawer comes back. Its space grows and shrinks
  * with the motion tokens while the dock slides with its top edge; the
- * animations preference and reduced motion turn that off. It is resized from
+ * system's Reduce motion turns that off. It is resized from
  * its top edge, saved when the drag ends.
  */
 export function TerminalDrawer({ sessionId, cwd }: { sessionId: string; cwd: string }) {
   const prefs = usePrefs();
   const open = prefs.terminalDrawerOpen;
   const reduced = useReducedMotion();
-  const motion = prefs.animations && !reduced;
+  const motion = !reduced;
   const root = useRef<HTMLDivElement>(null);
   const [column, setColumn] = useState(0);
   const [height, setHeight] = useState(prefs.terminalDrawerHeight);

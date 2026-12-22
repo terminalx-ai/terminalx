@@ -143,12 +143,12 @@ describe("the bottom terminal drawer", () => {
     }
   });
 
-  it("slides only when both the animations preference and the system allow motion", () => {
+  it("slides unless the system asks for less motion, whether or not the raccoon is hidden", () => {
     setPrefs({ terminalDrawerOpen: true, animations: true });
     const view = renderDrawer();
     expect(drawer().className).toContain("duration-(--duration-panel)");
     act(() => setPrefs({ animations: false }));
-    expect(drawer().className).not.toContain("duration-(--duration-panel)");
+    expect(drawer().className).toContain("duration-(--duration-panel)");
     view.unmount();
     setPrefs({ animations: true });
     const matchMedia = window.matchMedia;

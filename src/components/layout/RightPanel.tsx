@@ -1283,7 +1283,7 @@ export const RightPanel = memo(function RightPanel({
   // True only while Maximize/Restore animates the width; drags and window resizes stay instant.
   const [widthMotion, setWidthMotion] = useState(false);
   const reducedMotion = useReducedMotion();
-  const animateWidth = widthMotion && prefs.animations && !reducedMotion;
+  const animateWidth = widthMotion && !reducedMotion;
   const toggleMaximized = useCallback(() => {
     setWidthMotion(true);
     setMaximized((prev) => !prev);

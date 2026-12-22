@@ -84,13 +84,13 @@ describe("the header's Show panel button", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("right-panel-close")));
   });
 
-  it("folds with motion only when both the animations preference and the system allow it", () => {
+  it("folds with motion unless the system asks for less, whether or not the raccoon is hidden", () => {
     act(() => setPrefs({ animations: true }));
     const view = render(<PanelHarness />);
     const slot = () => screen.getByTestId("header-panel-toggle-slot");
     expect(slot().className).toContain("duration-(--duration-panel)");
     act(() => setPrefs({ animations: false }));
-    expect(slot().className).not.toContain("duration-(--duration-panel)");
+    expect(slot().className).toContain("duration-(--duration-panel)");
     view.unmount();
     act(() => setPrefs({ animations: true }));
     const matchMedia = window.matchMedia;

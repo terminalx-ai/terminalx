@@ -63,7 +63,7 @@ beforeEach(async () => {
 });
 afterEach(cleanup);
 
-const mount = () => render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
+const mount = (visibility?: Partial<import("./ProjectRail").SidebarVisibilityConfig>) => render(<TooltipProvider><ProjectRail visibility={visibility} onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
 
 async function boot(list: SessionEntry[]) {
   sessions = list;
@@ -424,6 +424,29 @@ describe("row shapes in the status and list layouts", () => {
       expect(slot.className).toContain("shrink-0");
       expect(row.querySelector("[data-row-actions]")!.className).toContain("right-2");
     }
+  });
+
+  it("keeps an idle row's draft or worktree on its one line, after the title", async () => {
+    await boot([session("quiet", "/repos/web", at(1), { worktreeName: "tidy-docs", cwd: "/repos/web/.raccoon/worktrees/tidy-docs", branch: "raccoon/tidy-docs" })]);
+    prefs.setPrefs({ sidebarLayout: "status" });
+    mount({ showDraftPreview: true });
+    const quiet = rowOf("quiet");
+    // Both are choices of the reader's: neither shows until asked for.
+    expect(within(quiet).queryByTestId("row-suffix")).toBeNull();
+    act(() => prefs.setPrefs({ sidebarSubtitleWorktree: true }));
+    const suffix = within(quiet).getByTestId("row-suffix");
+    expect(suffix.textContent).toBe("tidy-docs");
+    // On the title's own line, giving way to it, so the row keeps its height.
+    expect(suffix.parentElement).toBe(quiet.querySelector("[data-row-title]")!.parentElement);
+    expect(suffix.className).toContain("max-w-[45%]");
+    expect(quiet.getAttribute("data-row-lines")).toBe("1");
+    // An unsent draft takes the worktree's place, as on a two-line row.
+    const { setDraft, clearDrafts } = await import("@/lib/drafts");
+    act(() => setDraft("quiet-tab", "Finish the summary"));
+    expect(within(within(quiet).getByTestId("row-suffix")).getByTestId("row-draft").textContent).toBe("Finish the summary");
+    expect(within(quiet).queryByText("tidy-docs")).toBeNull();
+    act(() => clearDrafts((id) => id === "quiet-tab"));
+    act(() => prefs.setPrefs({ sidebarSubtitleWorktree: false }));
   });
 
   it("lists active sessions first as two-line rows, then idle ones under a folding Idle header", async () => {
