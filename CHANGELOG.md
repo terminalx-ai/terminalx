@@ -1,5 +1,13 @@
 # TerminalX changelog
 
+## 0.2.78
+
+- Autopilot automatic CI fixing: added opt-in automatic CI check fixing in Autopilot with per-project and per-run switches, per-job failed log collection, guarded single-commit pushes, protected-file and moved-test checks, diff previews before approval, and unified failure phrasing across engine and UI (#2069, #2070, #2072, #2073, #2074, #2081, #2083, #2086).
+- Cloud sessions, structured chats & model switching: tracked live structured chat agents as active without blocking idle cleanup, applied model and effort changes across Claude and Codex chats, surfaced waiting approvals and per-session worktrees in cloud sessions, stopped busy launches from blocking workspace tab listings, and polished cloud desktop screenshots, stats dismissal, Windows terminal paste, and shell restarts (#2059).
+- Runtime, networking & Codex/Windows reliability: vendored patched `ureq 2.12.1` and hardened desktop socket handling so connections closed right after an answer on macOS no longer panic or drop responses (#2079, #2080); recovered Codex chats after thread refusal, fixed Windows SSH `Include` wildcard matching and watched paths (#2078); and allowed worktree deletion when a session runs in a plain folder above it (#2075).
+- Desktop UX & interaction polish: kept chat footer banners opaque and moved Session Overview left of the right-panel toggle (#2085), kept toast decks steady while hovered, focused, or pressed (#2071), closed dialogs on a single Escape key over tooltips while keeping chat lists open (#2077), and enforced readable session titles across widths (#2076).
+- Mobile & test hygiene: bumped mobile to `0.1.13` (build `17`), isolated `serve` tests from host agent binaries and keys (#2082), stabilized PR comment WebKit layout checks (#2084), and expanded nightly/manual macOS CI timeouts (#2079).
+
 ## 0.2.77
 
 - Autopilot & CI pipelines: added Autopilot trial mode (#2056), surfaced runs waiting on user action in Overview (#2039), clarified what Autopilot is waiting for while counting only human answers (#2068), limited each pull request to a single unfinished Autopilot run (#2064), and pushed author fixes automatically when a user forwards a failed check (#2038).
