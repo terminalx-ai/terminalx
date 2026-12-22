@@ -166,7 +166,7 @@ function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
   return (
     <section aria-label="CI fixes" data-testid="pipeline-ci-fixes" className="min-w-0 rounded-lg bg-well text-xs">
       <div className="flex items-baseline justify-between gap-2 px-3 py-2"><span className="font-medium">CI fixes</span><span className="text-2xs text-muted-foreground">{used} of {ciFix.maxRounds} used</span></div>
-      <ol className="divide-y divide-hairline border-t border-hairline">
+      {(made.length > 0 || current) && <ol className="divide-y divide-hairline border-t border-hairline">
         {made.map((fix) => (
           <li key={fix.round} className="flex min-w-0 items-baseline gap-2 px-3 py-2">
             <span className="shrink-0 tabular-nums text-faint">{fix.round}</span>
@@ -179,7 +179,7 @@ function CiFixes({ ciFix, working }: { ciFix: CiFix; working: boolean }) {
           <span className="min-w-0 flex-1 truncate">For {namesOf(ciFix.checks.map((name) => ({ name })))}</span>
           <span className="shrink-0 text-muted-foreground">In progress</span>
         </li>}
-      </ol>
+      </ol>}
     </section>
   );
 }
