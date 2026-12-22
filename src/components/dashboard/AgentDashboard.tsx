@@ -379,7 +379,7 @@ export function AgentDashboard() {
   return (
     <TeamArtifactsFrame>
     <div className="@container flex min-h-0 flex-1 flex-col">
-      <header className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-hairline px-4 py-2.5 @min-[1100px]:flex-nowrap @min-[1100px]:gap-1.5">
+      <header className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-hairline px-4 py-2.5 @min-[1100px]:gap-1.5">
         <SearchField inputRef={searchRef} query={query} onQuery={setQuery} />
         <div className="order-3 flex w-full flex-wrap items-center gap-1.5 @min-[1100px]:order-none @min-[1100px]:w-auto @min-[1100px]:flex-nowrap">
         {showLegacyPeople && <PeopleChip people={people} selected={preferences.owners} onChange={(owners) => setPreferences({ ...preferences, owners })} />}
@@ -477,7 +477,8 @@ export function AgentDashboard() {
           )}
         </FilterChip>
         </div>
-        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 @min-[1100px]:shrink-0 @min-[1100px]:flex-nowrap">
+        {/* On one line this takes what it needs first, down to New session alone, and the search the rest; with no room for that much the line breaks. */}
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 @min-[1100px]:max-w-max @min-[1100px]:grow-[1000] @min-[1100px]:basis-[140px] @min-[1100px]:flex-nowrap @min-[1100px]:justify-end">
           {[...visibleIds].map((orgId) => <PresenceFaces key={orgId} orgId={orgId} />)}
           {showLegacyPeople && <ActiveNow people={people} />}
           <NewSessionButton onClick={() => openNewSession()} />

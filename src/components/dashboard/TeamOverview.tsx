@@ -177,7 +177,7 @@ export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact 
   const presence = useReadyPresence(orgId);
   const { roster, error } = useOrganizationRoster(orgId, presence.state === "live");
   const catalog = useCloudCatalog();
-  const unavailable = (label: string) => quiet ? null : <span className={cn("shrink-0 text-2xs text-faint", className)} aria-label={compact ? label : undefined} title={compact ? label : undefined}>{compact ? "—" : label}</span>;
+  const unavailable = (label: string) => quiet ? null : <span className={cn("min-w-0 truncate text-2xs text-faint", className)} aria-label={compact ? label : undefined} title={label}>{compact ? "—" : label}</span>;
   if (presence.state !== "live") return unavailable(presence.state === "loading" ? "Loading presence…" : presence.state === "stale" ? "Presence stale" : "Presence unavailable");
   const people = (workspaceId ? presence.workspaces.find((row) => row.workspaceId === workspaceId)?.activeMembers : presence.activeMembers);
   if (!people) return unavailable("Presence unavailable");
