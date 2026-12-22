@@ -5,13 +5,13 @@ import {
   ChevronDown,
   ChevronUp,
   Cloud,
-  Loader2,
   Monitor,
   Search,
   Server,
   ServerOff,
   Settings,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { reconnectMachine } from "@/lib/machineConnections";
 import { filterBotHostOptions, type BotHostOption } from "./botHostOptions";
@@ -153,7 +153,7 @@ export function BotHostPicker({
             data-testid={`new-bot-host-reconnect-${item.machineId}`}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline-strong bg-well px-2 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-60"
           >
-            {isReconnecting && <Loader2 className="size-3 animate-spin" />}
+            {isReconnecting && <ProcessingMark size={12} tone="current" decorative />}
             <span>{isReconnecting ? "Reconnecting" : "Reconnect"}</span>
           </button>
         ) : active ? (

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2 } from "@/icons";
+import { AlertTriangle } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { getAccount, useAccount } from "@/lib/account";
 import { issues, type CloudWorkspaceListItem } from "@/lib/api";
@@ -121,7 +122,7 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
         data-testid="cloud-resume-progress"
         className="flex shrink-0 items-center gap-2.5 border-b border-hairline bg-well/60 px-4 py-3 text-xs text-muted-foreground"
       >
-        <Loader2 aria-hidden className="size-3.5 shrink-0 text-info motion-safe:animate-spin" />
+        <ProcessingMark size={14} tone="info" decorative />
         <div className="min-w-0">
           <span className="font-medium text-foreground">Resuming workspace…</span>
           <span className="ml-2 text-muted-foreground">{detail}</span>

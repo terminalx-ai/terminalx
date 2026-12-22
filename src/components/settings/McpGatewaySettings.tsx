@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, ChevronRight, KeyRound, Network, Plus, RefreshCw, ShieldAlert, Trash2, Wifi } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { McpGatewayApprovalModal } from "@/components/mcp/McpGatewayApprovalModal";
 import {
   hasMcpGatewayApprovalHost,
@@ -316,7 +317,7 @@ export function McpGatewaySettings() {
               disabled={!config || testing || busy}
               onClick={() => void handleTestConnection()}
             >
-              {testing ? <RefreshCw aria-hidden className="animate-spin" /> : <Wifi aria-hidden />}
+              {testing ? <ProcessingMark size="icon" tone="current" decorative /> : <Wifi aria-hidden />}
               {testing ? "Testing…" : "Test connection"}
             </Button>
           </div>
@@ -759,7 +760,7 @@ function SharedLoopbackGatewayCard() {
             aria-label="Refresh loopback gateway status"
             onClick={() => void loadLoopback(true)}
           >
-            <RefreshCw aria-hidden className={cn(refreshing && "animate-spin")} />
+            {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw aria-hidden />}
           </Button>
         </div>
       </div>

@@ -1,8 +1,8 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitSource } from "@/lib/gitSource";
 import type { ChangedFile } from "@/types/session";
-import { COMBINED_READ_CONCURRENCY, useCombinedDiffContents } from "./CombinedDiffContents";
+import { COMBINED_READ_CONCURRENCY, CONTENTS_STALL_MS, useCombinedDiffContents, useContentsArriving } from "./CombinedDiffContents";
 
 afterEach(cleanup);
 const BASE = "a".repeat(40);
@@ -117,5 +117,52 @@ describe("Combined diff content reads", () => {
     expect(result.current.contents["a.ts"]).toBeUndefined();
     await waitFor(() => expect(result.current.contents["a.ts"]?.after).toBe("second source"));
     expect(second.fileContentsAt).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("waiting for text that is still arriving", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const arriving = (first: { loading: boolean; read: number }) => renderHook((props: { loading: boolean; read: number }) => useContentsArriving(props.loading, props.read), { initialProps: first });
+
+  it("waits longer while files keep arriving, and gives up on one that never answers", () => {
+    const view = arriving({ loading: true, read: 0 });
+    act(() => void vi.advanceTimersByTime(CONTENTS_STALL_MS - 1));
+    view.rerender({ loading: true, read: 1 });
+    act(() => void vi.advanceTimersByTime(CONTENTS_STALL_MS - 1));
+    expect(view.result.current).toBe(true);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(view.result.current).toBe(false);
+    // The next load is waited for again.
+    view.rerender({ loading: false, read: 2 });
+    view.rerender({ loading: true, read: 0 });
+    expect(view.result.current).toBe(true);
+  });
+
+  it("is not kept waiting by status polls that read the same files again", () => {
+    const view = arriving({ loading: true, read: 2 });
+    for (let poll = 0; poll < 4; poll++) {
+      act(() => void vi.advanceTimersByTime(CONTENTS_STALL_MS / 4));
+      view.rerender({ loading: true, read: 0 });
+      view.rerender({ loading: true, read: 2 });
+    }
+    expect(view.result.current).toBe(false);
+  });
+
+  it("waits for a poll to read again what was there, but not for a file that no longer answers", () => {
+    const view = arriving({ loading: true, read: 2 });
+    act(() => void vi.advanceTimersByTime(CONTENTS_STALL_MS));
+    expect(view.result.current).toBe(false);
+    view.rerender({ loading: true, read: 0 });
+    expect(view.result.current).toBe(true);
+    view.rerender({ loading: true, read: 2 });
+    expect(view.result.current).toBe(false);
+    // This time only one comes back.
+    view.rerender({ loading: true, read: 0 });
+    view.rerender({ loading: true, read: 1 });
+    act(() => void vi.advanceTimersByTime(CONTENTS_STALL_MS - 1));
+    expect(view.result.current).toBe(true);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(view.result.current).toBe(false);
   });
 });

@@ -234,7 +234,7 @@ export function VoiceModeBar({
             data-testid="voice-refresh-models"
             className="shrink-0 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
           >
-            <RefreshCw className={cn("size-3", setupBusy && "animate-spin")} aria-hidden="true" />
+            {setupBusy ? <ProcessingMark size={12} tone="current" decorative /> : <RefreshCw className="size-3" aria-hidden="true" />}
           </Button>
         )}
 

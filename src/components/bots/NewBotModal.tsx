@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { LayoutGrid, Loader2, X } from "@/icons";
+import { LayoutGrid, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage } from "@/lib/api";
@@ -641,7 +642,7 @@ export function NewBotModal({
               )}
               data-testid="bots-hire-submit"
             >
-              {busy && <Loader2 className="size-3.5 animate-spin" />}
+              {busy && <ProcessingMark size={14} tone="current" decorative />}
               <span>Create</span>
               <kbd className="rounded border border-background/20 bg-background/10 px-1.5 py-0.5 font-mono text-2xs leading-none text-background/80">
                 {isMac ? "⌘↵" : "Ctrl ↵"}

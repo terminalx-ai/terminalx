@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudCatalogState } from "@/lib/cloudCatalog";
 import type { AccountStatus, CloudWorkspaceListItem } from "@/lib/api";
 import type { ReassignedNotice } from "@/lib/desktopInbox";
@@ -16,7 +16,9 @@ vi.mock("@/lib/dataPrivacy", () => ({ privacyEnabled: () => false, useDataPrivac
 vi.mock("@/lib/settingsLinks", () => ({ openOrganizationSettings: f.settings }));
 vi.mock("@/components/people/MemberProfile", () => ({ memberName: (person: { displayName: string }) => person.displayName, MemberProfile: () => <span /> }));
 import { dismissWorkspaceReassignReceipt, useWorkspaceReassignReceipt } from "@/lib/workspaceFollowing";
-import { WorkspaceReassignDialog, WorkspaceFollowButton } from "./WorkspaceFollowing";
+import { WorkspaceReassignDialog, WorkspaceFollowButton, WorkspaceFollowItem } from "./WorkspaceFollowing";
+import { DropdownMenu, DropdownMenuContent } from "@/components/ui/menu";
+import { dismissError, getErrorToasts } from "@/lib/errorToasts";
 import { WorkspaceReassignedNotices } from "@/components/layout/WorkspaceReassignedNotices";
 let item: CloudWorkspaceListItem;
 beforeEach(() => {
@@ -78,6 +80,41 @@ it("does not optimistically show Following, and hides the feature when the nativ
   expect(screen.queryByRole("button", { name: "Following" })).toBeNull();
 });
 
+describe("Follow in a workspace's menu", () => {
+  const menu = () => <DropdownMenu open><DropdownMenuContent><WorkspaceFollowItem item={item} /></DropdownMenuContent></DropdownMenu>;
+  afterEach(() => { for (const toast of getErrorToasts()) dismissError(toast.id); });
+
+  it("follows and unfollows by what the list says", async () => {
+    const view = render(menu());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Follow" }));
+    await waitFor(() => expect(f.follow).toHaveBeenCalledWith("org", "workspace"));
+    await waitFor(() => expect(f.refresh).toHaveBeenCalledWith("org"));
+    view.unmount();
+    item = { ...item, following: true }; f.catalog.orgs.org!.workspaces = [item];
+    render(menu());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Following" }));
+    await waitFor(() => expect(f.unfollow).toHaveBeenCalledWith("org", "workspace"));
+  });
+
+  it("says why it was refused, after the menu has closed", async () => {
+    f.follow.mockRejectedValueOnce({ code: "workspace_following_unavailable" });
+    const view = render(menu());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Follow" }));
+    view.unmount();
+    await waitFor(() => expect(getErrorToasts().map((toast) => [toast.title, toast.action])).toEqual([["Couldn't follow the workspace", "Workspace preferences are currently unavailable"]]));
+  });
+
+  it("is not offered while the feature is held, or where the list is not live", () => {
+    f.status.phase2Readiness = { org: ["team.presence.v1"] };
+    const view = render(menu());
+    expect(screen.queryByRole("menuitem")).toBeNull();
+    view.unmount();
+    f.status.phase2Readiness = { org: ["team.follow-reassign.v1"] };
+    f.catalog.orgs.org!.source = "cache" as never;
+    render(menu());
+    expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+});
 it("does not reveal a late reassignment result or note after account context changes", async () => {
   let finish!: (value: ReturnType<typeof response>) => void;
   f.reassign.mockReturnValueOnce(new Promise<ReturnType<typeof response>>((resolve) => { finish = resolve; }));

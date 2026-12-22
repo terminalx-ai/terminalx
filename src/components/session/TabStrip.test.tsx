@@ -36,7 +36,7 @@ const { workspaceRow } = await import("@/lib/sessionTabs");
 const { backend, FEATURE } = await import("@/test/tabsBackend");
 const { TabsHarness } = await import("@/test/TabsHarness");
 const { bootSessions, refreshSessions, selectSession, getSessionStore } = await import("@/lib/sessions");
-const { bootBrowser, refreshBrowserPages } = await import("@/lib/browser");
+const { bootBrowser, isPanelBrowserPage, refreshBrowserPages } = await import("@/lib/browser");
 const { dropSessionTerminals, openTerminal, setSelectedAgent } = await import("@/lib/terminal");
 const { resetTabLayouts } = await import("@/lib/tabLayouts");
 const { setPrefs } = await import("@/lib/prefs");
@@ -206,17 +206,16 @@ describe("the tab shortcuts", () => {
     expect(shown()).toBe("Terminal 1");
   });
 
-  it("count the row as shown, across the workspace's sessions, and never reach another workspace", async () => {
+  it("count the row as shown, and never reach another session or workspace", async () => {
     render(<TabsHarness />);
     press(composer(), { ...digit(4), shiftKey: true });
     await flush();
-    // The fourth tab is the other session's: its session is opened with it.
-    expect(getSessionStore().selectedSessionId).toBe("b");
-    expect(shown()).toBe("Docs");
+    // The fourth is the workspace's page: the other session's tab is not in the row.
+    expect(shown()).toBe("Page page-feature");
     for (let n = 1; n <= 9; n++) {
       press(composer(), { ...digit(n), shiftKey: true });
       await flush();
-      expect(getSessionStore().selectedSessionId).not.toBe("other");
+      expect(getSessionStore().selectedSessionId).toBe("a");
     }
   });
 
@@ -261,7 +260,7 @@ describe("the tab shortcuts", () => {
     expect(backend.callsOf("remove_tab")).toEqual([{ sessionId: "a", tabId: "a3" }]);
     expect(names()).not.toContain("Review");
     // Its neighbour took the view.
-    expect(shown()).toBe("Docs");
+    expect(shown()).toBe("Page page-feature");
 
     // Ctrl+Alt+Shift+T off macOS: the browser's own keys switch a tab to its terminal view here.
     press(composer(), { key: "T", code: "KeyT", altKey: true, shiftKey: true });
@@ -433,13 +432,19 @@ describe("review tabs in the workspace row", () => {
     expect(shown()).toBe(label(kind));
   });
 
-  it.each(["agent", "terminal", "browser"] as const)("a new %s tab replaces the review, and reopening an agent selects its transcript", async (kind) => {
+  it.each(["agent", "terminal", "browser"] as const)("a new %s tab leaves the review open behind it, and reopening an agent selects its transcript", async (kind) => {
     render(<TabsHarness reviews />);
     act(() => { openReview("diff"); });
     const row = workspaceRow(getSessionStore().sessions.find((s) => s.id === "a")!);
     await act(() => newTab(row, kind === "agent" ? { kind, harness: "claude", mode: "bypassPermissions" } : { kind }));
-    expect(review()).toBeNull();
-    expect(getTerminalState().selected.a.kind).toBe(kind);
+    if (kind === "browser") {
+      // A page opens in the right panel, beside the review.
+      expect(isPanelBrowserPage(backend.pages.at(-1)!.id)).toBe(true);
+      expect(review()).not.toBeNull();
+    } else {
+      expect(review()).toBeNull();
+      expect(getTerminalState().selected.a.kind).toBe(kind);
+    }
     // Close an agent, open a review, then reopen the agent via its real shortcut.
     press(composer(), { ...digit(2), shiftKey: true });
     press(composer(), { key: "w", code: "KeyW" });
