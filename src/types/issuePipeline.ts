@@ -240,7 +240,7 @@ export interface IssuePipelineSettings {
   trialSessions?: string;
   /** The same for "Resolve conflicts automatically". */
   resolveConflicts?: boolean;
-  /** Sending failed checks to the author without being asked. Absent is off. */
+  /** Sending failed checks to the author without being asked. Absent where the engine cannot (`canFixChecks`). */
   fixChecks?: { enabled: boolean; maxRounds: number; rerunFirst: boolean };
   maxResolutions?: number;
   /** A person merges whatever the switch says. */

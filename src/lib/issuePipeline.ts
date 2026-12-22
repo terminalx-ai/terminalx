@@ -379,6 +379,16 @@ export function checksFailedDetail(pipeline: IssuePipeline): string | null {
 
 // ---- fixing failed checks
 
+/**
+ * Whether this app can fix failed checks at all: only an engine that can
+ * sends `fixChecks` with a project's settings, chosen or not. Absent is "it
+ * cannot", never "off", and nothing then offers or sends it. Ask with the
+ * settings as they came, before `fixChecksOf` fills them in.
+ */
+export function canFixChecks(settings: Pick<IssuePipelineSettings, "fixChecks"> | null | undefined): boolean {
+  return settings?.fixChecks != null;
+}
+
 /** A project's choice for failed checks, with the defaults for whatever it has not set: off, three fixes, one run again first. */
 export function fixChecksOf(settings: Pick<IssuePipelineSettings, "fixChecks">): NonNullable<IssuePipelineSettings["fixChecks"]> {
   return { enabled: false, maxRounds: 3, rerunFirst: true, ...settings.fixChecks };
