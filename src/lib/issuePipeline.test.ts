@@ -577,12 +577,17 @@ describe("a pipeline on its session's card", () => {
   });
 });
 
-it("says on the card what a failed check's note adds, and the whole note when it adds nothing", async () => {
-  const { pipelineSummary } = await load();
-  const note = (note: string) => pipelineSummary(pipeline({ stage: "merge", state: "needsYou", reason: { kind: "checksFailed", names: ["build"] }, note })).note;
-  expect(note("A check failed on the reviewed commit: build v1.2.")).toBe("A check failed on the reviewed commit: build v1.2.");
-  expect(note("Checks failed on the reviewed commit: a, b, c, d and 2 more. Answer in the terminal.")).toBe("Answer in the terminal.");
-  expect(note("Still failing after 3 CI fixes: build.")).toBe("Still failing after 3 CI fixes: build.");
+it.each([
+  ["nothing more", ["build v1.2"], "A check failed on the reviewed commit: build v1.2.", null],
+  ["what to do, after a name with a full stop in it", ["Node v18. build"], "A check failed on the reviewed commit: Node v18. build. Answer in the terminal.", "Answer in the terminal."],
+  ["what to do, after more names than are listed", ["a", "b. c", "d", "e", "f", "g"], "Checks failed on the reviewed commit: a, b. c, d, e and 2 more. Answer in the terminal.", "Answer in the terminal."],
+  ["another sentence", ["build"], "Still failing after 3 CI fixes: build.", "Still failing after 3 CI fixes: build."],
+  ["nothing that could be part of a name", ["lint"], "A check failed on the reviewed commit: Node v18. build. Answer in the terminal.", null],
+])("reads a failed check's note for what it adds: %s", async (_, names, note, detail) => {
+  const { checksFailedDetail, pipelineSummary } = await load();
+  const run = pipeline({ stage: "merge", state: "needsYou", reason: { kind: "checksFailed", names }, note });
+  expect(checksFailedDetail(run)).toBe(detail);
+  expect(pipelineSummary(run).note).toBe(detail ?? note);
 });
 
 describe("Trial", () => {

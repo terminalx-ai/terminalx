@@ -345,17 +345,22 @@ export function checksHeadline(view: PipelineChecksView | null): PipelineHeadlin
   return { label: view.counts.failed.length === 1 ? "A required check failed" : "Required checks failed", tone: "failed" };
 }
 
-/** How the engine begins the note of a failed check; the panel's list and the chip say the same. */
-const CHECKS_FAILED = /^(?:A check|Checks) failed on the reviewed commit: .*?\.(?: |$)/;
-
 /**
  * What a stop on a failed check says beyond the check itself, as when the
  * author's terminal holds the message for it and a person has to answer
- * there; null when the note says no more than which check failed.
+ * there; null when the note says no more than which check failed. The
+ * engine's own sentence (`StopReason::ChecksFailed`, `some` in gate.rs) is
+ * built again from the names, since a name may hold a full stop itself.
  */
 export function checksFailedDetail(pipeline: IssuePipeline): string | null {
-  if (pipeline.state !== "needsYou" || pipeline.reason?.kind !== "checksFailed" || !pipeline.note) return null;
-  return pipeline.note.replace(CHECKS_FAILED, "").trim() || null;
+  const { note, reason } = pipeline;
+  if (pipeline.state !== "needsYou" || reason?.kind !== "checksFailed" || !note) return null;
+  const names = Array.isArray(reason.names) ? reason.names : [];
+  const listed = `${names.slice(0, 4).join(", ")}${names.length > 4 ? ` and ${names.length - 4} more` : ""}`;
+  const lead = `${names.length === 1 ? "A check" : "Checks"} failed on the reviewed commit: ${listed}.`;
+  if (note.startsWith(lead)) return note.slice(lead.length).trim() || null;
+  // Its sentence with other names: which part is the instruction cannot be told, so none is claimed.
+  return /^(?:A check|Checks) failed on the reviewed commit: /.test(note) ? null : note;
 }
 
 // ---- fixing failed checks
