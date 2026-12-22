@@ -10,7 +10,7 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
+import { ArrowLeft, ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -40,12 +40,11 @@ import { EmptySession } from "./EmptySession";
 import { TabAccountLabel } from "./TabStrip";
 import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
 import { runTerminalOpen } from "@/lib/errorToasts";
-import { activateLatestTerminal, selectSessionTab, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
+import { activateLatestTerminal, selectSessionTab, setSelectedBrowser, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
 import { TerminalChatProvider } from "@/components/terminal/TerminalChat";
 import { TerminalView } from "@/components/terminal/TerminalView";
-import { bootBrowser, pagesFor, useBrowser } from "@/lib/browser";
-import { setLastFocused } from "@/lib/editors";
-import { useFileTabShortcuts } from "@/components/editor/useFileTabShortcuts";
+import { bootBrowser, getBrowserState, pagesFor, useBrowser } from "@/lib/browser";
+import { setLastFocused, useEditors } from "@/lib/editors";
 import { clampPanelWidth, PANEL_DEFAULT, panelBounds, RightPanel } from "@/components/layout/RightPanel";
 import { useTabLogEvents } from "@/lib/agentEvents";
 import type { TabEntry } from "@/types/session";
@@ -81,7 +80,7 @@ import { openForwardCount, usePortForwards } from "@/lib/portForwards";
 import { MachineSessionChip, MachineSessionStrips, MachineTerminalDock } from "@/components/machines/MachineSession";
 import { MachineRunMenu } from "@/components/machines/MachineRunPanes";
 import { selectCloudTerminal } from "@/lib/cloudTerminals";
-import { onPanelTab, peekPanelTab, rememberedPanelTab, showPanelTab } from "@/lib/panelTab";
+import { onPanelTab, peekPanelTab, rememberedPanelTab, sessionWithoutPanel, showPanelTab } from "@/lib/panelTab";
 import { useAccount } from "@/lib/account";
 import { isQuickChat, quickChatPlace, sessionProjectName, useSessionIsGit } from "@/lib/quickChats";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -189,6 +188,8 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
   const live = tab.status === "in_progress" || tab.status === "waiting";
   const workspace = managedWorkspaceFor(session);
   const chatTabId = activeChatTabIdForSession(session);
+  // A shell an agent was started in is that agent's tab (#437), not a shell of the panel's.
+  const agentPanes = useMemo(() => session.tabs.flatMap((item) => item.pane ?? []), [session.tabs]);
   const sendToChat = useMemo(
     () =>
       chatTabId
@@ -225,6 +226,7 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
         settleSessionId={workspace ? session.id : undefined}
         workspace={workspace}
         terminals
+        agentPanes={agentPanes}
         computer
         browser
       />
@@ -962,7 +964,7 @@ export const SessionView = memo(function SessionView({
   const cloudTerminals = cloud?.terminals ?? [];
   const browserState = useBrowser();
   const browserPages = local
-    ? pagesFor(browserState.pages, session.cwd).filter((page) => !browserState.panelPageIds?.has(page.id))
+    ? pagesFor(browserState.pages, session.cwd).filter((page) => compact || !browserState.panelPageIds?.has(page.id))
     : [];
   useEffect(() => {
     if (local && !optimistic) void bootBrowser();
@@ -978,24 +980,28 @@ export const SessionView = memo(function SessionView({
   const restored = !cloud && !compact ? savedPanes.flatMap((pane) => candidates.filter((tab) => tabKey(tab.kind, tab.id) === pane.active))[0] : undefined;
   const requested = followedSelection(session, terminals.selected[session.id] ?? restored);
   // Terminals, browser pages and files live in the Right Sidebar — never in the center Chat pane.
-  const terminalIds: string[] = [];
+  // The floating window and a bot's chat have no sidebar: shells and pages show here, and files in the editor pane.
+  const terminalIds: string[] = compact ? shellPanes.map((pane) => pane.id) : [];
   const shownTab = useRef<{ sessionId: string; tab: SelectedSessionTab } | null>(null);
-  const kept = cloud && shownTab.current?.sessionId === session.id ? shownTab.current.tab : null;
+  const lastShown = shownTab.current?.sessionId === session.id ? shownTab.current.tab : null;
+  const kept = cloud ? lastShown : null;
+  const inCenter = (tab: SelectedSessionTab | null | undefined) => (tab?.kind === "agent" || (compact && tab?.kind !== "review") ? tab : null);
   const agentIds = session.tabs.map((tab) => tab.id);
   const selected: SelectedSessionTab | null = resolveSessionTab({
-    requested: requested?.kind === "agent" ? requested : undefined,
-    current: kept?.kind === "agent" ? kept : null,
+    requested: inCenter(requested) ?? undefined,
+    // Opening something in the panel leaves the chat that was on screen where it is.
+    current: inCenter(kept ?? (requested && !inCenter(requested) ? lastShown : null)),
     agentIds,
     activeTab: session.activeTab,
     terminalIds,
-    browserIds: [],
+    browserIds: compact ? browserPages.map((page) => page.id) : [],
     reviewIds: [],
   });
   // The asked-for tab is restored across reloads, before its shell or page has loaded. Until it is the
   // tab shown, the fallback on screen is no request: following it would rewrite the panes' saved tabs.
   const selectionShown = !!terminals.selected[session.id] && !!requested && selected?.kind === requested.kind && selected.id === requested.id;
   const opened = !!kept || (!!session.activeTab && agentIds.includes(session.activeTab));
-  shownTab.current = cloud && selected && opened ? { sessionId: session.id, tab: selected } : null;
+  shownTab.current = selected && (!cloud || opened) ? { sessionId: session.id, tab: selected } : null;
   // The sidebar marks the row of the tab that is on screen.
   const selectedKind = selected?.kind ?? null;
   const selectedId = selected?.id ?? null;
@@ -1093,16 +1099,27 @@ export const SessionView = memo(function SessionView({
     if (activeTab && terminalOffer?.available) void toggleTabView(session, activeTab, viewPlace);
   });
   // Files, browser and terminals always open in the Right Sidebar (never as center tabs).
-  const filesInPanes = false;
   const tabsInPanes = (!cloud && !compact) || remotePanes;
   const paneLayout = useWorkspacePaneLayout(session, selected, stripRow, remoteTabRow);
   const activeSplitTree = useWorkspaceSplitTree(paneLayout.row.workspace);
   const switchInPaneStrip = false;
   // The header's own switch (only visible when experimental chat↔terminal handoff is enabled or a tab is already in terminal view).
   const switchInHeader = !!activeTab && !!terminalOffer?.available && (!activeIsTerminal || terminalHasConversation) && !switchInPaneStrip;
-  const hasEditors = false;
-  const shownFile = null;
-  useFileTabShortcuts(session.id, shownFile, filesInPanes);
+  // With no right panel, the session's files and reviews are in the editor pane beside the chat.
+  const editors = useEditors();
+  const hasEditors = compact && editors.editors.some((entry) => entry.sessionId === session.id);
+  useLayoutEffect(() => {
+    if (!compact) return;
+    const restore = sessionWithoutPanel();
+    // A page asked for in the panel's Browser shows here instead.
+    const stop = onPanelTab((tab) => {
+      const page = getBrowserState().focusedPanelPageId;
+      if (tab === "browser" && page) setSelectedBrowser(session.id, page);
+    });
+    return () => { stop(); restore(); };
+  }, [compact, session.id]);
+  // A shell or a page covers the chat here, and nothing else in this view leads back to it.
+  const backToChat = compact && !!selected && selected.kind !== "agent" ? (session.tabs.find((tab) => tab.id === session.activeTab) ?? session.tabs[0])?.id : undefined;
   // The same switch as a row of the title bar's '…' menu (uniformly gated by Experimental handoff on local & cloud).
   const menuTerminalView: SessionMenuTerminalView | null = terminalHandoffAllowed
     ? {
@@ -1827,6 +1844,13 @@ export const SessionView = memo(function SessionView({
                   } : undefined}
                 />
               ) : <>
+              {backToChat && (
+                <div className="flex h-9 shrink-0 items-center border-b border-hairline bg-card px-2">
+                  <Button variant="ghost" size="xs" onClick={() => void setActiveTab(session.id, backToChat)}>
+                    <ArrowLeft /> Back to chat
+                  </Button>
+                </div>
+              )}
               {session.tabs.map((t) => {
                 const isActive = selected?.kind === "agent" && t.id === selected.id;
                 return (
@@ -1863,7 +1887,7 @@ export const SessionView = memo(function SessionView({
                   role="tabpanel"
                   aria-labelledby={labelledBy({ kind: "terminal", id: pane.id })}
                   aria-hidden={selected?.kind !== "terminal" || pane.id !== selected.id}
-                  className={cn("absolute inset-0", (selected?.kind !== "terminal" || pane.id !== selected.id) && "invisible")}
+                  className={cn("absolute inset-0", backToChat && "top-9", (selected?.kind !== "terminal" || pane.id !== selected.id) && "invisible")}
                 >
                   <TerminalView id={pane.id} visible={pane.id === activeShell?.id} moveToDock={!compact} shell />
                   {pane.exited && (
@@ -1908,7 +1932,7 @@ export const SessionView = memo(function SessionView({
                   role="tabpanel"
                   aria-labelledby={labelledBy({ kind: "browser", id: page.id })}
                   aria-hidden={!isActive}
-                  className={cn("absolute inset-0", !isActive && "invisible")}
+                  className={cn("absolute inset-0", backToChat && "top-9", !isActive && "invisible")}
                 >
                   {isActive && <Suspense fallback={null}><BrowserView session={session} page={page} active /></Suspense>}
                 </div>
@@ -1923,7 +1947,7 @@ export const SessionView = memo(function SessionView({
               )}
               </>}
             </div>
-            {!start && hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active selectedTab={selected} /></Suspense>}
+            {!start && hasEditors && <Suspense fallback={null}><EditorSplit sessionId={session.id} active everything selectedTab={selected} /></Suspense>}
           </div>
         </section>
       </div>

@@ -1,5 +1,6 @@
 import { closeEditor, getEditors, openReview } from "@/lib/editors";
-import { agent, api, type TabLayout } from "@/lib/api";
+import { agent, api, pty, type TabLayout } from "@/lib/api";
+import { confirmInApp } from "@/lib/confirm";
 import type { SessionEntry } from "@/types/session";
 import { getBrowserState, navigateBrowserPage, openBrowserTab, refreshBrowserPages } from "@/lib/browser";
 import { getDraft } from "@/lib/drafts";
@@ -11,7 +12,7 @@ import { forgetCloseUndoFor } from "@/lib/closeUndo";
 import { isByHand } from "@/lib/tabFront";
 import { closedTabsOf, dropClosedTab, forgetClosed, getTabState, moveToPane, newPaneId, nextPaneId, panesOf, moveKey, refreshTabState, rememberClosed, saveTabLayout, settleLayout, tabKey, type ClosedHere, type TabStore } from "@/lib/tabLayouts";
 import { startTabAgent } from "@/lib/tabViews";
-import { openTerminal, type SelectedSessionTab } from "@/lib/terminal";
+import { openTerminal, type SelectedSessionTab, type TerminalPane } from "@/lib/terminal";
 
 export { workspaceRow, type TabRow };
 
@@ -317,6 +318,31 @@ export function busyTabs(tabs: readonly PeerTab[], running: ReadonlySet<string> 
     if (isShellPeer(tab) && !peerShell(tab)?.exited && running.has(peerPaneId(tab) ?? "")) reasons.push("running a command");
     if (tab.kind === "agent" && getDraft(tab.id).trim()) reasons.push("unsent draft");
     return reasons.length ? [{ tab, reasons }] : [];
+  });
+}
+
+/** The panes among `ids` whose shell is running a command, as the backend says; none when it cannot say. */
+async function runningIn(ids: string[]): Promise<ReadonlySet<string>> {
+  if (!ids.length) return new Set();
+  try {
+    return new Set(await pty.busy(ids));
+  } catch {
+    return new Set();
+  }
+}
+
+/** Asks before closing shells that are running a command: closing one ends it. True when they may be closed. */
+export async function confirmEndShells(panes: readonly Pick<TerminalPane, "id" | "title" | "exited">[]): Promise<boolean> {
+  const live = panes.filter((pane) => !pane.exited);
+  const running = await runningIn(live.map((pane) => pane.id));
+  const busy = live.filter((pane) => running.has(pane.id));
+  if (!busy.length) return true;
+  return confirmInApp({
+    title: busy.length === 1 ? `Close “${busy[0].title}” while its command runs?` : `Close ${busy.length} terminals while their commands run?`,
+    body: busy.length === 1 ? "The command is stopped. This can't be undone." : "The commands are stopped. This can't be undone.",
+    action: "Stop and close",
+    cancel: "Keep open",
+    destructive: true,
   });
 }
 
