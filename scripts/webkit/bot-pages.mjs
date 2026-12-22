@@ -5,7 +5,7 @@
 // Run after pnpm build: node scripts/webkit/bot-pages.mjs
 // Each part's <NAME>_SHOTS=<dir> (BOT_ITEMS_SHOTS, BOT_HANDOFFS_SHOTS, BOT_RUNS_SHOTS, BOT_SUGGESTIONS_SHOTS) saves a
 // screenshot of each of its cases.
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, openBotsPage, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, heldStill, launch, open, openBotsPage, openSession, report, serve, sidebar } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -147,6 +147,7 @@ async function botItems() {
       const sheet = page.getByTestId("bot-item-sheet");
       const itemPage = sheet.getByTestId("bot-item-page");
       await itemPage.getByTestId("bot-item-activity-row").nth(2).waitFor();
+      await heldStill(sheet);
       if (shots) await page.screenshot({ path: `${shots}/bot-item-${viewport.width}-${colorScheme}.png` });
       const itemProblems = await measure(page, "[data-testid=bot-item-sheet]");
       const [mainBox, asideBox, titleBox, takeOverBox, stopBox] = await Promise.all([
@@ -414,6 +415,7 @@ async function botHandoffs() {
       const itemPage = sheet.getByTestId("bot-item-page");
       await itemPage.getByTestId("bot-item-hand").click();
       await itemPage.getByTestId("bot-hand-form").waitFor();
+      await heldStill(sheet);
       if (shots) await page.screenshot({ path: `${shots}/bot-hand-${viewport.width}-${colorScheme}.png` });
       const handProblems = await measure(page, "[data-testid=bot-item-sheet]");
       const [formBox, titleBox] = await Promise.all([itemPage.getByTestId("bot-hand-form"), itemPage.getByRole("heading", { level: 1 })].map(box));
@@ -591,6 +593,7 @@ async function botRuns() {
       const sheet = page.getByTestId("bot-item-sheet");
       const itemPage = sheet.getByTestId("bot-item-page");
       await itemPage.getByTestId("bot-item-handoff-row").nth(1).waitFor();
+      await heldStill(sheet);
       if (shots) await page.screenshot({ path: `${shots}/bot-run-item-${viewport.width}-${colorScheme}.png` });
       const itemProblems = await measure(page, "[data-testid=bot-item-sheet]");
       failed += report(`item with a run ${name}`, {

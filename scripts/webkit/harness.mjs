@@ -351,6 +351,26 @@ export async function openAgentTab(page, label) {
   await page.evaluate(() => { delete window.__PW_SETTLED__; });
 }
 
+/**
+ * Wait until the panel `locator` finds holds still: its entrance has ended, and its box and its buttons' have kept
+ * their places for 200 ms. Call it before measuring a sheet or drawer that slides in. WebKit moves a running animation
+ * on between two reads of one script, so in a slide a button read later stands further along than one read before it,
+ * and two that are 6 px apart on screen seem to overlap.
+ */
+export async function heldStill(locator) {
+  await locator.evaluate((panel) => new Promise((resolve) => {
+    let last, since;
+    const look = () => {
+      const moving = panel.getAnimations().some((animation) => animation.playState !== "finished" && animation.effect?.getComputedTiming().iterations !== Infinity);
+      const said = JSON.stringify([panel, ...panel.querySelectorAll("button")].map((node) => { const { x, y, width, height } = node.getBoundingClientRect(); return [x, y, width, height]; }));
+      if (moving || said !== last) [last, since] = [said, performance.now()];
+      if (performance.now() - since >= 200) resolve();
+      else setTimeout(look, 50);
+    };
+    look();
+  }));
+}
+
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
