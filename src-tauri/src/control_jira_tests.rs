@@ -91,6 +91,7 @@ fn jira_child() {
         assert!(index::load().unwrap().is_empty());
 
         // Even with the project's pipeline on, a Jira issue's session has none.
+        projects::leave_trial(&project.path).unwrap();
         projects::update(&project.path, projects::ProjectPatch { issue_pipeline: Some(projects::IssuePipelineSettings { auto_merge: Some(true), ..Default::default() }), ..Default::default() }).unwrap();
         let started = service.execute("sessions.create", start(), "start").unwrap();
         assert_eq!(started["session"]["issue"]["provider"], "jira");
