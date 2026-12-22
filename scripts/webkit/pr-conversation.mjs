@@ -82,6 +82,9 @@ try {
   const long = feed.getByTestId("pr-activity-item").filter({ hasText: "reviewer-199 commented" });
   await long.scrollIntoViewIfNeeded();
   await long.getByRole("button", { expanded: false }).click();
+  // The comment eases open (#2045), and its button moves down with it: a press in that time is let go beside the button.
+  await feed.getByRole("button", { name: "Show more", exact: true }).waitFor();
+  await feed.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).filter((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime)).map((animation) => animation.finished.catch(() => null))));
   await feed.getByRole("button", { name: "Show more", exact: true }).click();
   await feed.getByRole("button", { name: "Show less", exact: true }).click();
   const scroll = await feed.evaluate(async (element) => {
