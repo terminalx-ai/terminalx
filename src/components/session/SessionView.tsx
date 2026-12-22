@@ -35,6 +35,7 @@ import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/l
 import { TabView } from "./TabView";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
 import { LazyTabBody, SplitPaneMenuButton, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
+import { ChatTabMenu } from "./ChatTabMenu";
 import { openWorkspaceSplitPane, useWorkspaceSplitTree } from "@/lib/workspaceSplitTree";
 import { EmptySession } from "./EmptySession";
 import { TabAccountLabel } from "./TabStrip";
@@ -1253,6 +1254,7 @@ export const SessionView = memo(function SessionView({
                 >
                   {session.title || workspaceLabel || "Untitled"}
                 </span>
+                {local && !cloud && <ChatTabMenu session={session} selected={selected} noNewTab={chrome?.noNewTab} />}
                 {session.worktreeRemoved && <span className="shrink-0 text-2xs text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
                 {costChip}
