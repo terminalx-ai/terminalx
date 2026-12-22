@@ -357,8 +357,6 @@ impl SessionManager {
     #[allow(clippy::too_many_arguments)]
     fn send_held_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
         session: &str, tab: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, hold_if_busy: Option<bool>, by_person: bool) -> Result<SendOutcome> {
-        // Under admission, so the send that takes it is this one.
-        self.runtime(session, tab)?.lock().unwrap().asker.sending = by_person;
         let mut sharing = self.sharing.lock().unwrap();
         let author = sharing.sessions.get_mut(session).map(|share| {
             share.host_takeover(tab, chrono::Utc::now().timestamp_millis());
@@ -368,7 +366,7 @@ impl SessionManager {
         let prompt = PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files, hold_if_busy, mobile: None, agent: text.clone(), display: text, author, shared_connection: None };
         // As send_pressed does, hold sharing through admission for a shared tab.
         if prompt.author.is_none() { drop(sharing); }
-        self.send_admitted(admission, session, tab, prompt, images, None, crate::recovery_log::Origin::Composer)
+        self.send_admitted(admission, session, tab, prompt, images, None, CameFrom { origin: crate::recovery_log::Origin::Composer, by_person })
     }
 
     /// Hold `item` as it is, already archived (PRO-310), and deliver it when

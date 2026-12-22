@@ -520,29 +520,76 @@ pub(crate) struct ScreenPromptState {
     candidate: Option<tui::ScreenPrompt>,
 }
 
+/// Where a send came in, and whether that way in says a person sent it. Handed
+/// down with the send, so no other send can take it for its own.
+#[derive(Debug, Clone, Copy)]
+struct CameFrom {
+    origin: crate::recovery_log::Origin,
+    by_person: bool,
+}
+
+/// A phone's message and a shared session's guest's are a person's by where
+/// they come in. Every other way in has to say so.
+impl From<crate::recovery_log::Origin> for CameFrom {
+    fn from(origin: crate::recovery_log::Origin) -> Self {
+        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share) }
+    }
+}
+
 /// Who the tab's turn is for, which an issue pipeline stopped on a person asks
-/// (#725). Only a sender known to be a person counts: a route that does not
-/// say so is nobody's answer. Kept while the runtime lives and never stored.
+/// (#725). Kept while the runtime lives and never stored.
 #[derive(Debug, Default)]
 struct Asker {
-    /// The send now being admitted is a person's.
-    sending: bool,
     /// The turn the tab is in, or was in last, began with a person's message.
     turn: bool,
-    /// What the app sent for anyone else, not yet reported submitted by the CLI.
-    others: Vec<String>,
+    /// What the app sent and the agent may not have taken yet.
+    sent: Vec<SentText>,
+}
+
+#[derive(Debug)]
+struct SentText {
+    /// The chat's message for it; none until that is published.
+    seq: Option<u64>,
+    by_person: bool,
+    text: String,
+}
+
+/// A prompt's words as the CLI can be held to them: it may report other line
+/// ends and spaces than were typed, or none.
+fn bare(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_whitespace() && !ch.is_control()).collect()
 }
 
 impl Asker {
     /// The CLI reports `prompt` submitted, which begins a turn: whether a
     /// person asked for it. `typed` is false for one the CLI started itself.
-    /// The CLI may have joined several prompts into one (#722).
+    ///
+    /// The report may hold more than was sent (paths of files, other prompts
+    /// joined to it, #722) or something else in its place. So while a message
+    /// that is not a person's may still be taken, only words a person is known
+    /// to have sent are a person's: a person not believed sends again, where
+    /// an agent believed has its work pushed.
     fn submitted(&mut self, prompt: &str, typed: bool) -> bool {
-        let before = self.others.len();
-        self.others.retain(|sent| !prompt.contains(sent.as_str()));
-        self.turn = typed && self.others.len() == before;
+        let prompt = bare(prompt);
+        let holds = |by_person: bool| self.sent.iter().any(|sent| sent.by_person == by_person && prompt.contains(&sent.text) && (!by_person || !sent.text.is_empty()));
+        let only_a_persons = self.sent.iter().all(|sent| sent.by_person);
+        self.turn = typed && !holds(false) && (only_a_persons || holds(true));
         self.turn
     }
+
+    /// Forget what the agent has taken: all but the messages `waits` names.
+    fn settle(&mut self, waits: impl Fn(u64) -> bool) {
+        self.sent.retain(|sent| sent.seq.is_none_or(&waits));
+    }
+}
+
+/// [`Asker::settle`] by what the CLI has not recorded yet.
+fn settle_asker(rt: &mut TabRuntime) {
+    let waiting: Vec<u64> = match &rt.engine {
+        Engine::Cli(p) => p.echoed.iter().map(|echo| echo.seq).chain(p.held.iter().copied()).chain(p.lapsed.0.iter().map(|lapsed| lapsed.echo.seq)).collect(),
+        _ => Vec::new(),
+    };
+    rt.asker.settle(|seq| waiting.contains(&seq));
 }
 
 type ScreenPromptScan = (Option<Instant>, Option<tui::ScreenPrompt>, tui::Composer);
@@ -5616,6 +5663,7 @@ impl SessionManager {
                 _ => {}
             }
         }
+        if matches!(ev.payload, Payload::TurnCompleted { .. }) && ev.subagent.is_none() { settle_asker(rt); }
         // When a bot at Full access is at work (PRO-502): a mention from the owner's account
         // written then is not taken as the owner's, since the bot posts with their login.
         if let Some(bot) = rt.acting_bot.as_deref() {
@@ -7081,20 +7129,18 @@ impl SessionManager {
         self.prepare_baseline(session_id, tab_id);
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let admitted = received.at.elapsed();
-        // Under admission, so the send that takes it is this one.
-        if by_person { self.runtime(session_id, tab_id)?.lock().unwrap().asker.sending = true; }
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
             share.host_takeover(tab_id, chrono::Utc::now().timestamp_millis());
             self.sink.emit("session_share_changed", &serde_json::json!({ "sessionId": session_id, "state": share.snapshot(chrono::Utc::now().timestamp_millis(), true) }));
             let host = share.host.clone();
-            let outcome = self.send_admitted(&admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text.clone(), display: text, author: Some(host), shared_connection: None }, images, None, crate::recovery_log::Origin::ShareHost);
+            let outcome = self.send_admitted(&admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text.clone(), display: text, author: Some(host), shared_connection: None }, images, None, CameFrom { origin: crate::recovery_log::Origin::ShareHost, by_person });
             drop(sharing);
             outcome
         } else {
             drop(sharing);
             let origin = if pressed_at.is_some() { crate::recovery_log::Origin::Composer } else { crate::recovery_log::Origin::Programmatic };
-            self.send_display_admitted(&admission, session_id, tab_id, text.clone(), text, images, files, origin, request_id, author)
+            self.send_display_admitted(&admission, session_id, tab_id, text.clone(), text, images, files, CameFrom { origin, by_person }, request_id, author)
         };
         drop(admission);
         self.forget_baseline(session_id, tab_id);
@@ -7332,9 +7378,9 @@ impl SessionManager {
     /// representation to the transcript.
     #[allow(clippy::too_many_arguments)]
     fn send_display_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
-        session_id: &str, tab_id: &str, text: String, display_text: String, images: Vec<ImageInput>, files: Vec<FileRef>, origin: crate::recovery_log::Origin, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>,
+        session_id: &str, tab_id: &str, text: String, display_text: String, images: Vec<ImageInput>, files: Vec<FileRef>, from: CameFrom, request_id: Option<uuid::Uuid>, author: Option<crate::local_sharing::Person>,
     ) -> Result<SendOutcome> {
-        let outcome = self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text, display: display_text, author, shared_connection: None }, images, None, origin);
+        let outcome = self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id, collaboration: collaboration_v2::current(), files, hold_if_busy: None, mobile: None, agent: text, display: display_text, author, shared_connection: None }, images, None, from);
         // The app declining to type into the tab's terminal is no error of
         // the agent's: nothing is raised in the tab, and the reason is said.
         if outcome.as_ref().is_err_and(|error| error.is::<follow::Refusal>()) {
@@ -7427,41 +7473,39 @@ impl SessionManager {
     #[allow(clippy::too_many_arguments)]
     fn send_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, from: impl Into<CameFrom>,
     ) -> Result<SendOutcome> {
-        let by_person = self.sender_known(session_id, tab_id, &prompt.agent, origin)?;
-        let outcome = self.send_noted(admission, session_id, tab_id, prompt, images, receipt, origin, by_person);
+        let from: CameFrom = from.into();
+        self.note_sent(session_id, tab_id, &prompt.agent, from.by_person)?;
+        let outcome = self.send_noted(admission, session_id, tab_id, prompt, images, receipt, from);
         if let Ok(rt) = self.runtime(session_id, tab_id) {
+            let given = outcome.as_ref().ok().and_then(|outcome| outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. }))).map(|event| event.seq);
             let mut rt = rt.lock().unwrap();
-            rt.asker.sending = false;
-            // Nothing was given to the agent, so no turn will begin with it.
-            let given = outcome.as_ref().is_ok_and(|outcome| outcome.events.iter().any(|event| matches!(event.payload, Payload::UserMessage { .. })));
-            if !by_person && !given { rt.asker.others.pop(); }
+            if let Some(at) = rt.asker.sent.iter().rposition(|sent| sent.seq.is_none()) {
+                // Refused or held: no turn will begin with it.
+                match given { Some(seq) => rt.asker.sent[at].seq = Some(seq), None => { rt.asker.sent.remove(at); } }
+            }
         }
         outcome
     }
 
-    /// Whether the send being admitted is known to be a person's, noted before
-    /// anything is typed: the CLI may report the prompt submitted at once. A
-    /// phone's and a share's say so by where they came in.
-    fn sender_known(&self, session_id: &str, tab_id: &str, text: &str, origin: crate::recovery_log::Origin) -> Result<bool> {
+    /// Whose message is being sent, noted before anything is typed: the CLI
+    /// may report the prompt submitted at once.
+    fn note_sent(&self, session_id: &str, tab_id: &str, text: &str, by_person: bool) -> Result<()> {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
-        rt.asker.sending |= matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share);
-        let by_person = rt.asker.sending;
         let idle = !rt.turn_open_for_prompts();
-        // Whatever was sent before an idle tab has been taken, or never will be.
-        if idle { rt.asker.others.clear(); }
-        if !by_person { rt.asker.others.push(text.trim().to_string()); }
+        if idle { settle_asker(&mut rt); }
+        rt.asker.sent.push(SentText { seq: None, by_person, text: bare(text) });
         // The CLI's hook says whose turn begins when; no other engine does.
         if idle || !matches!(rt.engine, Engine::Cli(_)) { rt.asker.turn = by_person; }
-        Ok(by_person)
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     fn send_noted(&self, admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, mut prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, origin: crate::recovery_log::Origin, by_person: bool,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, CameFrom { origin, by_person }: CameFrom,
     ) -> Result<SendOutcome> {
         // Authoritative cross-device handoff fence enforced under per-tab admission lock,
         // covering ordinary, confirmed, mobile, member, and programmatic sends atomically.
@@ -7487,7 +7531,7 @@ impl SessionManager {
         prompt.append_agent_context(&crate::checkpoints::context(&notes));
         // What the send found, before it changed anything.
         let found = self.runtime(session_id, tab_id).ok().map(|rt| { let rt = rt.lock().unwrap(); (rt.turn_open, rt.pending.len()) });
-        let outcome = self.deliver_admitted(admission, session_id, tab_id, prompt, images, receipt);
+        let outcome = self.deliver_admitted(admission, session_id, tab_id, prompt, images, receipt, by_person);
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
         // A held follow-up has no user_message yet: it is not an answer, and
@@ -7535,7 +7579,7 @@ impl SessionManager {
 
     fn deliver_admitted(&self, _admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, by_person: bool,
     ) -> Result<SendOutcome> {
         self.accepting_work()?;
         crate::issue_pipeline::admission::check(session_id, tab_id)?;
@@ -7557,7 +7601,6 @@ impl SessionManager {
         // sent now waits for the next login, never reaching the old agent.
         // Held as the host's; a prompt with an authority of its own is not
         // held under another, and is sent again once the move is done.
-        let by_person = rt.asker.sending;
         if rt.switching_route() && matches!(rt.engine, Engine::Cli(_) | Engine::CodexStdio(_)) {
             if prompt.collaboration.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || receipt.is_some() {
                 bail!("The agent is moving to another login. Send again in a moment.");

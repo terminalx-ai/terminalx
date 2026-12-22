@@ -38,10 +38,21 @@ impl Asked {
         crate::local_runtime::calls::execute(&self.rig.manager, &self.rig.manager.sink, &format!("runtime.session.{method}"), params)
     }
 
+    /// The CLI records `prompt`, answers it, and ends the turn.
+    fn ends(&self, prompt: &str) {
+        self.rig.cli_takes(prompt, "Done.");
+        self.hook("Stop", json!({ "last_assistant_message": "Done." }));
+        self.rig.wait("the turn to end", || !self.rig.rt().lock().unwrap().turn_open);
+    }
+
     /// The CLI reports a prompt submitted, as it does for one the app typed too.
     fn takes(&self, prompt: &str) {
+        self.hook("UserPromptSubmit", json!({ "prompt": prompt, "source": "user" }));
+    }
+
+    fn hook(&self, event: &str, payload: Value) {
         let token = match &self.rig.rt().lock().unwrap().engine { Engine::Cli(cli) => cli.origin.token.clone(), _ => panic!("CLI") };
-        self.rig.manager.on_hook(HookFrame { session: SESSION.into(), tab: TAB.into(), token, event: "UserPromptSubmit".into(), payload: json!({ "prompt": prompt, "source": "user" }) });
+        self.rig.manager.on_hook(HookFrame { session: SESSION.into(), tab: TAB.into(), token, event: event.into(), payload });
     }
 }
 
@@ -99,10 +110,66 @@ fn only_a_message_known_to_be_a_persons_is_an_answer() {
 #[test]
 fn a_phone_and_a_share_are_known_by_their_own_way_in() {
     use crate::recovery_log::Origin;
-    let asked = Asked::new();
     for (origin, person) in [(Origin::Phone, true), (Origin::Share, true), (Origin::Composer, false), (Origin::ShareHost, false), (Origin::Continuation, false), (Origin::Programmatic, false)] {
-        assert_eq!(asked.rig.manager.sender_known(SESSION, TAB, TEXT, origin).unwrap(), person, "{origin:?}");
-        asked.rig.rt().lock().unwrap().asker.sending = false;
+        assert_eq!(CameFrom::from(origin).by_person, person, "{origin:?}");
+    }
+}
+
+/// A person's send that goes nowhere leaves nothing for the next one to be taken for.
+#[test]
+fn a_persons_send_that_fails_lends_nothing_to_an_agents_after_it() {
+    let asked = Asked::new();
+    let person = |text: &str, files| asked.rig.manager.send_from_person(SESSION, TAB, text.into(), Vec::new(), None, files, None);
+    // Before admission: a file that is not the session's.
+    assert!(person("With a file.", vec![crate::events::FileRef { path: "/nowhere/gone.txt".into(), name: "gone.txt".into(), media_type: None, size: None }]).is_err());
+    // Under it: the tab is being moved to another computer.
+    asked.rig.manager.handoff_fences().try_fence(SESSION, TAB, "handoff-1", "elsewhere", 1).unwrap();
+    assert!(person("Fix it.", Vec::new()).is_err());
+    assert!(asked.rig.manager.handoff_fences().unfence(SESSION, TAB, "handoff-1"));
+    // And refused where the tab is asked last.
+    asked.rig.rt().lock().unwrap().stopping = true;
+    assert!(person("Fix it.", Vec::new()).is_err());
+    asked.rig.rt().lock().unwrap().stopping = false;
+    assert!(asked.rig.rt().lock().unwrap().asker.sent.is_empty());
+
+    asked.rig.manager.send(SESSION, TAB, TEXT.into(), Vec::new()).unwrap();
+    assert_eq!((asked.answers(), asked.by_person()), (0, false));
+    asked.rig.up();
+    asked.takes(TEXT);
+    assert_eq!((asked.answers(), asked.by_person()), (0, false));
+}
+
+/// What the CLI reports of an agent's message need not be what was typed.
+#[test]
+fn an_agents_message_is_known_however_the_cli_reports_it() {
+    let long = "a line of a pasted log\n".repeat(4_000);
+    let cases = [
+        ("line ends", "Fix it.\nRun the tests.\n\nThen stop.", "Fix it.\r\nRun the tests.\r\n\r\nThen stop.".to_string()),
+        ("line ends of one character", "Fix it.\nRun the tests.", "Fix it.\rRun the tests.".into()),
+        ("spaces at the end", "Fix it.  \n\n", "Fix it.".into()),
+        ("lines joined", "Fix it.\n  Run the tests.", "Fix it. Run the tests.".into()),
+        ("a tab as spaces", "a:\n\tb", "a:\n    b".into()),
+        ("a long text", long.as_str(), long.trim_end().to_string()),
+        ("a long text named in its place", long.as_str(), "[Pasted text #1 +4000 lines]".into()),
+        ("a long text cut short", long.as_str(), long[..2_000].to_string()),
+        ("an image label before it", "Fix it.", "[Image #1] Fix it.".into()),
+        ("file paths after it", "Fix it.", "Fix it.\n\nAttached files:\n/work/attachments/log.txt".into()),
+        ("another prompt joined to it", "Fix it.", "Use the old name.\nFix it.".into()),
+        ("other words in its place", "Fix it.", "Expanded by the CLI".into()),
+    ];
+    for (how, sent, reported) in cases {
+        let mut asker = Asker::default();
+        asker.sent.push(SentText { seq: Some(1), by_person: false, text: bare(sent) });
+        assert!(!asker.submitted(&reported, true), "{how}");
+        // Still so with a person's own message waiting beside it, joined in or not.
+        asker.sent.push(SentText { seq: Some(2), by_person: true, text: bare("Use the new name.") });
+        assert!(!asker.submitted(&reported, true), "{how}, beside a person's");
+        assert!(!asker.submitted(&format!("Use the new name.\n{sent}"), true), "{how}, joined to a person's");
+        assert!(asker.submitted("Use the new name.\r\n", true), "{how}: the person's own is theirs");
+        // Taken, it no longer stands in a person's way.
+        asker.settle(|seq| seq != 1);
+        assert!(asker.submitted("Typed in the terminal.", true), "{how}: a person's after it");
+        assert!(!asker.submitted("Typed in the terminal.", false), "the CLI's own turn is nobody's");
     }
 }
 
@@ -113,7 +180,8 @@ fn a_turn_is_whose_message_the_cli_begins_it_with() {
     asked.rig.up();
     asked.takes(TEXT);
     assert_eq!((asked.answers(), asked.by_person()), (0, false));
-    // A person writes in the agent's own terminal.
+    // Its turn ends, and a person writes in the agent's own terminal.
+    asked.ends(TEXT);
     asked.takes("Use the old name.");
     assert_eq!((asked.answers(), asked.by_person()), (1, true));
     // An agent's message queued behind that turn leaves it theirs, until the CLI begins the next one with it.
@@ -122,7 +190,7 @@ fn a_turn_is_whose_message_the_cli_begins_it_with() {
     asked.takes("Also bump the version.");
     assert_eq!((asked.answers(), asked.by_person()), (1, false));
     // Between two turns nobody asked for the next one yet.
-    asked.takes("And the owner column.");
+    asked.rig.rt().lock().unwrap().asker.turn = true;
     assert!(asked.by_person());
     asked.rig.rt().lock().unwrap().turn_open = false;
     assert!(!asked.by_person());
