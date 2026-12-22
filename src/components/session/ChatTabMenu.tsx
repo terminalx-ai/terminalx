@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -62,6 +62,10 @@ const TAB_POSITION_SHORTCUTS = [
   "session.tab8",
 ] as const satisfies readonly ShortcutId[];
 
+/** The menu's width, and how far it stays from the window's edges. */
+const MENU_WIDTH = 328;
+const MENU_MARGIN = 8;
+
 function statusWord(status: ReturnType<typeof peerStatus>): string {
   switch (status) {
     case "in_progress":
@@ -109,6 +113,8 @@ export function ChatTabMenu({
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  /** Where the menu starts, from the chip's left edge: before it when the chip is near the window's right edge. */
+  const [menuLeft, setMenuLeft] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -157,6 +163,18 @@ export function ChatTabMenu({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [open, editingKey]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const chip = rootRef.current?.getBoundingClientRect().left ?? 0;
+      const left = Math.max(MENU_MARGIN, Math.min(chip, window.innerWidth - MENU_WIDTH - MENU_MARGIN));
+      setMenuLeft(Math.round(left - chip));
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open]);
 
   useEffect(() => {
     if (!editingKey) return;
@@ -279,16 +297,18 @@ export function ChatTabMenu({
   const reopenTabKey = shortcutFor("session.reopenTab");
 
   return (
-    <div ref={rootRef} className="relative ml-1 shrink-0" data-testid="session-chat-tab-menu-root">
+    // In a narrow header it gives up the chat's name (the order is in SessionView, by HEADER_PLACE_YIELDS). Its smallest
+    // width is its own min-content: the dot, the position and (over 430 px) the arrow, since the name's grid column counts for nothing.
+    <div ref={rootRef} className="relative ml-1 flex shrink-[20]" data-testid="session-chat-tab-menu-root">
       <button
         type="button"
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`Chats in this session (${activeIndex + 1} of ${chatTabs.length}): ${activeLabel}`}
+        aria-label={`Chats in this session (${activeIndex + 1} of ${chatTabs.length}): ${activeLabel}${otherNeedsYou ? ". Another chat needs you" : otherWorking ? ". Another chat is working" : ""}`}
         onClick={() => setOpen((current) => !current)}
         data-testid="session-chat-tab-menu-trigger"
         className={cn(
-          "inline-flex h-6 max-w-52 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+          "inline-flex h-6 min-w-min max-w-52 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
           open
             ? "border-accent/50 bg-selected text-foreground"
             : "border-hairline-strong bg-raised/70 text-muted-foreground hover:bg-raised hover:text-foreground",
@@ -308,11 +328,17 @@ export function ChatTabMenu({
             className="size-1.5 shrink-0 rounded-full bg-info"
           />
         )}
-        <span className="min-w-0 truncate font-medium text-foreground">{activeLabel}</span>
-        <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">
+        <span className="grid min-w-0 grid-cols-[minmax(0,max-content)]" data-testid="session-chat-tab-menu-name">
+          {/* One line high: with no room for a letter the name wraps below it, out of sight, and no lone "…" is left. */}
+          <span className="flex h-4 min-w-0 flex-wrap overflow-hidden leading-4">
+            <span aria-hidden className="h-4 w-0" />
+            <span className="min-w-[2ch] grow basis-0 truncate font-medium text-foreground">{activeLabel}</span>
+          </span>
+        </span>
+        <span className="shrink-0 font-mono text-2xs tabular-nums text-faint" data-testid="session-chat-tab-menu-position">
           {activeIndex + 1}/{chatTabs.length}
         </span>
-        <ChevronDown className={cn("size-3 shrink-0 text-faint transition-transform", open && "rotate-180")} />
+        <ChevronDown className={cn("size-3 shrink-0 text-faint transition-transform @max-[430px]/session-header:hidden", open && "rotate-180")} />
       </button>
 
       {open && (
@@ -320,7 +346,8 @@ export function ChatTabMenu({
           role="dialog"
           aria-label="Chats in this session"
           data-testid="session-chat-tab-menu"
-          className="absolute left-0 top-full z-(--z-menu) mt-1.5 w-[328px] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-2xl"
+          style={{ left: `${menuLeft}px`, width: MENU_WIDTH }}
+          className="absolute top-full z-(--z-menu) mt-1.5 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-2xl"
         >
           <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2">
             <span className="text-2xs font-medium uppercase tracking-[.05em] text-faint">

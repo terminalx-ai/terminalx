@@ -574,9 +574,31 @@ const HEADER_TIGHT = "@max-[430px]/session-header:hidden";
  * the chat's own maximize, is not among them: an open side panel has its own, and each column keeps the one that is its.
  */
 const HEADER_HANDOFF_YIELDS = "@max-[640px]/session-header:hidden";
+const HEADER_MEMORY_YIELDS = "@max-[640px]/session-header:hidden";
+const HEADER_NARROWEST_YIELDS = "@max-[350px]/session-header:hidden";
+const HEADER_COST_YIELDS = "@max-[600px]/session-header:hidden";
 const HEADER_SPLIT_YIELDS = "@max-[580px]/session-header:hidden";
 const HEADER_OPEN_IN_YIELDS = "@max-[540px]/session-header:hidden";
 const HEADER_TIGHT_BUTTONS = "@max-[1040px]/session-header:[&_button:has(>svg:only-child)]:w-8";
+
+/**
+ * A calm local session's header gives way in this order, so the session's title is the last thing cut and nothing
+ * leaves the header. The shrink factors do the ordering, as in the cloud header above.
+ *
+ * 1. The words of the chips (issue, Autopilot, automation, account): each is left as its icon (`HEADER_CHIP_YIELDS`).
+ * 2. The project's name with its slash, whole (`HEADER_PLACE_YIELDS`): the sidebar and the title's tooltip place it.
+ * 3. The chat's name in the chat menu's chip, down to its dot, its position ("1/3") and its arrow (`ChatTabMenu`).
+ * 4. Only then the title, with an ellipsis.
+ *
+ * A narrower header makes room first: its parts stand closer together (`HEADER_CROWDED`), and some
+ * buttons are left out (`HEADER_*_YIELDS` above), each still in the ⋮ menu or on its shortcut. At 430 px and under the chips go too (`HEADER_TIGHT`), and
+ * Back and Forward, which the Go menu has. At 350 px and under the terminal's button goes to the ⋮ menu, and Session
+ * overview while the side panel is open, since the panel has the same overview.
+ */
+const HEADER_PLACE_YIELDS = "h-5 min-w-0 shrink-[200] flex-wrap overflow-hidden leading-5";
+/** In a roomy header the parts stop short of the actions, so there is always a free stretch to drag the window by. */
+const HEADER_DRAG_ROOM = "@min-[760px]/session-header:pr-5";
+const HEADER_CROWDED = "@max-[600px]/session-header:gap-1 @max-[600px]/session-header:px-0.5 @max-[600px]/session-header:[&>*]:ml-0";
 
 /** GitHub's mark (the Octicons `mark-github` outline, MIT), since the icon set carries no brand marks. */
 function GithubMark({ className }: { className?: string }) {
@@ -1200,7 +1222,7 @@ export const SessionView = memo(function SessionView({
   });
   // What the session's agents have used, at API list prices (PRO-273), beside
   // where it is; Settings → Experimental → Session cost.
-  const costChip = local && !optimistic ? <SessionCost session={session} className={HEADER_TIGHT} />
+  const costChip = local && !optimistic ? <SessionCost session={session} className={calmHeader ? HEADER_COST_YIELDS : HEADER_TIGHT} />
     // A machine session's are the machine's: its list carries the totals, and it reads them again (PRO-408).
     : machine && cloud ? <SessionCost session={session} className={HEADER_TIGHT} machine={{
       name: machine.name,
@@ -1248,18 +1270,29 @@ export const SessionView = memo(function SessionView({
               </Button>
             </WithTooltip>
           )}
-          {!compact && (!calmHeader || !sidebarOpen) && <NavigationButtons />}
+          {!compact && (!calmHeader || !sidebarOpen) && <NavigationButtons className={calmHeader && !cloud ? cn("flex shrink-0 items-center gap-0.5", HEADER_TIGHT) : undefined} />}
           {compact ? (
             <div className="flex min-w-0 flex-1 items-center gap-1 text-sm" data-testid="session-compact-leading">{chrome?.leading}</div>
           ) : (
           /* A cloud header in a narrow window gives way in order (see HEADER_CHIP_YIELDS), and clips rather than run under the buttons on the right. */
-          <div className={cn("flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm", cloud && "overflow-hidden @max-[430px]/session-header:gap-0.5 @max-[430px]/session-header:px-0 @max-[430px]/session-header:[&>*]:ml-0")} data-testid="session-breadcrumb">
+          <div className={cn("flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm", calmHeader && !cloud && cn(HEADER_CROWDED, HEADER_DRAG_ROOM), cloud && "overflow-hidden @max-[430px]/session-header:gap-0.5 @max-[430px]/session-header:px-0 @max-[430px]/session-header:[&>*]:ml-0")} data-testid="session-breadcrumb">
             {/* Where the project lives, first: hidden in the calm header, kept for legacy mode. */}
             {!calmHeader && identityPath && githubIdentity && <ProjectHome identity={githubIdentity} onRefresh={() => void refreshGithubIdentity(identityPath)} />}
             {/* A machine session names its machine first, with how it is reached (21.08); the sidebar names its project. */}
             {machine && cloud && <MachineSessionChip cloud={cloud} />}
             {/* A cloud session that goes by its project's name (untitled, or locked with nothing else to name) has one title, not the same one twice. */}
-            {!machine && !(cloud && cloud.projectName === session.title) && (
+            {calmHeader && !cloud ? (
+              <span className={cn("flex max-w-[30%]", HEADER_PLACE_YIELDS)} data-testid="session-place">
+                {/* Leads the line, so a name with no room for a few letters wraps below it with its slash, out of sight. */}
+                <span aria-hidden className="h-5 w-0" />
+                <span className="flex min-w-7 grow basis-0 items-center gap-1.5">
+                  <span className="truncate text-muted-foreground" title={quick ? "A quick chat: it has no project" : project?.name} data-testid="session-project">
+                    {quick ? sessionProjectName(session, project) : (project?.name ?? "project")}
+                  </span>
+                  <span aria-hidden className="shrink-0 text-faint">/</span>
+                </span>
+              </span>
+            ) : !machine && !(cloud && cloud.projectName === session.title) && (
               <>
                 <span className={cn("max-w-[30%] truncate text-muted-foreground", cloud && HEADER_PROJECT_YIELDS, cloud && HEADER_TIGHT)} title={cloud ? cloud.projectName : quick ? "A quick chat: it has no project" : project?.name} data-testid="session-project">
                   {cloud ? cloud.projectName : quick ? sessionProjectName(session, project) : (project?.name ?? "project")}
@@ -1285,7 +1318,7 @@ export const SessionView = memo(function SessionView({
                   {session.title || workspaceLabel || "Untitled"}
                 </span>
                 {local && !cloud && <ChatTabMenu key={session.id} session={session} selected={inUse} noNewTab={chrome?.noNewTab} />}
-                {session.worktreeRemoved && <span className="shrink-0 text-2xs text-faint">· workspace removed</span>}
+                {session.worktreeRemoved && <span className="min-w-0 shrink-[200] truncate text-2xs text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
                 {costChip}
               </>
@@ -1346,17 +1379,18 @@ export const SessionView = memo(function SessionView({
                 <button
                   type="button"
                   onClick={() => void openExternalWebUrl(session.issue!.url)}
-                  className={cn("ml-1 flex shrink-0 items-center gap-1 rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_TIGHT)}
+                  className={cn("ml-1 flex items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
                 >
-                  <CircleDot className="size-3" />
-                  <span>{session.issue.identifier}</span>
+                  <CircleDot className={HEADER_CHIP_ICON} />
+                  {/* Whole or not at all: "#4…" would name another issue. */}
+                  <span className="min-w-max grow basis-0">{session.issue.identifier}</span>
                 </button>
               </WithTooltip>
             )}
             {/* The account the open tab's agent runs on, only when that agent has several (#980). */}
-            {((local && !cloud) || machine) && activeTab && <TabAccountLabel tab={activeTab} className={cn("ml-1 max-w-40 shrink-0 truncate text-xs text-muted-foreground", HEADER_TIGHT)} />}
+            {((local && !cloud) || machine) && activeTab && <TabAccountLabel tab={activeTab} className={cn("ml-1 max-w-40 min-w-0 shrink-[1000] truncate text-xs text-muted-foreground", HEADER_TIGHT)} />}
             {/* Who else works on the issue now (#441). It is the first to go when the header narrows. */}
-            {session.issue && <SessionIssueWork session={session} sessions={store.sessions} className={cn("ml-1 max-w-48 shrink", HEADER_TIGHT)} />}
+            {session.issue && <SessionIssueWork session={session} sessions={store.sessions} className={cn("ml-1 max-w-48 min-w-0 shrink-[1000] overflow-hidden", HEADER_TIGHT)} />}
             {/* Autopilot is set up in the Branch tab; the header shows it only while it runs (docs/AUTOPILOT-PLACEMENT.md). */}
             {pipelineRole && (
               // The issue pipeline this session is part of, as its author or its reviewer.
@@ -1394,7 +1428,7 @@ export const SessionView = memo(function SessionView({
             )}
             {quick && (
               // Where a quick chat runs: it has no project to say so.
-              <span className="ml-1 flex min-w-0 max-w-[35%] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
+              <span className="ml-1 flex min-w-6 max-w-[35%] shrink-[1000] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
                 <FolderOpen className="size-3 shrink-0" />
                 <span className="truncate">{quickChatPlace(session)}</span>
               </span>
@@ -1506,6 +1540,16 @@ export const SessionView = memo(function SessionView({
                         }
                       >
                         <Columns2 /> Split pane right
+                      </DropdownMenuItem>
+                    )}
+                    {!quick && !compact && (session.projectPath || session.cwd) && (
+                      <DropdownMenuItem data-testid="session-menu-shared-memory" onSelect={() => setSharedMemoryOpen(true)}>
+                        <BookOpen /> Project shared memory
+                      </DropdownMenuItem>
+                    )}
+                    {hasTerminalDrawer && (
+                      <DropdownMenuItem data-testid="session-menu-terminal" onSelect={() => setPrefs({ terminalDrawerOpen: !prefs.terminalDrawerOpen })}>
+                        <Terminal /> {prefs.terminalDrawerOpen ? "Hide terminal" : "Show terminal"}
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuItem
@@ -1676,7 +1720,7 @@ export const SessionView = memo(function SessionView({
                   aria-label="Project shared memory"
                   data-testid="session-shared-memory-button"
                   onClick={() => setSharedMemoryOpen(true)}
-                  className={calmHeader ? HEADER_ICON_BUTTON : undefined}
+                  className={calmHeader ? cn(HEADER_ICON_BUTTON, HEADER_MEMORY_YIELDS) : undefined}
                 >
                   <BookOpen />
                 </Button>
@@ -1760,7 +1804,7 @@ export const SessionView = memo(function SessionView({
                 cloudTerminals={cloudTerminals}
                 onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
                 // In a tight cloud header it gives way to the title: the open side panel has the same overview.
-                className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT)}
+                className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT, calmLocalHeader && prefs.panelOpen && HEADER_NARROWEST_YIELDS)}
               />
             )}
             {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
@@ -1772,7 +1816,7 @@ export const SessionView = memo(function SessionView({
                   aria-label="Toggle terminal"
                   aria-pressed={prefs.terminalDrawerOpen}
                   data-testid="header-terminal-drawer-toggle"
-                  className={cn(calmHeader && HEADER_ICON_BUTTON, prefs.terminalDrawerOpen && "bg-surface-hover text-foreground")}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON, calmLocalHeader && HEADER_NARROWEST_YIELDS, prefs.terminalDrawerOpen && "bg-surface-hover text-foreground")}
                   onClick={() => setPrefs({ terminalDrawerOpen: !prefs.terminalDrawerOpen })}
                 >
                   <Terminal />

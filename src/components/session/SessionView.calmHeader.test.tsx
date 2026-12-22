@@ -59,8 +59,8 @@ function snapshot(): BranchSnapshot {
     actions: ["commitPush"], pr: null, behindUpstream: false } as BranchSnapshot;
 }
 
-async function show(props: { showLegacyHeaderActions?: boolean; chrome?: { compact?: boolean } } = {}) {
-  backend.sessions = [sessionEntry("calm", FEATURE, [tab("t1", 1)], { title: "Fix login", branch: "raccoon/Quiet-Fox", worktreeName: "Quiet-Fox" })];
+async function show(props: { showLegacyHeaderActions?: boolean; chrome?: { compact?: boolean } } = {}, seed = true) {
+  if (seed) backend.sessions = [sessionEntry("calm", FEATURE, [tab("t1", 1)], { title: "Fix login", branch: "raccoon/Quiet-Fox", worktreeName: "Quiet-Fox" })];
   await bootSessions();
   await act(async () => { await refreshEverything(); });
   const session = getSessionStore().sessions.find((entry) => entry.id === "calm")!;
@@ -392,6 +392,53 @@ describe("the calm local header", () => {
     expect(zenItem.textContent).toContain("Zen mode");
     fireEvent.click(zenItem);
     expect(getPrefs().zenMode).toBe(true);
+  });
+
+  // jsdom lays nothing out: these hold the rules that do it, and scripts/webkit/tab-strip.mjs measures the result.
+  it("lets everything beside the title give way before it, so a narrow header still says which session it is", async () => {
+    backend.sessions = [sessionEntry("calm", FEATURE, [tab("t1", 1), tab("t2", 2)], {
+      title: "Fix login", branch: "raccoon/Quiet-Fox", worktreeName: "Quiet-Fox",
+      issue: { provider: "github", id: "12", identifier: "#12", title: "Login loops", url: "https://example.test/12" },
+    })];
+    await show({}, false);
+    const crumb = screen.getByTestId("session-breadcrumb");
+    const shrink = (element: Element) => Number(/(?:^|\s)shrink-\[(\d+)\]/.exec(element.className)?.[1] ?? (/(?:^|\s)shrink-0(?:\s|$)/.test(element.className) ? 0 : 1));
+    const title = within(crumb).getByTestId("session-title");
+    const place = within(crumb).getByTestId("session-place");
+    const chats = within(crumb).getByTestId("session-chat-tab-menu-root");
+    const issue = within(crumb).getByRole("button", { name: "#12" });
+
+    expect(place.contains(within(crumb).getByTestId("session-project"))).toBe(true);
+    // The slash goes with the name it follows, never left on its own.
+    expect(place.textContent).toMatch(/\/$/);
+    expect(shrink(issue)).toBeGreaterThan(shrink(place));
+    expect(shrink(place)).toBeGreaterThan(shrink(chats));
+    expect(shrink(chats)).toBeGreaterThan(shrink(title));
+    expect(shrink(title)).toBe(1);
+    expect(title.className).toContain("truncate");
+  });
+
+  it("keeps Project shared memory in the ⋮ menu, where a narrow header leaves its button out", async () => {
+    await show();
+    expect(screen.getByTestId("session-shared-memory-button").className).toContain("@max-[640px]/session-header:hidden");
+    fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await flush();
+    fireEvent.click(within(screen.getByTestId("session-menu")).getByRole("menuitem", { name: "Project shared memory" }));
+    await flush();
+    expect(screen.getByRole("dialog", { name: /shared memory/i })).toBeTruthy();
+  });
+
+  it("leaves the terminal's button to the ⋮ menu in the narrowest header, and the overview's only while the panel has it", async () => {
+    setPrefs({ terminalDrawerOpen: false });
+    await show();
+    expect(screen.getByTestId("header-terminal-drawer-toggle").className).toContain("@max-[350px]/session-header:hidden");
+    expect(screen.getByRole("button", { name: "Session overview" }).className).not.toContain("@max-[350px]/session-header:hidden");
+    fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await flush();
+    fireEvent.click(within(screen.getByTestId("session-menu")).getByRole("menuitem", { name: "Show terminal" }));
+    expect(getPrefs().terminalDrawerOpen).toBe(true);
+    act(() => { setPrefs({ panelOpen: true }); });
+    expect(screen.getByRole("button", { name: "Session overview" }).className).toContain("@max-[350px]/session-header:hidden");
   });
 
   it("keeps the right panel closed and opens Session Overview in the clicked state for a newly started session", async () => {
