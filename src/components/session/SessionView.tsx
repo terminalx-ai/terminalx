@@ -565,11 +565,13 @@ const HEADER_CHIP_ICON = "my-1 size-3 shrink-0";
 const HEADER_CHIP_LABEL = "min-w-[2ch] grow basis-0";
 const HEADER_PROJECT_YIELDS = "min-w-0 shrink-[40]";
 const HEADER_TIGHT = "@max-[430px]/session-header:hidden";
-/** Progressive `@container/session-header` collapse tiers so narrow local headers never crowd the title bar. */
-const HEADER_ZEN_YIELDS = "@max-[640px]/session-header:hidden";
-const HEADER_HANDOFF_YIELDS = "@max-[580px]/session-header:hidden";
-const HEADER_SPLIT_YIELDS = "@max-[540px]/session-header:hidden";
-const HEADER_OPEN_IN_YIELDS = "@max-[500px]/session-header:hidden";
+/**
+ * Progressive `@container/session-header` collapse tiers so narrow local headers never crowd the title bar. Zen mode,
+ * the chat's own maximize, is not among them: an open side panel has its own, and each column keeps the one that is its.
+ */
+const HEADER_HANDOFF_YIELDS = "@max-[640px]/session-header:hidden";
+const HEADER_SPLIT_YIELDS = "@max-[580px]/session-header:hidden";
+const HEADER_OPEN_IN_YIELDS = "@max-[540px]/session-header:hidden";
 const HEADER_TIGHT_BUTTONS = "@max-[1040px]/session-header:[&_button:has(>svg:only-child)]:w-8";
 
 /** GitHub's mark (the Octicons `mark-github` outline, MIT), since the icon set carries no brand marks. */
@@ -1685,7 +1687,6 @@ export const SessionView = memo(function SessionView({
                   size="icon-sm"
                   aria-label="Terminal view is not available"
                   aria-disabled
-                  title={terminalOffer.reason ?? undefined}
                   data-testid="terminal-view-unavailable"
                   className={cn(calmHeader && HEADER_ICON_BUTTON, "cursor-not-allowed opacity-40 hover:bg-transparent", cloud && HEADER_TIGHT)}
                   onClick={(event) => event.preventDefault()}
@@ -1760,8 +1761,7 @@ export const SessionView = memo(function SessionView({
                   size="icon-sm"
                   aria-label="Zen mode"
                   aria-pressed={prefs.zenMode}
-                  // A narrow header keeps its room for the title; Zen mode stays on Ctrl+. and the View menu.
-                  className={cn(HEADER_ZEN_YIELDS, calmHeader && HEADER_ICON_BUTTON)}
+                  className={cn(calmHeader && HEADER_ICON_BUTTON)}
                   onClick={() => setPrefs({ zenMode: !prefs.zenMode })}
                 >
                   <ArrowsExpand />

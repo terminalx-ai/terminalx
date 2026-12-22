@@ -372,9 +372,10 @@ describe("the calm local header", () => {
     const header = document.querySelector<HTMLElement>("[data-conversation-column] > header")!;
     expect(header.className).toContain("@container/session-header");
 
-    expect(screen.getByRole("button", { name: "Zen mode" }).className).toContain("@max-[640px]/session-header:hidden");
-    expect(screen.getByTestId("header-context-handoff").className).toContain("@max-[580px]/session-header:hidden");
-    expect(screen.getByTestId("open-in-menu-trigger").className).toContain("@max-[500px]/session-header:hidden");
+    // The chat's own maximize never gives way: beside an open side panel, which has its own, it is always there.
+    expect(screen.getByRole("button", { name: "Zen mode" }).className).not.toMatch(/session-header:hidden/);
+    expect(screen.getByTestId("header-context-handoff").className).toContain("@max-[640px]/session-header:hidden");
+    expect(screen.getByTestId("open-in-menu-trigger").className).toContain("@max-[540px]/session-header:hidden");
     expect(screen.queryByTestId("header-tab-actions")).toBeNull();
 
     // SessionMenu stays visible at narrow widths and exposes overflow actions (including Zen mode).
