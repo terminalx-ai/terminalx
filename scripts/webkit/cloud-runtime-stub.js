@@ -143,7 +143,9 @@
       case "lease.release":
         return ok({});
       case "collab.state":
-        return ok({ you: { ...you, listed: true }, participants: [{ ...you, surfaces: 1, tabId: TAB, activity: "viewing", since: now }], leases: [] });
+        return ok({ you: { ...you, listed: true }, participants: [{ ...you, surfaces: 1, tabId: TAB, activity: "viewing", since: now },
+          // `teammate`: Alice is there too, so a manager has the bar that says who drives, with its Notes.
+          ...(f.teammate ? [{ userId: "u-alice", role: "driver", canApprove: false, surfaces: 1, tabId: TAB, activity: "viewing", since: now }] : [])], leases: [] });
       case "notes.list":
         return ok({ notes: notes.filter((note) => note.tabId === params.tabId), more: false });
       case "notes.post": {

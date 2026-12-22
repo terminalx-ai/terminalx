@@ -84,7 +84,7 @@ try {
       });
       if (shots) await page.screenshot({ path: join(shots, `settings-stats-${colorScheme}-${width}.png`) });
       failed += report(`settings stats & usage ${colorScheme} ${width}`, {
-        "listed in Models right after Default models": modelsTabs.indexOf("Stats & usage") === modelsTabs.indexOf("Default models") + 1,
+        "listed in Models right after Default models and Swarm": modelsTabs.join("|").includes("Default models|Swarm|Stats & usage"),
         "Refresh at the top right, beside the title": measured.refreshRight > measured.pageRight - 40 && measured.refreshTop < measured.titleBottom,
         "wider than the other pages where the window allows": width < 1200 || measured.pageWidth > 44 * 16,
         "activity, then usage limits, then analytics": measured.order.every((top, index) => top >= 0 && (index === 0 || top > measured.order[index - 1])),

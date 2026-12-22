@@ -1,10 +1,11 @@
 import { normalizeManualStatus, type ManualStatus } from "@terminalx/portable/manualStatus";
+import { pipelineGroup } from "@terminalx/portable/pipelineSummary";
 import { sessionStatus, type SessionStatusInput, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import type { CloudWorkspace, CloudWorkspaceItem } from "../cloud/api";
 import { deleteState } from "../cloud/launch";
 import { workspaceTitle, type CatalogSnapshot } from "../cloud/catalog";
 import type { SessionSummary } from "../data/host-api";
-import { chatRows, QUICK_CHATS, rowStatus, type ChatRow, type RowMark, type RowStatus } from "../data/session-list";
+import { chatRows, QUICK_CHATS, type ChatRow, type RowMark, type RowStatus } from "../data/session-list";
 import { hostDisplayName } from "../store/host-name";
 import type { StoredHost } from "../store/hosts";
 import type { ConnectionStage } from "../transport/connection";
@@ -237,6 +238,14 @@ export function classifyHostSessionLane(
   const status = precomputedStatus ?? sessionStatus(input);
   const manual = session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null;
 
+  // As the desktop's board (`sessionColumn`): an agent that waits comes first, then what the session's pipeline is at.
+  const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
+  if (pipeline && !(NEEDS_YOU_STATUS_IDS.has(status.id) && status.id !== "merge_conflict")) {
+    return pipeline === "needs"
+      ? { lane: "needs_you", urgency: session.pipeline?.state === "readyToMerge" ? 2 : 1, status }
+      : { lane: "working", urgency: 0, status };
+  }
+
   if (NEEDS_YOU_STATUS_IDS.has(status.id)) {
     const urgency =
       status.id === "needs_permission" || status.id === "needs_answer" || status.id === "review_plan"
@@ -373,7 +382,7 @@ export function classifyCloudWorkspaceLane(item: CloudWorkspaceItem): {
 
 function hostItemFromRow(source: HostSessionsInput, row: ChatRow): UnifiedDashboardItem {
   const { lane, urgency, status } = classifyHostSessionLane(row.session, row.status.status);
-  const formattedStatus = rowStatus(status);
+  const formattedStatus = row.status;
   const project = row.session.kind === "quick" || row.session.project === QUICK_CHATS
     ? QUICK_CHATS
     : row.session.project || "Other";
@@ -405,7 +414,7 @@ function hostItemFromRow(source: HostSessionsInput, row: ChatRow): UnifiedDashbo
     time: row.time,
     archived: row.archived,
     issueRef: row.session.issueRef ?? null,
-    prNumber: status.pr ?? null,
+    prNumber: status.pr ?? row.session.pipeline?.pr?.number ?? null,
     hostRow: {
       hostId: source.hostId,
       sessionId: row.session.id,

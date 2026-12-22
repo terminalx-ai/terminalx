@@ -169,13 +169,13 @@ describe("swarmConfig 4-layer inheritance & consecutive-task persistence", () =>
 
     const saved = getSwarmStickyConfig("sess-consecutive");
     expect(saved).toMatchObject({
-      enabled: true,
       workers: 3,
       workerModel: "claude-sonnet-4-6",
       coordinatorModel: "claude-opus-4-6",
       workspaceMode: "branch",
       machineTarget: { kind: "ssh", hostId: "gpu-1" },
     });
+    expect(saved.enabled).toBeUndefined();
     expect((saved as Record<string, unknown>).goal).toBeUndefined();
     expect((saved as Record<string, unknown>).title).toBeUndefined();
     expect((saved as Record<string, unknown>).rootDir).toBeUndefined();
@@ -226,30 +226,41 @@ describe("swarmConfig 4-layer inheritance & consecutive-task persistence", () =>
     });
   });
 
-  it("resolveSwarmTaskLaunch respects Cloud/Remote swarmAllowed guard and other slash commands", () => {
+  it("resolveSwarmTaskLaunch only launches explicit /swarm commands and never auto-starts on plain messages", () => {
     const enabledConfig = resolveEffectiveSwarmConfig({
       global: baseGlobalSettings({ swarmEnabledByDefault: true, swarmDefaultWorkers: 3, swarmWorkspaceMode: "branch" }),
     });
 
-    // Cloud/SSH remote target keeps plain prompts normal even when global Swarm default is ON
+    // Plain messages never auto-launch a swarm, even when sticky/global enabled is true or they mention "swarm"
     expect(
       resolveSwarmTaskLaunch({ text: "Run migration checks", swarmAllowed: false, effectiveConfig: enabledConfig }),
     ).toBeNull();
+    expect(
+      resolveSwarmTaskLaunch({ text: "Run migration checks", swarmAllowed: true, effectiveConfig: enabledConfig }),
+    ).toBeNull();
+    expect(
+      resolveSwarmTaskLaunch({ text: "use swarm to check PRs", swarmAllowed: true, effectiveConfig: enabledConfig }),
+    ).toBeNull();
 
-    // Local session auto-launches plain prompts with inherited workers/workspace
-    const localLaunch = resolveSwarmTaskLaunch({
-      text: "Run migration checks",
+    // Explicit /swarm launches with inherited workers/workspace
+    const explicitLaunch = resolveSwarmTaskLaunch({
+      text: "/swarm Run migration checks",
       swarmAllowed: true,
       effectiveConfig: enabledConfig,
     });
-    expect(localLaunch?.explicitCommand).toBe(false);
-    expect(localLaunch?.parsed).toMatchObject({
+    expect(explicitLaunch?.explicitCommand).toBe(true);
+    expect(explicitLaunch?.parsed).toMatchObject({
       goal: "Run migration checks",
       workerCount: 3,
       workspaceMode: "branch",
     });
 
-    // Slash commands other than /swarm are not treated as plain-text Swarm goals
+    // Cloud/Remote guard still blocks /swarm when swarmAllowed is false
+    expect(
+      resolveSwarmTaskLaunch({ text: "/swarm Run migration checks", swarmAllowed: false, effectiveConfig: enabledConfig }),
+    ).toBeNull();
+
+    // Slash commands other than /swarm are not treated as Swarm launches
     expect(
       resolveSwarmTaskLaunch({ text: "/compact", swarmAllowed: true, effectiveConfig: enabledConfig }),
     ).toBeNull();

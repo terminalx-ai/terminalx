@@ -1,9 +1,10 @@
-import { useSyncExternalStore } from "react";
+import { pipelineGroup, pipelineHeadline, pipelineListHeadline, type PipelineHeadline, type PipelineSummary, type PipelineTone, type StageMark } from "@terminalx/portable/pipelineSummary";
+import { useMemo, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { issuePipelines as pipelinesApi, type PrCheck } from "@/lib/api";
 import { checkBucket, requiredCheckCounts } from "@/lib/checks";
 import { actOnCloudPipeline, getCloudPipelines, mergeCloudPipeline, subscribeCloudPipelines } from "@/lib/cloudPipelines";
-import { notePipelineState } from "@/lib/notify";
+import { notePipelinesWaiting, notePipelineState } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
 import type { IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
 
@@ -36,7 +37,7 @@ export function upsertPipeline(pipeline: IssuePipeline) {
   const previous = state.pipelines.find((value) => value.id === pipeline.id);
   set({ pipelines: previous ? state.pipelines.map((value) => (value.id === pipeline.id ? pipeline : value)) : [...state.pipelines, pipeline] });
   // A pipeline first heard of at rest is not news; one that came to rest is.
-  if (previous && previous.state !== pipeline.state) notePipelineState(pipeline);
+  if (previous && previous.state !== pipeline.state) notePipelineState(pipeline, previous);
 }
 
 let booted = false;
@@ -44,6 +45,9 @@ export async function bootIssuePipelines() {
   if (booted) return;
   booted = true;
   const since = announcements;
+  const countWaiting = () => notePipelinesWaiting(new Set([...getSessionPipelines()].flatMap(([id, { group }]) => (group === "needs" ? [id] : []))));
+  subscribeIssuePipelines(countWaiting);
+  countWaiting();
   try {
     await listen<IssuePipeline>("issue_pipeline", (event) => upsertPipeline(event.payload));
     // Pipelines that moved while the live connection was down were not announced.
@@ -65,7 +69,7 @@ async function listPipelines(since: number) {
     // One that came to rest during a gap in the live connection is still news.
     for (const pipeline of fresh) {
       const previous = before.find((value) => value.id === pipeline.id);
-      if (previous && previous.state !== pipeline.state) notePipelineState(pipeline);
+      if (previous && previous.state !== pipeline.state) notePipelineState(pipeline, previous);
     }
   } catch {
     set({ loaded: true });
@@ -212,38 +216,7 @@ export function legacyReviewerSessions(pipelines: IssuePipeline[], sessions: rea
   return folded;
 }
 
-/** `failed`: a required check failed, as the issue page's check list says it. */
-export type PipelineTone = "add" | "warning" | "info" | "merged" | "faint" | "failed";
-
-/** Where a pipeline stands, in the two or three words a chip can hold. */
-export function pipelineHeadline(pipeline: IssuePipeline): { label: string; tone: PipelineTone } {
-  switch (pipeline.state) {
-    case "merged":
-      return { label: "Merged", tone: "merged" };
-    case "readyToMerge":
-      return { label: "Ready to merge", tone: "add" };
-    case "needsYou":
-      return { label: "Needs you", tone: "warning" };
-    case "stopped":
-      return { label: "Stopped", tone: "faint" };
-    case "waiting":
-      // Checks running, or not listed yet; otherwise it is GitHub itself: mergeability, a merge queue.
-      return { label: pipeline.note?.includes("checks") ? "Waiting for checks" : "Waiting for GitHub", tone: "info" };
-    case "working":
-      // Answered out of a stop, the author is at work on that, at whatever stage it stopped (#725).
-      if (pipeline.answered) return { label: "Working", tone: "info" };
-      return { label: pipeline.note === "Merging the pull request." ? "Merging" : WORKING[pipeline.stage], tone: "info" };
-  }
-}
-
-const WORKING: Record<PipelineStage, string> = {
-  work: "Working",
-  pullRequest: "Opening pull request",
-  review: "In review",
-  address: "Addressing findings",
-  resolve: "Resolving conflicts",
-  merge: "Checking",
-};
+export { pipelineHeadline, type PipelineTone };
 
 export const PIPELINE_STAGES: { stage: PipelineStage; label: string }[] = [
   { stage: "work", label: "Work" },
@@ -356,6 +329,81 @@ export function pipelineChecksView(pipeline: IssuePipeline, now = Date.now()): P
 /** "2 of 3 passed": where the required checks stand, beside the headline. */
 export function requiredChecksLine(view: PipelineChecksView): string {
   return `${view.counts.passed} of ${view.counts.total} passed`;
+}
+
+/** The headline while the merge stopped on a failed required check: what the check list adds to the pipeline's own. */
+export function checksHeadline(view: PipelineChecksView | null): PipelineHeadline | undefined {
+  if (view?.outcome !== "failed") return undefined;
+  return { label: view.counts.failed.length === 1 ? "A required check failed" : "Required checks failed", tone: "failed" };
+}
+
+// ---- a pipeline on its session's card and in lists of sessions
+
+/** Said by the chip and the checks beside it, so the card's sentence starts at what is left for the reader. */
+const PASSED_LEAD = "Reviewed, checks passed. ";
+
+/** The one sentence a card has room for. What the author said comes at the end of its stop's note, where two lines would cut it off, so it stands alone. */
+function cardNote({ reason, note }: IssuePipeline): string | null {
+  const said = reason?.kind === "authorNotDone" && typeof reason.detail === "string" ? reason.detail.trim() : "";
+  if (said) return said;
+  return (note?.startsWith(PASSED_LEAD) ? note.slice(PASSED_LEAD.length) : note) || null;
+}
+
+/** The pipeline as its author's session shows it on the Overview. */
+export function pipelineSummary(pipeline: IssuePipeline): PipelineSummary {
+  const failed = checksHeadline(pipelineChecksView(pipeline));
+  const group = pipelineGroup(pipeline);
+  const closed = pipeline.state === "needsYou" && group === null;
+  // Conflicts are resolved on the way to the merge: the bar has five parts, and that is the last one.
+  const at = PIPELINE_STAGES.findIndex(({ stage }) => stage === (pipeline.stage === "resolve" ? "merge" : pipeline.stage));
+  const here: StageMark = failed ? "failed" : pipeline.state === "merged" ? "done" : pipeline.state === "readyToMerge" ? "ready"
+    : group === "needs" ? "attention" : group === "working" ? "current" : "stopped";
+  const counts = pipeline.checks && pipeline.state !== "merged" ? requiredCheckCounts(pipeline.checks.checks, pipeline.checks.required) : null;
+  return {
+    group,
+    headline: failed ?? pipelineListHeadline(pipeline),
+    note: cardNote(pipeline),
+    issue: pipeline.issue ? { identifier: pipeline.issue.identifier, title: pipeline.issue.title, url: pipeline.issue.url } : null,
+    pr: pipeline.pr ? { number: pipeline.pr.number, url: pipeline.pr.url, state: pipeline.state === "merged" ? "merged" : closed ? "closed" : "open" } : null,
+    checks: counts?.total ? { passed: counts.passed, total: counts.total, failed: counts.failed.length > 0 } : null,
+    stages: PIPELINE_STAGES.map(({ label }, index) => ({ label, mark: index < at ? "done" : index === at ? here : "pending" })),
+    readAt: pipeline.place?.readAt ?? null,
+  };
+}
+
+const summarized = new WeakMap<readonly IssuePipeline[], ReadonlyMap<string, PipelineSummary>>();
+
+/**
+ * Each author's session id with its pipeline, the newest when it had several.
+ * Only the author's session carries one: a reviewer's or a session that
+ * shares the branch does not move with it. The same map for the same list.
+ */
+export function sessionPipelines(pipelines: readonly IssuePipeline[]): ReadonlyMap<string, PipelineSummary> {
+  const known = summarized.get(pipelines);
+  if (known) return known;
+  const map = new Map<string, PipelineSummary>();
+  for (const pipeline of [...pipelines].sort(newest)) {
+    if (!map.has(pipeline.author.sessionId)) map.set(pipeline.author.sessionId, pipelineSummary(pipeline));
+  }
+  summarized.set(pipelines, map);
+  return map;
+}
+
+/** Give each session its pipeline before it is sorted or counted. A session without one is passed on as it is. */
+export function withPipelines<T extends { id: string }>(sessions: readonly T[], pipelines: ReadonlyMap<string, PipelineSummary>): (T & { pipeline?: PipelineSummary })[] {
+  return sessions.map((session) => {
+    const pipeline = pipelines.get(session.id);
+    return pipeline ? { ...session, pipeline } : session;
+  });
+}
+
+export function getSessionPipelines(): ReadonlyMap<string, PipelineSummary> {
+  return sessionPipelines(getIssuePipelines());
+}
+
+export function useSessionPipelines(): ReadonlyMap<string, PipelineSummary> {
+  const pipelines = useIssuePipelines();
+  return useMemo(() => sessionPipelines(pipelines), [pipelines]);
 }
 
 /**

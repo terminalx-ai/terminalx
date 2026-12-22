@@ -4,6 +4,7 @@ import { WorkingIcon, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { FoldBody } from "@/components/ui/Fold";
 import { useSessionRowFacts, type StatusSession } from "@/lib/sessionRowStatus";
+import { useSessionPipelines } from "@/lib/issuePipeline";
 import {
   groupSessionsByStatus,
   SIDEBAR_STATUS_GROUP_LABELS,
@@ -60,7 +61,8 @@ function useStatusBuckets<T extends SidebarStatusSession>(sessions: T[]) {
     [sessions],
   );
   const liveFacts = useSessionRowFacts(localSessions);
-  return groupSessionsByStatus(sessions, liveFacts);
+  const pipelines = useSessionPipelines();
+  return groupSessionsByStatus(sessions, liveFacts, pipelines);
 }
 
 interface GroupedListProps<T extends SidebarStatusSession> {

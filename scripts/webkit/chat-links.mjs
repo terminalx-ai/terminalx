@@ -9,7 +9,7 @@
 //
 // pnpm build && pnpm exec playwright install webkit && pnpm test:webkit-chat-links
 import assert from "node:assert/strict";
-import { launch, open, openConversation, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, serve, sidebar } from "./harness.mjs";
 
 const server = await serve();
 let browser;
@@ -17,7 +17,7 @@ try {
   browser = await launch();
   const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, chatLinks: true }, { width: 1100, height: 720 });
   await openConversation(page, "Local long session");
-  await tab(page, "gemini tab").click();
+  await openAgentTab(page, "gemini tab");
   const link = page.getByRole("link", { name: "website", exact: true });
   const chooser = page.getByRole("dialog", { name: "Open website link" });
   const system = chooser.getByRole("button", { name: "Open in system browser", exact: true });

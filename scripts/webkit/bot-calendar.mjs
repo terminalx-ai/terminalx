@@ -7,7 +7,7 @@
 // focus, below the counted rows and above the two hints (PRO-511).
 // Run after pnpm build: node scripts/webkit/bot-calendar.mjs
 // BOT_CALENDAR_SHOTS=<dir> saves a screenshot of each case.
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBotsPage } from "./harness.mjs";
 
 const shots = process.env.BOT_CALENDAR_SHOTS;
 const server = await serve();
@@ -182,8 +182,7 @@ try {
       page.on("pageerror", (error) => errors.push(error.message));
 
       // Every bot's week, from the Bots page.
-      const rail = await sidebar(page);
-      await rail.getByTestId("destination-list").getByRole("button", { name: "Bots", exact: true }).click();
+      await openBotsPage(page);
       const main = page.locator("main");
       await main.getByTestId("bots-calendar").click();
       const calendar = main.getByTestId("duties-calendar");
@@ -212,9 +211,9 @@ try {
       }, { chooseBox, choices });
       await choose.getByRole("button", { name: "Cancel" }).click();
 
-      // One bot's week, in its Duties drawer (opened from Inspector → Duties → Manage all).
+      // One bot's week, in its Duties drawer (opened from Inspector → Home → Manage all).
       const view = await openSession(page, "bot-home", "Atlas, CTO");
-      await view.getByTestId("inspector-tab-duties").click();
+      await view.getByTestId("inspector-tab-home").click();
       await view.getByTestId("inspector-manage-duties").click();
       const drawer = page.getByTestId("bot-drawer-duties");
       await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));

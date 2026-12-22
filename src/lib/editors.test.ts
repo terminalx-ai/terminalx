@@ -97,7 +97,8 @@ describe("review tabs", () => {
     setPaneCollapsed("s", true);
     expect(openDiff("s", "/repo", "a.ts", { scope: "turn", range: { base: "base", head: "head" } })).toBe(diff);
     expect(getEditors().editors.find((e) => e.id === diff)).toMatchObject({ kind: "diff", dirty: true, name: "a.ts · Latest turn", diff: { mode: "edit" } });
-    expect(getEditors().collapsed.s).toBe(true);
+    // Opened again, it is on screen again, also where the session's editors are in a pane that was hidden.
+    expect(getEditors().collapsed.s).toBe(false);
     expect(openDiff("s", "/repo", "a.ts", { scope: "turn", range: { base: "next", head: "later" } })).not.toBe(diff);
     expect(openDiff("s", "/repo", "a.ts", { scope: "all", range: { base: "base", head: "head" } })).not.toBe(diff);
     expect(openFile("s", "/repo", "a.ts")).toBe(file);
@@ -139,7 +140,7 @@ describe("review tabs", () => {
     // Panel files live in the Right Sidebar and are not persisted as center review tabs; PR and diff reviews restore cleanly.
     expect(restored.editors.map((e) => e.kind)).toEqual(["pr", "diff"]);
     expect(restored.editors[1]).toMatchObject({ dirty: false, diff: { mode: "diff", oldPath: "old.ts", range: { base: "before", head: "after" } } });
-    expect(restored.active.s).toBeNull();
+    expect(restored.active.s).toBe(id);
     expect(restored.collapsed.s).toBe(true);
     expect(restoreReviewTabs("bad JSON").editors).toEqual([]);
     expect(restoreReviewTabs(JSON.stringify({ editors: [null, { kind: "diff" }, { ...restored.editors[1], diff: { mode: "edit", scope: "turn", range: 12 } }] })).editors).toEqual([]);

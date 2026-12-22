@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.DETACHED_ROWS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -64,8 +64,8 @@ try {
     const rows = await list.getByRole("button", { name: /^detached at 3f2a91c, / }).allTextContents();
     // The newer checkout's session is the open one.
     await newer.click();
-    await page.getByRole("tablist", { name: "Workspace tabs" }).waitFor();
-    await tab(page, "gemini tab").click();
+    await page.locator('main header [data-testid="session-title"]').first().waitFor();
+    await openAgentTab(page, "gemini tab");
 
     // Apply's check is held; the scope moves to Uncommitted meanwhile; then the check passes.
     await page.getByRole("button", { name: /^Changes\s*\d*$/ }).click();

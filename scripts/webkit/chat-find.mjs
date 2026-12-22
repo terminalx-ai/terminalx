@@ -2,7 +2,7 @@
 // PRO-262: virtual turns, Markdown ranges, folded output, and old WebKit's highlight fallback.
 // pnpm build && node scripts/webkit/chat-find.mjs
 import assert from "node:assert/strict";
-import { launch, open, openConversation, serve, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, serve } from "./harness.mjs";
 
 const server = await serve();
 let browser;
@@ -51,7 +51,7 @@ try {
       });
     }
     await openConversation(page, "Local long session");
-    await tab(page, "gemini tab").click();
+    await openAgentTab(page, "gemini tab");
     const chat = page.locator('[data-find-scope="chat"]:visible');
     const scroller = chat.locator('[data-chat-scroller]');
     await scroller.getByText("Inspect module 299", { exact: true }).waitFor();

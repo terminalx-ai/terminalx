@@ -3,7 +3,7 @@
 // sidebar (PRO-68). jsdom draws nothing, so these are measured in WebKit at
 // the sidebar's default width (268 px):
 //
-// - the notice for a workspace deleted elsewhere stays inside the sidebar,
+// - the notice for a workspace deleted elsewhere is a card at the window's corner (36243ddef),
 //   wraps instead of overflowing, and its Dismiss button stays inside it;
 // - an archived row with its three lines (name, a failed archive's reason
 //   that wraps, what the final save did): the lines do not overlap, nothing
@@ -41,7 +41,8 @@ const layout = await page.evaluate(() => {
     list: rect(list),
     scrollsSideways: list.scrollWidth > list.clientWidth + 1,
     notice: rect(notice),
-    noticeText: rect(notice.querySelector("span")),
+    noticeText: rect(document.getElementById(notice.getAttribute("aria-describedby"))),
+    window: { left: 0, right: innerWidth, top: 0, bottom: innerHeight },
     dismiss: rect(notice.querySelector("button")),
     note: rect(document.querySelector('[data-testid="cloud-archived-note"]')),
     failed: { row: rect(failedRow.querySelector(":scope > div")), lines: lines(failedRow), reason: rect(failedRow.querySelector('[data-testid="cloud-archive-deadline"]')), actions: rect(failedRow.querySelector('button[aria-label^="Actions for"]')) },
@@ -56,7 +57,7 @@ failed += report(
   "cloud sidebar",
   {
     "the list does not scroll sideways": !layout.scrollsSideways,
-    "the deleted-workspace notice is inside the sidebar": inside(layout.notice, layout.list),
+    "the deleted-workspace notice is a card inside the window, clear of the sidebar": inside(layout.notice, layout.window) && layout.notice.top >= 0 && layout.notice.bottom <= layout.window.bottom + SLACK && layout.notice.left >= layout.list.right - SLACK,
     "its text wraps onto more than one line instead of overflowing": inside(layout.noticeText, layout.notice) && layout.noticeText.height > 20,
     "its Dismiss button is inside the notice": inside(layout.dismiss, layout.notice) && layout.dismiss.top >= layout.notice.top - SLACK && layout.dismiss.bottom <= layout.notice.bottom + SLACK,
     "the archived workspaces' billing note wraps inside the sidebar": inside(layout.note, layout.list) && layout.note.height > 14,

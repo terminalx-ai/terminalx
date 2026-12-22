@@ -134,6 +134,16 @@ export function NotificationsSettingsTab() {
             {error}
           </div>
         )}
+        <RegisteredSetting
+          setting="notifications.readyToMerge"
+          control={
+            <Switch
+              aria-label="Ready to merge"
+              checked={prefs.readyToMergeNotifications}
+              onCheckedChange={(readyToMergeNotifications) => setPrefs({ readyToMergeNotifications })}
+            />
+          }
+        />
         <NotificationSettingsStatusCard />
       </SettingsCardGroup>
 

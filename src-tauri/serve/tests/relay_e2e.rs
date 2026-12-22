@@ -2251,7 +2251,7 @@ async fn the_machine_supervisor_gets_relay_access_reconnects_through_the_relay_a
             }
         }
     }
-    assert!(matches!(supervisor.state(), MachineConnectionState::Direct { route, .. } if route.kind == RouteKind::Lan));
+    assert!(matches!(supervisor.state(), MachineConnectionState::Direct { route, .. } if route.kind == RouteKind::Local));
 
     // On the relay link, the machine refusing the device token is "access
     // removed" too: no direct address answers, the relay takes the resume

@@ -1,3 +1,4 @@
+import needsPersonCases from "../../../packages/portable/src/pipelineNeedsPersonCases.json";
 import { describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceItem } from "../cloud/api";
 import type { CatalogSnapshot } from "../cloud/catalog";
@@ -67,6 +68,23 @@ function makeCatalogSnapshot(workspaces: CloudWorkspaceItem[]): CatalogSnapshot 
 }
 
 describe("unified dashboard lane classification", () => {
+  it.each(needsPersonCases)("$name: an idle session's lane follows its pipeline", ({ pipeline, needsPerson }) => {
+    const session = makeSession({ id: "s-run", tabs: [{ id: "t1", harness: "claude", status: "completed" }], pipeline });
+    const working = pipeline.state === "working" || pipeline.state === "waiting";
+    expect(classifyHostSessionLane(session).lane).toBe(needsPerson ? "needs_you" : working ? "working" : "done");
+    // An agent that asks comes first, whatever the run is at.
+    expect(classifyHostSessionLane({ ...session, tabs: [{ id: "t1", harness: "claude", status: "waiting" }] }).lane).toBe("needs_you");
+    // A computer that sends no pipeline: the lane the session's own status gives.
+    expect(classifyHostSessionLane({ ...session, pipeline: undefined }).lane).toBe("done");
+  });
+
+  it("names the run's state and pull request on its item", () => {
+    const session = makeSession({ id: "s-ready", tabs: [{ id: "t1", harness: "claude", status: "completed" }], pipeline: { state: "readyToMerge", stage: "merge", pr: { number: 433, url: "https://github.com/orchard/api/pull/433" } } });
+    const model = buildUnifiedDashboard([{ hostId: "h1", hostName: "Mac", stage: "connected", sessions: [session] }], null);
+    expect(model.items[0]).toMatchObject({ lane: "needs_you", needsYou: true, statusLabel: "Ready to merge · PR #433", mark: "done", prNumber: 433 });
+    expect(model.counts).toMatchObject({ needs_you: 1, done: 0 });
+  });
+
   it("classifies paired host sessions into all 4 Agent Dashboard lanes", () => {
     const needsApproval = makeSession({
       id: "s-approval",

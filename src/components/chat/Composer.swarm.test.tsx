@@ -357,7 +357,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(dispatchedPrompt).not.toContain("Repository root: `/requested/checkout-b`");
   });
 
-  it("auto-applies sticky Swarm configuration across consecutive plain-text tasks without leaking Task 1 --dir", async () => {
+  it("never auto-starts a new swarm on plain messages after /swarm, while inheriting sticky preferences on subsequent /swarm commands without leaking Task 1 --dir", async () => {
     const first = makeSnapshot("swarm-t1", "Build auth");
     const second = makeSnapshot("swarm-t2", "Add billing tests");
     let count = 0;
@@ -387,11 +387,19 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
       expect.objectContaining({ goal: "Build auth", newTask: true }),
     );
 
-    fireEvent.change(box, { target: { value: "Add billing tests", selectionStart: 17 } });
+    // Plain follow-up messages (even mentioning "swarm") go straight to chat without creating a swarm.
+    fireEvent.change(box, { target: { value: "Looks good, use swarm if needed", selectionStart: 31 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1][0]).toBe("Looks good, use swarm if needed");
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(1);
+
+    // Explicit subsequent /swarm inherits sticky worker/model/workspace preferences without Task 1's --dir.
+    fireEvent.change(box, { target: { value: "/swarm Add billing tests", selectionStart: 24 } });
     fireEvent.keyDown(box, { key: "Enter" });
 
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
-    expect(mockInvoke).toHaveBeenLastCalledWith(
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
+    expect(mockInvoke).toHaveBeenCalledWith(
       "swarm_create",
       expect.objectContaining({
         goal: "Add billing tests",
@@ -399,7 +407,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
         newTask: true,
       }),
     );
-    const secondPrompt = onSend.mock.calls[1][0] as string;
+    const secondPrompt = onSend.mock.calls[2][0] as string;
     expect(secondPrompt).toContain("Target worker count: 3");
     expect(secondPrompt).toContain("Requested worker model: `worker-z`");
     expect(secondPrompt).toContain("Requested worker workspace mode: `branch`");
@@ -565,7 +573,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(getErrorToasts().find((t) => t.key === "swarm-workers-active:tab-swarm-1")).toBeUndefined();
   });
 
-  it("hides SwarmConfigControl in composer while honoring sticky Swarm config changes between consecutive tasks (edge case 7)", async () => {
+  it("hides SwarmConfigControl in composer while honoring sticky Swarm config changes across explicit /swarm commands (edge case 7)", async () => {
     const t1 = makeSnapshot("swarm-toggle-1", "First swarm");
     const t2 = makeSnapshot("swarm-toggle-2", "Second swarm");
     let count = 0;
@@ -583,50 +591,43 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
 
     const scopeKey = `tab:${tab.id}`;
 
-    // Enable sticky Swarm, set workers=4 & workspace=branch
+    // Configure sticky defaults: workers=4 & workspace=branch (even with legacy enabled: true)
     act(() => {
       setSwarmStickyConfig(scopeKey, { enabled: true, workers: 4, workspaceMode: "branch" });
     });
 
     const box = screen.getByRole("textbox") as HTMLTextAreaElement;
-    fireEvent.change(box, { target: { value: "First swarm", selectionStart: 11 } });
+    // Plain text never auto-starts a swarm even when legacy sticky enabled: true is stored
+    fireEvent.change(box, { target: { value: "Regular follow-up", selectionStart: 17 } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    expect(onSend.mock.calls[0][0]).toContain("Target worker count: 4");
-    expect(onSend.mock.calls[0][0]).toContain("Requested worker workspace mode: `branch`");
+    expect(onSend.mock.calls[0][0]).toBe("Regular follow-up");
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(0);
+
+    // Explicit /swarm picks up workers=4 & workspace=branch
+    fireEvent.change(box, { target: { value: "/swarm First swarm", selectionStart: 18 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1][0]).toContain("Target worker count: 4");
+    expect(onSend.mock.calls[1][0]).toContain("Requested worker workspace mode: `branch`");
 
     // Change workers to 2 before Task 2
     act(() => {
       setSwarmStickyConfig(scopeKey, { workers: 2 });
     });
 
-    fireEvent.change(box, { target: { value: "Second swarm", selectionStart: 12 } });
-    fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
-    expect(onSend.mock.calls[1][0]).toContain("Target worker count: 2");
-    expect(onSend.mock.calls[1][0]).toContain("Requested worker workspace mode: `branch`");
-
-    // Toggle Swarm OFF -> Task 3 runs as normal chat
-    act(() => {
-      setSwarmStickyConfig(scopeKey, { enabled: false });
-    });
-
-    fireEvent.change(box, { target: { value: "Regular follow-up", selectionStart: 17 } });
+    fireEvent.change(box, { target: { value: "/swarm Second swarm", selectionStart: 19 } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
-    expect(onSend.mock.calls[2][0]).toBe("Regular follow-up");
+    expect(onSend.mock.calls[2][0]).toContain("Target worker count: 2");
+    expect(onSend.mock.calls[2][0]).toContain("Requested worker workspace mode: `branch`");
     expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(2);
   });
 
-  it("keeps Swarm toolbar button removed (#1965), toggles Swarm mode via + menu, and keeps active Swarm across consecutive tasks", async () => {
+  it("keeps Swarm toolbar button removed (#1965), toggles /swarm prefix via + menu, and never auto-starts swarms on subsequent plain messages", async () => {
     const t1 = makeSnapshot("swarm-opt-1", "Task 1 via menu");
-    const t2 = makeSnapshot("swarm-opt-2", "Task 2 stays Swarm");
-    let count = 0;
     mockInvoke.mockImplementation(async (command: string) => {
-      if (command === "swarm_create") {
-        count += 1;
-        return count === 1 ? t1 : t2;
-      }
+      if (command === "swarm_create") return t1;
       return null;
     });
 
@@ -634,37 +635,39 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     render(<SwarmComposerHarness onSend={onSend} allowSwarm />);
     expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
 
-    // Open + menu and toggle Swarm mode on
+    // Open + menu and toggle Swarm mode on -> inserts `/swarm ` prefix into composer
     fireEvent.click(screen.getByTestId("composer-options-menu"));
     const option = await screen.findByTestId("composer-option-swarm");
     expect(option.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(option);
 
-    // Toolbar stays clean per #1965 even when sticky Swarm is active
-    expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
-
-    // Task 1 and Task 2 plain text both stay active Swarm throughout the session
     const box = screen.getByRole("textbox") as HTMLTextAreaElement;
-    fireEvent.change(box, { target: { value: "Task 1 via menu", selectionStart: 15 } });
-    fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    expect(onSend.mock.calls[0][0]).toContain("@coordinator");
+    expect(box.value).toBe("/swarm ");
 
-    fireEvent.change(box, { target: { value: "Task 2 stays Swarm", selectionStart: 18 } });
-    fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
-    expect(onSend.mock.calls[1][0]).toContain("@coordinator");
+    // Toolbar stays clean per #1965 even when /swarm is active in draft
     expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
 
-    // Reopening + shows Swarm mode active and turning it off restores plain chat
+    // Reopening + shows Swarm mode active for this draft; clicking it again strips `/swarm `
     fireEvent.click(screen.getByTestId("composer-options-menu"));
     const activeOpt = await screen.findByTestId("composer-option-swarm");
     expect(activeOpt.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(activeOpt);
+    expect(box.value).toBe("");
 
+    // Toggle Swarm mode on with existing text -> prepends `/swarm ` and launches swarm
+    fireEvent.change(box, { target: { value: "Task 1 via menu", selectionStart: 15 } });
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-option-swarm"));
+    expect(box.value).toBe("/swarm Task 1 via menu");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toContain("@coordinator");
+
+    // Next plain message stays normal chat without needing to toggle anything off
     fireEvent.change(box, { target: { value: "Plain follow-up", selectionStart: 15 } });
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
-    expect(onSend.mock.calls[2][0]).toBe("Plain follow-up");
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1][0]).toBe("Plain follow-up");
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(1);
   });
 });

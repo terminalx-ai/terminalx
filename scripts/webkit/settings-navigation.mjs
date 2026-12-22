@@ -49,7 +49,7 @@ try {
 
     const checks = {
       "four grouped nav sections in order": JSON.stringify(groups) === JSON.stringify(["Settings", "Projects", "Organizations", "Not in Project"]),
-      "Settings lists all nine primary items": JSON.stringify(settingsButtons) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Browser", "Bots"]),
+      "Settings lists all ten primary items": JSON.stringify(settingsButtons) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Security & Sandbox", "Browser", "Bots"]),
       "Projects starts collapsed by default": collapsedByDefault,
       "Projects expands on click to reveal all repositories": expandedOnClick && repoCount === projectCount,
       "Not in Project lists Conversations": conversationsVisibleWhenCollapsed,
@@ -89,7 +89,23 @@ try {
         nameTruncates: longName.scrollWidth > longName.clientWidth,
       };
     });
-    checks[projectCount > 2 ? "long project lists scroll inside navigation" : "short project lists fit without nav scroll"] = projectCount > 2 ? layout.navScrolls : !layout.navScrolls;
+    if (projectCount > 2) checks["long project lists scroll inside navigation"] = layout.navScrolls;
+    // The menu may be longer than its window (Settings is at most 740 px high): its last entry is in view once scrolled
+    // to, and moving the keyboard focus there scrolls it in too.
+    const last = notInProject.getByRole("button", { name: "Conversations", exact: true });
+    const inMenu = () => last.evaluate((button) => {
+      const nav = button.closest('nav[aria-label="Settings sections"]');
+      const scroller = [...nav.children].find((el) => /auto|scroll/.test(getComputedStyle(el).overflowY)) ?? nav;
+      const [b, s] = [button.getBoundingClientRect(), scroller.getBoundingClientRect()];
+      return b.height > 0 && b.top >= s.top - 1 && b.bottom <= s.bottom + 1;
+    });
+    const toTop = () => nav.evaluate((nav) => { for (const el of nav.children) el.scrollTop = 0; });
+    await last.scrollIntoViewIfNeeded();
+    checks["the menu's last entry can be scrolled into view"] = await inMenu();
+    await toTop();
+    await last.focus();
+    checks["keyboard focus scrolls the last entry into view"] = await inMenu();
+    await toTop();
     checks["navigation and content stay in separate columns"] = layout.separateColumns;
     checks["nothing scrolls horizontally"] = !layout.pageOverflow && !layout.contentOverflow && layout.outside === 0;
     checks["long repository names truncate"] = layout.nameTruncates;

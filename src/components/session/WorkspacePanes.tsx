@@ -51,7 +51,9 @@ import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { SplitPaneTree, type SplitPaneRenderContext } from "@/components/layout/SplitPaneTree";
+import { getEditors } from "@/lib/editors";
 import {
+  closePane,
   countPaneLeaves,
   createPaneTree,
   findPaneLeaf,
@@ -593,7 +595,8 @@ export function useWorkspacePaneLayout(session: SessionEntry, selected: Selected
   const selectedKey = selected ? tabKey(selected.kind, selected.id) : null;
   const visibleTabs = visibleSessionStripTabs(fullRow.tabs, selectedKey, swarmTabFilter);
   const row = visibleTabs.length === fullRow.tabs.length ? fullRow : { ...fullRow, tabs: visibleTabs };
-  const keys = row.tabs.map((tab) => tab.key);
+  // The panes hold chats. A saved split of shells, pages or reviews has nothing to show in the center, so it takes no room.
+  const keys = row.tabs.filter((tab) => tab.kind === "agent").map((tab) => tab.key);
   const panes = panesOf(row.layout, keys, selectedKey);
   const split = panes.length > 1;
   return { row, keys, selectedKey, panes, split, showStrip: false };
@@ -721,10 +724,18 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
       }
       return;
     }
-    const tab = row.tabs.find((tab) => tab.key === selectedKey);
-    const to = tab && nextPane(row, tab);
+    const chats = { ...row, tabs: row.tabs.filter((tab) => tab.kind === "agent") };
+    const tab = chats.tabs.length > 1 ? chats.tabs.find((tab) => tab.key === selectedKey) : undefined;
+    const to = tab && nextPane(chats, tab);
     if (tab && to) moveTabToPane(row, tab, to, selected);
   });
+
+  // Close Tab with a split's diff, terminal or page in use closes that pane, as its × does, and never the chat beside it.
+  useShortcut("session.closeTab", () => {
+    const leaf = splitTree && findPaneLeaf(splitTree.root, splitTree.focusedPaneId);
+    if (!leaf || leaf.kind === "chat" || getEditors().lastFocused === "editor") return false;
+    setWorkspaceSplitTree(row.workspace, closePane(splitTree, leaf.id));
+  }, { priority: 1 });
 
   const saveSizes = (next: number[]) => saveTabLayout(row.workspace, withPaneSizes(row.layout, panes, next));
   // The divider after pane `at` moved to `share` of the width: only the two panes beside it change.
@@ -1196,8 +1207,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
       {row.tabs.filter((tab) => tab.kind === "agent").map((tab) => {
         const index = Math.max(0, panes.findIndex((pane) => pane.tabs.includes(tab.key)));
         const pane = panes[index];
-        // Center column is dedicated strictly to Chat (never legacy persisted terminal/browser/review center splits).
-        const active = tab.key === selectedKey;
+        const active = tab.key === (split ? pane.active : selectedKey);
         const owner = row.sessions.find((owner) => owner.id === tab.sessionId) ?? session;
         return <div key={tab.key} id={tabPanelId(tab)} role="tabpanel" aria-labelledby={tabNodeId(tab)} aria-hidden={!active}
           data-pane-id={pane.id} className={cn("relative flex min-h-0 min-w-0 flex-col overflow-hidden", active ? "z-1" : "invisible pointer-events-none opacity-0 z-0")}

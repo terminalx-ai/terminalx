@@ -125,6 +125,8 @@ export function TerminalDrawer({ sessionId, cwd }: { sessionId: string; cwd: str
     <div
       ref={root}
       data-testid="terminal-drawer"
+      // The dock's own row of tabs: Close Tab here is not the right panel's.
+      data-panel-dock=""
       data-state={open ? "open" : "closed"}
       aria-hidden={!open || undefined}
       inert={!open}

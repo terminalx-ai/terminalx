@@ -414,6 +414,28 @@ fn take<'a, T>(lock: &'a Mutex<T>, deadline: Instant, what: &str) -> Result<Mute
     }
 }
 
+/// The process table, read once and only when an idle agent asks for it.
+#[derive(Default)]
+#[cfg_attr(not(unix), allow(dead_code))]
+struct ProcessTable(std::cell::OnceCell<Option<Vec<crate::local_runtime::idle::Process>>>);
+
+#[cfg(unix)]
+impl ProcessTable {
+    /// Whether the agent whose process is `root` still runs something its tools
+    /// started, its MCP and language servers aside. A table that cannot be read
+    /// says it does.
+    fn working(&self, root: u32) -> bool {
+        self.0
+            .get_or_init(|| {
+                crate::local_runtime::idle::processes()
+                    .inspect_err(|error| log::warn!("read the process table for the runtime's handover: {error:#}"))
+                    .ok()
+            })
+            .as_ref()
+            .is_none_or(|table| crate::local_runtime::idle::working(table, root))
+    }
+}
+
 impl SessionManager {
     /// The agents this format cannot hand over now, by name: one driven over
     /// its standard input and output, while it has work. Read without
@@ -423,7 +445,8 @@ impl SessionManager {
         // A tab held up elsewhere is not waited on for long: the handover
         // itself finds out whether it comes to rest.
         let deadline = Instant::now() + PLAN_WITHIN;
-        let mut work: Vec<Work> = tabs.iter().filter_map(|tab| self.unadoptable_tab(&*take(tab, deadline, "An agent tab").ok()?)).collect();
+        let table = ProcessTable::default();
+        let mut work: Vec<Work> = tabs.iter().filter_map(|tab| self.unadoptable_tab(&*take(tab, deadline, "An agent tab").ok()?, &table)).collect();
         // Secret-bearing PTY panes cannot be handed over because replacement runtimes
         // must never adopt a live pane without its in-memory redaction snapshot.
         work.extend(self.terminals.secret_bearing_work().into_iter().map(|(id, title)| Work {
@@ -442,7 +465,8 @@ impl SessionManager {
         work
     }
 
-    fn unadoptable_tab(&self, rt: &TabRuntime) -> Option<Work> {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn unadoptable_tab(&self, rt: &TabRuntime, table: &ProcessTable) -> Option<Work> {
         // Keep this exhaustive so every new transport has to decide how its
         // live work survives exec. Both planning and the locked check use it.
         let kind = match &rt.engine {
@@ -458,10 +482,12 @@ impl SessionManager {
                         .structured_chat
                         .is_session_handover_eligible(&rt.session_id, &rt.tab_id)
                     {
-                        if rt.structured_work().is_some() || alive {
-                            rt.structured_work().unwrap_or(WorkKind::Processes)
-                        } else {
-                            return None;
+                        // An idle one is left behind instead of asked about, when
+                        // that cuts nothing short (`left_behind`).
+                        match rt.structured_work() {
+                            Some(kind) => kind,
+                            None if alive && !self.ends_unnoticed(rt, table) => WorkKind::Processes,
+                            None => return None,
                         }
                     } else if alive {
                         // Live, non-credential structured stdio sessions carry their
@@ -486,6 +512,45 @@ impl SessionManager {
             }
         };
         Some(Work::of(kind, rt))
+    }
+
+    /// The live structured sessions a handover leaves out of its record and
+    /// ends: idle, and not to be carried over ([`Self::unadoptable_tab`]).
+    /// One that starts work after this is refused once the tabs are held.
+    #[cfg(unix)]
+    pub(crate) fn left_behind(&self, within: Duration) -> Result<HashSet<String>> {
+        let deadline = Instant::now() + within;
+        let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
+        let table = ProcessTable::default();
+        let mut left = HashSet::new();
+        for tab in &tabs {
+            let rt = take(tab, deadline, "An agent tab")?;
+            let Engine::StructuredStdio(state) = &rt.engine else { continue };
+            if rt.structured_work().is_none() && self.leaves_behind(&rt) && self.ends_unnoticed(&rt, &table) {
+                left.insert(state.session_key.clone());
+            }
+        }
+        Ok(left)
+    }
+
+    /// Whether ending an idle structured session's process cuts nothing
+    /// short. Its next message must pick the conversation up in a new process,
+    /// as after an app restart: its provider's id for it is saved, or nothing
+    /// was said in it yet. And nothing its tools started may still run, which
+    /// would end with its process group.
+    #[cfg(unix)]
+    fn ends_unnoticed(&self, rt: &TabRuntime, table: &ProcessTable) -> bool {
+        let resumes = rt.seq == 0
+            || index::get(&rt.session_id)
+                .is_ok_and(|entry| entry.tab(&rt.tab_id).is_some_and(|tab| tab.provider_session_id.is_some()));
+        resumes && self.structured_chat.child_pid(&rt.session_id, &rt.tab_id).is_none_or(|pid| !table.working(pid))
+    }
+
+    /// Whether a live structured session must not be carried over.
+    #[cfg(unix)]
+    fn leaves_behind(&self, rt: &TabRuntime) -> bool {
+        self.structured_chat.is_alive(&rt.session_id, &rt.tab_id)
+            && !self.structured_chat.is_session_handover_eligible(&rt.session_id, &rt.tab_id)
     }
 
     /// Hold every tab still, read each, and give `then` what was read; the
@@ -566,8 +631,9 @@ impl SessionManager {
             }).flatten().collect();
             let mut records = Vec::new();
             let mut unadoptable = Vec::new();
+            let table = ProcessTable::default();
             for rt in &held {
-                if let Some(work) = self.unadoptable_tab(rt) {
+                if let Some(work) = self.unadoptable_tab(rt, &table) {
                     unadoptable.push(work);
                     continue;
                 }
@@ -669,7 +735,7 @@ impl SessionManager {
         };
         if let Engine::StructuredStdio(state) = &rt.engine {
             #[cfg(unix)]
-            if self.structured_chat.is_alive(&rt.session_id, &rt.tab_id) {
+            if self.structured_chat.is_alive(&rt.session_id, &rt.tab_id) && !self.leaves_behind(rt) {
                 record.structured = Some(serde_json::to_value(StructuredTabRecord {
                     session_key: state.session_key.clone(),
                     provider: state.provider.clone(),
@@ -1199,6 +1265,222 @@ mod structured_handover_tests {
         assert_eq!(blockers[0].tab_id.as_deref(), Some("t-guard"));
         assert_eq!(blockers[0].kind, WorkKind::Turn);
 
+        manager.structured_chat.shutdown_all();
+    }
+
+    /// Every chat launched with arguments is one the record may not carry.
+    /// Idle, it neither blocks the handover nor is written to it: it is left
+    /// behind and ended. Working, it still refuses the handover.
+    #[test]
+    fn an_idle_chat_that_cannot_be_carried_is_left_behind_and_a_working_one_refuses() {
+        use std::os::unix::fs::PermissionsExt;
+        use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
+        use crate::structured_chat::TabStructuredState;
+
+        let (manager, _home) = test_manager();
+        let dir = store::root().unwrap().join("work");
+        let script = dir.join("fake-structured-claude");
+        std::fs::write(&script, "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-1\"}'\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = StructuredSessionConfig {
+            session_id: "s-struct".into(),
+            tab_id: "t-guard".into(),
+            provider: ProviderKind::Claude,
+            cwd: dir.clone(),
+            binary: Some(script),
+            model: None,
+            effort: None,
+            permission_mode: Some("default".into()),
+            provider_session_id: None,
+            fork_from: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: vec!["--append-system-prompt".into(), "Share progress.".into()],
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+            mcp_servers: Vec::new(),
+        };
+        manager.structured_chat.start_session(config, None).unwrap();
+        let runtime = manager.runtime("s-struct", "t-guard").unwrap();
+        let working = |open: bool| {
+            let mut rt = runtime.lock().unwrap();
+            rt.turn_open = open;
+            rt.status = if open { TabStatus::InProgress } else { TabStatus::Idle };
+            rt.engine = Engine::StructuredStdio(TabStructuredState {
+                session_key: "s-struct:t-guard".into(),
+                provider: ProviderKind::Claude,
+                provider_session_id: Some("cl-1".into()),
+            });
+        };
+        let within = Duration::from_secs(10);
+
+        working(true);
+        assert_eq!(manager.unadoptable().iter().map(|work| work.kind).collect::<Vec<_>>(), [WorkKind::Turn]);
+        let left = manager.left_behind(within).unwrap();
+        assert!(left.is_empty(), "a working chat is never left behind");
+        assert!(manager.structured_chat.freeze_for_handover_leaving(within, &left).is_err());
+
+        // Idle, but nothing saved says which conversation it is: its next
+        // message would start another, so it still has to be asked about.
+        working(false);
+        runtime.lock().unwrap().seq = 3;
+        assert_eq!(manager.unadoptable().iter().map(|work| work.kind).collect::<Vec<_>>(), [WorkKind::Processes]);
+        assert!(manager.left_behind(within).unwrap().is_empty());
+        index::update_tab("s-struct", "t-guard", |tab| {
+            tab.provider_session_id = Some("cl-1".into());
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(manager.unadoptable().is_empty(), "an idle chat needs no stopping");
+        let left = manager.left_behind(within).unwrap();
+        assert_eq!(left, HashSet::from(["s-struct:t-guard".to_string()]));
+        let frozen = manager.structured_chat.freeze_for_handover_leaving(within, &left).unwrap();
+        assert!(frozen.sessions.is_empty() && frozen.codex_servers.is_empty());
+
+        // A send that came after it was judged idle: the status is what a send
+        // sets first, before its turn is open. Held still, the tab is read again.
+        runtime.lock().unwrap().status = TabStatus::InProgress;
+        let refused = manager.hold_tabs(within, |held| held.unadoptable.iter().map(|work| work.kind).collect::<Vec<_>>()).unwrap();
+        assert_eq!(refused, [WorkKind::Turn], "the turn about to open is not cut off");
+        runtime.lock().unwrap().status = TabStatus::Idle;
+
+        // What waits for the reader to send it goes over without the process.
+        let waiting: held::Queue = serde_json::from_value(json!({ "items": [{ "id": "h1", "text": "then this", "images": [] }], "paused": true })).unwrap();
+        runtime.lock().unwrap().held_queue = waiting.clone();
+        manager
+            .hold_tabs(within, |held| {
+                assert!(held.unadoptable.is_empty());
+                assert_eq!(held.tabs.len(), 1);
+                assert_eq!(held.tabs[0].held_queue, waiting);
+                assert!(held.tabs[0].structured.is_none() && held.tabs[0].cli.is_none(), "no process of it is recorded");
+                manager.structured_chat.retire_left_behind(&left, Duration::from_secs(2));
+            })
+            .unwrap();
+        assert!(manager.structured_chat.live_pids().is_empty(), "it does not outlive the exec");
+        manager.structured_chat.thaw_after_handover();
+        manager.structured_chat.shutdown_all();
+    }
+
+    /// A real agent process, sent to as the reader sends. What its tools left
+    /// running keeps an idle chat from being left behind; its own helpers do
+    /// not. When the exec then fails, the runtime goes on, and the next message
+    /// resumes the same conversation in a new process.
+    #[test]
+    fn a_chat_whose_tools_left_something_running_is_kept_and_one_left_behind_resumes_when_the_exec_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (manager, _home) = test_manager();
+        let dir = store::root().unwrap().join("work");
+        index::update_tab("s-struct", "t-guard", |tab| {
+            tab.transport = index::AgentTransport::StructuredStdio;
+            Ok(())
+        })
+        .unwrap();
+        // Names its own conversation unless told which to resume, as Claude
+        // does, keeps a helper of its own as an MCP server is, and does what
+        // each message asks.
+        let script = dir.join("claude");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+here=${0%/*}
+id=; was=
+for arg in "$@"; do
+  [ "$was" = --resume ] && id=$arg
+  was=$arg
+done
+if [ -n "$id" ]; then echo "resume $id" >> "$here/launches"
+else id=5f0c2a4e-0d3b-4c55-9a51-7f1f0a6f2b11; echo "start $id" >> "$here/launches"; fi
+sleep 300 &
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-opus-5-5"}\n' "$id"
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  case "$line" in
+    *'in a shell'*) sh -c 'echo $$ > "$0/left"; sleep 300; :' "$here" & ;;
+    *'outliving its shell'*) sh -c 'sleep 300 & echo $! > "$0/left"' "$here" ;;
+  esac
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _program = crate::harness::claude::pty::claude_program_for_tests(script);
+
+        let within = Duration::from_secs(30);
+        let turns = || {
+            let events = store::read_lines::<AgentEvent>(&store::log_path("s-struct", "t-guard").unwrap()).unwrap_or_default();
+            events.iter().filter(|event| matches!(event.payload, Payload::TurnCompleted { status: TurnStatus::Ok, .. })).count()
+        };
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + within;
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let say = |text: &str| {
+            let before = turns();
+            manager.send("s-struct", "t-guard", text.into(), Vec::new()).unwrap();
+            until(text, &|| turns() == before + 1 && manager.runtime("s-struct", "t-guard").unwrap().lock().unwrap().structured_work().is_none());
+        };
+        let blockers = || manager.unadoptable().iter().map(|work| work.kind).collect::<Vec<_>>();
+        let key = HashSet::from(["s-struct:t-guard".to_string()]);
+
+        say("hello");
+        assert_eq!(blockers(), [], "its own helper is not work");
+        assert_eq!(manager.left_behind(within).unwrap(), key);
+
+        for asked in ["start a server in a shell", "start a server outliving its shell"] {
+            say(asked);
+            let left = dir.join("left");
+            until("the server's pid", &|| std::fs::read_to_string(&left).is_ok_and(|pid| pid.ends_with('\n')));
+            let server: libc::pid_t = std::fs::read_to_string(&left).unwrap().trim().parse().unwrap();
+            assert_eq!(blockers(), [WorkKind::Processes], "{asked}");
+            assert!(manager.left_behind(within).unwrap().is_empty(), "{asked}");
+            // Judged idle just before it started, it is still found once held.
+            let held = manager.hold_tabs(within, |held| held.unadoptable.iter().map(|work| work.kind).collect::<Vec<_>>()).unwrap();
+            assert_eq!(held, [WorkKind::Processes], "{asked}");
+            // SAFETY: the fixture's own process.
+            assert_eq!(unsafe { libc::kill(server, 0) }, 0, "looking stops nothing");
+            // With what it runs itself, which would else be left running in turn.
+            let table = crate::local_runtime::idle::processes().unwrap();
+            for process in table.iter().filter(|process| [process.pid, process.parent].contains(&(server as u32))) {
+                // SAFETY: as above.
+                unsafe { libc::kill(process.pid as libc::pid_t, libc::SIGKILL) };
+            }
+            std::fs::remove_file(&left).unwrap();
+            until("the server to be gone", &|| blockers().is_empty());
+        }
+
+        // The handover goes ahead as far as the exec, which fails.
+        let id = index::get("s-struct").unwrap().tab("t-guard").unwrap().provider_session_id.clone().unwrap();
+        let transcript = crate::harness::claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), &dir.to_string_lossy(), &id);
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, include_str!("harness/fixtures/claude-reset.jsonl")).unwrap();
+        let left = manager.left_behind(within).unwrap();
+        assert_eq!(left, key);
+        drop(manager.structured_chat.freeze_for_handover_leaving(within, &left).unwrap());
+        manager
+            .hold_tabs(within, |held| {
+                assert!(held.unadoptable.is_empty());
+                manager.structured_chat.retire_left_behind(&left, Duration::from_secs(2));
+            })
+            .unwrap();
+        manager.structured_chat.thaw_after_handover();
+        assert!(manager.structured_chat.live_pids().is_empty());
+
+        say("go on");
+        let launches = std::fs::read_to_string(dir.join("launches")).unwrap();
+        assert_eq!(launches.lines().collect::<Vec<_>>(), [format!("start {id}"), format!("resume {id}")]);
+        let events = store::read_lines::<AgentEvent>(&store::log_path("s-struct", "t-guard").unwrap()).unwrap();
+        assert!(!events.iter().any(|event| matches!(event.payload, Payload::Error { .. } | Payload::Recovery { kind: Some(_) })), "{events:?}");
         manager.structured_chat.shutdown_all();
     }
 

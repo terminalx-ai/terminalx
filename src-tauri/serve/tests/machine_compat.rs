@@ -354,7 +354,7 @@ async fn client_against_release(release: &Release) {
     }
 
     heard
-        .state(&format!("connected directly to {tag}"), Duration::from_secs(60), |state| matches!(state, MachineConnectionState::Direct { route, .. } if route.kind == RouteKind::Lan))
+        .state(&format!("connected directly to {tag}"), Duration::from_secs(60), |state| matches!(state, MachineConnectionState::Direct { route, .. } if route.kind == RouteKind::Local))
         .await;
     let (capabilities, _) = heard.drain();
     let granted = set(capabilities.unwrap_or_else(|| panic!("{tag}: the web view was not told connected")));

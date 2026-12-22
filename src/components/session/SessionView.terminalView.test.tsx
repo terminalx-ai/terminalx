@@ -1,5 +1,6 @@
 import { revealInFileManager } from "@/lib/platform";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cloneElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceListItem, TabLayout } from "@/lib/api";
 import type { AgentTabInfo } from "@terminalx/portable/workspace";
@@ -26,7 +27,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg data-icon={String(prop).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase()} {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
-  WithTooltip: ({ children }: { children: React.ReactNode }) => children,
+  // The label is kept on the element, where a test can read what the tooltip would say.
+  WithTooltip: ({ children, label }: { children: import("react").ReactElement<Record<string, unknown>>; label?: string }) => cloneElement(children, label ? { "data-tooltip": label } : {}),
   Tooltip: ({ children }: { children: React.ReactNode }) => children,
   TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
   TooltipContent: () => null,
@@ -1025,7 +1027,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
     await open();
     expect(screen.queryByRole("button", { name: "Show terminal view" })).toBeNull();
     const off = screen.getByTestId("terminal-view-unavailable");
-    expect(off.getAttribute("title")).toBe(TERMINAL_VIEW_OLD_RUNTIME);
+    expect(off.getAttribute("data-tooltip")).toBe(TERMINAL_VIEW_OLD_RUNTIME);
     expect(off.getAttribute("aria-disabled")).toBe("true");
     // Neither the button nor the shortcut switches anything.
     fireEvent.click(off);

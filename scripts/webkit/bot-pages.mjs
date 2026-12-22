@@ -5,7 +5,7 @@
 // Run after pnpm build: node scripts/webkit/bot-pages.mjs
 // Each part's <NAME>_SHOTS=<dir> (BOT_ITEMS_SHOTS, BOT_HANDOFFS_SHOTS, BOT_RUNS_SHOTS, BOT_SUGGESTIONS_SHOTS) saves a
 // screenshot of each of its cases.
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, heldStill, launch, open, openBotsPage, openSession, report, serve, sidebar } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -120,12 +120,12 @@ async function botItems() {
       const view = await openSession(page, "bot-home", "Kestrel, CTO");
       const selector = "main[aria-label='Kestrel, CTO']";
 
-      // Bots V2.1: Inspector Work tab (Needs you, Active work, Give task) + item sheet + Bots Needs you queue.
+      // Bots V2.1: Inspector Home tab (Needs you, Active work, Give task) + item sheet + Bots Needs you queue.
       if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
         await view.getByTestId("bot-inspector-toggle").click();
       }
-      await view.getByTestId("inspector-tab-work").click();
-      const work = view.getByTestId("inspector-work");
+      await view.getByTestId("inspector-tab-home").click();
+      const work = view.getByTestId("inspector-home");
       await work.getByTestId("inspector-needs-item").first().waitFor();
       await work.getByText("Sort the open issues by area").waitFor();
       if (shots) await page.screenshot({ path: `${shots}/bot-home-${viewport.width}-${colorScheme}.png` });
@@ -137,7 +137,7 @@ async function botItems() {
         "fits the view": homeProblems.length === 0,
         "Needs you sits above Active work without overlap": needsBox.bottom <= backlogBox.top + 0.5,
         "the recommended answer button is shown": (await work.getByTestId("inspector-needs-recommended").count()) === 1,
-        "the Inspector Work tab and the sidebar row count it": workBadge?.trim() === "1" && railCount === 1,
+        "the Inspector Home tab and the sidebar row count it": workBadge?.trim() === "1" && railCount === 1,
         "the inline give-task form is present": (await work.getByTestId("inspector-give-task").count()) === 1,
         "no page errors": errors.length === 0,
       }, { homeProblems, workBadge, railCount, errors });
@@ -147,6 +147,7 @@ async function botItems() {
       const sheet = page.getByTestId("bot-item-sheet");
       const itemPage = sheet.getByTestId("bot-item-page");
       await itemPage.getByTestId("bot-item-activity-row").nth(2).waitFor();
+      await heldStill(sheet);
       if (shots) await page.screenshot({ path: `${shots}/bot-item-${viewport.width}-${colorScheme}.png` });
       const itemProblems = await measure(page, "[data-testid=bot-item-sheet]");
       const [mainBox, asideBox, titleBox, takeOverBox, stopBox] = await Promise.all([
@@ -162,7 +163,7 @@ async function botItems() {
       await sheet.waitFor({ state: "detached" });
 
       // 23.02: the Bots page's Needs you queue.
-      await rail.getByTestId("destination-list").getByRole("button", { name: /^Bots/ }).click();
+      await openBotsPage(page);
       const queue = page.locator("main [data-testid=bots-needs-you]");
       await queue.getByTestId("needs-you-row").first().waitFor();
       await page.evaluate(() => window.__askCutQuestion());
@@ -391,11 +392,11 @@ async function botHandoffs() {
       }, { stripProblems, stripBox, panel, share: stripBox.height / panel.height, visibleTranscript, lineBoxes, titles, states, reach, errors });
       console.log(`     hand-off strip ${name}: strip ${stripBox.height.toFixed(1)}px of a ${panel.height.toFixed(1)}px panel (${(100 * stripBox.height / panel.height).toFixed(1)}%), transcript ${visibleTranscript?.toFixed(1)}px, lines ${lineBoxes.map((line) => line.height.toFixed(1)).join(" and ")}px high, rows ${reach.scrollHeight}px in ${reach.clientHeight}px`);
 
-      // The team brief drawer, opened from Inspector → Setup → Team brief.
+      // The team brief drawer, opened from Inspector → Files → Team brief.
       if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
         await view.getByTestId("bot-inspector-toggle").click();
       }
-      await view.getByTestId("inspector-tab-setup").click();
+      await view.getByTestId("inspector-tab-files").click();
       await view.getByTestId("inspector-brief-open").click();
       const briefDrawer = page.getByTestId("bot-drawer-brief");
       const brief = briefDrawer.getByTestId("bot-team-brief");
@@ -407,13 +408,14 @@ async function botHandoffs() {
       await briefDrawer.getByTestId("bot-drawer-close").click();
       await briefDrawer.waitFor({ state: "detached" });
 
-      // 23.09: Hand to another bot, inside the item detail sheet opened from Inspector → Work.
-      await view.getByTestId("inspector-tab-work").click();
+      // 23.09: Hand to another bot, inside the item detail sheet opened from Inspector → Home.
+      await view.getByTestId("inspector-tab-home").click();
       await view.getByText("Phase 2: merge main into phase-2 and fix what breaks").click();
       const sheet = page.getByTestId("bot-item-sheet");
       const itemPage = sheet.getByTestId("bot-item-page");
       await itemPage.getByTestId("bot-item-hand").click();
       await itemPage.getByTestId("bot-hand-form").waitFor();
+      await heldStill(sheet);
       if (shots) await page.screenshot({ path: `${shots}/bot-hand-${viewport.width}-${colorScheme}.png` });
       const handProblems = await measure(page, "[data-testid=bot-item-sheet]");
       const [formBox, titleBox] = await Promise.all([itemPage.getByTestId("bot-hand-form"), itemPage.getByRole("heading", { level: 1 })].map(box));
@@ -562,12 +564,14 @@ async function botRuns() {
       const view = await openSession(page, "bot-home", "Atlas, CTO");
       const selector = "main[aria-label='Atlas, CTO']";
 
-      // 23.04: the run plan card above the chat, and "Started by Atlas" in the Inspector Work tab.
+      // 23.04: the run plan card above the chat, and "Started by Atlas" in the Inspector Chats tab.
       const plans = view.getByTestId("bot-run-plans");
       await plans.getByTestId("bot-run-plan-piece").nth(2).waitFor();
       if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
         await view.getByTestId("bot-inspector-toggle").click();
       }
+      // What the bot started is listed with its chats (Inspector → Chats) since bad3aeae5.
+      await view.getByTestId("inspector-tab-chats").click();
       await view.getByTestId("bot-started-run").nth(1).waitFor();
       if (shots) await page.screenshot({ path: `${shots}/bot-run-plan-${viewport.width}-${colorScheme}.png` });
       const planProblems = await measure(page, "[data-testid=bot-run-plans]");
@@ -584,10 +588,12 @@ async function botRuns() {
       }, { planProblems, listProblems, plansBox, panel, startedRuns, errors });
 
       // 23.09: the item with its run, hand-offs to workers and check-back, inside the item sheet.
+      await view.getByTestId("inspector-tab-home").click();
       await view.getByTestId("inspector-backlog").getByText("Phase 2 restart", { exact: true }).first().click();
       const sheet = page.getByTestId("bot-item-sheet");
       const itemPage = sheet.getByTestId("bot-item-page");
       await itemPage.getByTestId("bot-item-handoff-row").nth(1).waitFor();
+      await heldStill(sheet);
       if (shots) await page.screenshot({ path: `${shots}/bot-run-item-${viewport.width}-${colorScheme}.png` });
       const itemProblems = await measure(page, "[data-testid=bot-item-sheet]");
       failed += report(`item with a run ${name}`, {
@@ -721,7 +727,7 @@ async function botSuggestions() {
       if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
         await view.getByTestId("bot-inspector-toggle").click();
       }
-      await view.getByTestId("inspector-tab-work").click();
+      await view.getByTestId("inspector-tab-home").click();
       const aside = view.getByTestId("bot-inspector-panel");
       await aside.getByTestId("bot-suggestion").nth(2).waitFor();
       if (shots) await page.screenshot({ path: `${shots}/bot-suggestions-${viewport.width}-${colorScheme}.png` });
@@ -731,7 +737,7 @@ async function botSuggestions() {
       const wide = viewport.width >= 1280;
       failed += report(`bot suggestions ${name}`, {
         "fits the inspector": problems.length === 0,
-        "the inspector is the design's 312px on wide windows": !wide || Math.abs(asideBox.width - 312) < 1.5,
+        "the inspector is the design's 320px on wide windows": !wide || Math.abs(asideBox.width - 320) < 1.5,
         "the status line says the last look and what was refused": /Last looked 20m ago: 3 suggestions; 2 actions refused/.test(statusLine ?? "") && (await aside.getByTestId("bot-look-refused").isVisible()),
         "no page errors": errors.length === 0,
       }, { problems, asideBox, statusLine, errors });

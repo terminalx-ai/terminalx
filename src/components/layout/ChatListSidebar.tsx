@@ -8,7 +8,7 @@ import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTi
 import { errorMessage } from "@/lib/api";
 import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, setShowArchived, startChat, useSessionStore } from "@/lib/sessions";
-import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
+import { legacyReviewerSessions, sessionPipelines, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
 import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
@@ -142,7 +142,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
       };
       // Numbered as drawn: a filter opens every group, and a folded one still shows the open session's row.
       const pushStatusGroups = (items: readonly SessionEntry[], scope: string, foldsOnlyIdle = false) => {
-        for (const group of groupSessionsByStatus(items, liveRowFacts)) {
+        for (const group of groupSessionsByStatus(items, liveRowFacts, sessionPipelines(pipelines))) {
           const open = filter.active || (foldsOnlyIdle && group.status !== "idle") || isFoldOpen(prefs.sidebarSections, `status:${scope}:${group.status}`, true);
           for (const s of group.sessions) if (open || s.id === store.selectedSessionId) push(s.id);
         }
@@ -189,6 +189,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     sectioned.sections,
     filter.active,
     liveRowFacts,
+    pipelines,
     ungroupedConversations,
     live,
     removed,

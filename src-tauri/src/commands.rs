@@ -10782,6 +10782,7 @@ pub async fn sessions_handoff_fence(
 /// `SessionManager::handoff_fences()`, confirm stop, carry scrubbed conversation
 /// context, preserve working directory overrides, and confirm prompt delivery.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn sessions_handoff_device(
     state: State<'_, AppState>,
     session_id: String,

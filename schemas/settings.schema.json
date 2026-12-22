@@ -1480,6 +1480,10 @@
           "description": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
           "type": "boolean"
         },
+        "readyToMergeNotifications": {
+          "description": "When Autopilot has a pull request ready for you to merge.",
+          "type": "boolean"
+        },
         "renameSessionWithBranch": {
           "description": "Also update an unpinned session title when its placeholder branch is automatically named.",
           "type": "boolean"

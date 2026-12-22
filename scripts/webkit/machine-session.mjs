@@ -242,20 +242,20 @@ for (const colorScheme of ["light", "dark"]) {
     }, m);
   }
 
-  // ---- The "+" menu: a terminal on the machine, and what stays on this Mac.
+  // ---- The side panel's "+": a terminal on the machine, and what stays on this Mac. (The header's "+" and its menu went
+  // with the centre strip, 3a43c2eda.)
   {
-    await header.getByRole("button", { name: "New tab", exact: true }).click();
-    const menu = page.getByRole("menu");
-    await menu.waitFor();
-    const items = await menu.getByRole("menuitem").allTextContents();
-    const note = await menu.locator('[data-testid="machine-local-only"]').allTextContents();
+    await page.getByTestId("right-panel-new-tab").click();
+    const hub = page.getByTestId("right-panel-new-tab-hub");
+    await hub.waitFor();
+    const terminal = hub.getByTestId("hub-open-terminal");
+    const items = await hub.getByRole("navigation", { name: "Side panel actions" }).getByRole("button").evaluateAll((buttons) => buttons.map((button) => ({ text: button.textContent.trim(), enabled: !button.disabled })));
     await shoot(page, `21.08-new-tab-menu-${colorScheme}`);
-    failed += report(`new tab menu (${colorScheme})`, {
-      "it offers a terminal on Mac mini": items.some((t) => /Terminal/.test(t) && /on Mac mini/.test(t)),
-      "it says once that browser and computer use stay on this Mac": note.length === 1 && note[0] === "Browser and computer use aren't available on another machine.",
-      "no browser page, computer or Local VM": !items.some((t) => /Browser page|Computer|Local VM/i.test(t)),
-    }, { items, note });
-    await menu.getByRole("menuitem").filter({ hasText: "on Mac mini" }).click();
+    failed += report(`side panel's + (${colorScheme})`, {
+      "it offers a terminal": items.some((item) => /^Terminal/.test(item.text) && item.enabled),
+      "no browser page, computer or Local VM can be opened": !items.some((item) => item.enabled && /Browser|Computer|Local VM/i.test(item.text)),
+    }, { items });
+    await terminal.click();
     const named = await page.locator('main [data-testid="machine-terminal-dock"] [role="tab"]').filter({ hasText: "Mac mini terminal 1" }).waitFor({ timeout: 5_000 }).then(() => true, () => false);
     const created = await page.evaluate(() => window.__PW_FRAMES__.filter((f) => f.method === "pty.create"));
     await page.waitForTimeout(150);

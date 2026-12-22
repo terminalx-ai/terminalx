@@ -138,7 +138,7 @@ try {
               ? { "review summary and rows": /1 approved · 1 waiting · 0 unresolved/.test(text) && text.includes("Aisha Khan") && /Requested · 18h/.test(text) }
               // The pill says the pull request's state, never its readiness (PRO-394): the header says who approved, and
               // the line under it that it can merge, with every check passed.
-              : { "Open pill, a header that says who approved, and Ready to merge with 7 of 7 passed": sizes.pill === "Open" && /Approved by aisha-khan/.test(sizes.header ?? "") && /Ready to merge\s*approved\s*Merge\s*CHECKS\s*7 of 7 passed/.test(text) }),
+              : { "Open pill, a header that says who approved, and Ready to merge with 7 of 7 passed": sizes.pill === "Open" && /Approved by aisha-khan/.test(sizes.header ?? "") && /Ready to merge\s*approved\s*Merge\s*Verify & Record PR\s*CHECKS\s*7 of 7 passed/.test(text) }),
           }, { sizes, text });
           if (mode === "ready") {
             await section.getByRole("button", { name: "Merge", exact: true }).click();

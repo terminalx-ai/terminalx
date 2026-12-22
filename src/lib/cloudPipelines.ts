@@ -30,8 +30,11 @@ let views: IssuePipeline[] = [];
 let builtFrom: CloudCatalogState | null = null;
 const listeners = new Set<() => void>();
 
-/** `cloud:<orgId>:<workspaceId>` → merges made here that its runtime has not been told of yet. */
-const unnoted = new Map<string, { pipeline: string; commit: string }[]>();
+/**
+ * `cloud:<orgId>:<workspaceId>` → merges its runtime has not been told of yet:
+ * one made here with its commit, one found made elsewhere for it to look at.
+ */
+const unnoted = new Map<string, { pipeline: string; commit: string | null }[]>();
 
 function shortCommit(commit: string): string {
   return commit.slice(0, 10);
@@ -131,7 +134,7 @@ function takeOne(target: CloudTarget, raw: RuntimeIssuePipeline) {
   cacheCloudPipelines(target.orgId, target.workspaceId, next);
   if (previous && previous.state !== raw.state) {
     const view = getCloudPipelines().find((each) => each.id === raw.id && each.place?.workspaceId === target.workspaceId);
-    if (view) notePipelineState(view);
+    if (view) notePipelineState(view, { ...view, ...(previous as unknown as Pick<IssuePipeline, "state" | "verdict" | "reviewCommit">) });
   }
 }
 
@@ -174,12 +177,12 @@ async function moveLinearToReview(target: CloudTarget, client: WorkspaceRpcClien
   }
 }
 
-/** Tell a runtime of the merges made here while it could not be reached. One it refuses is not asked again. */
+/** Tell a runtime of the merges it missed while it could not be reached. One it refuses is not asked again. */
 async function noteUnnoted(target: CloudTarget, client: WorkspaceRpcClient) {
   const key = cloudWorkspaceKey(target.orgId, target.workspaceId);
   for (const merge of unnoted.get(key) ?? []) {
     try {
-      takeOne(target, await client.noteMerge(merge.pipeline, merge.commit));
+      takeOne(target, await (merge.commit ? client.noteMerge(merge.pipeline, merge.commit) : client.actOnPipeline(merge.pipeline, "refresh")));
     } catch {
       /* the runtime reads the pull request itself on its next look */
     }
@@ -287,17 +290,18 @@ export async function lookAtCloudPipeline(pipeline: IssuePipeline): Promise<void
   }
 }
 
-/** The record of a merge made here, as the runtime writes one, until it says so itself. */
-function mergedHere(raw: RuntimeIssuePipeline, outcome: Extract<CloudMerge, { outcome: "merged" | "accepted" }>): RuntimeIssuePipeline {
+/** The record of a merge made or found here, as the runtime writes one, until it says so itself. */
+function mergedRecord(raw: RuntimeIssuePipeline, outcome: Extract<CloudMerge, { commit: string }>): RuntimeIssuePipeline {
   const pipeline = raw as unknown as IssuePipeline;
   const at = new Date().toISOString();
   const pr = pipeline.pr;
   if (outcome.outcome === "accepted") {
     return { ...raw, state: "waiting", note: `GitHub accepted the merge of ${shortCommit(outcome.commit)} and has not completed it yet.`, mergeRequested: { commit: outcome.commit, by: "person", at } };
   }
-  const message = `Merged from the issue page: pull request #${pr?.number ?? "?"} at ${shortCommit(outcome.commit)} into ${pr?.base ?? "its base"}.`;
+  const elsewhere = outcome.outcome === "alreadyMerged";
+  const message = `${elsewhere ? "Merged outside this pipeline" : "Merged from the issue page"}: pull request #${pr?.number ?? "?"} at ${shortCommit(outcome.commit)} into ${pr?.base ?? "its base"}.`;
   const event: PipelineEvent = { at, stage: "merge", kind: "merged", message, commit: outcome.commit, url: pr?.url ?? null };
-  return { ...raw, stage: "merge", state: "merged", reason: null, note: message, merged: { commit: outcome.commit, at, by: "person" }, events: [...(pipeline.events ?? []), event], modified: at };
+  return { ...raw, stage: "merge", state: "merged", reason: null, note: message, merged: { commit: outcome.commit, at, by: elsewhere ? "elsewhere" : "person" }, events: [...(pipeline.events ?? []), event], modified: at };
 }
 
 /**
@@ -318,20 +322,19 @@ export async function mergeCloudPipeline(pipeline: IssuePipeline, settings: Issu
   };
   switch (outcome.outcome) {
     case "merged":
-    case "accepted": {
+    case "accepted":
+    // Merged elsewhere: shown at once, and the runtime records it when it looks, now or on its next connection.
+    case "alreadyMerged": {
+      const elsewhere = outcome.outcome === "alreadyMerged";
       const raw = stored(target).find((each) => each.id === pipeline.id);
-      if (raw) takeOne(target, mergedHere(raw, outcome));
-      if (client?.hasCapability("pipeline/1")) tellRuntime((connected) => connected.noteMerge(pipeline.id, outcome.commit));
+      if (raw) takeOne(target, mergedRecord(raw, outcome));
+      if (client?.hasCapability("pipeline/1")) tellRuntime((connected) => (elsewhere ? connected.actOnPipeline(pipeline.id, "refresh") : connected.noteMerge(pipeline.id, outcome.commit)));
       else {
         const key = cloudWorkspaceKey(target.orgId, target.workspaceId);
-        unnoted.set(key, [...(unnoted.get(key) ?? []), { pipeline: pipeline.id, commit: outcome.commit }]);
+        unnoted.set(key, [...(unnoted.get(key) ?? []), { pipeline: pipeline.id, commit: elsewhere ? null : outcome.commit }]);
       }
       return null;
     }
-    case "alreadyMerged":
-      // Merged elsewhere: the runtime records it as that when it looks.
-      tellRuntime((connected) => connected.actOnPipeline(pipeline.id, "refresh"));
-      return null;
     case "notMerged":
       // Whatever stopped it (a new head, a failing check) is the runtime's to record too.
       tellRuntime((connected) => connected.actOnPipeline(pipeline.id, "refresh"));

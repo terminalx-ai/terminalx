@@ -19,7 +19,7 @@
 // tab from the title bar's strip (the chat-first sidebar, #484).
 //
 //   pnpm build && npx playwright install webkit && node scripts/webkit/worktree-cleanup.mjs [screenshot-dir]
-import { launch, open, openConversation, openSettingsSection, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, openSettingsSection, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.argv[2];
 const server = await serve();
@@ -144,7 +144,7 @@ for (const width of shots ? [1100, 760] : [760]) {
   const page = await open(browser, server.url, { cloud: false, localProjects: 3, localSession: true }, { width, height: 720 });
   const rail = await sidebar(page);
   await openConversation(page, "Local long session");
-  await tab(page, "gemini tab").click();
+  await openAgentTab(page, "gemini tab");
   await page.locator('[role="tabpanel"]:not([aria-hidden="true"]) [data-composer-box]').waitFor();
   await page.evaluate(stub);
   await page.evaluate(() => { window.__PW_CLEANUP__.hold = true; });

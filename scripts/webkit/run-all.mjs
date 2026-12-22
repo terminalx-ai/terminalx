@@ -23,6 +23,9 @@
 // between them every check runs once. It reads the same list, so a check added to
 // `macOnly` moves from the one to the other with no other change.
 //
+// A behaviour that waits on a product decision is checked too, and listed at the end in a block of its own without
+// failing the run: parked.mjs holds the list and its rules.
+//
 // Every check runs even when an earlier one fails. A check's output is printed
 // in one piece when it ends; what failed is printed again at the end, and the
 // exit status is 1.
@@ -41,6 +44,7 @@ import { availableParallelism, freemem, loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { parkedIn } from "./parked.mjs";
 
 /** The checks CI requires, in the order they were added. */
 export const checks = [
@@ -579,6 +583,9 @@ async function main() {
     console.log(`Slowest: ${slowest.map((result) => `${result.name} ${seconds(result.ms)}`).join(", ")}`);
     if (leftOut.length) console.log(`Left out on Linux (run-all.mjs macOnly): ${leftOut.join(", ")}`);
     if (passedAlone.length) console.log(`Passed only when run again alone (still to be fixed; first output above): ${passedAlone.map((result) => `${result.name} (${passedAgain(result.first)})`).join(", ")}`);
+    const parked = parkedIn(results.map((result) => result.report).join("\n"));
+    if (parked.waiting.length) console.log(`\nWaiting on a product decision (parked.mjs), not counted as failures:\n${parked.waiting.map((line) => `  ${line}`).join("\n")}`);
+    if (parked.passing.length) console.log(`\nParked, but passing now (parked.mjs):\n${parked.passing.map((line) => `  ${line}`).join("\n")}`);
     if (process.env.GITHUB_ACTIONS === "true") for (const line of annotations(results, parsed.values.shard)) console.log(line);
     const summary = stepSummary(results, parsed.values.shard);
     if (summary && process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
