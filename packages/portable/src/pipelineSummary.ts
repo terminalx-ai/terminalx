@@ -26,6 +26,23 @@ export function needsPerson(pipeline: PipelineFacts): boolean {
   return pipeline.state === "readyToMerge" || (pipeline.state === "needsYou" && !endedUnmerged(pipeline));
 }
 
+/** RFC 3339 with a zone, as the runtime writes times. */
+const TIME = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Whether a run is in Trial: Autopilot stops at Ready to merge, and automatic
+ * merge cannot be turned on. This alone decides it, for the switch, the words
+ * and the refusals; the Rust side has a twin, and both are checked against
+ * `pipelineInTrialCases.json`. A person leaving Trial keeps the record and sets
+ * `leftAt`. One that cannot be read counts as still in Trial, so that a bad
+ * value never lets a run merge.
+ */
+export function inTrial(pipeline: { trial?: { leftAt?: unknown } | null }): boolean {
+  if (!pipeline.trial) return false;
+  const { leftAt } = pipeline.trial;
+  return !(typeof leftAt === "string" && TIME.test(leftAt) && Number.isFinite(Date.parse(leftAt)));
+}
+
 /** Where a pipeline puts its session: waiting for a person, at work, or no say in it. */
 export type PipelineGroup = "needs" | "working" | null;
 
