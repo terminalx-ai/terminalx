@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CalendarClock, CircleDot, Cloud, Folder, Home, Plus, Puzzle, Search } from "@/icons";
+import { CalendarClock, CircleDot, Cloud, Folder, Home, Layers, Plus, Puzzle, Search } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -11,7 +11,8 @@ import { githubAvatarUrl, useGithubIdentity } from "@/lib/githubIdentity";
 import { ariaKeyShortcut, useKeymap, type ShortcutId, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { Kbd } from "@/components/ui/tooltip";
-import { openCloudVms, updateProject, useSessionStore } from "@/lib/sessions";
+import { openCloudVms, openPortfolio, updateProject, useSessionStore } from "@/lib/sessions";
+import { usePortfolioNavIndicator } from "@/components/portfolio/portfolioData";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { bucketSessions, COLUMNS, type ColumnId } from "@/lib/dashboard";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
@@ -43,6 +44,7 @@ import { ChatListSidebar } from "./ChatListSidebar";
  */
 export interface SidebarVisibilityConfig {
   showOverview: boolean;
+  showPortfolio: boolean;
   showIssues: boolean;
   showCloudVms: boolean;
   showBots: boolean;
@@ -60,6 +62,7 @@ export interface SidebarVisibilityConfig {
 
 export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showOverview: true,
+  showPortfolio: true,
   showIssues: false,
   showCloudVms: true,
   showBots: true,
@@ -77,6 +80,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
 
 const LEGACY_DESTINATION_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showOverview: true,
+  showPortfolio: true,
   showIssues: true,
   showCloudVms: true,
   showBots: true,
@@ -167,6 +171,7 @@ export interface RailProps {
   onNewSession: () => void;
   onOpenIssues: () => void;
   onOpenAgents: () => void;
+  onOpenPortfolio?: () => void;
   onOpenAutomations: () => void;
   onOpenSkills: () => void;
   onSearch: () => void;
@@ -206,10 +211,11 @@ export function AppDestinations({
   onSearch,
   onOpenIssues,
   onOpenAgents,
+  onOpenPortfolio,
   onOpenAutomations,
   onOpenSkills,
   visibility: visibilityOverrides,
-}: Pick<RailProps, "onOpenHome" | "onNewSession" | "onSearch" | "onOpenIssues" | "onOpenAgents" | "onOpenAutomations"> & {
+}: Pick<RailProps, "onOpenHome" | "onNewSession" | "onSearch" | "onOpenIssues" | "onOpenAgents" | "onOpenPortfolio" | "onOpenAutomations"> & {
   onOpenSkills?: () => void;
   visibility?: Partial<SidebarVisibilityConfig>;
 }) {
@@ -244,12 +250,23 @@ export function AppDestinations({
     ...visibleDashboardSessions(withPipelines(cloudSessions, pipelines), cloud.visibleIds),
   ]), [store.sessions, localFacts, cloudSessions, cloud.visibleIds, pipelines]);
   const automationStatus = useAutomationNavStatus();
+  const portfolioIndicator = usePortfolioNavIndicator();
+  const handleOpenPortfolio = onOpenPortfolio ?? (() => openPortfolio());
   // A destination looks active only while it is what the main slot shows: no session and no cloud workspace selected.
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
   const active = onNavView ? store.view : null;
   const newSession = { id: "new", label: "New session", shortcut: "app.newSession", kbd: true, primary: true, icon: <Plus />, onOpen: onNewSession } satisfies Destination;
   const home = { id: "home", label: "Home", shortcut: "app.home", kbd: true, icon: <Home />, onOpen: onOpenHome } satisfies Destination;
   const overview = { id: "agents", label: "Overview", shortcut: "app.agentDashboard", kbd: true, icon: <Home />, onOpen: onOpenAgents, ...dashboardStatus(dashboardBuckets) } satisfies Destination;
+  const portfolio: Destination = {
+    id: "portfolio",
+    label: "Portfolio",
+    icon: <Layers />,
+    onOpen: handleOpenPortfolio,
+    status: portfolioIndicator.statusLabel ?? undefined,
+    badge: portfolioIndicator.pillText ?? undefined,
+    badgeTone: portfolioIndicator.tone ?? undefined,
+  };
   const search = { id: "search", label: "Search", shortcut: "app.commandPalette", kbd: true, icon: <Search />, onOpen: onSearch } satisfies Destination;
   const issues = { id: "issues", label: "Issues", shortcut: "app.issues", icon: <CircleDot />, onOpen: onOpenIssues } satisfies Destination;
   const automations: Destination = {
@@ -277,6 +294,7 @@ export function AppDestinations({
         newSession,
         home,
         ...(visibility.showOverview ? [overview] : []),
+        ...(visibility.showPortfolio ? [portfolio] : []),
         search,
         ...(visibility.showCloudVms ? [cloudVms] : []),
         automations,
@@ -286,6 +304,7 @@ export function AppDestinations({
     : [
         newSession,
         ...(visibility.showOverview ? [overview] : []),
+        ...(visibility.showPortfolio ? [portfolio] : []),
         ...(visibility.showCloudVms ? [cloudVms] : []),
         automations,
         ...(visibility.showCustomizations && customizations ? [customizations] : []),
@@ -296,9 +315,22 @@ export function AppDestinations({
 
 /**
  * `status` is read out with the label; `dot` marks it when something there wants a look; `count` is shown beside it
- * in a list; `kbd` shows its shortcut's keys at the row's end when `showKeycaps` is enabled.
+ * in a list; `badge` renders a compact text pill (e.g. quota pace multiplier); `kbd` shows its shortcut's keys at the row's end when `showKeycaps` is enabled.
  */
-type Destination = { id: string; label: string; shortcut?: ShortcutId; kbd?: boolean; primary?: boolean; icon: ReactNode; onOpen: () => void; status?: string; dot?: Dot; count?: number };
+type Destination = {
+  id: string;
+  label: string;
+  shortcut?: ShortcutId;
+  kbd?: boolean;
+  primary?: boolean;
+  icon: ReactNode;
+  onOpen: () => void;
+  status?: string;
+  dot?: Dot;
+  count?: number;
+  badge?: string;
+  badgeTone?: "error" | "add" | "warning" | "info";
+};
 
 /** The destinations as named rows: subtle bordered New session pill above clean flat borderless nav rows. */
 function DestinationList({ active, destinations, showKeycaps = false }: { active: string | null; destinations: Destination[]; showKeycaps?: boolean }) {
@@ -365,9 +397,26 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
             <span data-destination-label className="min-w-0 flex-1 truncate text-left">
               {destination.label}
             </span>
-            {(destination.count || destination.dot || keys.length > 0) && (
+            {(destination.badge || destination.count || destination.dot || keys.length > 0) && (
               <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                {destination.count ? (
+                {destination.badge ? (
+                  <span
+                    aria-hidden
+                    data-testid={destination.id === "portfolio" ? "portfolio-nav-pill" : undefined}
+                    className={cn(
+                      "min-w-4 rounded-full px-1.5 py-0.5 text-center font-mono text-2xs font-medium tabular-nums",
+                      destination.badgeTone === "error"
+                        ? "bg-pill-error-bg text-pill-error-fg"
+                        : destination.badgeTone === "warning"
+                          ? "bg-warning/15 text-warning"
+                          : destination.badgeTone === "add"
+                            ? "bg-add/15 text-add"
+                            : "bg-info/15 text-info",
+                    )}
+                  >
+                    {destination.badge}
+                  </span>
+                ) : destination.count ? (
                   <span
                     aria-hidden
                     data-testid={destination.id === "cloud" ? "cloud-vms-running-count" : undefined}

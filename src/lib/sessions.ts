@@ -53,7 +53,9 @@ export interface SessionStoreState {
   /** Explicit navigation also reveals a destination that was collapsed. */
   navigationVersion: number;
   /** What the workspace shows when no session is selected. */
-  view: "home" | "welcome" | "new" | "issues" | "agents" | "automations" | "plans" | "skills" | "project" | "bots" | "bot" | "cloud";
+  view: "home" | "welcome" | "new" | "issues" | "agents" | "portfolio" | "automations" | "plans" | "skills" | "project" | "bots" | "bot" | "cloud";
+  /** Optional workstream section id to focus when opening the Portfolio view. */
+  selectedPortfolioWorkstreamId?: string | null;
   /** The issues browser opens its new-issue form when it next shows; it sets this back. */
   newIssueRequested: boolean;
   /** A cross-workspace navigation request can open one automation directly. */
@@ -152,6 +154,7 @@ let state: State = {
   closedWorkspaceSessionId: null,
   navigationVersion: 0,
   view: "welcome",
+  selectedPortfolioWorkstreamId: null,
   newIssueRequested: false,
   selectedAutomationId: null,
   selectedBotId: null,
@@ -477,6 +480,7 @@ export function beginOptimisticSession(session: SessionEntry) {
     sessions,
     selectedSessionId: session.id,
     view: "welcome",
+  selectedPortfolioWorkstreamId: null,
     newSessionPreset: null,
     newSessionSectionId: null,
     navigationVersion: state.navigationVersion + 1,
@@ -650,6 +654,25 @@ export function openProjectOverview(path: string) {
 /** The agent dashboard, like the issues browser, replaces the whole workspace. */
 export function openAgents() {
   set({ selectedSessionId: null, view: "agents", selectedAutomationId: null });
+}
+
+/** The Portfolio control room, optionally focused on a specific workstream section. */
+export function openPortfolio(workstreamId?: string | null) {
+  set({
+    selectedSessionId: null,
+    selectedCloudWorkspace: null,
+    view: "portfolio",
+    selectedPortfolioWorkstreamId: workstreamId ?? null,
+    selectedAutomationId: null,
+    navigationVersion: state.navigationVersion + 1,
+  });
+}
+
+/** Sync the selected workstream detail inside the Portfolio view without bumping navigation history. */
+export function setSelectedPortfolioWorkstreamId(workstreamId: string | null) {
+  if (state.selectedPortfolioWorkstreamId !== workstreamId) {
+    set({ selectedPortfolioWorkstreamId: workstreamId });
+  }
 }
 
 /** The Bots page (PRO-467), shown only while Settings → Experimental → Bots is on. */

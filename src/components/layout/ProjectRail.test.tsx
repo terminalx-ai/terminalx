@@ -3,16 +3,29 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
 import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 import { AppDestinations, DEFAULT_SIDEBAR_VISIBILITY, setSidebarVisibilityOverrides } from "./ProjectRail";
+import { resetPortfolioStoresForTests, seedPortfolioQuotaPaceForTests } from "@/components/portfolio/portfolioData";
 
 vi.mock("./SessionSidebar", () => ({ SessionSidebar: () => null }));
 vi.mock("./ChatListSidebar", () => ({ ChatListSidebar: () => null }));
 vi.mock("./SessionRowExtras", () => ({ SessionRowData: () => null }));
 let sessionView: string = "agents";
 const openCloudVmsMock = vi.fn();
+const openPortfolioMock = vi.fn();
+let mockSessions: { id: string; archived?: boolean; modified: string; tabs: { status: string }[] }[] = [];
+let mockLocalSections: { id: string; name: string; sessions: string[]; workstream?: { state: string; managerSessionIds: string[]; compactSidebar: boolean } }[] = [];
 let cloudOrgs: Record<string, { workspaces: { workspace: { id: string; orgId: string; state: string }; latestOperation: null }[] }> = {};
 vi.mock("@/lib/sessions", () => ({
-  useSessionStore: () => ({ sessions: [], view: sessionView }),
+  useSessionStore: () => ({ sessions: mockSessions, view: sessionView }),
   openCloudVms: () => openCloudVmsMock(),
+  openPortfolio: (id?: string | null) => openPortfolioMock(id),
+}));
+vi.mock("@/lib/localSections", () => ({
+  useLocalSections: () => ({ revision: 1, sections: mockLocalSections, error: null, dialog: null }),
+  refreshLocalSections: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/machineDashboard", () => ({
+  useMachineDashboard: () => [],
+  openMachineSession: vi.fn(),
 }));
 let automations: { lastOutcome?: string }[] = [];
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations }) }));
@@ -27,7 +40,11 @@ beforeEach(() => {
   sessionView = "agents";
   automations = [];
   cloudOrgs = {};
+  mockSessions = [];
+  mockLocalSections = [];
   openCloudVmsMock.mockReset();
+  openPortfolioMock.mockReset();
+  resetPortfolioStoresForTests();
   setPrefs({ shortcuts: {} });
   resetExperimentalSettingsForTests();
 });
@@ -60,7 +77,7 @@ it("defaults showBots to true for the sidebar section above Projects without dup
     />,
   );
   const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", OVERVIEW, "Portfolio", "Cloud VMs", "Automations", "Plugins"]);
 });
 
 const OVERVIEW = "Overview, 0 needs you, 0 working, 0 done, 0 not started";
@@ -77,7 +94,9 @@ it("does not bring Overview back for someone who hid it", () => {
   }
 });
 
-it("keeps streamlined default destinations (New session, Overview, Cloud VMs, Automations, Plugins) and hides Issues and Bots when experimental Bots is off", () => {
+it("keeps streamlined default destinations (New session, Overview, Portfolio, Cloud VMs, Automations, Plugins) and hides Issues and Bots when experimental Bots is off", () => {
+  expect(DEFAULT_SIDEBAR_VISIBILITY.showOverview).toBe(true);
+  expect(DEFAULT_SIDEBAR_VISIBILITY.showPortfolio).toBe(true);
   expect(DEFAULT_SIDEBAR_VISIBILITY.showCloudVms).toBe(true);
   const onOpenSkills = vi.fn();
   render(
@@ -93,7 +112,7 @@ it("keeps streamlined default destinations (New session, Overview, Cloud VMs, Au
   );
   const buttons = screen.getAllByRole("button");
   const labels = buttons.map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", OVERVIEW, "Portfolio", "Cloud VMs", "Automations", "Plugins"]);
   // Default top nav hides noisy boxed keycaps while keeping aria-keyshortcuts intact.
   expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
   expect(screen.getByRole("button", { name: "New session" }).className).toContain("border-border");
@@ -145,7 +164,7 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   );
   const toolbar = screen.getByRole("toolbar", { name: "Destinations" });
   const buttons = toolbar.querySelectorAll<HTMLButtonElement>("button");
-  expect(buttons).toHaveLength(5);
+  expect(buttons).toHaveLength(6);
   for (const button of buttons) {
     const label = button.querySelector("[data-destination-label]");
     expect(label).toBeTruthy();
@@ -158,11 +177,11 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
   expect(document.activeElement).toBe(buttons[1]);
   fireEvent.keyDown(buttons[1], { key: "End" });
-  expect(document.activeElement).toBe(buttons[4]);
-  fireEvent.keyDown(buttons[4], { key: "Home" });
+  expect(document.activeElement).toBe(buttons[5]);
+  fireEvent.keyDown(buttons[5], { key: "Home" });
   expect(document.activeElement).toBe(buttons[0]);
   fireEvent.keyDown(buttons[0], { key: "ArrowUp" });
-  expect(document.activeElement).toBe(buttons[4]);
+  expect(document.activeElement).toBe(buttons[5]);
 });
 
 it("highlights active Automations and Plugins destinations cleanly with inset focus rings", () => {
@@ -259,4 +278,88 @@ it("opens Cloud VMs on click, highlights active when view === 'cloud', and rende
 
   fireEvent.click(cloudButton);
   expect(openCloudVmsMock).toHaveBeenCalledOnce();
+});
+
+it("places Portfolio underneath Overview, defaults to openPortfolio when omitted, highlights active state, and shows over-budget or running pills", () => {
+  sessionView = "portfolio";
+  mockLocalSections = [
+    {
+      id: "sec-1",
+      name: "Schema v3",
+      sessions: ["s-1", "s-2"],
+      workstream: { state: "active", managerSessionIds: [], compactSidebar: false },
+    },
+  ];
+  mockSessions = [
+    { id: "s-1", archived: false, modified: "2026-12-22T18:00:00Z", tabs: [{ status: "in_progress" }] },
+    { id: "s-2", archived: false, modified: "2026-12-22T17:55:00Z", tabs: [{ status: "in_progress" }] },
+  ];
+  const { rerender } = render(
+    <AppDestinations
+      onOpenHome={vi.fn()}
+      onNewSession={vi.fn()}
+      onSearch={vi.fn()}
+      onOpenIssues={vi.fn()}
+      onOpenAgents={vi.fn()}
+      onOpenAutomations={vi.fn()}
+      onOpenSkills={vi.fn()}
+    />,
+  );
+
+  const portfolioBtn = screen.getByRole("button", { name: "Portfolio, 2 running" });
+  expect(portfolioBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(portfolioBtn.className).toContain("bg-selected");
+  expect(screen.getByTestId("portfolio-nav-pill").textContent).toBe("2");
+  expect(screen.getByTestId("portfolio-nav-pill").className).toContain("text-add");
+
+  fireEvent.click(portfolioBtn);
+  expect(openPortfolioMock).toHaveBeenCalledOnce();
+
+  // Over-budget pace takes precedence with an error-toned multiplier pill.
+  act(() => {
+    seedPortfolioQuotaPaceForTests("6h", {
+      generatedAt: new Date().toISOString(),
+      range: "6h",
+      reservePct: 5,
+      overBudgetCount: 1,
+      attribution: [],
+      windows: [
+        {
+          agent: "claude",
+          providerLabel: "Claude Code",
+          accountId: "personal",
+          windowKey: "7d",
+          usedPercent: 11,
+          leftPct: 89,
+          hoursToReset: 156,
+          budgetPctPerHr: 0.56,
+          burnPctPerHr: 2.27,
+          xBudget: 4.1,
+          emptyInHours: 39,
+          emptyBeforeReset: true,
+          status: "over",
+          sparkline: [],
+        },
+      ],
+    });
+  });
+
+  const onOpenPortfolio = vi.fn();
+  rerender(
+    <AppDestinations
+      onOpenHome={vi.fn()}
+      onNewSession={vi.fn()}
+      onSearch={vi.fn()}
+      onOpenIssues={vi.fn()}
+      onOpenAgents={vi.fn()}
+      onOpenPortfolio={onOpenPortfolio}
+      onOpenAutomations={vi.fn()}
+      onOpenSkills={vi.fn()}
+    />,
+  );
+  const pill = screen.getByTestId("portfolio-nav-pill");
+  expect(pill.textContent).toBe("4.1×");
+  expect(pill.className).toContain("bg-pill-error-bg");
+  fireEvent.click(screen.getByRole("button", { name: "Portfolio, Over budget (4.1×)" }));
+  expect(onOpenPortfolio).toHaveBeenCalledOnce();
 });
