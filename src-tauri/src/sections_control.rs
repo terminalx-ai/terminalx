@@ -497,7 +497,11 @@ pub(crate) fn manage(
             }
         };
         sink.emit("local_sections_changed", &state);
-        sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
+        sink.emit("sections_changed", &json!({
+            "state": &state,
+            "edit": &edit_payload,
+            "changelogRecorded": changelog_recorded,
+        }));
         return Ok(json!({ "state": state, "edit": edit_payload, "reverted": true, "changelogRecorded": changelog_recorded }));
     }
 
@@ -541,7 +545,11 @@ pub(crate) fn manage(
         }
     };
     sink.emit("local_sections_changed", &state);
-    sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
+    sink.emit("sections_changed", &json!({
+        "state": &state,
+        "edit": &edit_payload,
+        "changelogRecorded": changelog_recorded,
+    }));
 
     Ok(json!({
         "state": state,

@@ -400,22 +400,43 @@ fn append_changelog_entries_locked(
     Ok(())
 }
 
-fn publish_report_in(dir: &Path, input: PublishReportInput, cap: usize) -> Result<WorkstreamReport> {
+fn publish_report_in_authorized<E, F>(
+    dir: &Path,
+    input: PublishReportInput,
+    cap: usize,
+    authorize: F,
+) -> std::result::Result<WorkstreamReport, E>
+where
+    E: From<anyhow::Error>,
+    F: FnOnce(&WorkstreamReportsState) -> std::result::Result<(Option<String>, Option<String>), E>,
+{
     let section_id = clean_id(&input.section_id, "sectionId")?;
     let goal = clean_required(input.goal, MAX_GOAL_CHARS, "goal")?;
     let finish_line = clean_required(input.finish_line, MAX_FINISH_LINE_CHARS, "finishLine")?;
     let cadence_note = clean_optional(input.cadence_note, MAX_NOTE_CHARS, "cadenceNote")?;
-    let updated_by_session_id = input
+    let fallback_session_id = input
         .updated_by_session_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| clean_id(s, "updatedBySessionId"))
         .transpose()?;
-    let updated_by_label = clean_optional(input.updated_by_label, 200, "updatedByLabel")?;
+    let fallback_label = clean_optional(input.updated_by_label, 200, "updatedByLabel")?;
 
-    with_lock(dir, || {
+    store::ensure_dir(dir.to_path_buf())?;
+    let _in_proc = WORKSTREAMS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut auth_err: Option<E> = None;
+    let res = store::transaction::run(&lock_path(dir), LOCK_TIMEOUT, || {
         let mut state = load_reports_in(dir)?;
+        let (auth_session_id, auth_label) = match authorize(&state) {
+            Ok(pair) => pair,
+            Err(err) => {
+                auth_err = Some(err);
+                return Ok(None);
+            }
+        };
+        let updated_by_session_id = auth_session_id.or(fallback_session_id);
+        let updated_by_label = auth_label.or(fallback_label);
         let now = Utc::now().to_rfc3339();
         let previous = state.reports.get(&section_id);
         let (milestones, newly_done) =
@@ -461,12 +482,56 @@ fn publish_report_in(dir: &Path, input: PublishReportInput, cap: usize) -> Resul
             });
         }
         append_changelog_entries_locked(dir, &log_entries, cap)?;
-        Ok(report)
-    })
+        Ok(Some(report))
+    });
+    if let Some(err) = auth_err {
+        return Err(err);
+    }
+    match res {
+        Ok(Some(report)) => Ok(report),
+        Ok(None) => Err(anyhow::anyhow!("report publication aborted").into()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn publish_report_in(dir: &Path, input: PublishReportInput, cap: usize) -> Result<WorkstreamReport> {
+    publish_report_in_authorized::<anyhow::Error, _>(dir, input, cap, |_| Ok((None, None)))
 }
 
 pub fn publish_report(input: PublishReportInput) -> Result<WorkstreamReport> {
     publish_report_in(&workstreams_dir()?, input, MAX_CHANGELOG_ENTRIES)
+}
+
+/// Atomically serialize authorization against `index.lock` + `workstreams/.lock`
+/// before committing a workstream report, preventing a concurrent manager
+/// revocation (`set_portfolio_manager` or `sections.manage`) from racing.
+pub fn publish_report_authorized<E, F>(
+    input: PublishReportInput,
+    authorize: F,
+) -> std::result::Result<WorkstreamReport, E>
+where
+    E: From<anyhow::Error>,
+    F: FnOnce(&WorkstreamReportsState) -> std::result::Result<(Option<String>, Option<String>), E>,
+{
+    let dir = workstreams_dir()?;
+    let mut inner_err: Option<E> = None;
+    let locked = crate::store::index::with_transaction_lock(|| {
+        match publish_report_in_authorized::<E, _>(&dir, input, MAX_CHANGELOG_ENTRIES, authorize) {
+            Ok(report) => Ok(Some(report)),
+            Err(err) => {
+                inner_err = Some(err);
+                Ok(None)
+            }
+        }
+    });
+    if let Some(err) = inner_err {
+        return Err(err);
+    }
+    match locked {
+        Ok(Some(report)) => Ok(report),
+        Ok(None) => Err(anyhow::anyhow!("report publication aborted").into()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn set_portfolio_manager_in(
@@ -495,11 +560,16 @@ pub fn set_portfolio_manager(session_id: Option<String>) -> Result<WorkstreamRep
     crate::store::index::with_transaction_lock(|| set_portfolio_manager_in(&dir, session_id))
 }
 
-fn append_changelog_in(
+fn append_changelog_in_authorized<E, F>(
     dir: &Path,
     input: AppendChangelogInput,
     cap: usize,
-) -> Result<ChangelogEntry> {
+    authorize: F,
+) -> std::result::Result<ChangelogEntry, E>
+where
+    E: From<anyhow::Error>,
+    F: FnOnce(&WorkstreamReportsState) -> std::result::Result<(Option<String>, Option<String>), E>,
+{
     let section_id = input
         .section_id
         .as_deref()
@@ -509,14 +579,14 @@ fn append_changelog_in(
         .transpose()?;
     let summary = clean_required(input.summary, MAX_SUMMARY_CHARS, "summary")?;
     let detail = clean_optional(input.detail, MAX_DETAIL_CHARS, "detail")?;
-    let actor_session_id = input
+    let fallback_actor_session_id = input
         .actor_session_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| clean_id(s, "actorSessionId"))
         .transpose()?;
-    let actor_label = clean_optional(input.actor_label, 200, "actorLabel")?;
+    let fallback_actor_label = clean_optional(input.actor_label, 200, "actorLabel")?;
     let revert_edit_id = input
         .revert_edit_id
         .as_deref()
@@ -525,26 +595,84 @@ fn append_changelog_in(
         .map(|s| clean_id(s, "revertEditId"))
         .transpose()?;
 
-    let entry = ChangelogEntry {
-        id: Uuid::now_v7().to_string(),
-        ts: Utc::now().to_rfc3339(),
-        section_id,
-        kind: input.kind,
-        summary,
-        detail,
-        actor_session_id,
-        actor_label,
-        revert_edit_id,
-    };
-
-    with_lock(dir, || {
+    store::ensure_dir(dir.to_path_buf())?;
+    let _in_proc = WORKSTREAMS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut auth_err: Option<E> = None;
+    let res = store::transaction::run(&lock_path(dir), LOCK_TIMEOUT, || {
+        let state = load_reports_in(dir)?;
+        let (auth_actor_id, auth_actor_label) = match authorize(&state) {
+            Ok(pair) => pair,
+            Err(err) => {
+                auth_err = Some(err);
+                return Ok(None);
+            }
+        };
+        let entry = ChangelogEntry {
+            id: Uuid::now_v7().to_string(),
+            ts: Utc::now().to_rfc3339(),
+            section_id,
+            kind: input.kind,
+            summary,
+            detail,
+            actor_session_id: auth_actor_id.or(fallback_actor_session_id),
+            actor_label: auth_actor_label.or(fallback_actor_label),
+            revert_edit_id,
+        };
         append_changelog_entries_locked(dir, std::slice::from_ref(&entry), cap)?;
-        Ok(entry)
-    })
+        Ok(Some(entry))
+    });
+    if let Some(err) = auth_err {
+        return Err(err);
+    }
+    match res {
+        Ok(Some(entry)) => Ok(entry),
+        Ok(None) => Err(anyhow::anyhow!("changelog append aborted").into()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn append_changelog_in(
+    dir: &Path,
+    input: AppendChangelogInput,
+    cap: usize,
+) -> Result<ChangelogEntry> {
+    append_changelog_in_authorized::<anyhow::Error, _>(dir, input, cap, |_| Ok((None, None)))
 }
 
 pub fn append_changelog(input: AppendChangelogInput) -> Result<ChangelogEntry> {
     append_changelog_in(&workstreams_dir()?, input, MAX_CHANGELOG_ENTRIES)
+}
+
+/// Atomically serialize authorization against `index.lock` + `workstreams/.lock`
+/// before appending a changelog entry, preventing a concurrent manager
+/// revocation from racing with commit.
+pub fn append_changelog_authorized<E, F>(
+    input: AppendChangelogInput,
+    authorize: F,
+) -> std::result::Result<ChangelogEntry, E>
+where
+    E: From<anyhow::Error>,
+    F: FnOnce(&WorkstreamReportsState) -> std::result::Result<(Option<String>, Option<String>), E>,
+{
+    let dir = workstreams_dir()?;
+    let mut inner_err: Option<E> = None;
+    let locked = crate::store::index::with_transaction_lock(|| {
+        match append_changelog_in_authorized::<E, _>(&dir, input, MAX_CHANGELOG_ENTRIES, authorize) {
+            Ok(entry) => Ok(Some(entry)),
+            Err(err) => {
+                inner_err = Some(err);
+                Ok(None)
+            }
+        }
+    });
+    if let Some(err) = inner_err {
+        return Err(err);
+    }
+    match locked {
+        Ok(Some(entry)) => Ok(entry),
+        Ok(None) => Err(anyhow::anyhow!("changelog append aborted").into()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn list_changelog_in(dir: &Path, query: ChangelogQuery) -> Result<ChangelogPage> {

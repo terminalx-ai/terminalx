@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import type { SessionEntry } from "@/types/session";
 
 const mocks = vi.hoisted(() => {
@@ -257,7 +258,7 @@ describe("workstreams store and portfolio-manager playbook", () => {
     expect(session.id).toBe("pm-quick");
     expect(mocks.createQuickChat).toHaveBeenCalledWith({
       title: "Portfolio Manager",
-      tab: { harness: "codex" },
+      tab: { harness: "codex", permissionMode: FIRST_RUN_PERMISSION_MODE },
     });
     expect(mocks.invoke).toHaveBeenCalledWith("workstreams_portfolio_manager_set", {
       sessionId: "pm-quick",
@@ -290,7 +291,7 @@ describe("workstreams store and portfolio-manager playbook", () => {
       title: "Portfolio Manager",
       useWorktree: false,
       onMain: true,
-      tab: { harness: "claude" },
+      tab: { harness: "claude", permissionMode: FIRST_RUN_PERMISSION_MODE },
     });
     expect(mocks.invoke).toHaveBeenCalledWith("workstreams_portfolio_manager_set", {
       sessionId: "pm-proj",

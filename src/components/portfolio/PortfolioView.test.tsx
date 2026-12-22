@@ -9,6 +9,7 @@ import {
   collectHostFilterOptions,
   PORTFOLIO_MANAGER_STARTER_PROMPT,
   pruneExpiredPortfolioQuotaSnapshot,
+  refreshPortfolioQuotaPace,
   resetPortfolioStoresForTests,
   selectWorkstreamRows,
   type ChangelogEntry,
@@ -683,6 +684,43 @@ describe("PortfolioView 4-view control room", () => {
     expect(pruned?.windows).toHaveLength(1);
     expect(pruned?.windows[0].agent).toBe("agy-claude");
     expect(pruned?.overBudgetCount).toBe(0);
+  });
+
+  it("ignores stale out-of-order quota responses so a removed exhausted account cannot reappear", async () => {
+    let resolveStale!: (val: unknown) => void;
+    let resolveFresh!: (val: unknown) => void;
+    mocks.invoke.mockReset();
+    mocks.invoke
+      .mockImplementationOnce(() => new Promise((r) => { resolveStale = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveFresh = r; }));
+
+    const staleReq = refreshPortfolioQuotaPace("6h");
+    const freshReq = refreshPortfolioQuotaPace("6h");
+
+    // Newer post-removal empty snapshot arrives first
+    resolveFresh({ ...SAMPLE_QUOTA, windows: [], overBudgetCount: 0 });
+    const fresh = await freshReq;
+    expect(fresh?.windows).toHaveLength(0);
+    expect(fresh?.overBudgetCount).toBe(0);
+
+    // Older exhausted snapshot resolves later and must be discarded
+    resolveStale({ ...SAMPLE_QUOTA, overBudgetCount: 1 });
+    const afterStale = await staleReq;
+    expect(afterStale?.windows).toHaveLength(0);
+    expect(afterStale?.overBudgetCount).toBe(0);
+  });
+
+  it("excludes canceled local sessions with completed tabs from done status", () => {
+    const canceled = makeLocalSession("w-canceled", "Canceled worker", "completed", {
+      manualStatus: "canceled",
+    });
+    const unified = buildUnifiedPortfolioSessions({
+      localSessions: [canceled],
+      machineSessions: [],
+      cloudSessions: [],
+      pipelines: [],
+    });
+    expect(unified[0].status).toBe("idle");
   });
 
   it("shows a clean empty state when no workstreams exist yet", async () => {

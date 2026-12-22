@@ -191,6 +191,7 @@ export function resetPortfolioStoresForTests() {
   }
   quotaListening = false;
   quotaPaceCache.clear();
+  quotaRequestSeq.clear();
   for (const l of quotaListeners) l();
 }
 
@@ -256,6 +257,7 @@ interface QuotaRangeState {
 
 const DEFAULT_QUOTA_STATE: QuotaRangeState = { snapshot: null, loaded: false, loading: false, error: null };
 const quotaPaceCache = new Map<QuotaPaceRange, QuotaRangeState>();
+const quotaRequestSeq = new Map<QuotaPaceRange, number>();
 const quotaListeners = new Set<() => void>();
 let quotaListening = false;
 let quotaResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -443,13 +445,21 @@ function normalizeQuotaPaceSnapshot(raw: unknown): QuotaPaceSnapshot | null {
 }
 
 export async function refreshPortfolioQuotaPace(range: QuotaPaceRange = "6h"): Promise<QuotaPaceSnapshot | null> {
+  const seq = (quotaRequestSeq.get(range) ?? 0) + 1;
+  quotaRequestSeq.set(range, seq);
   setQuotaRangeState(range, { loading: true, error: null });
   try {
     const raw = await invoke<unknown>("quota_pace_get", { range });
+    if (quotaRequestSeq.get(range) !== seq) {
+      return getQuotaRangeState(range).snapshot;
+    }
     const snapshot = normalizeQuotaPaceSnapshot(raw);
     setQuotaRangeState(range, { snapshot, loaded: true, loading: false, error: null });
     return snapshot;
   } catch (cause) {
+    if (quotaRequestSeq.get(range) !== seq) {
+      return getQuotaRangeState(range).snapshot;
+    }
     setQuotaRangeState(range, { loaded: true, loading: false, error: errorMessage(cause) });
     return null;
   }
@@ -864,9 +874,14 @@ export function buildUnifiedPortfolioSessions(input: {
       ? "needs_attention"
       : hasWorkingTab
         ? "running"
-        : session.archived || session.tabs.some((tab) => tab.status === "completed")
+        : session.archived
           ? "done"
-          : "idle";
+          : session.manualStatus === "canceled"
+            ? "idle"
+            : session.manualStatus === "done" ||
+                (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
+              ? "done"
+              : "idle";
     const hours = estimateLocalSessionHours(session, nowMs);
     const providers = session.tabs.map((tab) => {
       const norm = normalizeModelLabel(tab.harness, tab.model);
@@ -900,9 +915,14 @@ export function buildUnifiedPortfolioSessions(input: {
       ? "needs_attention"
       : hasWorkingTab
         ? "running"
-        : session.archived || session.tabs.some((tab) => tab.status === "completed")
+        : session.archived
           ? "done"
-          : "idle";
+          : session.manualStatus === "canceled"
+            ? "idle"
+            : session.manualStatus === "done" ||
+                (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
+              ? "done"
+              : "idle";
     const providers = session.tabs.map((tab) => {
       const norm = normalizeModelLabel(tab.harness, null);
       return { provider: norm.provider, model: norm.label, weight: 1 };
@@ -934,9 +954,14 @@ export function buildUnifiedPortfolioSessions(input: {
       ? "needs_attention"
       : hasWorkingTab
         ? "running"
-        : session.archived || session.tabs.some((tab) => tab.status === "completed")
+        : session.archived
           ? "done"
-          : "idle";
+          : session.manualStatus === "canceled"
+            ? "idle"
+            : session.manualStatus === "done" ||
+                (session.tabs.length > 0 && session.tabs.every((tab) => tab.status === "completed"))
+              ? "done"
+              : "idle";
     const providers = session.tabs.map((tab) => {
       const norm = normalizeModelLabel(tab.harness, null);
       return { provider: norm.provider, model: norm.label, weight: 1 };

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { FIRST_RUN_PERMISSION_MODE } from "@terminalx/portable/agentSettings";
 import { agent, api, errorMessage, invoke } from "@/lib/api";
+import { getPrefs } from "@/lib/prefs";
 import type { SessionEntry } from "@/types/session";
 
 export type WorkstreamMilestoneStatus =
@@ -488,10 +490,15 @@ export async function createPortfolioManagerThread(
   options?: CreatePortfolioManagerOptions,
 ): Promise<SessionEntry> {
   const harness = await resolveDefaultHarness(options?.harness);
+  const explicitMode =
+    typeof options?.permissionMode === "string" && options.permissionMode.trim()
+      ? options.permissionMode.trim()
+      : null;
+  const permissionMode = explicitMode ?? (getPrefs().lastMode || FIRST_RUN_PERMISSION_MODE);
   const tab = {
     harness,
     ...(options?.model ? { model: options.model } : {}),
-    ...(options?.permissionMode !== undefined ? { permissionMode: options.permissionMode } : {}),
+    permissionMode,
   };
   const trimmedProject = projectPath?.trim();
   const session = trimmedProject

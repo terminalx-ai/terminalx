@@ -70,8 +70,33 @@ fn resolve_session_label(session_id: &str, tab_id: Option<&str>) -> Option<Strin
     Some("Agent session".to_owned())
 }
 
-fn ensure_scoped_tab_may_write(
+enum WorkstreamsTxErr {
+    Control(ControlError),
+    Store(anyhow::Error),
+}
+
+impl From<anyhow::Error> for WorkstreamsTxErr {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Store(err)
+    }
+}
+
+impl From<ControlError> for WorkstreamsTxErr {
+    fn from(err: ControlError) -> Self {
+        Self::Control(err)
+    }
+}
+
+fn map_workstreams_tx_err(err: WorkstreamsTxErr) -> ControlError {
+    match err {
+        WorkstreamsTxErr::Control(e) => e,
+        WorkstreamsTxErr::Store(e) => ControlError::invalid(format!("{e:#}")),
+    }
+}
+
+fn ensure_scoped_tab_may_write_locked(
     cap: &crate::hooks::TabCapability,
+    reports_state: &workstreams::WorkstreamReportsState,
     section_id: Option<&str>,
     action: &str,
 ) -> Result<(String, Option<String>), ControlError> {
@@ -108,7 +133,6 @@ fn ensure_scoped_tab_may_write(
         ));
     }
 
-    let reports_state = workstreams::load_reports().map_err(ControlError::internal)?;
     let is_portfolio_manager = reports_state
         .portfolio_manager_session_id
         .as_deref()
@@ -164,36 +188,52 @@ impl ControlService {
                         .map_err(|e| ControlError::invalid(format!("Invalid milestones: {e}")))?,
                 };
 
-                let (updated_by_session_id, updated_by_label) = if let Some(cap) = cap {
-                    let (sid, label) = ensure_scoped_tab_may_write(
-                        &cap,
-                        Some(&section_id),
-                        "publish a workstream report",
-                    )?;
-                    (Some(sid), label)
-                } else if sender.agent().is_some() {
+                if cap.is_none() && sender.agent().is_some() {
                     return Err(ControlError::new(
                         "forbidden",
                         "Agent workstream mutations require a verified scoped tab capability.",
                         Some("Use the tab's built-in MCP server or scoped control token.".into()),
                     ));
-                } else {
-                    let sid = optional_string(&params, "updatedBySessionId");
-                    let label = optional_string(&params, "updatedByLabel")
-                        .or_else(|| sid.as_deref().and_then(|id| resolve_session_label(id, None)));
-                    (sid, label)
-                };
+                }
 
-                let saved = workstreams::publish_report(PublishReportInput {
-                    section_id,
-                    goal,
-                    finish_line,
-                    cadence_note,
-                    milestones,
-                    updated_by_session_id,
-                    updated_by_label,
-                })
-                .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+                let human_sid = if cap.is_none() {
+                    optional_string(&params, "updatedBySessionId")
+                } else {
+                    None
+                };
+                let human_label = if cap.is_none() {
+                    optional_string(&params, "updatedByLabel")
+                        .or_else(|| human_sid.as_deref().and_then(|id| resolve_session_label(id, None)))
+                } else {
+                    None
+                };
+                let section_id_for_auth = section_id.clone();
+
+                let saved = workstreams::publish_report_authorized::<WorkstreamsTxErr, _>(
+                    PublishReportInput {
+                        section_id,
+                        goal,
+                        finish_line,
+                        cadence_note,
+                        milestones,
+                        updated_by_session_id: human_sid,
+                        updated_by_label: human_label,
+                    },
+                    |live_reports| {
+                        if let Some(c) = cap.as_ref() {
+                            let (sid, label) = ensure_scoped_tab_may_write_locked(
+                                c,
+                                live_reports,
+                                Some(&section_id_for_auth),
+                                "publish a workstream report",
+                            )?;
+                            Ok((Some(sid), label))
+                        } else {
+                            Ok((None, None))
+                        }
+                    },
+                )
+                .map_err(map_workstreams_tx_err)?;
 
                 self.sink.emit(
                     WORKSTREAMS_CHANGED_EVENT,
@@ -240,37 +280,57 @@ impl ControlService {
                 let summary = required_string(&params, "summary")?;
                 let detail = optional_string(&params, "detail");
 
-                let (actor_session_id, actor_label, revert_edit_id) = if let Some(cap) = cap {
-                    let (sid, label) = ensure_scoped_tab_may_write(
-                        &cap,
-                        section_id.as_deref(),
-                        "append a workstream changelog entry",
-                    )?;
-                    (Some(sid), label, None)
-                } else if sender.agent().is_some() {
+                if cap.is_none() && sender.agent().is_some() {
                     return Err(ControlError::new(
                         "forbidden",
                         "Agent workstream mutations require a verified scoped tab capability.",
                         Some("Use the tab's built-in MCP server or scoped control token.".into()),
                     ));
-                } else {
-                    let sid = optional_string(&params, "actorSessionId");
-                    let label = optional_string(&params, "actorLabel")
-                        .or_else(|| sid.as_deref().and_then(|id| resolve_session_label(id, None)));
-                    let revert = optional_string(&params, "revertEditId");
-                    (sid, label, revert)
-                };
+                }
 
-                let entry = workstreams::append_changelog(AppendChangelogInput {
-                    section_id,
-                    kind,
-                    summary,
-                    detail,
-                    actor_session_id,
-                    actor_label,
-                    revert_edit_id,
-                })
-                .map_err(|e| ControlError::invalid(format!("{e:#}")))?;
+                let human_sid = if cap.is_none() {
+                    optional_string(&params, "actorSessionId")
+                } else {
+                    None
+                };
+                let human_label = if cap.is_none() {
+                    optional_string(&params, "actorLabel")
+                        .or_else(|| human_sid.as_deref().and_then(|id| resolve_session_label(id, None)))
+                } else {
+                    None
+                };
+                let revert_edit_id = if cap.is_none() {
+                    optional_string(&params, "revertEditId")
+                } else {
+                    None
+                };
+                let section_id_for_auth = section_id.clone();
+
+                let entry = workstreams::append_changelog_authorized::<WorkstreamsTxErr, _>(
+                    AppendChangelogInput {
+                        section_id,
+                        kind,
+                        summary,
+                        detail,
+                        actor_session_id: human_sid,
+                        actor_label: human_label,
+                        revert_edit_id,
+                    },
+                    |live_reports| {
+                        if let Some(c) = cap.as_ref() {
+                            let (sid, label) = ensure_scoped_tab_may_write_locked(
+                                c,
+                                live_reports,
+                                section_id_for_auth.as_deref(),
+                                "append a workstream changelog entry",
+                            )?;
+                            Ok((Some(sid), label))
+                        } else {
+                            Ok((None, None))
+                        }
+                    },
+                )
+                .map_err(map_workstreams_tx_err)?;
 
                 self.sink.emit(
                     WORKSTREAMS_CHANGED_EVENT,
@@ -574,5 +634,32 @@ mod tests {
             .filter(|published| &*published.event == WORKSTREAMS_CHANGED_EVENT)
             .count();
         assert!(changed_count >= 4);
+
+        // Revoking the Portfolio Manager immediately refuses further report/changelog writes.
+        service
+            .execute("workstreams.portfolioManager.set", json!({ "sessionId": null }), "r-pm-revoke")
+            .unwrap();
+        crate::hooks::with_caller_capability(
+            Some(cap_for(&pm_sess, "bypassPermissions", "standard")),
+            || {
+                let err_pub = service
+                    .execute(
+                        "workstreams.report.publish",
+                        json!({ "sectionId": sec_b, "goal": "After revoke", "finishLine": "Blocked" }),
+                        "r-pm-revoked-pub",
+                    )
+                    .unwrap_err();
+                assert_eq!(err_pub.code, "forbidden");
+
+                let err_log = service
+                    .execute(
+                        "workstreams.changelog.append",
+                        json!({ "kind": "decision", "summary": "After revoke" }),
+                        "r-pm-revoked-log",
+                    )
+                    .unwrap_err();
+                assert_eq!(err_log.code, "forbidden");
+            },
+        );
     }
 }

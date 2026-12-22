@@ -4798,6 +4798,25 @@ impl Caller {
     /// their own (not the recognised desktop window, e.g. a detached helper
     /// process left behind with `setsid`, S-16).
     fn gate_unplaced(&self, command: &str, params: &Value) -> Result<(), ControlError> {
+        let portfolio_mutation = matches!(
+            command,
+            "sessions.pin"
+                | "sessions.unpin"
+                | "sessions.status"
+                | "sections.manage"
+                | "workstreams.report.publish"
+                | "workstreams.changelog.append"
+                | "workstreams.portfolioManager.set"
+        );
+        // Never grant the human authorization path for Portfolio mutations to an
+        // unplaced detached process without a controlling terminal or tab capability.
+        if portfolio_mutation && self.unplaced_without_terminal() {
+            return Err(ControlError::new(
+                "person_required",
+                format!("`{command}` came from an unplaced process with no terminal of its own that is not the TerminalX window, so it is refused."),
+                Some("Run it in a terminal of your own, in TerminalX, or via a tab's scoped capability.".into()),
+            ));
+        }
         if !crate::bots::containment_active() || !self.unplaced_without_terminal() {
             return Ok(());
         }
@@ -4810,7 +4829,8 @@ impl Caller {
         }
         // Privileged surfaces are denied by default for unplaced non-window,
         // non-terminal callers whenever Bots is enabled.
-        let privileged_surface = command == "local_vm.request"
+        let privileged_surface = portfolio_mutation
+            || command == "local_vm.request"
             || (crate::local_runtime::window::supported(command) && !crate::local_runtime::window::read_only(command))
             || matches!(
                 command,

@@ -89,6 +89,11 @@ const stateByRange: Record<QuotaPaceRange, QuotaPaceState> = {
 
 const listeners = new Set<() => void>();
 const inFlight: Partial<Record<QuotaPaceRange, Promise<QuotaPaceSnapshot | null>>> = {};
+const requestSeq: Record<QuotaPaceRange, number> = {
+  "6h": 0,
+  "24h": 0,
+  "7d": 0,
+};
 const activeRangeRefCounts: Record<QuotaPaceRange, number> = {
   "6h": 0,
   "24h": 0,
@@ -191,7 +196,7 @@ function refreshActiveRanges() {
   const ranges: QuotaPaceRange[] = ["6h", "24h", "7d"];
   for (const range of ranges) {
     if (activeRangeRefCounts[range] > 0) {
-      void refreshQuotaPace(range);
+      void refreshQuotaPace(range, true);
     }
   }
 }
@@ -200,6 +205,8 @@ function ensureEventListener() {
   if (eventListenPromise) return;
   eventListenPromise = listen<unknown>("quota_pace_updated", (event) => {
     if (isFullSnapshot(event.payload)) {
+      requestSeq[event.payload.range] += 1;
+      delete inFlight[event.payload.range];
       setRangeState(event.payload.range, {
         snapshot: event.payload,
         loading: false,
@@ -225,17 +232,26 @@ function ensureEventListener() {
 
 export function refreshQuotaPace(
   range: QuotaPaceRange = DEFAULT_RANGE,
+  force = false,
 ): Promise<QuotaPaceSnapshot | null> {
   const existing = inFlight[range];
-  if (existing) return existing;
+  if (existing && !force) return existing;
 
+  const seq = requestSeq[range] + 1;
+  requestSeq[range] = seq;
   setRangeState(range, { loading: true, error: null });
   const request = (async () => {
     try {
       const snapshot = await invoke<QuotaPaceSnapshot>("quota_pace_get", { range });
+      if (requestSeq[range] !== seq) {
+        return stateByRange[range].snapshot;
+      }
       setRangeState(range, { snapshot, loading: false, error: null });
       return snapshot;
     } catch (err) {
+      if (requestSeq[range] !== seq) {
+        return stateByRange[range].snapshot;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setRangeState(range, {
         loading: false,
@@ -243,7 +259,9 @@ export function refreshQuotaPace(
       });
       return null;
     } finally {
-      delete inFlight[range];
+      if (requestSeq[range] === seq) {
+        delete inFlight[range];
+      }
     }
   })();
 
@@ -290,6 +308,9 @@ export function __resetQuotaPaceForTests() {
   delete inFlight["6h"];
   delete inFlight["24h"];
   delete inFlight["7d"];
+  requestSeq["6h"] = 0;
+  requestSeq["24h"] = 0;
+  requestSeq["7d"] = 0;
   if (eventUnlisten) {
     eventUnlisten();
     eventUnlisten = null;
