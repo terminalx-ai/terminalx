@@ -2,7 +2,7 @@
 // pnpm build && node scripts/webkit/permission-details.mjs
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { launch, open, openConversation, serve, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, serve } from "./harness.mjs";
 
 const command = `printf 'keep  two spaces\\n'\n# ${"long-command-argument".repeat(35)}\npnpm vitest run src/components/session/RecoveryBanner.test.tsx`;
 // #775: why the card is up (the app's words) and what the agent says of the command, apart and both in view.
@@ -26,7 +26,7 @@ try {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, floating }, { width: 1100, height: 800 }, { extra });
     if (!floating) {
       await openConversation(page, "Local long session");
-      await tab(page, "gemini tab").click();
+      await openAgentTab(page, "gemini tab");
     }
     const detail = page.getByTestId("permission-detail").filter({ visible: true });
     await detail.waitFor();
@@ -76,7 +76,7 @@ try {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, floating }, { width: 1100, height: 800 }, { extra });
     if (!floating) {
       await openConversation(page, "Local long session");
-      await tab(page, "gemini tab").click();
+      await openAgentTab(page, "gemini tab");
     }
     const diff = page.getByTestId("permission-diff").filter({ visible: true });
     await diff.waitFor();
@@ -130,7 +130,7 @@ try {
     })();`;
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, floating: false }, { width: 1440, height: 900 }, { extra, colorScheme });
     await openConversation(page, "Local long session");
-    await tab(page, "gemini tab").click();
+    await openAgentTab(page, "gemini tab");
     const header = page.getByTestId("ask-header").filter({ visible: true });
     await header.waitFor();
     const facts = await header.evaluate(el => {

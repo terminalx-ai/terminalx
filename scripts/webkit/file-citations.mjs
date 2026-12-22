@@ -6,7 +6,7 @@
 // menu offers the file's actions.
 // pnpm build && pnpm exec playwright install webkit && node scripts/webkit/file-citations.mjs
 import assert from "node:assert/strict";
-import { launch, open, openConversation, serve, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, serve } from "./harness.mjs";
 
 const longName = `Quarterly revenue model with every regional breakdown and the full ${"assumptions ".repeat(4)}appendix.xlsx`;
 const reply = [
@@ -37,7 +37,7 @@ try {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, floating }, { width: 1100, height: 800 }, { extra });
     if (!floating) {
       await openConversation(page, "Local long session");
-      await tab(page, "gemini tab").click();
+      await openAgentTab(page, "gemini tab");
     }
     const chip = page.locator("[data-chat-scroller] a[data-file-chip]:visible").first();
     await chip.waitFor();

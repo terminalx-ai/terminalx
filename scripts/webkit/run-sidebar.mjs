@@ -172,7 +172,7 @@ try {
     checks["the folded lead hides its queued pieces too"] = (await leadB.locator("[data-queued-piece]").count()) === 0;
     checks["the folded lead shows pieces done of total"] = (await leadB.getByTestId("lead-progress").textContent()) === "2/5";
     checks["the folded lead shows how many workers run"] = (await leadB.getByTestId("lead-running").getAttribute("aria-label")) === "2 running";
-    checks["the folded lead keeps a worker's unread mark"] = (await leadB.getByRole("img", { name: "Unread" }).count()) === 1;
+    checks["the folded lead keeps a worker's unread mark"] = (await leadB.locator("[data-row-unread]").count()) === 1;
     // Fold the first lead: its workers' marks come up to it.
     await leadA.getByTestId("lead-fold").click();
     await leadA.getByTestId("lead-progress").waitFor();

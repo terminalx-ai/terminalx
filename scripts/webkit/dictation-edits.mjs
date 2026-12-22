@@ -28,7 +28,7 @@
 // not listed in the sidebar, so it is opened from the Overview destination.
 //
 //   pnpm build && npx playwright install webkit && pnpm test:webkit-dictation-edits
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, openConversation, report, serve, sidebar, tab } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openAgentTab, openConversation, report, serve, sidebar } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -73,7 +73,7 @@ const SURFACES = {
   "a session's composer": async () => {
     const page = await app({ cloud: false, localProjects: 1, localSession: true });
     await openConversation(page, "Local long session");
-    await tab(page, "gemini tab").click();
+    await openAgentTab(page, "gemini tab");
     return { page, field: await composer(page, "textarea[data-composer]") };
   },
   "the composer that starts a session": async () => {
@@ -87,7 +87,7 @@ const SURFACES = {
     // The Overview lists the finished cloud session under Done, as "<title>, <agent>, in <org> cloud".
     await (await sidebar(page)).getByRole("button", { name: /^Overview, / }).click();
     await page.getByRole("region", { name: "Done" }).getByRole("button", { name: new RegExp(`^${title}, `) }).click();
-    await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
+    await page.getByTestId("session-connection").filter({ hasText: "Live" }).waitFor();
     return { page, field: await composer(page, "main textarea[data-composer]") };
   },
   "the floating window's composer": async () => {

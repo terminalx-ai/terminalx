@@ -3,6 +3,7 @@
 // tab and file rows. Run after pnpm build: node scripts/webkit/context-menus.mjs
 import assert from "node:assert/strict";
 import { LEGACY_SIDEBAR_SCRIPT, launch, open, openRightPanelTab, serve, sidebar } from "./harness.mjs";
+import { runParked } from "./parked.mjs";
 
 function setup(layout) {
   localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarLayout: layout, sidebarOpen: true, panelOpen: true, tabStrip: true }));
@@ -19,6 +20,7 @@ function setup(layout) {
   });
 }
 
+let failed = 0;
 const server = await serve();
 const browser = await launch();
 try {
@@ -104,18 +106,6 @@ try {
     await close();
     await conversation.click();
 
-    const tab = page.getByRole("tab", { name: "Second conversation", exact: true });
-    await tab.click({ button: "right" });
-    await menu.waitFor();
-    const tabActions = await actions();
-    await close();
-    await tab.focus();
-    await page.keyboard.press("Shift+F10");
-    await menu.waitFor();
-    assert.deepEqual(await actions(), tabActions);
-    await close();
-    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "tab" && document.activeElement.getAttribute("aria-label") === "Second conversation");
-
     await openRightPanelTab(page, "files");
     const file = page.getByRole("treeitem", { name: "README.md" });
     await file.click({ button: "right" });
@@ -148,6 +138,21 @@ try {
     });
     assert.deepEqual(defaults, { surface: true, textField: false });
     console.log(`ok  ${layout}: right-click and Shift+F10 menus, focus, and native-menu suppression`);
+
+    failed += await runParked("chat-tab-menu", page, async () => {
+      const tab = page.getByRole("tab", { name: "Second conversation", exact: true });
+      await tab.click({ button: "right" });
+      await menu.waitFor();
+      const tabActions = await actions();
+      for (const wanted of [/^Rename/, /^Close tab/, /^Move to/, /^Fork to new tab/]) assert.ok(tabActions.some((item) => wanted.test(item.label)), `the chat's menu offers ${wanted}`);
+      await close();
+      await tab.focus();
+      await page.keyboard.press("Shift+F10");
+      await menu.waitFor();
+      assert.deepEqual(await actions(), tabActions);
+      await close();
+      await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "tab" && document.activeElement.getAttribute("aria-label") === "Second conversation");
+    });
     await page.close();
   }
 
@@ -173,3 +178,4 @@ try {
   await browser.close();
   server.close();
 }
+if (failed) process.exit(1);

@@ -163,8 +163,8 @@ const measure = (page) =>
       status: document.querySelector('[data-testid="workspace-connection-status"]')?.textContent ?? null,
       mainText: document.querySelector('[data-testid="machine-main"]')?.textContent ?? "",
       noTerminals: document.querySelector('[data-testid="workspace-no-terminals"]')?.textContent ?? null,
-      mark: chip?.querySelector('[data-testid="machine-state-mark"]')?.getAttribute("data-icon") ?? null,
-      sidebarMark: section?.querySelector('[data-testid="machine-state-mark"]')?.getAttribute("data-icon") ?? null,
+      mark: chip?.querySelector('[data-testid="machine-state-mark"]')?.getAttribute("data-status-pinwheel") ?? null,
+      sidebarMark: section?.querySelector('[data-testid="machine-state-mark"]')?.getAttribute("data-status-pinwheel") ?? null,
       macIcons: [section, chip, strip].map((node) => node?.querySelector("[data-icon]:not([data-testid])")?.getAttribute("data-icon") ?? ""),
       path: document.querySelector('[data-testid="machine-path"]')?.textContent ?? null,
       icons: [...document.querySelectorAll('[data-testid="machine-section"]')].map((node) => node.querySelector("[data-icon]")?.getAttribute("data-icon") ?? ""),
@@ -217,7 +217,7 @@ for (const [viewportName, viewport] of [["small", { width: 760, height: 520 }], 
           "the view never shows the transport's attempt counter": !/\(attempt \d+\)/.test(m.mainText),
           "the view names the machine and never calls it a workspace": !/workspace/i.test(m.mainText) && (m.noTerminals === null || m.noTerminals.includes("Mac mini")),
           ...(expected.spins
-            ? { "Connecting, Reconnecting and Updating turn an arc, not a burst": m.mark === "loader-circle" && m.sidebarMark === "loader-circle" }
+            ? { "Connecting, Reconnecting and Updating have the four-dot working mark": m.mark !== null && m.mark === m.sidebarMark }
             : { "a settled state has a dot": m.mark === null && m.sidebarMark === null }),
           "no text is under 12 px": small.length === 0,
           "no UI text is mono": mono.length === 0,

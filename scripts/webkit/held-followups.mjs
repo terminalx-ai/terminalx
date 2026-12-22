@@ -10,7 +10,7 @@
 //   WEBKIT_LAYOUT_SCREENSHOTS=/some/dir to keep the captures.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { launch, open, openConversation, serve, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, serve } from "./harness.mjs";
 
 const extra = `(() => {
   localStorage.setItem("raccoon.prefs", JSON.stringify({ followUps: "hold" }));
@@ -93,7 +93,7 @@ try {
   for (const colorScheme of ["dark", "light"]) {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width: 1440, height: 900 }, { extra, colorScheme });
     await openConversation(page, "Local long session");
-    await tab(page, "Session overview table").click();
+    await openAgentTab(page, "Session overview table");
     const tray = page.getByRole("region", { name: "Held follow-ups" }).filter({ visible: true });
     await tray.waitFor();
 
@@ -202,11 +202,11 @@ try {
     await replace.waitFor({ state: "detached" });
     assert.equal(await composer.inputValue(), "/goal Ship the overview table with sorting, grouping and saved views");
     await composer.fill("");
-    await tab(page, "Review saved views").click();
+    await openAgentTab(page, "Review saved views");
     const claude = page.locator("textarea[data-composer]:visible");
     await claude.fill("/goal Keep the overview tests green while you refactor");
     await claude.press("Enter");
-    const only = page.locator("[data-error-toast]").filter({ hasText: "Goals work in Codex chats only" });
+    const only = page.locator("[data-error-toast]").filter({ hasText: "Goals work in Codex tabs only" });
     await only.waitFor();
     assert.match(await only.innerText(), /“Review saved views” runs Claude Code, which has no goals\. Your text is still in the composer\./);
     await only.getByRole("button", { name: "Open a Codex tab" }).waitFor();

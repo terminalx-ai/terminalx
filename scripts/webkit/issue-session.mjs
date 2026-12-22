@@ -91,26 +91,19 @@ try {
       await page.getByRole("button", { name: /^Issues/ }).click();
       await page.getByText("Add keyboard navigation to the demo list", { exact: true }).click();
       await page.getByText(/^Synthetic issue:/).waitFor();
-      // Agent, model, effort and permissions sit behind one button; every choice is made by keyboard.
+      // Agent, model, effort and permissions sit behind one button; every choice is made by keyboard. The shared picker
+      // (44fda3e4d) lists the three side by side: an agent keeps it open, a model or an effort closes it.
       const agentMenu = page.getByTestId("agent-menu");
       await agentMenu.focus();
       await page.keyboard.press("Enter");
-      await page.getByRole("menuitem", { name: /^Agent/ }).focus();
-      await page.keyboard.press("ArrowRight");
       await page.getByRole("menuitem", { name: "Codex", exact: true }).focus();
       await page.keyboard.press("Enter");
-      await agentMenu.focus();
-      await page.keyboard.press("Enter");
-      await page.getByRole("menuitem", { name: /^Model/ }).focus();
-      await page.keyboard.press("ArrowRight");
       await page.getByRole("menuitemradio", { name: "GPT-6 Astra", exact: true }).waitFor();
       const menu = await page.getByRole("menu").last().boundingBox();
       await page.getByRole("menuitemradio", { name: "GPT-6 Astra", exact: true }).focus();
       await page.keyboard.press("Enter");
       await agentMenu.focus();
       await page.keyboard.press("Enter");
-      await page.getByRole("menuitem", { name: /^Effort/ }).focus();
-      await page.keyboard.press("ArrowRight");
       await page.getByRole("menuitemradio", { name: "High", exact: true }).focus();
       await page.keyboard.press("Enter");
       assert.equal(await page.getByTestId("agent-effort").textContent(), "High");

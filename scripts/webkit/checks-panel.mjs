@@ -161,33 +161,33 @@ try {
     }, { small: failingLayout.small, tabs, running, warning });
     if (shots) { await settled(page); await page.screenshot({ path: join(shots, `05.02-failing-${colorScheme}.png`) }); }
 
-    // 05.09: the log in a centre tab.
+    // 05.09: the log in a tab of the side panel. The check rows are behind it, on the Checks tab.
     await panel.getByRole("button", { name: "View logs for test / macos-14", exact: true }).click();
     const logTab = page.getByTestId("check-log-tab").filter({ visible: true });
     await logTab.getByText("2 fail", { exact: false }).waitFor();
-    await panel.getByText("Viewing log", { exact: true }).waitFor();
     const details = await logTab.getByTestId("check-log-details").textContent();
     await logTab.getByLabel("Find in log").fill("Expected");
     const found = await logTab.locator("mark").count();
-    const logLayout = await logTab.evaluate((root, small) => ({ small: eval(small)(root), bodyWidth: root.querySelector('[data-testid="check-log-body"]').getBoundingClientRect().width }), smallText.toString());
+    const logLayout = await logTab.evaluate((root, small) => ({ small: eval(small)(root), bodyWidth: root.querySelector('[data-testid="check-log-body"]').getBoundingClientRect().width, panelWidth: root.closest("aside[data-right-panel]")?.getBoundingClientRect().width ?? 0 }), smallText.toString());
     failed += report(`${colorScheme}: log viewer (05.09)`, {
-      "opens as a centre tab named for the check": await page.getByRole("tab", { name: /test \/ macos-14 · log/ }).count() > 0,
+      "opens as a tab named for the check": await page.getByRole("tab", { name: /test \/ macos-14 · log/ }).count() > 0,
       "says its time, run and job": details === "Failed after 3m 12s · run 11873421 · job 2",
       "offers Copy log, Re-run job and the run on GitHub": await logTab.getByRole("button", { name: "Copy log" }).count() === 1 && await logTab.getByRole("button", { name: /Re-run job/ }).count() === 1 && await logTab.getByRole("button", { name: "Open on GitHub" }).count() === 1,
       "Failed steps and Full log, with the failed step named": await logTab.getByRole("radio", { name: "Failed steps" }).count() === 1 && (await logTab.getByTestId("check-log-step").textContent()) === "Step · Run bun test",
       "Find in log marks what it finds": found === 1,
       "the hand-off bar says what is sent": (await logTab.getByTestId("check-log-handoff").textContent()).includes("Send both failures to the agent"),
-      "fills the centre": logLayout.bodyWidth > 700,
+      "fills the side panel": Math.abs(logLayout.bodyWidth - logLayout.panelWidth) <= 4 && logLayout.bodyWidth > 300,
       "no text under 12px in the log tab": logLayout.small.length === 0,
     }, { details, found, logLayout });
     if (shots) await page.screenshot({ path: join(shots, `05.09-log-${colorScheme}.png`) });
 
-    // 05.17: a refused re-run and a failed Fix errors are toasts with GitHub's reason.
-    await panel.getByRole("button", { name: "Re-run test / macos-14", exact: true }).click();
-    await page.getByText("Couldn't re-run checks on #781", { exact: true }).waitFor();
-    // Fix errors from the log's hand-off bar (05.09): the band offers it while an agent tab is shown.
+    // 05.17: a refused re-run and a failed Fix errors are toasts with GitHub's reason. Fix errors first, from the log's
+    // hand-off bar (05.09; the band offers it while an agent tab is shown): the toasts lie over that corner of the panel.
     await logTab.getByTestId("check-log-handoff").getByRole("button", { name: /Fix errors/ }).click();
     await page.getByText("Couldn't start Fix errors", { exact: true }).waitFor();
+    await checksTab.click();
+    await panel.getByRole("button", { name: "Re-run test / macos-14", exact: true }).click();
+    await page.getByText("Couldn't re-run checks on #781", { exact: true }).waitFor();
     // Hover the clubbed bottom-right deck so both failure toasts expand cleanly without overlapping.
     const stack = page.locator("[data-notice-stack]");
     if (await stack.isVisible().catch(() => false)) {

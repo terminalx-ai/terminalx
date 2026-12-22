@@ -13,7 +13,7 @@
 //   closes it; Left Option and a Right Option combination never do.
 //
 //   pnpm build && npx playwright install webkit && pnpm test:webkit-layout
-import { launch, open, openComposerPlus, openConversation, openSettingsSection, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openComposerPlus, openConversation, openSettingsSection, report, serve, sidebar } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -160,7 +160,7 @@ const fits = (layout) => ({
 
   // Hold Right Option to talk, in a chat tab's composer.
   await openConversation(page, "Local long session");
-  await tab(page, "gemini tab").click();
+  await openAgentTab(page, "gemini tab");
   const composer = page.locator('[role="tabpanel"]:not([aria-hidden="true"]) textarea[data-composer]');
   await composer.waitFor();
   const activePanel = page.locator('[role="tabpanel"]:not([aria-hidden="true"])');

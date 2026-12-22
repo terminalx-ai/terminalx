@@ -84,9 +84,15 @@ try {
       const nav = settings.getByRole("navigation", { name: "Settings sections" });
       await nav.getByRole("button", { name: "Models", exact: true }).click();
       await settings.getByRole("tab", { name: "Agents", exact: true }).waitFor();
-      const offered = await settings.getByRole("tab", { name: "MCP", exact: true }).count() === 1;
       if (!ready) {
-        failed += report(`${mode}, 1440px, ${name}`, { "MCP is not in the menu while no organization is ready": !offered, "no browser errors": errors.length === 0 }, { errors });
+        // The page is always there since 125e6e06b, for this computer's gateways; the servers wait for a ready organization.
+        await settings.getByRole("tab", { name: "MCP", exact: true }).click();
+        await settings.getByRole("heading", { name: "Executor MCP Gateway", exact: true }).waitFor();
+        const text = await settings.locator("section[aria-labelledby]").innerText();
+        failed += report(`${mode}, 1440px, ${name}`, {
+          "MCP lists no server and offers none while no organization is ready": installed.every((server) => !text.includes(server.name)) && (await settings.getByRole("tab", { name: "Recommended" }).count()) === 0 && (await settings.getByRole("button", { name: "Add MCP server" }).count()) === 0,
+          "no browser errors": errors.length === 0,
+        }, { errors, text });
         await page.close();
         continue;
       }
@@ -139,7 +145,6 @@ try {
       }, !!dialog);
       if (shots) await page.screenshot({ path: join(shots, `${name}-${mode}-1440.png`) });
       const checks = {
-        "MCP is in the menu": offered,
         "nothing scrolls sideways": !layout.overflow,
         "no controls overlap": layout.overlaps.length === 0,
         "no table cell spills its text": layout.spilling.length === 0,

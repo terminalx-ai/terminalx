@@ -452,7 +452,7 @@ try {
           "the plan is headed as waiting, with its goal and that nothing starts yet": (await view.getByTestId("run-state").textContent()) === "Plan waiting for you" && (await view.getByRole("heading", { level: 1 }).textContent()) === GOAL && (await view.getByText("The lead split this into 6 pieces. Nothing starts until you approve.").count()) === 1,
           "Discard, Edit plan and Approve and start are offered": (await view.getByRole("button", { name: "Discard", exact: true }).count()) === 1 && (await view.getByRole("button", { name: "Edit plan", exact: true }).count()) === 1 && (await view.getByRole("button", { name: "Approve and start", exact: true }).count()) === 1,
           "the estimate sums the pieces that carry one and says how many do": (await view.getByTestId("run-estimate").textContent()) === "$3.15–5.15" && (await view.getByText("API-equivalent, for 5 of 6 pieces").count()) === 1,
-          "the budget, the workers' mode and that no file is shared are stated": (await view.getByTestId("plan-limits").textContent()).startsWith("Budget25 pointsAt once") && (await view.getByTestId("plan-limits").textContent()).endsWith("Workers run inBypassNo shared files"),
+          "the budget, the workers' mode and that no file is shared are stated": (await view.getByTestId("plan-limits").textContent()).startsWith("Budget25 pointsAt once") && (await view.getByTestId("plan-limits").textContent()).endsWith("Workers run inBypass permissionsNo shared files"),
           // A long title wraps rather than being cut short (PRO-361): a row is as tall as its title needs, never more than three lines.
           "six pieces, each on one row, with what it waits on": layout.rows.length === 6 && layout.rows.every((row) => row.height <= 112) && (size.width < 1200 || layout.rows[5].text.includes("3, 4, 5")),
           "a piece that reads outside text says it will run in bypass, in its row and in its brief": layout.rows[5].text.includes("outside text · bypass") && warned === "Reads text from outside the repository, and will run in bypass" && untrusted.includes("reads text from outside the repository") && untrusted.includes("It will run in bypass: nothing asks before it acts on what it reads."),
@@ -464,7 +464,7 @@ try {
         };
         // Edit: a model changed where it is read is saved as the plan, with every other piece as it was.
         await view.getByRole("button", { name: "Model and effort of Typed store module and migration", exact: true }).click();
-        await page.getByRole("group", { name: "Model of Typed store module and migration", exact: true }).getByRole("menuitemradio", { name: "Sonnet 5.5", exact: true }).click();
+        await page.getByRole("group", { name: "Model of Typed store module and migration", exact: true }).getByRole("menuitemradio", { name: /^Sonnet 5\.5( latest)?$/ }).click();
         await page.waitForFunction(() => window.__RUNS__.calls.some((call) => call.name === "updatePlan"));
         let calls = await page.evaluate(() => window.__RUNS__.calls);
         checks["changing a piece's model saves the whole plan with that one change"] = calls[0].args.id === "01a1cabc-2fa5-7380-8770-af2097ca9149" && calls[0].args.plan.pieces.length === 6 && calls[0].args.plan.pieces[1].model === "sonnet" && calls[0].args.plan.pieces[1].effort === "medium" && calls[0].args.plan.pieces[2].goal === "Every settings read in the session code goes through the typed store.";
@@ -747,7 +747,7 @@ try {
         await shot(page, "none");
         const checks = {
           "it says what a run is and offers both ways to start one": (await view.getByRole("button", { name: "Plan a run", exact: true }).count()) === 1 && (await view.getByRole("button", { name: "Choose file", exact: true }).count()) === 1 && (await view.getByText("terminalx runs create --from plan.json", { exact: true }).count()) === 1,
-          "it shows what this project allows, as the settings have it": (await view.getByTestId("run-limits").textContent()) === "Waits for your approvalOnPieces, at most8Workers at once4Budget, API key$15.00Budget, subscription25 pointsWorkers run inBypass",
+          "it shows what this project allows, as the settings have it": (await view.getByTestId("run-limits").textContent()) === "Waits for your approvalOnPieces, at most8Workers at once4Budget, API key$15.00Budget, subscription25 pointsWorkers run inBypass permissions",
           "it says when to split and when not to": (await view.getByRole("list").getByRole("listitem").count()) === 4,
           "before the Run view is opened the session has no Run strip and no run pill": plain,
           "the title bar has no run pill with no run": (await page.getByTestId("run-pill").count()) === 0,

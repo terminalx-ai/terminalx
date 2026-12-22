@@ -40,10 +40,13 @@ for (const { name, fixture, last, extra = "" } of fixtures) {
     });
   const layout = await list.evaluate((element) => {
     const style = getComputedStyle(element);
-    const footerEl = element.nextElementSibling;
+    // Between the list and the footer row is one bar, Select sessions (061563f54), which does not scroll either.
+    const barEl = element.nextElementSibling;
+    const footerEl = barEl.nextElementSibling;
+    const bar = barEl.getBoundingClientRect();
     const footer = footerEl.getBoundingClientRect();
     const box = element.getBoundingClientRect();
-    return { overflowY: style.overflowY, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight, bottom: box.bottom, footerTop: footer.top, footerIsSidebarFooter: footerEl.dataset.testid === "sidebar-footer" || (footerEl.hasAttribute("data-sidebar-footer-frame") && footerEl.firstElementChild?.dataset.testid === "sidebar-footer"), viewport: innerHeight };
+    return { overflowY: style.overflowY, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight, bottom: box.bottom, barTop: bar.top, barBottom: bar.bottom, barSelects: barEl.innerText.trim() === "Select sessions", footerTop: footer.top, footerIsSidebarFooter: footerEl.dataset.testid === "sidebar-footer" || (footerEl.hasAttribute("data-sidebar-footer-frame") && footerEl.firstElementChild?.dataset.testid === "sidebar-footer"), viewport: innerHeight };
   });
   const before = await frame();
   const scrolled = await list.evaluate((element) => {
@@ -58,20 +61,20 @@ for (const { name, fixture, last, extra = "" } of fixtures) {
   const wheeled = await list.evaluate((element) => element.scrollTop);
   await list.evaluate((element) => (element.scrollTop = 0));
   await lastRow.scrollIntoViewIfNeeded();
-  const lastVisible = await lastRow.evaluate((row, footerTop) => {
+  const lastVisible = await lastRow.evaluate((row, listBottom) => {
     const box = row.getBoundingClientRect();
-    return box.top >= 0 && box.bottom <= footerTop + 0.5;
-  }, layout.footerTop);
+    return box.top >= 0 && box.bottom <= listBottom + 0.5;
+  }, layout.barTop);
   failed += report(
     name,
     {
       "the list scrolls (overflow-y auto)": layout.overflowY === "auto",
       "its content overflows it": layout.scrollHeight > layout.clientHeight,
-      "the list ends at the footer row, inside the window": layout.footerIsSidebarFooter && Math.abs(layout.bottom - layout.footerTop) < 1 && layout.footerTop < layout.viewport,
+      "the list ends at the Select sessions bar, and that at the footer row, inside the window": layout.footerIsSidebarFooter && layout.barSelects && Math.abs(layout.bottom - layout.barTop) < 1 && Math.abs(layout.barBottom - layout.footerTop) < 1 && layout.footerTop < layout.viewport,
       "setting scrollTop moves it": scrolled > 0,
       "the titlebar, the destinations and the footer row stay put while it scrolls": JSON.stringify(whileScrolled) === JSON.stringify(before),
       "the wheel over the list moves it": wheeled > 0,
-      "the last row scrolls into view above the footer row": lastVisible,
+      "the last row scrolls into view above the bar": lastVisible,
     },
     { layout, before, whileScrolled, scrolled, wheeled },
   );

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// In WebKit: a completed turn updates the left sidebar's unread dot without raising a bottom-right
+// In WebKit: a completed turn marks the session unread in the left sidebar without raising a bottom-right
 // toast while focused, whereas a waiting turn anchors its notice in the bottom-right stack above
 // the status bar at the common window widths.
 //   pnpm build && node scripts/webkit/finished-toast.mjs
@@ -62,12 +62,17 @@ try {
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       const otherRow = page.locator('[data-row-sessions~="ft-other"]');
       await otherRow.waitFor();
-      assert.equal(await otherRow.locator('[aria-label="Unread"]').count(), 0, `${label}: idle session has no completed dot yet`);
+      // Unread is the title in bold, read out with the row's description (010585a45), not a dot.
+      const unread = otherRow.locator("[data-row-unread]");
+      const weight = () => otherRow.getByText("Tidy the release notes", { exact: true }).first().evaluate((element) => Number(getComputedStyle(element).fontWeight));
+      assert.equal(await unread.count(), 0, `${label}: idle session is not unread yet`);
+      const readWeight = await weight();
       await turn("in_progress");
       // The turn is seen running before it ends: "completed" is said of a turn that was in progress.
       await painted(page);
       await turn("completed");
-      await otherRow.locator('[aria-label="Unread"]').waitFor();
+      await unread.waitFor({ state: "attached" });
+      assert.ok(await weight() > readWeight, `${label}: the unread session's title is bolder than when it was read`);
       await painted(page);
       assert.equal(
         await page.locator('[data-notice-column] [role="status"]').count(),

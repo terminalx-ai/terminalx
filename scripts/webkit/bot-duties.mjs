@@ -81,7 +81,7 @@ try {
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       const view = await openSession(page, "bot-home", "Argus, Watcher");
-      await view.getByTestId("inspector-tab-duties").click();
+      await view.getByTestId("inspector-tab-home").click();
       await view.getByTestId("inspector-manage-duties").click();
       const drawer = page.getByTestId("bot-drawer-duties");
       const duties = drawer.getByTestId("bot-duties");
