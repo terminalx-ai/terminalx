@@ -503,6 +503,8 @@ struct Step<'a> {
     /// The part of the stage in hand, for the reason if it fails.
     doing: &'static str,
     background: bool,
+    /// Only looking at GitHub: a timer pass, or the issue page being opened.
+    looking: bool,
     /// The pipeline came to an end in this step: its conversations are told
     /// once the step's work is done.
     ended: Option<Ending>,
@@ -539,7 +541,7 @@ fn run_with(host: &dyn Host, id: &str, even_if_stopped: bool, on_error: OnError,
         Ok(settings) => (settings, None),
         Err(error) => (IssuePipelineSettings::default(), Some(format!("{error:#}"))),
     };
-    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, ended: None };
+    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, looking: on_error != OnError::NeedsYou, ended: None };
     if follow {
         step.follow_session();
     }
@@ -2033,7 +2035,7 @@ impl Step<'_> {
         let diff = self.host.diff(&self.cwd, &failed, &head)?;
         let protected = categories::unpushable(&self.settings.protected, &diff.paths);
         if !protected.is_empty() {
-            bail!("it changes {}. Review and push it yourself.", gate::some(&protected));
+            bail!("it changes {}. Review and push it yourself, or press Check again and ask the author for a different fix.", gate::some(&protected));
         }
         // The push sends whatever the checkout is at: only what was just read.
         let Some(workspace) = self.clean_workspace()? else { return Ok(()) };
@@ -2307,9 +2309,10 @@ impl Step<'_> {
                         self.note_checks(&pr, previous_checks, waited_since, false);
                     }
                     // The checks still fail because the fix was not pushed, and
-                    // why it was not is what the person needs to read: the
-                    // poller leaves it for them. Asking for a look clears it.
-                    if self.background && matches!(&self.p.reason, Some(StopReason::Failed { step, .. }) if step == PUSHING_CI_FIX) {
+                    // why it was not is what the person needs to read: neither
+                    // the poller nor opening the issue page takes it away.
+                    // Check again, there an advance, does.
+                    if self.looking && matches!(&self.p.reason, Some(StopReason::Failed { step, .. }) if step == PUSHING_CI_FIX) {
                         return Ok(());
                     }
                 }

@@ -3960,22 +3960,34 @@ fn a_ci_fix_that_edits_a_protected_path_is_never_pushed() {
     let run = fixing_ci(FakeHost::new(&github_issue()));
     run.host.commit(C2);
     fix_changes(&run, &["src/lib/format.ts", ".github/workflows/ci.yml"]);
-    let refused = ci_fix_refused("it changes .github/workflows/ci.yml. Review and push it yourself.");
+    let refused = ci_fix_refused("it changes .github/workflows/ci.yml. Review and push it yourself, or press Check again and ask the author for a different fix.");
     let stopped = run.answered_turn(&done("Skipped the flaky job."));
     assert_eq!((stopped.state, stopped.reason.clone()), (State::NeedsYou, Some(refused.clone())));
-    assert_eq!(stopped.note.as_deref(), Some("Pushing the CI fix did not work: it changes .github/workflows/ci.yml. Review and push it yourself."));
+    assert_eq!(stopped.note.as_deref(), Some("Pushing the CI fix did not work: it changes .github/workflows/ci.yml. Review and push it yourself, or press Check again and ask the author for a different fix."));
     nothing_pushed(&run);
     // The reason is still there when a person comes to look, and is said once.
     let events = run.kinds().len();
-    assert_eq!(run.poll().reason, Some(refused));
+    assert_eq!(run.poll().reason, Some(refused.clone()));
+    // Opening the issue page looks too, and must not take away what it is opened to read.
+    for _ in 0..2 {
+        assert_eq!(act(&run.host, &run.id, Action::Refresh).unwrap().reason, Some(refused.clone()));
+    }
     assert_eq!(run.kinds().len(), events);
 
     // No later way round it: another "done", an agent's advance, a restart.
     run.author(&done("Done again."));
     nothing_pushed(&run);
-    engine::act_from_agent(&run.host, &run.id, Action::Advance).unwrap();
-    nothing_pushed(&run);
-    run.answer();
+    // An agent may press Check again, but what follows meets the same guard,
+    // whether or not the author is then sent a message.
+    for answered in [false, true] {
+        engine::act_from_agent(&run.host, &run.id, Action::Advance).unwrap();
+        if answered { assert_eq!(run.answer().answered, Some(test_failed())); }
+        let after = run.answered_turn(&done("Done, as the agent asked."));
+        assert_eq!(after.reason, Some(if answered { refused.clone() } else { test_failed() }));
+        nothing_pushed(&run);
+    }
+    act(&run.host, &run.id, Action::Advance).unwrap();
+    assert_eq!(run.answer().answered, Some(test_failed()));
     recover(&run.host);
     run.author(&done("Still done."));
     nothing_pushed(&run);
@@ -3983,8 +3995,9 @@ fn a_ci_fix_that_edits_a_protected_path_is_never_pushed() {
     run.answered_turn(&done("Asked again, and unchanged."));
     nothing_pushed(&run);
 
-    // Asked again, the author takes the workflow edit out: now it goes.
-    act(&run.host, &run.id, Action::Refresh).unwrap();
+    // Check again puts it back on the failed check. Sent that, the author
+    // takes the workflow edit out, and now it goes.
+    assert_eq!(act(&run.host, &run.id, Action::Advance).unwrap().reason, Some(test_failed()));
     assert_eq!(run.answer().answered, Some(test_failed()));
     run.host.commit(C3);
     fix_changes(&run, &["src/lib/format.ts"]);
@@ -3999,7 +4012,7 @@ fn a_ci_fix_keeps_to_the_projects_protected_paths_and_workflows_are_always_prote
     let run = fixing_ci(host);
     run.host.commit(C2);
     fix_changes(&run, &[".github/workflows/ci.yml", "billing/plans.ts", "src/lib/format.ts"]);
-    assert_eq!(run.answered_turn(&done("Fixed.")).reason, Some(ci_fix_refused("it changes .github/workflows/ci.yml, billing/plans.ts. Review and push it yourself.")));
+    assert_eq!(run.answered_turn(&done("Fixed.")).reason, Some(ci_fix_refused("it changes .github/workflows/ci.yml, billing/plans.ts. Review and push it yourself, or press Check again and ask the author for a different fix.")));
     nothing_pushed(&run);
     drop(run);
 
