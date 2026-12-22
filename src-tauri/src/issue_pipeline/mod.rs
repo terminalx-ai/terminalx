@@ -276,9 +276,9 @@ pub struct Pipeline {
     pub reminded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<String>,
-    /// The checks the merge stage is waiting on or stopped on, as it last
-    /// read them (#881). Absent when it is neither, or the checks could not
-    /// be read: `note` then says it in words.
+    /// The checks the merge stage is waiting on or stopped on, or that passed
+    /// at *Ready to merge*, as it last read them (#881). Absent at any other
+    /// stop, or when they could not be read: `note` then says it in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<PipelineChecks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +398,18 @@ pub(crate) enum Succession {
     Active,
     /// The session's most recent agent tab, when the shown one is not one.
     Latest,
+}
+
+/// Whether this pipeline waits for a person to do something. One rule for
+/// everything that counts, lists or announces it: `needsPerson` in
+/// `packages/portable/src` is its twin, and both are checked against
+/// `pipelineNeedsPersonCases.json`. A closed pull request is an ending, not a request.
+pub fn needs_person(pipeline: &Pipeline) -> bool {
+    match pipeline.state {
+        State::ReadyToMerge => true,
+        State::NeedsYou => !matches!(pipeline.reason, Some(StopReason::PullRequestClosed)),
+        State::Working | State::Waiting | State::Merged | State::Stopped => false,
+    }
 }
 
 impl Pipeline {
