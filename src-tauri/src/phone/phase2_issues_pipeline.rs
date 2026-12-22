@@ -935,15 +935,16 @@ pub(super) fn pipeline_configure(connection: &MobileConnection, params: Value) -
         if let Some(v) = p.merge_method {
             settings.merge_method = v;
         }
-        projects::update(
+        let saved = projects::update(
             &project.path,
             projects::ProjectPatch {
-                issue_pipeline: Some(settings.clone()),
+                issue_pipeline: Some(settings),
                 ..Default::default()
             },
         )
-        .map_err(|e| rpc_err(RpcError::internal(e)))?;
-        updated_settings = serde_json::to_value(settings)?;
+        // Said as it reads: the project is in Trial, and a person leaves it on the computer.
+        .map_err(|e| rpc_err(if e.is::<crate::issue_pipeline::engine::Refused>() { RpcError::new("conflict", e.to_string()) } else { RpcError::internal(e) }))?;
+        updated_settings = serde_json::to_value(saved.issue_pipeline.unwrap_or_default())?;
     }
 
     Ok(json!({

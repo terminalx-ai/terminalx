@@ -8478,6 +8478,17 @@ mod tests {
             }
         });
 
+        // A new project is in Trial: a phone cannot turn automatic merge on for it, and the refusal changes nothing.
+        let before = store::projects::issue_pipeline_settings(&proj.path).unwrap();
+        assert!(before.in_trial());
+        let held = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({ "projectId": proj_id, "autoMerge": true, "maxRounds": 5 })).unwrap_err();
+        let held = super::super::error_response("1", &held);
+        assert_eq!((held["error"]["code"].as_str(), held["error"]["message"].as_str()), (Some("conflict"), Some("This project is in Trial. Leave Trial first.")));
+        assert_eq!(store::projects::issue_pipeline_settings(&proj.path).unwrap(), before);
+        let other = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({ "projectId": proj_id, "maxRounds": 4 })).unwrap();
+        assert_eq!((&other["settings"]["trial"], &other["settings"]["autoMerge"], &other["settings"]["maxRounds"]), (&json!(true), &json!(false), &json!(4)));
+        store::projects::leave_trial(&proj.path).unwrap();
+
         // `pipeline.configure` updates project settings cleanly via `projectId` and `pipeline.status` never leaks `projectPath`.
         let configured = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({
             "projectId": proj_id,

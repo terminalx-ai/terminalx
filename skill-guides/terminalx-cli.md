@@ -1593,6 +1593,15 @@ set Resolve conflicts automatically independently. Without flags, both start on 
 issue unless the project turned them off; Merge when green stays off where a person does
 the merge. A cloud workspace never merges.
 
+Turning Merge when green on is a person's choice. `--auto-merge` is accepted where the
+project's own default already has it on, and is refused with `forbidden` anywhere else, before
+anything is created. Do not look for another way to it: tell the person, who turns it on in the
+project's Autopilot settings or on the issue page.
+
+A project can be in Trial, and a project that was just added is. Its runs do everything up to
+the merge, stop at `readyToMerge`, and record in the pipeline's `trial.decisions` what automatic
+merge would have done. Nothing merges by itself there, and only a person ends a Trial, in the app.
+
 Leave both switches at their defaults unless the person explicitly asks to turn one off.
 Wanting screenshots or evidence to check a pull request is not a request to stop it merging.
 Do not put instructions in the session prompt that disable either switch without that request.
@@ -1661,9 +1670,10 @@ has a pipeline for the same issue number the command fails with `ambiguous_selec
 sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the reviewer's last
 `verdict` with its open `findings`, and `events`, the record of every stage, verdict and merge.
 
-- `merge` requests a merge pinned to the independent review's exact commit. It can merge
-  with auto-merge off, but cannot override person-only, protected-category, security, local-check
-  or required CI holds. A hold needs the action in the returned reason; never use `gh pr merge`
+- `merge` requests a merge pinned to the independent review's exact commit. With auto-merge off,
+  or in Trial, it is refused with `forbidden`: that merge is a person's, on the issue page. With
+  it on, it cannot override person-only, protected-category, security, local-check or required CI
+  holds. A hold needs the action in the returned reason; never use `gh pr merge`
   to evade it. Cloud merges still require the desktop issue page and the user's GitHub authority.
 - New reviewers are named Reviewer tabs in the author session, with independent conversations.
   Later rounds reuse that tab; legacy separate reviewer sessions remain supported.
@@ -1676,8 +1686,9 @@ sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the 
   current checkout. Do not keep the author active polling for that review.
 - `refresh` looks at the pull request now instead of at the next pass.
 - `stop` halts the pipeline; `resume` picks it up at the stage it was in.
-- `auto-merge on` merges at once if the pull request was only waiting for the switch. A merge
-  is only ever made at the exact commit the reviewer approved, with its checks passed, and
+- `auto-merge off` works for anyone. `auto-merge on` is refused with `forbidden` where it is off:
+  a person turns it on. What was refused is recorded in the pipeline's history with who asked. A
+  merge is only ever made at the exact commit the reviewer approved, with its checks passed, and
   never where the project keeps the merge for a person. The person-only override is available only
   on the issue page in TerminalX; `merge` never grants that authority.
 - `resolve-conflicts on|off` changes automatic conflict resolution without changing Merge when

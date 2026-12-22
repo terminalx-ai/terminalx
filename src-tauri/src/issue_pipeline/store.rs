@@ -133,6 +133,7 @@ pub fn commit(working: &mut Pipeline) -> Result<bool> {
     working.auto_merge = stored.auto_merge;
     working.resolve_conflicts = stored.resolve_conflicts;
     working.stopped = stored.stopped;
+    working.trial = super::trial::Trial::merge(stored, working.trial.take());
     // Switches and their attribution are written immediately, while a stage
     // may still be working on an older copy. Keep that history too.
     for event in stored.events.iter().filter(|event| event.actor.is_some()) {
@@ -160,7 +161,25 @@ pub fn set_switches(id: &str, change: impl FnOnce(&mut Pipeline)) -> Result<Pipe
         change(stored);
         // Only the switches: a step in flight owns everything else.
         debug_assert!(stored.stage == stage && stored.state == state);
+        // In Trial the switch is stored off, so a build that does not know
+        // Trial cannot merge the run either.
+        if super::in_trial(stored) { stored.auto_merge = false; }
         stored.modified = crate::store::index::now();
+        Ok(stored.clone())
+    })
+}
+
+/// Add a line about something that was asked for and refused. Nothing else
+/// changes, not even when the run was last modified: asking must not make a
+/// long-parked run look recent. The same line again is not added twice.
+pub fn note_refusal(id: &str, event: super::Event) -> Result<Pipeline> {
+    update(|pipelines| {
+        let stored = pipelines.iter_mut().find(|pipeline| pipeline.id == id).ok_or_else(|| anyhow!("issue pipeline {id} not found"))?;
+        if !stored.events.last().is_some_and(|last| last.message == event.message && last.actor == event.actor) {
+            let over = (stored.events.len() + 1).saturating_sub(super::EVENT_LIMIT);
+            stored.events.drain(..over);
+            stored.events.push(event);
+        }
         Ok(stored.clone())
     })
 }
